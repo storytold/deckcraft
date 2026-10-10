@@ -90,6 +90,7 @@ pub fn start() {
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
                     app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
+                    app.services.browser_print = Some(Box::new(craft::print::browser::print_pdf));
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {

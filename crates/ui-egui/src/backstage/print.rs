@@ -103,11 +103,23 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
                 direct_print(app, ui, bs, &doc, slides.as_ref().ok().filter(|slides| !slides.is_empty()));
             }
             if !direct {
-                let detail = "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer.";
+                let browser = app.services.browser_print.is_some();
+                let detail = if browser {
+                    "Opens the browser print dialog for the selected slides."
+                } else {
+                    "DeckCraft prints through a PDF, ready to open in your browser or PDF viewer."
+                };
                 if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
                     && let Ok(slides) = &slides
                 {
                     app.print_pdf(print_params(bs, slides));
+                }
+                if browser
+                    && let Ok(slides) = &slides
+                    && !slides.is_empty()
+                    && Link::new("Export PDF instead").show(ui).clicked()
+                {
+                    app.export_as("pdf", print_params(bs, slides));
                 }
             }
             Text::new("Settings").role(TypeRole::Heading).show(ui);

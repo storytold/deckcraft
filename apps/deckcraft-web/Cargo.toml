@@ -22,7 +22,7 @@ log = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-craft = { workspace = true, features = ["web-api", "web-host", "platform-browser"] }
+craft = { workspace = true, features = ["web-api", "web-host", "platform-browser", "print"] }
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 wasm-bindgen = "0.2"

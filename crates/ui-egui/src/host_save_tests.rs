@@ -122,6 +122,26 @@ fn host_exports_and_print_are_copies() {
     assert_eq!(path(app).as_deref(), Some("deck.pptx"));
 }
 
+#[test]
+fn browser_print_preserves_settings_and_reports_setup_failure() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(3));
+    let params = json!({"slides": [1], "layout": "notes", "frameSlides": true});
+    let expected = deckcraft_engine::cmd::file::pdf_bytes(&app.session.active().unwrap().doc, &params).unwrap();
+    let mut opened = false;
+    app.services.browser_print = Some(Box::new(move |bytes| {
+        assert_eq!(bytes, expected);
+        if std::mem::replace(&mut opened, true) { Err("print frame unavailable".into()) } else { Ok(()) }
+    }));
+    assert!(app.print_pdf(params.clone()));
+    assert!(!app.print_pdf(params.clone()));
+    assert!(calls(&got).is_empty(), "a print error must not trigger an export");
+    assert!(app.status.as_ref().is_some_and(|(message, _)| message.contains("print frame unavailable")));
+    assert!(app.export_as("pdf", params));
+    assert_eq!(calls(&got), [("deck.pdf".into(), false)], "the user can still explicitly export");
+}
+
 /// The page not getting the file is a failed save: the presentation keeps its changes.
 #[test]
 fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
