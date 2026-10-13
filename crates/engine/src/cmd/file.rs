@@ -179,6 +179,11 @@ fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Ve
         deckcraft_format::repair(&mut p);
         return Ok((p, lost, vec![]));
     }
+    if deckcraft_pptx::sniff_odp(bytes) {
+        let mut p = deckcraft_pptx::import_odp(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+        deckcraft_format::repair(&mut p);
+        return Ok((p, vec![], vec![]));
+    }
     let lower = name.to_ascii_lowercase();
     let rtf = deckcraft_format::rtf::sniff_rtf(bytes);
     if rtf || lower.ends_with(".txt") || lower.ends_with(".md") {

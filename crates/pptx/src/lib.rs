@@ -10,6 +10,7 @@
 mod audio;
 mod cfb;
 mod convert;
+mod odp;
 mod xml;
 
 pub use craft_pptx::MAX_TAG_BYTES;
@@ -669,6 +670,16 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
         }
     }
     slide.animations = folded;
+}
+
+/// Does this look like an OpenDocument presentation (`.odp`)?
+pub fn sniff_odp(bytes: &[u8]) -> bool {
+    odp::sniff(bytes)
+}
+
+/// Read an OpenDocument presentation (`.odp`): slides, text, shapes, pictures and notes.
+pub fn import_odp(bytes: &[u8]) -> Result<Presentation, PptxError> {
+    odp::import(bytes)
 }
 
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
