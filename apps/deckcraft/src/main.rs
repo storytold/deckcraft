@@ -220,7 +220,10 @@ fn app_icon() -> Option<egui::IconData> {
     // The window icon follows the compiled channel, so a Nightly window is not the stable icon.
     #[cfg(deckcraft_nightly_v1)]
     let png: &[u8] = include_bytes!("../../../assets/app-icon/deckcraft-nightly.png");
-    #[cfg(not(deckcraft_nightly_v1))]
+    // On macOS the stable icon sits on Apple's 824/1024 grid, as the bundle's `.icns` does.
+    #[cfg(all(not(deckcraft_nightly_v1), target_os = "macos"))]
+    let png: &[u8] = include_bytes!("../../../assets/app-icon/deckcraft-macos-512.png");
+    #[cfg(all(not(deckcraft_nightly_v1), not(target_os = "macos")))]
     let png: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.deckcraft.png");
     eframe::icon_data::from_png_bytes(png).map_err(|e| log::warn!("app icon: {e}")).ok()
 }
