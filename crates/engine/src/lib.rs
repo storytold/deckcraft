@@ -707,10 +707,7 @@ impl Session {
             let names = |k: &str| params.get(k).is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()));
             let takes_ids = spec.params.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "ids" || w == "id");
             let named = (names("ids") || names("id"))
-                && (e == cmd::NOTHING_SELECTED
-                    || e == cmd::SELECT_TWO
-                    || e == cmd::merge::IN_GROUP
-                    || (e == cmd::SELECT_TEXT_OR_SHAPE && takes_ids));
+                && (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::merge::IN_GROUP || (e == cmd::SELECT_TEXT_OR_SHAPE && takes_ids));
             if !named {
                 return Err(EngineError::Disabled(id.into(), e));
             }
