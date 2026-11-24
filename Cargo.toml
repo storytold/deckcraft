@@ -90,7 +90,7 @@ craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "82ae59693
 sys-locale = { version = "0.3", features = ["js"] }
 i_overlay = "9"
 quick-xml = "0.41"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # ui
