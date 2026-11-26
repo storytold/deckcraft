@@ -206,4 +206,11 @@ impl ImeDescriptorKey {
 }
 
 /// The interface brightness saved in app settings.
-pub use crate::theme::Brightness;
+// P3(shell-w11): sh.A10
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Brightness {
+    #[default]
+    Light,
+    Dark,
+}

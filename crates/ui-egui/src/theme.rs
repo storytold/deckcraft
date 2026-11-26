@@ -1,15 +1,9 @@
 //! Design tokens (light, PowerPoint-like; and dark) and fonts for the UI.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Brightness {
-    #[default]
-    Light,
-    Dark,
-}
+// P3(shell-w12): sh.A10
+pub use crate::state::Brightness;
 
 /// Every colour the chrome uses.
 #[derive(Clone, Copy, Debug)]

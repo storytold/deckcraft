@@ -65,7 +65,8 @@ impl SlideApp {
 
     /// Forget the injected or queued synthetic batch and everything recorded about it. Events
     /// waiting in `synthetic_next` are a separate, newer batch and are promoted by the caller.
-    fn clear_synthetic_batch(&mut self) {
+    // P3(shell-w5): sh.A5
+    pub(super) fn clear_synthetic_batch(&mut self) {
         self.synthetic.clear();
         self.synthetic_pending = false;
         self.synthetic_injected.clear();
@@ -110,7 +111,8 @@ impl SlideApp {
     /// Remove exactly the recorded synthetic events from `events`. The recorded index is tried
     /// first so an identical host event earlier in the batch is never removed; the last exact
     /// match is only a fallback for a raw input that was rewritten around the events.
-    fn drain_synthetic_from(&self, events: &mut Vec<egui::Event>) -> bool {
+    // P3(shell-w5): sh.A5
+    pub(super) fn drain_synthetic_from(&self, events: &mut Vec<egui::Event>) -> bool {
         let injected = &self.synthetic_injected;
         let n = injected.len();
         if n == 0 {
@@ -191,87 +193,6 @@ impl SlideApp {
         let Some(injected_time) = self.synthetic_injected_time else { return false };
         let injected = &self.synthetic_injected;
         ctx.input(|i| i.raw.time == Some(injected_time) && i.events.windows(injected.len()).any(|w| w == injected.as_slice()))
-    }
-
-    /// Input that belongs to the pass about to run: native dropped files and one synthetic
-    /// control-channel batch. The synthetic batch is injected at most once; while it is
-    /// unacknowledged, later passes cannot replay it. A document, canvas, focus or modal change
-    /// drops the whole queued batch rather than typing into the wrong place.
-    ///
-    /// The hook always injects into the `RawInput`; it does not try to guess whether eframe will
-    /// run this as a full or a logic-only pass. `run_logic` does not consume events but eframe
-    /// carries the whole `RawInput` into the next full pass, so an already-injected batch is
-    /// retracted at the next hook if a control request changed the target, and otherwise is
-    /// delivered exactly once in the next real UI pass. `ViewportInfo::visible()` is not a phase
-    /// signal: a hidden root still gets a full pass for a screenshot or `RequestPaintWhileHidden`.
-    pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        #[cfg(not(target_arch = "wasm32"))]
-        for f in std::mem::take(&mut raw.dropped_files) {
-            let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped file".into());
-            match f.bytes() {
-                // P3(shell-w5): sh.A23
-                Ok(bytes) => self.open_or_insert_bytes(&name, bytes),
-                Err(e) => self.set_status(e),
-            }
-        }
-        let focus = ctx.memory(|m| m.focused());
-        if self.synthetic_pending {
-            // P3(shell-w5): sh.A21
-            let current = self.input_target_base();
-            if self.synthetic_target != Some(current) || focus != self.synthetic_focus {
-                // eframe keeps the whole RawInput from a logic-only pass in `pending_raw_input`
-                // and appends the next host input to it. The events are already in `raw.events`;
-                // clearing only the unsent queue would still deliver the stale click or key into
-                // the new document on the next full pass. Retract exactly the batch we appended.
-                let _ = self.drain_synthetic_from(&mut raw.events);
-                self.clear_synthetic_batch();
-                // New control input queued for the current target while the stale batch was in
-                // flight is a separate batch; keep it instead of clearing it with the old one.
-                self.promote_next_synthetic();
-            } else {
-                // This RawInput is the carrier for the next pass, and eframe refreshes its time
-                // on every call. Record the current time so `retract_synthetic_after_logic` can
-                // tell this full pass's live `InputState` from a logic-only callback's stale one.
-                self.synthetic_injected_time = raw.time;
-            }
-        }
-        if self.synthetic_pending || self.synthetic.is_empty() {
-            return;
-        }
-        // P3(shell-w5): sh.A21
-        let current = self.input_target_base();
-        if self.synthetic_target != Some(current) {
-            // The batch was queued for a document/slide/canvas that has since changed.
-            self.synthetic.clear();
-            self.synthetic_target = None;
-            self.promote_next_synthetic();
-            if self.synthetic.is_empty() {
-                return;
-            }
-            if self.synthetic_target != Some(current) {
-                // The newer batch is stale too: drop it rather than delivering it to this target.
-                self.synthetic.clear();
-                self.synthetic_target = None;
-                self.synthetic_next.clear();
-                self.synthetic_next_target = None;
-                return;
-            }
-        }
-        self.synthetic_generation = self.synthetic_generation.wrapping_add(1).max(1);
-        log::debug!("injecting synthetic input batch {}", self.synthetic_generation);
-        let n = match self.synthetic.first() {
-            Some(egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }) => 1,
-            _ => self.synthetic.iter().position(|e| matches!(e, egui::Event::Key { pressed: false, .. })).map_or(self.synthetic.len(), |i| i + 1),
-        };
-        let n = n.min(self.synthetic.len());
-        let batch: Vec<egui::Event> = self.synthetic.drain(..n).collect();
-        let at = raw.events.len();
-        raw.events.extend(batch.iter().cloned());
-        self.synthetic_injected = batch;
-        self.synthetic_injected_at = Some(at);
-        self.synthetic_injected_time = raw.time;
-        self.synthetic_pending = true;
-        self.synthetic_focus = focus;
     }
 }
 
