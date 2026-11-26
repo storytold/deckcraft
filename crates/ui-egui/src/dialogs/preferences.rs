@@ -79,3 +79,15 @@ pub(crate) fn write(app: &mut crate::SlideApp, draft: &PrefDraft) {
     let _ = (app, draft);
     todo!("dl.A14")
 }
+
+/// Opens nested AutoCorrect while retaining its Preferences parent.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A10
+pub(crate) fn open_autocorrect(
+    app: &mut crate::SlideApp,
+    ctx: &egui::Context,
+    host: &mut craft::ui::dialog::DialogHost,
+    params: &serde_json::Value,
+) -> Result<Option<craft::ui::dialog::DialogId>, String> {
+    let _ = (app, ctx, host, params);
+    todo!("dl.A10")
+}

@@ -4,7 +4,7 @@ use crate::control;
 impl SlideApp {
     /// Drain pending control requests, executing ordinary requests and admitting screenshots for
     /// later saving and reply.
-    pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
+    pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.control_rx.take() else { return };
         while let Ok(req) = rx.try_recv() {
             // A request whose sender gave up waiting (reply timeout) must not run late (#719).

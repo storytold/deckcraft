@@ -350,7 +350,9 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_js
 
 /// Applies an accepted form result.
 #[allow(dead_code)] // P3(dialogs-w13): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    // P3(dialogs-w13): dl.A9
+    let _ = host;
     let _ = (app, result);
     todo!("dl.A9")
 }

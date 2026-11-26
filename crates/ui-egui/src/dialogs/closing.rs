@@ -23,6 +23,9 @@ pub(crate) struct Closing {
     guard: craft::quit::CloseGuard<u64>,
     scope: craft::quit::CloseScope,
     asked: bool,
+    pending_uid: Option<u64>,
+    completion: Option<(u64, super::super::app::files::SaveOutcome)>,
+    reason: Option<String>,
 }
 
 impl crate::SlideApp {
@@ -38,6 +41,16 @@ impl crate::SlideApp {
     /// Whether the closing guard allows quitting.
     #[allow(dead_code)] // P3(dialogs-w5): dl.A11
     pub(crate) fn quit_allowed(&self) -> bool {
+        todo!("dl.A11")
+    }
+}
+
+impl Closing {
+    /// Records a terminal save outcome for the closing pump.
+    /// Pending outcomes do not settle a close.
+    #[allow(dead_code)] // P3(dialogs-w5): dl.A11
+    pub(crate) fn settle(&mut self, uid: u64, outcome: crate::app::files::SaveOutcome) {
+        let _ = (uid, outcome);
         todo!("dl.A11")
     }
 }

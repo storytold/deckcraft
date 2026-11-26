@@ -85,13 +85,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             header_footer
         ),
-        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index}", has_doc, master_view),
+        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index, toggle?: bool}", has_doc, master_view),
         cmd!(
             "view.handoutMaster",
             "Handout Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the handout master with header, date, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the handout master with header, date, footer and page number if the deck has none)",
             has_doc,
             handout_view
         ),
@@ -109,7 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Notes Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
             has_doc,
             notes_view
         ),
@@ -308,3 +308,22 @@ mod tests;
 
 #[cfg(test)]
 mod browse_theme_tests;
+
+/// A master view whose shown state is shared by commands and the ribbon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasterView {
+    /// Any master view.
+    Slide,
+    /// The handout master view.
+    Handout,
+    /// The notes master view.
+    Notes,
+}
+/// Reports whether the requested master view is shown, or false without a document.
+pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
+    let _ = (s, which);
+    todo!("rb.A24")
+}
+
+/// The supported slide dimensions in points.
+pub const SLIDE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 72.0..=4032.0;

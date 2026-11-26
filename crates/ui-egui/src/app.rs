@@ -7,9 +7,49 @@ use super::state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, Ime
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview, ControlRequest, FileTarget, HashMap, ImeCancelled, ImeComposition, ImeResetPhase, ImeTerminalPending, InputTarget, Mods,
-    PendingFile, Perf, Receiver, Session, SlideApp, Target, UI_COMMANDS, UiRequest, Value, backstage, canvas, capture, dialogs, doc_window,
-    eyedropper, json, media, menus, notes, panes, preview, qat, ribbon, selpane, show, sorter, status, textures, theme, thumbs, toast, uifonts,
+    AnimPreview,
+    ControlRequest,
+    FileTarget,
+    HashMap,
+    ImeCancelled,
+    ImeComposition,
+    ImeResetPhase,
+    ImeTerminalPending,
+    InputTarget,
+    Mods,
+    // P3(shell-w11): sh.A8
+    PendingFileBase,
+    Perf,
+    Receiver,
+    Session,
+    SlideApp,
+    Target,
+    UI_COMMANDS,
+    UiRequest,
+    Value,
+    backstage,
+    canvas,
+    capture,
+    dialogs,
+    doc_window,
+    eyedropper,
+    json,
+    media,
+    menus,
+    notes,
+    panes,
+    preview,
+    qat,
+    ribbon,
+    selpane,
+    show,
+    sorter,
+    status,
+    textures,
+    theme,
+    thumbs,
+    toast,
+    uifonts,
 };
 
 mod clipboard;
@@ -76,6 +116,7 @@ impl SlideApp {
             // P3(shell-w11): sh.A8
             clock: Default::default(),
             // P3(shell-w11): sh.A8
+            #[cfg(not(target_arch = "wasm32"))]
             opening_jobs: Default::default(),
             // P3(shell-w11): dl.A1
             dialogs: Default::default(),
@@ -181,6 +222,8 @@ impl SlideApp {
             twisting: false,
             next_file_id: 1,
             pending_files: Vec::new(),
+            // P3(shell-w11): sh.A8
+            pending_files_base: Vec::new(),
             host_start: None,
             ime_tracker: egui::ime_context::ImeContextTracker::new(),
             ime_pending: None,
@@ -500,8 +543,34 @@ impl crate::SlideApp {
 impl SlideApp {
     /// Installs the runtime, app icons, fonts and looks, and opens the platform settings store.
     /// Keeps the installed host and builds spelling jobs over its shared job service.
-    pub fn new(ctx: &egui::Context, platform: crate::Platform) -> Result<SlideApp, craft::ui::runtime::InstallError> {
+    pub fn new(ctx: &egui::Context, platform: crate::Platform) -> Result<SlideApp, AppError> {
         let _ = (ctx, platform);
         todo!("sh.A2")
     }
 }
+
+/// A startup failure while installing the runtime or building the command catalogue.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AppError {
+    /// The runtime could not be installed.
+    Install(craft::ui::runtime::InstallError),
+    /// The initial command catalogue could not be built.
+    Catalog(String),
+}
+
+impl From<craft::ui::runtime::InstallError> for AppError {
+    fn from(error: craft::ui::runtime::InstallError) -> Self {
+        let _ = error;
+        todo!("sh.A2")
+    }
+}
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let _ = f;
+        todo!("sh.A2")
+    }
+}
+impl std::error::Error for AppError {}
+
+pub(crate) use files::FileOperation;

@@ -872,14 +872,18 @@ fn escape_only_closes_the_grid_of_its_own_window() {
     let doc = s.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, true);
     show.presenter_grid = true;
-    assert!(!show.back_out(false), "audience Esc leaves the show, the Presenter View grid stays");
+    // P3(show-w10): ss.A5
+    assert!(!show.back_out_base(false), "audience Esc leaves the show, the Presenter View grid stays");
     assert!(show.presenter_grid);
-    assert!(show.back_out(true));
+    // P3(show-w10): ss.A5
+    assert!(show.back_out_base(true));
     assert!(!show.presenter_grid);
     show.grid = true;
-    assert!(!show.back_out(true), "Presenter View Esc does not close the audience grid");
+    // P3(show-w10): ss.A5
+    assert!(!show.back_out_base(true), "Presenter View Esc does not close the audience grid");
     assert!(show.grid);
-    assert!(show.back_out(false));
+    // P3(show-w10): ss.A5
+    assert!(show.back_out_base(false));
     assert!(!show.grid);
 }
 
@@ -891,12 +895,15 @@ fn escape_leaves_the_grid_then_the_zoom_and_blank_toggles() {
     let mut show = Show::new(&doc, 0, false, true);
     show.grid = true;
     show.zoom = Some(Zoom::at(0.2, 0.3));
-    assert!(show.back_out(false));
+    // P3(show-w10): ss.A5
+    assert!(show.back_out_base(false));
     assert!(!show.grid);
     assert!(show.zoom.is_some(), "closing the grid leaves the zoom");
-    assert!(show.back_out(false));
+    // P3(show-w10): ss.A5
+    assert!(show.back_out_base(false));
     assert!(show.zoom.is_none());
-    assert!(!show.back_out(false));
+    // P3(show-w10): ss.A5
+    assert!(!show.back_out_base(false));
     show.zoom_key();
     assert!(show.zoom_arm);
     show.zoom_key();

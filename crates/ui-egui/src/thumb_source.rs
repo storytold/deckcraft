@@ -7,10 +7,17 @@ use std::sync::Arc;
 
 /// A slide or master layout thumbnail key.
 #[allow(dead_code)] // P3(panels-w4): pn.A1
-#[derive(Clone, Copy)]
-pub(crate) enum ThumbKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThumbKey {
+    /// A presentation slide.
     Slide(SlideId),
-    Layout { master: usize, layout: Option<usize> },
+    /// A master or one of its layouts.
+    Layout {
+        /// The master index.
+        master: usize,
+        /// The layout index, or the master itself.
+        layout: Option<usize>,
+    },
 }
 
 impl ThumbKey {
@@ -40,12 +47,12 @@ impl DeckThumbs {
     }
 }
 
-impl ThumbSource<u64> for DeckThumbs {
-    fn revision(&self, key: &u64, request: &ThumbRequest) -> Revision {
+impl ThumbSource<ThumbKey> for DeckThumbs {
+    fn revision(&self, key: &ThumbKey, request: &ThumbRequest) -> Revision {
         let _ = (key, request);
         todo!("pn.A1")
     }
-    fn render(&self, key: &u64, request: &ThumbRequest) -> ThumbRender {
+    fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {
         let _ = (key, request);
         todo!("pn.A1")
     }
@@ -53,21 +60,21 @@ impl ThumbSource<u64> for DeckThumbs {
 
 /// Returns the shared deck thumbnail store.
 #[allow(dead_code)] // P3(panels-w4): pn.A1
-pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<u64> {
+pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
     let _ = ctx;
     todo!("pn.A1")
 }
 
 /// Shows a deck thumbnail picture.
 #[allow(dead_code)] // P3(panels-w4): pn.A1
-pub(crate) fn picture<'a>(label: impl Into<Label>, key: ThumbKey, thumbs: &'a Thumbnails<u64>, source: &'a DeckThumbs) -> Picture<'a> {
+pub(crate) fn picture<'a>(label: impl Into<Label>, key: ThumbKey, thumbs: &'a Thumbnails<ThumbKey>, source: &'a DeckThumbs) -> Picture<'a> {
     let _ = (label, key, thumbs, source);
     todo!("pn.A1")
 }
 
 /// Paints a deck thumbnail in a content picture.
 #[allow(dead_code)] // P3(panels-w4): pn.A1
-pub(crate) fn paint(cx: &ContentPainterCx<'_>, rect: Rect, key: ThumbKey, thumbs: &Thumbnails<u64>, source: &DeckThumbs) {
+pub(crate) fn paint(cx: &ContentPainterCx<'_>, rect: Rect, key: ThumbKey, thumbs: &Thumbnails<ThumbKey>, source: &DeckThumbs) {
     let _ = (cx, rect, key, thumbs, source);
     todo!("pn.A1")
 }

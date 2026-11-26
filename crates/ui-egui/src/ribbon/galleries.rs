@@ -401,8 +401,8 @@ fn paint_freeform_icon(p: &egui::Painter, r: Rect, name: &str, ink: Color32) {
 
 /// Shows the line style menu.
 #[allow(dead_code)] // P3(ribbon-w5): rb.A16
-pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
-    let _ = (app, ui, cx);
+pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>, key: &str) {
+    let _ = (app, ui, cx, key);
     todo!("rb.A16")
 }
 
@@ -421,7 +421,14 @@ pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
 
 /// Shows the outline menu; a pick runs its command and closes the menu.
 #[allow(dead_code)] // P3(ribbon-w5): rb.A16
-pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
-    let _ = (app, ui, cx);
+pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>, key: &str) {
+    let _ = (app, ui, cx, key);
+    todo!("rb.A16")
+}
+
+/// Applies a delayed outline colour answer using the opener key and shared line-pick path.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub(crate) fn apply_line_answer(app: &mut SlideApp, key: &str) {
+    let _ = (app, key);
     todo!("rb.A16")
 }

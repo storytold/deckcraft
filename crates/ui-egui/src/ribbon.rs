@@ -526,3 +526,10 @@ pub(crate) mod fonts;
 pub(crate) mod states;
 
 pub use galleries::preset_outline;
+
+/// Reads the root ribbon scroll authority, including pending jumps.
+#[allow(dead_code)] // P3(ribbon-w4): rb.A1
+pub(crate) fn scroll_position(ctx: &egui::Context) -> craft::behavior::ScrollPos {
+    let _ = ctx;
+    todo!("rb.A1")
+}

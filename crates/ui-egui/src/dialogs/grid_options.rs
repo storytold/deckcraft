@@ -48,7 +48,13 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_js
 
 /// Applies an accepted form result.
 #[allow(dead_code)] // P3(dialogs-w8): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    // P3(dialogs-w8): dl.A9
+    let _ = host;
     let _ = (app, result);
     todo!("dl.A9")
 }
+
+/// The supported grid spacing in points.
+#[allow(dead_code)] // P3(dialogs-w7): dl.A15
+pub(crate) const GRID_SPACING_RANGE: std::ops::RangeInclusive<f64> = 1.0..=288.0;

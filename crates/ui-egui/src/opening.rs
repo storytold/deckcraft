@@ -317,3 +317,12 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 }
+
+/// The native open queue and its monotonic attempt-key allocator.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)] // P3(shell-w3): sh.A8
+#[derive(Default)]
+pub(crate) struct OpeningJobs {
+    queue: Option<craft::host::queue::JobQueue<u64, Result<LoadedFile, String>>>,
+    next_key: u64,
+}

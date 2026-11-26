@@ -38,7 +38,7 @@ const BACK_H: f32 = 46.0;
 const CONTENT_W: f32 = 1180.0;
 
 /// A page of the File tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
     New,
@@ -110,7 +110,7 @@ impl Page {
 }
 
 /// A side-menu entry: a page, or an action that runs at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Nav {
     Page(Page),
     Save,
@@ -166,11 +166,17 @@ pub enum ExportTask {
 /// The File tab's state while it is open.
 #[derive(Clone, Debug)]
 pub struct Backstage {
+    /// Identity of this File view, preserved across page changes.
+    #[allow(dead_code)] // P3(shell-w7): sh.A24
+    pub(crate) instance: std::sync::Arc<()>,
     pub page: Page,
     /// The open presentations (count, active) when it opened: a change closes it.
     pub docs: (usize, Option<u64>),
     /// Keyboard focus in the side menu (an index into [`entries`], top then bottom).
     pub focus: Option<usize>,
+    /// Requests focus on the shown entry for the next File view pass.
+    #[allow(dead_code)] // P3(shell-w7): sh.A24
+    pub(crate) focus_shown: bool,
     /// Search text on Home, New and Open.
     pub query: String,
     /// Info: property drafts while a field is being edited.
@@ -199,9 +205,13 @@ impl Backstage {
     /// can be detected.
     pub fn new(page: Page, docs: (usize, Option<u64>)) -> Backstage {
         Backstage {
+            // P3(shell-w7): sh.A24
+            instance: Default::default(),
             page,
             docs,
             focus: None,
+            // P3(shell-w7): sh.A24
+            focus_shown: Default::default(),
             query: String::new(),
             props: vec![String::new(); PROPERTIES.len()],
             print_scope: PrintScope::All,

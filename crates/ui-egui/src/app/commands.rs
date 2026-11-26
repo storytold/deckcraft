@@ -297,8 +297,8 @@ impl SlideApp {
 impl crate::SlideApp {
     /// Runs a fired command, including app save and palette actions.
     #[allow(dead_code)] // P3(shell-w4): sh.A16
-    pub(crate) fn fire(&mut self, fired: &craft::ui::runtime::commands::Fired) {
-        let _ = fired;
+    pub(crate) fn fire(&mut self, ctx: &egui::Context, fired: &craft::ui::runtime::commands::Fired) {
+        let _ = (ctx, fired);
         todo!("sh.A16")
     }
 }

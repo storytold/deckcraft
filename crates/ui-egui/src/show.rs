@@ -46,9 +46,9 @@ pub struct Show {
     #[allow(dead_code)] // P3(show-w4): ss.A4
     frames: frames::ShowFrames,
     #[allow(dead_code)] // P3(show-w4): ss.A4
-    next_preview: Option<(std::sync::Arc<Presentation>, usize, std::sync::Arc<egui::ColorImage>)>,
+    next_preview: Option<(std::sync::Arc<Presentation>, usize)>,
     #[allow(dead_code)] // P3(show-w4): ss.A4
-    presenter_start: PresenterStart,
+    pub(crate) presenter_start: PresenterStart,
     #[allow(dead_code)] // P3(show-w4): ss.A4
     remote_images: crate::presenter::DeltaCache,
 
@@ -679,7 +679,7 @@ pub enum Blank {
 impl Show {
     /// The current zoom window in slide space.
     #[allow(dead_code)] // P3(show-w4): ss.A5
-    pub(crate) fn zoom_window(&self) -> Option<Rect> {
+    pub(crate) fn zoom_window(&self) -> Option<craft::behavior::kurbo::Rect> {
         todo!("ss.A5")
     }
 }
@@ -687,8 +687,8 @@ impl Show {
 impl Show {
     /// Zooms the audience at a slide point.
     #[allow(dead_code)] // P3(show-w4): ss.A5
-    pub(crate) fn zoom_at(&mut self, at: craft::behavior::kurbo::Point) {
-        let _ = at;
+    pub(crate) fn zoom_at(&mut self, at: craft::behavior::kurbo::Point, inputs: &ShowZoomInputs<'_>) {
+        let _ = (at, inputs);
         todo!("ss.A5")
     }
 }
@@ -696,8 +696,8 @@ impl Show {
 impl Show {
     /// The next show wake deadline.
     #[allow(dead_code)] // P3(show-w4): ss.A5
-    pub(crate) fn next_wake(&self, now: f64) -> Option<f64> {
-        let _ = now;
+    pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+        let _ = (doc, now);
         todo!("ss.A5")
     }
 }
@@ -727,3 +727,14 @@ pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
 pub(crate) mod tool;
+
+/// The show command scope shared with the browser presenter shell.
+pub const SHOW_SCOPE: craft::ui::runtime::commands::CommandScope = <commands::ShowCommands as craft::ui::runtime::commands::CommandSet>::SCOPE;
+
+/// Current canvas inputs used by show zoom operations.
+#[allow(dead_code)] // P3(show-w4): ss.A5
+pub(crate) struct ShowZoomInputs<'a> {
+    pub size: craft::behavior::kurbo::Size,
+    pub pixels_per_point: f32,
+    pub scheme: &'a craft::behavior::ZoomScheme,
+}

@@ -57,7 +57,7 @@ pub mod panels;
 mod services;
 mod state;
 
-pub use app::key_name;
+pub use app::{AppError, key_name};
 #[cfg(test)]
 use app::{OBJECTS_MARKER, system_clipboard_text, web_image_files};
 use canvas::preview;
@@ -90,7 +90,8 @@ enum FileTarget {
     },
 }
 
-struct PendingFile {
+// P3(shell-w11): sh.A8
+struct PendingFileBase {
     id: u64,
     purpose: FilePurpose,
     target: FileTarget,
@@ -251,7 +252,8 @@ pub struct SlideApp {
     clock: craft::platform::clock::Clock,
     /// Opening jobs.
     #[allow(dead_code)] // P3(shell-w11): sh.A8
-    opening_jobs: Option<craft::host::queue::JobQueue<u64, Result<deckcraft_engine::cmd::file::LoadedFile, String>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    opening_jobs: opening::OpeningJobs,
     /// Dialogs.
     #[allow(dead_code)] // P3(shell-w11): dl.A1
     pub(crate) dialogs: dialogs::DialogState,
@@ -425,7 +427,10 @@ pub struct SlideApp {
     /// Next cancellation identity for a browser pick or a dropped file.
     next_file_id: u64,
     /// Picks and drops whose bytes have not arrived yet.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
     pending_files: Vec<PendingFile>,
+    // P3(shell-w11): sh.A8
+    pending_files_base: Vec<PendingFileBase>,
     /// The empty presentation host mode starts with ([`SlideApp::start_for_host`]), until the
     /// first file the page sends takes its place.
     host_start: Option<u64>,
@@ -596,3 +601,11 @@ pub mod thumb_source;
 
 #[cfg(test)]
 pub(crate) mod test_harness;
+
+/// A file pick with its captured operation and target.
+#[allow(dead_code)] // P3(shell-w11): sh.A8
+struct PendingFile {
+    ticket: craft::host::PickId,
+    operation: app::FileOperation,
+    target: FileTarget,
+}

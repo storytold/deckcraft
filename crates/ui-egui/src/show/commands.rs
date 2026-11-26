@@ -82,8 +82,9 @@ pub(crate) fn run_command(
     now: f64,
     command: ShowCommands,
     window: ShowWindow,
+    zoom: &super::ShowZoomInputs<'_>,
 ) -> bool {
-    let _ = (show, doc, now, command, window);
+    let _ = (show, doc, now, command, window, zoom);
     todo!("ss.A2")
 }
 

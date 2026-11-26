@@ -86,7 +86,8 @@ fn navigation_key(
     match k {
         Escape | Minus => {
             let cancelled = k == Escape && show.clear_goto();
-            if !cancelled && !show.back_out(presenter) {
+            // P3(show-w4): ss.A5
+            if !cancelled && !show.back_out_base(presenter) {
                 *keep = false;
             }
         }

@@ -41,6 +41,8 @@ impl Preview {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Document slide aspect used by both shown and pending presenter pictures.
+    pub aspect: f32,
     pub slide: usize,
     pub total: usize,
     pub ended: bool,
@@ -69,7 +71,8 @@ pub struct DeltaCache {
     token: String,
 }
 impl DeltaCache {
-    pub fn send<E>(
+    // P3(show-w8): ss.A11
+    pub fn send_base<E>(
         &mut self,
         mut snapshot: Snapshot,
         token: &str,
@@ -348,6 +351,8 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         Snapshot {
+            // P3(show-w8): ss.A11
+            aspect: Default::default(),
             slide: 0,
             total: 2,
             ended: false,
@@ -370,21 +375,24 @@ mod tests {
     fn failed_transport_retries_images_and_only_success_deduplicates() {
         let mut cache = DeltaCache::default();
         let first = snapshot();
-        let failed = cache.send(first.clone(), "session", false, |delta, current, next| {
+        // P3(show-w8): ss.A11
+        let failed = cache.send_base(first.clone(), "session", false, |delta, current, next| {
             assert!(current && next);
             assert_eq!(delta.current, first.current);
             assert_eq!(delta.next, first.next);
             Err("serialization or postMessage failed")
         });
         assert!(failed.is_err());
-        let sent = cache.send(first.clone(), "session", false, |delta, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(first.clone(), "session", false, |delta, current, next| {
             assert!(current && next, "a failed initial send must not suppress either image");
             assert_eq!(delta.current, first.current);
             assert_eq!(delta.next, first.next);
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
-        let sent = cache.send(first.clone(), "session", false, |delta, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(first.clone(), "session", false, |delta, current, next| {
             assert!(!current && !next);
             assert!(delta.current.is_none() && delta.next.is_none());
             Ok::<_, ()>(())
@@ -392,12 +400,14 @@ mod tests {
         assert!(sent.is_ok());
         let mut changed = first.clone();
         changed.current.as_mut().unwrap().rgba = vec![42; 4];
-        let failed = cache.send(changed.clone(), "session", false, |_, current, next| {
+        // P3(show-w8): ss.A11
+        let failed = cache.send_base(changed.clone(), "session", false, |_, current, next| {
             assert!(current && !next);
             Err(())
         });
         assert!(failed.is_err());
-        let sent = cache.send(changed.clone(), "session", false, |delta, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(changed.clone(), "session", false, |delta, current, next| {
             assert!(current && !next, "unchanged retry after a failed changed-image send");
             assert_eq!(delta.current, changed.current);
             Ok::<_, ()>(())
@@ -409,20 +419,23 @@ mod tests {
     fn transport_refreshes_new_sessions_reloads_and_clears_previews() {
         let mut cache = DeltaCache::default();
         for (token, refresh) in [("first", false), ("second", false), ("second", true)] {
-            let sent = cache.send(snapshot(), token, refresh, |delta, current, next| {
+            // P3(show-w8): ss.A11
+            let sent = cache.send_base(snapshot(), token, refresh, |delta, current, next| {
                 assert!(current && next);
                 assert!(delta.current.is_some() && delta.next.is_some());
                 Ok::<_, ()>(())
             });
             assert!(sent.is_ok());
         }
-        let failed = cache.send(snapshot(), "second", true, |_, current, next| {
+        // P3(show-w8): ss.A11
+        let failed = cache.send_base(snapshot(), "second", true, |_, current, next| {
             assert!(current && next);
             Err(())
         });
         // BrowserHost retains refresh_images after failure, even when the token is unchanged.
         let refresh_images = failed.is_err();
-        let sent = cache.send(snapshot(), "second", refresh_images, |_, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(snapshot(), "second", refresh_images, |_, current, next| {
             assert!(current && next, "reload refresh must survive a failed send");
             Ok::<_, ()>(())
         });
@@ -430,18 +443,21 @@ mod tests {
         let mut cleared = snapshot();
         cleared.current = None;
         cleared.next = None;
-        let failed = cache.send(cleared.clone(), "second", false, |_, current, next| {
+        // P3(show-w8): ss.A11
+        let failed = cache.send_base(cleared.clone(), "second", false, |_, current, next| {
             assert!(current && next);
             Err(())
         });
         assert!(failed.is_err());
-        let sent = cache.send(cleared.clone(), "second", false, |delta, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(cleared.clone(), "second", false, |delta, current, next| {
             assert!(current && next, "clearing images is retried too");
             assert!(delta.current.is_none() && delta.next.is_none());
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
-        let sent = cache.send(cleared, "second", false, |_, current, next| {
+        // P3(show-w8): ss.A11
+        let sent = cache.send_base(cleared, "second", false, |_, current, next| {
             assert!(!current && !next);
             Ok::<_, ()>(())
         });
@@ -489,6 +505,8 @@ mod tests {
     fn popup_input_is_forwarded_once_without_advancing_its_own_state() {
         use egui_kittest::kittest::Queryable;
         let snapshot = Snapshot {
+            // P3(show-w8): ss.A11
+            aspect: Default::default(),
             slide: 0,
             total: 3,
             ended: false,
@@ -598,4 +616,24 @@ pub struct SnapshotDelta {
 pub fn merge(previous: Option<&Snapshot>, delta: SnapshotDelta) -> Snapshot {
     let _ = (previous, delta);
     todo!("ss.A11")
+}
+
+impl DeltaCache {
+    /// Sends a delta inside the link envelope without owning transport identity.
+    /// A failed post leaves the next send requiring a full snapshot.
+    pub fn send<E>(&mut self, snapshot: Snapshot, refresh: bool, send: impl FnOnce(Snapshot, bool, bool) -> Result<(), E>) -> Result<(), E> {
+        let _ = (snapshot, refresh, send);
+        todo!("ss.A11")
+    }
+}
+impl SnapshotDelta {
+    /// Reads the delta envelope with real booleans distinguishing omitted and cleared pictures.
+    pub fn from_payload(text: &str) -> Option<SnapshotDelta> {
+        let _ = text;
+        todo!("ss.A11")
+    }
+    /// Writes the presenter delta envelope inside the link payload.
+    pub fn to_payload(&self) -> String {
+        todo!("ss.A11")
+    }
 }

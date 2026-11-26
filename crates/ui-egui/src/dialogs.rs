@@ -366,9 +366,10 @@ impl crate::SlideApp {
 #[allow(dead_code)] // P3(dialogs-w4): dl.A4
 pub(crate) struct FormSpec {
     pub open: fn(&SlideApp, &Context, &Value) -> HostedParamDialog,
-    pub finish: fn(&mut SlideApp, &ParamResult) -> Result<(), String>,
+    pub finish: fn(&mut SlideApp, &ParamResult, &mut DialogHost) -> Result<(), String>,
     pub held: bool,
     pub each_pass: Option<fn(&mut SlideApp, &Context, &mut HostedParamDialog)>,
+    pub action: Option<fn(&mut SlideApp, &str) -> Result<(), String>>,
 }
 
 /// The hosted form registry.

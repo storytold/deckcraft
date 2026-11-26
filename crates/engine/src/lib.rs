@@ -915,3 +915,61 @@ mod soak_tests;
 mod tests;
 #[cfg(test)]
 mod tests_keys;
+
+/// The kind of atomic replacement in the current edited text body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextReplaceKind {
+    /// Typed input, including typed AutoCorrect.
+    Typed,
+    /// Live composition input.
+    Composing,
+    /// Committed composition input.
+    Committed,
+    /// Pasted text.
+    Pasted,
+    /// Deleted surrounding text, preserving live composition.
+    Deleted,
+}
+
+/// The actual flattened inserted range and authoritative selection after replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextReplaceResult {
+    /// The resulting inserted or marked character range.
+    pub range: std::ops::Range<usize>,
+    /// The complete authoritative text selection.
+    pub selection: TextSel,
+}
+
+impl Session {
+    /// Atomically replaces character offsets in the current flattened edited body.
+    /// Restores text, selection, composition and history on error.
+    pub fn replace_text_range(&mut self, range: std::ops::Range<usize>, text: &str, kind: TextReplaceKind) -> Result<TextReplaceResult> {
+        let _ = (range, text, kind);
+        todo!("cv.A11")
+    }
+}
+
+impl Session {
+    /// Opens an idempotent text edit boundary for the current document and target.
+    /// Includes any original composition snapshot without adding an undo entry.
+    pub fn begin_text_edit_session(&mut self) -> Result<()> {
+        todo!("cv.A12")
+    }
+}
+
+impl Session {
+    /// Finishes the current text edit boundary, optionally restoring only its edits.
+    /// Never crosses a sealed document or target boundary.
+    pub fn finish_text_edit_session(&mut self, cancel: bool) -> Result<()> {
+        let _ = cancel;
+        todo!("cv.A12")
+    }
+}
+
+impl Session {
+    /// Returns the generation of actual active-document transitions.
+    /// Same-active and invalid requests leave the generation unchanged.
+    pub fn active_generation(&self) -> u64 {
+        todo!("sh.A20")
+    }
+}

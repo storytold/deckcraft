@@ -601,3 +601,9 @@ mod tests {
         assert_eq!(s.doc().unwrap().history.undo.len(), n);
     }
 }
+
+/// The supported paragraph spacing in points.
+pub const PARAGRAPH_PT_RANGE: std::ops::RangeInclusive<f64> = 0.0..=1584.0;
+
+/// The supported text column counts.
+pub const COLUMN_COUNT_RANGE: std::ops::RangeInclusive<u32> = 1..=16;

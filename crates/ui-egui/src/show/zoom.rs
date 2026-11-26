@@ -29,7 +29,8 @@ impl Show {
     /// Z, or the Zoom button: arm a click-to-zoom, or leave a zoom that is already on.
     pub(super) fn zoom_key(&mut self) {
         if self.zoom.is_some() || self.zoom_arm {
-            self.dismiss_zoom();
+            // P3(show-w4): ss.A5
+            self.dismiss_zoom_base();
         } else {
             self.zoom_arm = true;
             self.pen = false;
@@ -61,7 +62,8 @@ impl Show {
     }
 
     /// Esc closes the See All Slides of the window it was pressed in, then a zoom, and only then leaves the show.
-    pub(super) fn back_out(&mut self, presenter: bool) -> bool {
+    // P3(show-w4): ss.A5
+    pub(super) fn back_out_base(&mut self, presenter: bool) -> bool {
         if presenter && self.presenter_grid {
             self.presenter_grid = false;
             true
@@ -69,12 +71,14 @@ impl Show {
             self.grid = false;
             true
         } else {
-            self.dismiss_zoom()
+            // P3(show-w4): ss.A5
+            self.dismiss_zoom_base()
         }
     }
 
     /// Esc backs out of a zoom before it leaves the show. True when it did.
-    pub(super) fn dismiss_zoom(&mut self) -> bool {
+    // P3(show-w4): ss.A5
+    pub(super) fn dismiss_zoom_base(&mut self) -> bool {
         if self.zoom.is_some() || self.zoom_arm {
             self.zoom = None;
             self.zoom_arm = false;
@@ -401,5 +405,20 @@ pub(super) fn paint_grid(painter: &egui::Painter, ctx: &egui::Context, show: &mu
             theme::font(13.0),
             if current { Color32::WHITE } else { Color32::from_gray(180) },
         );
+    }
+}
+
+impl Show {
+    /// Dismisses the zoom with the current pass inputs.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn dismiss_zoom(&mut self, inputs: &super::ShowZoomInputs<'_>) {
+        let _ = inputs;
+        todo!("ss.A5")
+    }
+    /// Closes the target window grid, then dismisses zoom before leaving the show.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn back_out(&mut self, presenter: bool, inputs: &super::ShowZoomInputs<'_>) -> bool {
+        let _ = (presenter, inputs);
+        todo!("ss.A5")
     }
 }

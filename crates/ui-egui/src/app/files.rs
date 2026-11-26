@@ -1,6 +1,20 @@
 use super::{
-    FilePlace, FilePurpose, FileTarget, InboxEvent, LocatedPlace, PendingFile, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, dialogs,
-    json, media,
+    // P3(shell-w6): sh.A8
+    FilePlace,
+    FilePurpose,
+    FileTarget,
+    InboxEvent,
+    LocatedPlace,
+    PendingFileBase,
+    RECENT_MAX,
+    SlideApp,
+    Target,
+    UiRequest,
+    Value,
+    ViewMode,
+    dialogs,
+    json,
+    media,
 };
 
 #[derive(Default)]
@@ -449,7 +463,8 @@ impl SlideApp {
             let id = self.begin_external_file(purpose);
             // Change Picture: the picture that arrives replaces the selected one (#115).
             if cmd == "picture.change"
-                && let Some(r) = self.pending_files.iter_mut().find(|r| r.id == id)
+                // P3(shell-w6): sh.A8
+                && let Some(r) = self.pending_files_base.iter_mut().find(|r| r.id == id)
             {
                 r.purpose = FilePurpose::ChangePicture;
             }
@@ -630,7 +645,8 @@ impl SlideApp {
         };
         for event in events {
             match event {
-                InboxEvent::Cancelled { id } => self.pending_files.retain(|r| r.id != id),
+                // P3(shell-w6): sh.A8
+                InboxEvent::Cancelled { id } => self.pending_files_base.retain(|r| r.id != id),
                 InboxEvent::File(file) => self.apply_external_file(file.id, &file.name, &file.bytes),
             }
         }
@@ -643,7 +659,9 @@ impl SlideApp {
     pub fn begin_external_file(&mut self, purpose: &str) -> u64 {
         let id = self.next_file_id;
         self.next_file_id = self.next_file_id.wrapping_add(1).max(1);
-        self.pending_files.push(PendingFile { id, purpose: purpose_of(purpose), target: self.capture_file_target() });
+        // P3(shell-w6): sh.A8
+        // P3(shell-w6): sh.A8
+        self.pending_files_base.push(PendingFileBase { id, purpose: purpose_of(purpose), target: self.capture_file_target() });
         id
     }
 
@@ -701,8 +719,10 @@ impl SlideApp {
     }
 
     fn apply_external_file(&mut self, id: u64, name: &str, bytes: &[u8]) {
-        let Some(pos) = self.pending_files.iter().position(|r| r.id == id) else { return };
-        let req = self.pending_files.remove(pos);
+        // P3(shell-w6): sh.A8
+        let Some(pos) = self.pending_files_base.iter().position(|r| r.id == id) else { return };
+        // P3(shell-w6): sh.A8
+        let req = self.pending_files_base.remove(pos);
         let cmd = match command_for(req.purpose, name, bytes) {
             Ok(cmd) => cmd,
             Err(e) => {
@@ -913,5 +933,29 @@ impl crate::SlideApp {
     pub(crate) fn save_settled(&mut self, uid: u64, outcome: SaveOutcome) {
         let _ = (uid, outcome);
         todo!("dl.A8")
+    }
+}
+
+/// The operation and captured intent completed by a file pick.
+#[allow(dead_code)] // P3(shell-w6): sh.A23
+pub(crate) struct FileOperation;
+
+impl SlideApp {
+    /// Saves or exports with close intent for the originating Backstage instance.
+    /// Deferred success closes only that still-open instance for the captured document.
+    #[allow(dead_code)] // P3(shell-w6): sh.A23
+    pub(crate) fn backstage_save_as(&mut self, format: &str, instance: std::sync::Arc<()>) -> SaveOutcome {
+        let _ = (format, instance);
+        todo!("sh.A23")
+    }
+}
+
+impl SlideApp {
+    /// Saves or exports with close intent for the originating Backstage instance.
+    /// Deferred success closes only that still-open instance for the captured document.
+    #[allow(dead_code)] // P3(shell-w6): sh.A23
+    pub(crate) fn backstage_export_as(&mut self, format: &str, extra: Value, instance: std::sync::Arc<()>) -> SaveOutcome {
+        let _ = (format, extra, instance);
+        todo!("sh.A23")
     }
 }

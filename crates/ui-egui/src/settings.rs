@@ -173,7 +173,8 @@ mod tests {
 
 /// Imports the old ui.json and prefs.json settings once.
 #[allow(dead_code)] // P3(shell-w12): sh.A25
-pub(crate) fn legacy() -> Vec<craft::settings::LegacyFile<DeckSettings>> {
+pub(crate) fn legacy(dir: &std::path::Path) -> Vec<craft::settings::LegacyFile<DeckSettings>> {
+    let _ = dir;
     todo!("sh.A25")
 }
 

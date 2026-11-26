@@ -4,7 +4,8 @@ impl SlideApp {
     /// What a queued synthetic event is meant for. The control protocol hands out window
     /// coordinates, so a document, slide, view, zoom or canvas-layout change between queueing and
     /// the next UI pass makes the event stale.
-    pub(crate) fn input_target(&self) -> InputTarget {
+    // P3(shell-w5): sh.A21
+    pub(crate) fn input_target_base(&self) -> InputTarget {
         let bits = |v: f32| if v.is_finite() { v.to_bits() } else { 0 };
         InputTarget {
             documents: self.session.documents().len(),
@@ -28,7 +29,8 @@ impl SlideApp {
     /// Queue one synthetic control-channel event. The target is recorded when the batch starts,
     /// before any host command in the same logic pass can change the document.
     pub fn queue_input(&mut self, event: egui::Event) {
-        let target = self.input_target();
+        // P3(shell-w5): sh.A21
+        let target = self.input_target_base();
         // A batch that was already injected keeps the target it was injected for until its UI
         // pass consumes it or retracts it. New events queued meanwhile belong to the current
         // target, so they wait in a separate batch instead of joining the old one and being
@@ -139,7 +141,8 @@ impl SlideApp {
         if !self.synthetic_pending {
             return;
         }
-        let current = self.input_target();
+        // P3(shell-w5): sh.A21
+        let current = self.input_target_base();
         let focus = ctx.memory(|m| m.focused());
         if self.synthetic_target == Some(current) && focus == self.synthetic_focus {
             return;
@@ -213,7 +216,8 @@ impl SlideApp {
         }
         let focus = ctx.memory(|m| m.focused());
         if self.synthetic_pending {
-            let current = self.input_target();
+            // P3(shell-w5): sh.A21
+            let current = self.input_target_base();
             if self.synthetic_target != Some(current) || focus != self.synthetic_focus {
                 // eframe keeps the whole RawInput from a logic-only pass in `pending_raw_input`
                 // and appends the next host input to it. The events are already in `raw.events`;
@@ -234,7 +238,8 @@ impl SlideApp {
         if self.synthetic_pending || self.synthetic.is_empty() {
             return;
         }
-        let current = self.input_target();
+        // P3(shell-w5): sh.A21
+        let current = self.input_target_base();
         if self.synthetic_target != Some(current) {
             // The batch was queued for a document/slide/canvas that has since changed.
             self.synthetic.clear();
@@ -273,7 +278,8 @@ impl SlideApp {
 impl crate::SlideApp {
     /// Records injected input for the current target.
     #[allow(dead_code)] // P3(shell-w5): sh.A21
-    pub(crate) fn note_injected(&mut self) {
+    pub(crate) fn note_injected(&mut self, ctx: &egui::Context) {
+        let _ = ctx;
         todo!("sh.A21")
     }
 }
@@ -282,6 +288,15 @@ impl crate::SlideApp {
     /// Withdraws injected input when its target changed.
     #[allow(dead_code)] // P3(shell-w5): sh.A21
     pub(crate) fn withdraw_if_retargeted(&mut self, ctx: &egui::Context) {
+        let _ = ctx;
+        todo!("sh.A21")
+    }
+}
+
+impl SlideApp {
+    /// Reads the current injected-input target from the current framework context.
+    #[allow(dead_code)] // P3(shell-w5): sh.A21
+    pub(crate) fn input_target(&self, ctx: &egui::Context) -> InputTarget {
         let _ = ctx;
         todo!("sh.A21")
     }

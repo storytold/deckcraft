@@ -2134,58 +2134,78 @@ fn synthetic_click_is_consumed_on_its_old_target_before_logic_changes_the_docume
 fn input_target_tracks_slideshow_opening_and_palette_selection() {
     // P3(shell-w10): sh.A2
     let mut app = SlideApp::new_base(Session::with_new(), Services::default());
-    let base = app.input_target();
+    // P3(shell-w10): sh.A21
+    let base = app.input_target_base();
     app.start_show(0, true);
-    assert_ne!(app.input_target(), base, "a slideshow is a different input target");
-    let started = app.input_target();
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), base, "a slideshow is a different input target");
+    // P3(shell-w10): sh.A21
+    let started = app.input_target_base();
     app.show.as_mut().unwrap().state.step += 1;
-    let stepped = app.input_target();
+    // P3(shell-w10): sh.A21
+    let stepped = app.input_target_base();
     assert_ne!(stepped, started, "the show step changes which click areas are live");
     let reading_now = app.show.as_ref().unwrap().reading;
     app.show.as_mut().unwrap().reading = !reading_now;
-    let reading = app.input_target();
+    // P3(shell-w10): sh.A21
+    let reading = app.input_target_base();
     assert_ne!(reading, stepped, "the reading layout moves the slide");
     app.show.as_mut().unwrap().grid = true;
-    let grid = app.input_target();
+    // P3(shell-w10): sh.A21
+    let grid = app.input_target_base();
     assert_ne!(grid, reading, "See All Slides turns a click into a thumbnail choice");
     app.show.as_mut().unwrap().ended = true;
-    let ended = app.input_target();
+    // P3(shell-w10): sh.A21
+    let ended = app.input_target_base();
     assert_ne!(ended, grid, "the end screen has different click targets");
     app.show = None;
-    assert_eq!(app.input_target(), base, "leaving the show returns to the editor target");
+    // P3(shell-w10): sh.A21
+    assert_eq!(app.input_target_base(), base, "leaving the show returns to the editor target");
 
     // Starting the show again is a new instance even at the same slide, so an old batch cannot
     // match by value after an ABA transition.
     app.start_show(0, true);
-    let first_instance = app.input_target();
+    // P3(shell-w10): sh.A21
+    let first_instance = app.input_target_base();
     app.start_show(0, true);
-    assert_ne!(app.input_target(), first_instance, "a new show instance is a new target");
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), first_instance, "a new show instance is a new target");
     app.show = None;
 
     app.opening = Some(crate::opening::Opening::for_test("/tmp/quarterly.pptx"));
-    assert_ne!(app.input_target(), base, "the background-open window is a different target");
-    let opening = app.input_target();
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), base, "the background-open window is a different target");
+    // P3(shell-w10): sh.A21
+    let opening = app.input_target_base();
     app.opening.as_mut().unwrap().generation = 2;
-    assert_ne!(app.input_target(), opening, "reopening the same path is a new attempt");
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), opening, "reopening the same path is a new attempt");
     app.opening = None;
 
     app.palette = Some(("open".into(), 0));
-    let first = app.input_target();
+    // P3(shell-w10): sh.A21
+    let first = app.input_target_base();
     app.palette = Some(("open".into(), 1));
-    assert_ne!(app.input_target(), first, "the palette's highlighted entry is part of the target");
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), first, "the palette's highlighted entry is part of the target");
     app.palette = None;
 
     app.ui.tab = "Insert".into();
-    assert_ne!(app.input_target(), base, "another ribbon tab is another click target");
-    let insert = app.input_target();
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), base, "another ribbon tab is another click target");
+    // P3(shell-w10): sh.A21
+    let insert = app.input_target_base();
     app.ui.ribbon_collapsed = true;
-    assert_ne!(app.input_target(), insert, "collapsing the ribbon changes the layout under a click");
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), insert, "collapsing the ribbon changes the layout under a click");
     app.ui.ribbon_collapsed = false;
     app.ribbon_scroll.insert("Insert".into(), 64.0_f32.to_bits());
-    assert_ne!(app.input_target(), insert, "scrolling the ribbon moves the buttons under a click");
+    // P3(shell-w10): sh.A21
+    assert_ne!(app.input_target_base(), insert, "scrolling the ribbon moves the buttons under a click");
     app.ui.tab = "Home".into();
     app.ribbon_scroll.remove("Insert");
-    assert_eq!(app.input_target(), base);
+    // P3(shell-w10): sh.A21
+    assert_eq!(app.input_target_base(), base);
 }
 
 /// A click queued for the editor is retracted when a slideshow, background-open window or

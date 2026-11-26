@@ -31,7 +31,7 @@ pub(crate) static DEFAULT_CHORDS: &[DefaultChord] = &[];
 
 /// Builds the app command catalogue and its defaults.
 #[allow(dead_code)] // P3(shell-w4): sh.A15
-pub(crate) fn build(session: &Session, generation: u64) -> AppCatalog {
+pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, String> {
     let _ = (session, generation);
     todo!("sh.A15")
 }

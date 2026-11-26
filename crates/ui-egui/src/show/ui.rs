@@ -178,6 +178,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut craft::ui::contract:
                 }
             }
             host.update(crate::presenter::Snapshot {
+                // P3(show-w5): ss.A11
+                aspect: Default::default(),
                 slide: show.state.slide,
                 total: doc.slides.len(),
                 ended: show.ended,
@@ -285,7 +287,8 @@ fn handle_clicks(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, f: &Fr, out: 
             show.zoom_arm = false;
         }
     } else if clicked && show.zoom.is_some() && !show.pen && !show.reading_bar_hit(ctx) {
-        show.dismiss_zoom();
+        // P3(show-w5): ss.A5
+        show.dismiss_zoom_base();
     } else if clicked && !show.pen && !show.reading_bar_hit(ctx) && !pointer_on_media_bar(ctx, ui, doc, show, now) {
         if show.ended {
             out.keep = false;

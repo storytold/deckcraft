@@ -171,7 +171,8 @@ impl Host for BrowserHost {
         }
         if let Some(popup) = state.popup.clone() {
             let token = state.token.clone();
-            let sent = self.images.send(snapshot, &token, state.refresh_images, |delta, current_changed, next_changed| {
+            // P3(show-w8): ss.A11
+            let sent = self.images.send_base(snapshot, &token, state.refresh_images, |delta, current_changed, next_changed| {
                 send(
                     &popup,
                     &self.origin,

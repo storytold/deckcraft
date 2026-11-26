@@ -5,7 +5,7 @@ pub enum GridSource<'a> {
         /// Presentation.
         doc: &'a deckcraft_model::Presentation,
         /// Thumbnail store.
-        thumbs: &'a craft::ui::primitives::Thumbnails<u64>,
+        thumbs: &'a craft::ui::primitives::Thumbnails<crate::thumb_source::ThumbKey>,
         /// Presentation thumbnail source.
         source: &'a crate::thumb_source::DeckThumbs,
     },

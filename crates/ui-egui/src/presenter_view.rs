@@ -22,6 +22,8 @@ pub enum NextPic<'a> {
 
 /// The audience state displayed by the presenter window.
 pub struct PresenterModel<'a> {
+    /// Document slide aspect, falling back to 16:9 for invalid values.
+    pub aspect: f32,
     /// Slide.
     pub slide: usize,
     /// Total.

@@ -856,3 +856,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Reads through the common validated transport callbacks and parses the presentation.
+/// Maps transport failures to the engine error type.
+pub fn read_presentation_file_with<M, R>(path: &str, metadata: M, read: R) -> crate::Result<LoadedFile>
+where
+    M: FnOnce(&str) -> std::result::Result<(bool, u64), String>,
+    R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
+{
+    let _ = (path, metadata, read);
+    todo!("sh.A27")
+}
+
+/// Records the serialized snapshot as the saved state of its originating document.
+/// Leaves later edits dirty and never switches or redirects a closed document.
+pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
+    let _ = (s, uid, snapshot, path);
+    todo!("sh.A23")
+}

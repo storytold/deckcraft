@@ -30,3 +30,12 @@ pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<u64> {
     let _ = ctx;
     todo!("rb.A17")
 }
+
+impl DiagramThumbs<'_> {
+    /// Keys the layout by its style, colours, outline and every drawn node field.
+    #[allow(dead_code)] // P3(ribbon-w5): rb.A17
+    pub(crate) fn key(&self, kind: &str, outline: bool) -> u64 {
+        let _ = (kind, outline);
+        todo!("rb.A17")
+    }
+}

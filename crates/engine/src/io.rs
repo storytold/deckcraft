@@ -150,3 +150,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+/// Checks read access and regular-file metadata before reading through the callbacks.
+/// Rejects metadata or returned bytes over 2 GiB, retaining the path in errors.
+pub fn read_file_with<M, R>(path: &str, metadata: M, read: R) -> Result<Vec<u8>, String>
+where
+    M: FnOnce(&str) -> Result<(bool, u64), String>,
+    R: FnOnce(&str) -> Result<Vec<u8>, String>,
+{
+    let _ = (path, metadata, read);
+    todo!("sh.A26")
+}

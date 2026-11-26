@@ -601,3 +601,12 @@ impl Session {
         self.active().and_then(|d| d.shape(id)).is_some_and(|s| matches!(s.kind, ShapeKind::Picture { .. } | ShapeKind::Media(_)))
     }
 }
+
+impl Session {
+    /// Uses the canonical canvas transform hit for hover and press gestures.
+    /// Keeps ordinary document hits while suppressing transform re-hits on this route.
+    pub fn pointer_with_hit(&mut self, ev: crate::tools::PointerEvent, transform_hit: Option<crate::tools::Hit>) -> crate::Result<serde_json::Value> {
+        let _ = (ev, transform_hit);
+        todo!("cv.A13")
+    }
+}
