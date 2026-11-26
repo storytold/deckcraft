@@ -32,7 +32,8 @@ use ime::ime_output;
 use input::resize_cursor;
 pub(crate) use input::{page_flick, trackpad_twist};
 use input::{pointer, trackpad_scroll, wheel_slide_target};
-use media::{gif_buttons, media_bar, media_frames};
+// P3(canvas-w6): cv.A3
+use media::{gif_buttons_base, media_bar, media_frames};
 use overlays::overlays;
 #[cfg(test)]
 pub(crate) use overlays::text_marks;
@@ -344,7 +345,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         overlays(app, ui, &painter, xf, &t);
         ime_output(app, ui, xf);
         media_bar(app, ui, xf);
-        gif_buttons(app, ui, xf, &gifs);
+        // P3(canvas-w6): cv.A3
+        gif_buttons_base(app, ui, xf, &gifs);
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -410,3 +412,5 @@ pub(crate) mod handles;
 pub(crate) mod picture;
 pub(crate) mod previews;
 pub(crate) mod tool;
+
+pub(crate) mod text_host;

@@ -90,7 +90,8 @@ fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     let light = theme::Tokens::light();
 
     // Home › Find: "Find what:" in the dialog card.
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
+    // P3(shell-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::with_new(), Services::default()));
     h.state_mut().run("app.find", json!({})).unwrap();
     h.run_steps(3);
     assert_visible(&h, "Find and Replace", h.ctx.global_style().visuals.window_fill);
@@ -105,13 +106,15 @@ fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     assert!(stands_apart(fill, stroke, surface), "focused field: fill {fill:?}, outline {stroke:?}");
 
     // Review › Thesaurus: the search box on the task pane.
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
+    // P3(shell-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::with_new(), Services::default()));
     h.state_mut().ui.pane = Some("thesaurus".into());
     h.run_steps(3);
     assert_visible(&h, "Thesaurus pane", light.card);
 
     // Transitions › Duration: the spinner on the ribbon.
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.ui.tab = "Transitions".into();
     let h = harness(app);
     assert_visible(&h, "Transitions ribbon", light.card);

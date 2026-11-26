@@ -30,7 +30,8 @@ fn host_app(fail: bool) -> (SlideApp, Got) {
         ..Default::default()
     };
     // Host mode starts as the web shell starts it: an empty presentation for the page's file.
-    let mut app = SlideApp::new(Session::new(), services);
+    // P3(shell-w6): sh.A2
+    let mut app = SlideApp::new_base(Session::new(), services);
     app.start_for_host().unwrap();
     (app, got)
 }

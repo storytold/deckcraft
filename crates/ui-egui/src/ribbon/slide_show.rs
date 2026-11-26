@@ -2,7 +2,8 @@ use super::{Icon, SlideApp, Ui, big, big_button, big_button_ex, group, json, row
 
 // ---------- Slide Show / Record / Review / View ----------
 
-pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w9): rb.A4
+pub(super) fn slide_show_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         if big_button(ui, Icon::PlayFromStart, "Play from\nStart", true).clicked() {
             app.start_show(app.show_start_index(), false);
@@ -52,7 +53,8 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
-pub(super) fn record(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w9): rb.A4
+pub(super) fn record_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::Cameo, "Cameo", false);
         let _ = r.on_hover_text("Camera capture is not available yet");
@@ -75,4 +77,18 @@ pub(super) fn record(app: &mut SlideApp, ui: &mut Ui) {
             app.open_url(deckcraft_engine::links::APP_PAGE);
         }
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w9): rb.A4
+pub(crate) fn slide_show(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w9): rb.A4
+pub(crate) fn record(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

@@ -327,7 +327,8 @@ mod tests {
     /// the right: Notes toggles the notes pane and the Language dialog stays closed.
     #[test]
     fn a_long_language_name_leaves_the_notes_button_clickable() {
-        let mut app = SlideApp::new(Session::with_new(), Services::default());
+        // P3(panels-w7): sh.A2
+        let mut app = SlideApp::new_base(Session::with_new(), Services::default());
         app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 400, 100], "text": "hello"})).unwrap();
         app.session.execute("format.language", &json!({"lang": "en-US-x-a-very-long-private-use-tag"})).unwrap();
         app.ui.notes = false;
@@ -384,7 +385,8 @@ mod tests {
                 app.logic(ui.ctx());
                 app.ui(ui);
             },
-            SlideApp::new(Session::with_new(), Services::default()),
+            // P3(panels-w7): sh.A2
+            SlideApp::new_base(Session::with_new(), Services::default()),
         );
         h.run_steps(3);
         let status_y = h.get_by_role_and_label(Role::Button, "Fit slide to current window").rect().center().y;

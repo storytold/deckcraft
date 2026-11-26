@@ -1,5 +1,7 @@
-use super::arrange::{arrange_group, size_group};
-use super::galleries::{cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
+// P3(ribbon-w9): rb.A16
+use super::arrange::{arrange_group_base, size_group_base};
+// P3(ribbon-w9): rb.A16
+use super::galleries::{cref_param, effects_menu, outline_menu_base, quick_styles, shapes_gallery};
 use super::{
     Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, big, big_button, enabled, group, json, pos2, rows, run, scheme,
     small_button, small_button_ex, theme, vec2, widgets,
@@ -107,13 +109,18 @@ fn stroke_guide(p: &egui::Painter, g: &deckcraft_geom::warp::Guide, color: Color
 }
 
 /// Render the Shape Format tab's shape, fill, outline, effects, text, arrange, and size controls.
-pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w9): rb.A4
+pub(super) fn shape_format_base(app: &mut SlideApp, ui: &mut Ui) {
     let sc = scheme(app);
     let sel = enabled(app, "shape.fill");
     group(ui, |ui| {
         let r = big_button(ui, Icon::Shapes, "Shapes", true);
         egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
+            // P3(ribbon-w9): rb.A16
+            if let Some(p) = craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| shapes_gallery(ui, cx))
+                .inner
+                .flatten()
+            {
                 app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
             }
         });
@@ -121,7 +128,11 @@ pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
         let r = big_button(ui, Icon::EditShape, "Edit\nShape", sel);
         egui::Popup::menu(&r).show(|ui| {
             ui.label("Change Shape");
-            if let Some(p) = shapes_gallery(ui) {
+            // P3(ribbon-w9): rb.A16
+            if let Some(p) = craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| shapes_gallery(ui, cx))
+                .inner
+                .flatten()
+            {
                 run(app, "shape.change", json!({"preset": p}));
             }
             ui.separator();
@@ -145,7 +156,12 @@ pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
     });
     group(ui, |ui| {
         let r = big_button(ui, Icon::QuickStyles, "Shape\nStyles", sel);
-        egui::Popup::menu(&r).width(330.0).show(|ui| quick_styles(app, ui));
+        // P3(ribbon-w9): rb.A16
+        egui::Popup::menu(&r).width(330.0).show(|ui| {
+            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| quick_styles(app, ui, cx))
+                .inner
+                .unwrap_or_default()
+        });
         rows(ui, |ui| {
             let (m, a) = small_button_ex(ui, Icon::ShapeFill, "Shape Fill", sel, false, true);
             if m.clicked() {
@@ -175,11 +191,17 @@ pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
                 run(app, "shape.line", json!({"color": c}));
             }
             if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| outline_menu(app, ui, &sc));
+                // P3(ribbon-w9): rb.A16
+                widgets::color_popup(&a).show(|ui| outline_menu_base(app, ui, &sc));
             }
             let (main, arrow) = small_button_ex(ui, Icon::ShapeEffects, "Shape Effects", sel, false, true);
             if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| effects_menu(app, ui));
+                // P3(ribbon-w9): rb.A16
+                widgets::split_menu(&main, &arrow, |ui| {
+                    craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| effects_menu(app, ui, cx))
+                        .inner
+                        .unwrap_or_default()
+                });
             }
         });
     });
@@ -219,8 +241,10 @@ pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         big(app, ui, Icon::AltText, "Alt\nText", "app.dialog", json!({"id": "altText"}));
     });
-    arrange_group(app, ui);
-    size_group(app, ui);
+    // P3(ribbon-w9): rb.A16
+    arrange_group_base(app, ui);
+    // P3(ribbon-w9): rb.A16
+    size_group_base(app, ui);
     group(ui, |ui| {
         big(app, ui, Icon::FormatBackground, "Format\nPane", "view.pane", json!({"pane": "format"}));
     });
@@ -266,4 +290,11 @@ fn smooth_corners_row(app: &mut SlideApp, ui: &mut egui::Ui) {
             run(app, "shape.smoothCorners", json!({"smoothing": state.1, "radius": state.0}));
         }
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w9): rb.A4
+pub(crate) fn shape_format(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

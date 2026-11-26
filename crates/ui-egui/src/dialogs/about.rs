@@ -83,7 +83,8 @@ mod about_credits_tests {
     /// or Models was open. Click through Contributors, Models and back to About.
     #[test]
     fn about_dialog_tabs_keep_responding() {
-        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), Services::default());
+        // P3(dialogs-w18): sh.A2
+        let mut app = SlideApp::new_base(deckcraft_engine::Session::with_new(), Services::default());
         app.dialog = Some(Dialog::new("about"));
         let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, app: &mut SlideApp| {

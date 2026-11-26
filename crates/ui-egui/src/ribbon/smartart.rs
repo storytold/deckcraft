@@ -1,9 +1,11 @@
-use super::arrange::arrange_group;
+// P3(ribbon-w11): rb.A16
+use super::arrange::arrange_group_base;
 use super::galleries::smartart_gallery;
 use super::{Icon, SlideApp, Ui, Value, big_button, group, json, rows, run, small_button, small_button_ex, widgets};
 
 /// SmartArt Design: Create Graphic (Text Pane, Add Shape, Promote, Demote, Remove) and Layouts.
-pub(super) fn smartart_design(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w11): rb.A4
+pub(super) fn smartart_design_base(app: &mut SlideApp, ui: &mut Ui) {
     let sel = app.session.active().and_then(deckcraft_engine::cmd::smartart::selected);
     let row = app.ui.smartart_row;
     let (gid, n, kind, style, colors) = match &sel {
@@ -53,7 +55,12 @@ pub(super) fn smartart_design(app: &mut SlideApp, ui: &mut Ui) {
         let outline = sel.as_ref().map(|(_, d)| d.nodes.clone());
         if let Some(arrow) = arrow {
             widgets::split_menu(&main, &arrow, |ui| {
-                smartart_gallery(app, ui, "smartArt.layout", json!({"id": gid}), &kind, (&style, &colors), outline.as_deref());
+                // P3(ribbon-w11): rb.A16
+                craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| {
+                    smartart_gallery(app, ui, cx, "smartArt.layout", json!({"id": gid}), &kind, (&style, &colors), outline.as_deref())
+                })
+                .inner
+                .unwrap_or_default();
             });
         }
         let (main, arrow) = small_button_ex(ui, Icon::Layout, "Convert", gid.is_some(), false, true);
@@ -99,5 +106,13 @@ pub(super) fn smartart_design(app: &mut SlideApp, ui: &mut Ui) {
             });
         }
     });
-    arrange_group(app, ui);
+    // P3(ribbon-w11): rb.A16
+    arrange_group_base(app, ui);
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w11): rb.A4
+pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

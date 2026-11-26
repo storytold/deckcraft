@@ -268,7 +268,8 @@ fn timed_out_request_does_not_run_when_the_window_resumes() {
     let t = reply(&mut r).unwrap();
     assert_eq!(t["error"], "timeout");
     // The window resumes and drains the queue, exactly as `SlideApp::drain_control` does.
-    let mut app = deckcraft_ui_egui::SlideApp::new(deckcraft_engine::Session::with_new(), deckcraft_ui_egui::Services::default());
+    // P3(platform-w3): sh.A2
+    let mut app = deckcraft_ui_egui::SlideApp::new_base(deckcraft_engine::Session::with_new(), deckcraft_ui_egui::Services::default());
     let ctx = egui::Context::default();
     let before = app.session.active().unwrap().doc.slides.len();
     let req = rx.try_recv().expect("the timed-out request is still queued");

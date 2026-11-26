@@ -34,7 +34,8 @@ fn a_still_cursor_hides_over_a_clickable_shape() {
     let size = session.active().unwrap().doc.slide_size;
     let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
     session.execute("insert.hyperlink", &json!({"url": "https://example.org", "ids": [r["id"]]})).unwrap();
-    let app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let app = SlideApp::new_base(session, crate::Services::default());
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
@@ -62,7 +63,8 @@ fn keep_cursor_visible_leaves_a_still_cursor_over_a_link() {
     session.execute("slide.go", &json!({"index": 0})).unwrap();
     let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
     session.execute("insert.hyperlink", &json!({"slide": 1, "ids": [r["id"]]})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, crate::Services::default());
     app.ui.presenter_view = false;
     app.run("show.keepCursor", json!({"on": true})).unwrap();
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25).build_ui_state(
@@ -89,7 +91,8 @@ fn keep_cursor_visible_leaves_a_still_cursor_over_a_link() {
 fn set_up_slide_show_keeps_the_cursor_visible() {
     use egui_kittest::kittest::Queryable;
 
-    let app = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+    // P3(show-w10): sh.A2
+    let app = SlideApp::new_base(deckcraft_engine::Session::with_new(), crate::Services::default());
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
@@ -202,7 +205,8 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2,
     let slide = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
     let slide_seen = slide.clone();
     // Presenter view opens an embedded window over the whole screen here, which takes the clicks.
-    let mut app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, crate::Services::default());
     app.ui.presenter_view = false;
     let mut harness = egui_kittest::Harness::builder().with_size(size).with_step_dt(0.25).build_ui_state(
         move |ui, app: &mut SlideApp| {
@@ -302,7 +306,8 @@ fn show_with_gif() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) 
         .unwrap();
     let slide = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
     let slide_seen = slide.clone();
-    let mut app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, crate::Services::default());
     app.ui.presenter_view = false;
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25).build_ui_state(
         move |ui, app: &mut SlideApp| {
@@ -413,7 +418,8 @@ fn slideshow_navigation_advances_once_with_presenter_view() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, crate::Services::default());
     app.ui.presenter_view = true;
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
@@ -808,7 +814,8 @@ fn show_of_three() -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, crate::Services::default());
     app.ui.presenter_view = false;
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
@@ -894,11 +901,14 @@ fn escape_leaves_the_grid_then_the_zoom_and_blank_toggles() {
     assert!(show.zoom_arm);
     show.zoom_key();
     assert!(!show.zoom_arm);
-    toggle_blank(&mut show, Color32::BLACK);
+    // P3(show-w10): ss.A4
+    toggle_blank(&mut show, super::Blank::Black);
     assert_eq!(show.blank_name(), Some("black"));
-    toggle_blank(&mut show, Color32::WHITE);
+    // P3(show-w10): ss.A4
+    toggle_blank(&mut show, super::Blank::White);
     assert_eq!(show.blank_name(), Some("white"));
-    toggle_blank(&mut show, Color32::WHITE);
+    // P3(show-w10): ss.A4
+    toggle_blank(&mut show, super::Blank::White);
     assert_eq!(show.blank_name(), None);
     show.zoom = Some(Zoom::at(0.4, 0.6));
     assert!(show.apply(ShowAction::Slide(1), &doc, 1.0));
@@ -1088,7 +1098,8 @@ fn back_leaves_a_slide_whose_first_animation_is_with_previous() {
     session
         .execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500}))
         .unwrap();
-    let app = SlideApp::new(session, crate::Services::default());
+    // P3(show-w10): sh.A2
+    let app = SlideApp::new_base(session, crate::Services::default());
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
@@ -1154,7 +1165,8 @@ fn input_state_tracks_the_modes_that_move_show_click_targets() {
     assert_ne!(show.input_state(), base, "a zoomed slide has a different click mapping");
     show.zoom = None;
 
-    show.blank = Some(Color32::BLACK);
+    // P3(show-w10): ss.A4
+    show.blank = Some(super::Blank::Black);
     assert_ne!(show.input_state(), base, "a blank screen has no slide click targets");
 }
 
@@ -1193,8 +1205,10 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = crate::Services { presenter: Some(Box::new(Mock(bridge.clone()))), ..Default::default() };
-    let mut app = SlideApp::new(session, services);
+    // P3(show-w10): sh.A9
+    let services = crate::Services { presenter_base: Some(Box::new(Mock(bridge.clone()))), ..Default::default() };
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(session, services);
     app.ui.presenter_view = true;
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

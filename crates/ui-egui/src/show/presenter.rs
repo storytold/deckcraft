@@ -61,7 +61,8 @@ fn finite_secs(n: f64) -> f64 {
     if n.is_finite() && n >= 0.0 { n } else { 0.0 }
 }
 
-pub(super) fn format_elapsed(secs: f64) -> String {
+// P3(show-w7): ss.A11
+pub(crate) fn format_elapsed(secs: f64) -> String {
     let s = finite_secs(secs) as u64;
     let s = s.min(99 * 3600 + 59 * 60 + 59);
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
@@ -186,11 +187,15 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                     if button(ui, "Reset").clicked() {
                         show.timer.reset(now);
                     }
-                    if button(ui, if show.blank == Some(Color32::BLACK) { "Black on" } else { "Black" }).clicked() {
-                        toggle_blank(show, Color32::BLACK);
+                    // P3(show-w7): ss.A4
+                    if button(ui, if show.blank == Some(super::Blank::Black) { "Black on" } else { "Black" }).clicked() {
+                        // P3(show-w7): ss.A4
+                        toggle_blank(show, super::Blank::Black);
                     }
-                    if button(ui, if show.blank == Some(Color32::WHITE) { "White on" } else { "White" }).clicked() {
-                        toggle_blank(show, Color32::WHITE);
+                    // P3(show-w7): ss.A4
+                    if button(ui, if show.blank == Some(super::Blank::White) { "White on" } else { "White" }).clicked() {
+                        // P3(show-w7): ss.A4
+                        toggle_blank(show, super::Blank::White);
                     }
                     if button(ui, if show.presenter_grid { "All slides on" } else { "All slides" }).clicked() {
                         show.presenter_grid = !show.presenter_grid;
@@ -242,7 +247,15 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                     }
                 }
                 if let Some(c) = show.blank {
-                    ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
+                    // P3(show-w7): ss.A4
+                    ui.painter().rect_filled(
+                        cr,
+                        CornerRadius::ZERO,
+                        match c {
+                            super::Blank::Black => Color32::BLACK,
+                            super::Blank::White => Color32::WHITE,
+                        },
+                    );
                 }
                 let nr = next_rect(right, doc);
                 ui.painter().text(right.min, Align2::LEFT_TOP, "Next", theme::font(13.0), Color32::from_gray(170));

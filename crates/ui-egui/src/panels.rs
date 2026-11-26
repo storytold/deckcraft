@@ -190,7 +190,8 @@ mod tests {
         s.execute("shape.fill", &json!({"id": a, "color": "accent1", "transparency": 0.0})).unwrap();
         s.execute("shape.fill", &json!({"id": b, "color": "accent1", "transparency": 0.4})).unwrap();
         s.execute("edit.select", &json!({"ids": [a]})).unwrap();
-        let mut app = SlideApp::new(s, Services::default());
+        // P3(panels-w5): sh.A2
+        let mut app = SlideApp::new_base(s, Services::default());
         app.ui.pane = Some("format".into());
         app.ui.format_tab = "fill".into();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
@@ -231,7 +232,8 @@ mod tests {
         if let Some(p) = fill {
             s.execute("shape.fill", &p).unwrap();
         }
-        let mut app = SlideApp::new(s, Services::default());
+        // P3(panels-w5): sh.A2
+        let mut app = SlideApp::new_base(s, Services::default());
         app.ui.pane = Some("format".into());
         app.ui.format_tab = "fill".into();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
@@ -342,7 +344,8 @@ mod tests {
                 s.execute("arrange.group", &json!({})).unwrap();
                 s.execute("shape.fill", &json!({"color": "#ff0000"})).unwrap();
             }
-            let mut app = SlideApp::new(s, Services::default());
+            // P3(panels-w5): sh.A2
+            let mut app = SlideApp::new_base(s, Services::default());
             app.ui.pane = Some("format".into());
             app.ui.format_tab = "fill".into();
             let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
@@ -396,7 +399,8 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let mut app = SlideApp::new(s, Services::default());
+        // P3(panels-w5): sh.A2
+        let mut app = SlideApp::new_base(s, Services::default());
         app.ui.pane = Some("format".into());
         app.ui.format_tab = "fill".into();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(

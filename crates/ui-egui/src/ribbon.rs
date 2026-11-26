@@ -32,37 +32,55 @@ mod title_bar;
 mod transitions;
 mod view;
 
-use animations::animations;
+// P3(ribbon-w4): rb.A4
+use animations::animations_base;
 pub use animations::paint_anim_tile;
 #[cfg(test)]
 use animations::{animation_effect_rows, marked_options, text_build_id};
 pub use arrange::{align_menu, arrange_menu};
-use chart::chart_design;
-use design::design;
+// P3(ribbon-w4): rb.A4
+use chart::chart_design_base;
+// P3(ribbon-w4): rb.A4
+use design::design_base;
 pub use design::paint_theme_tile;
-use draw::draw;
+// P3(ribbon-w4): rb.A20
+pub(crate) use design::paint_theme_tile_base;
+// P3(ribbon-w4): rb.A4
+use draw::draw_base;
 pub use galleries::{cref_param, effects_menu, outline_menu, paint_preset, shapes_gallery};
 pub use home::font_families;
-use home::home;
-use insert::insert;
+// P3(ribbon-w4): rb.A4
+use home::home_base;
+// P3(ribbon-w4): rb.A4
+use insert::insert_base;
 pub use insert::table_grid_picker;
-use masters::{handout_master, notes_master, slide_master};
-use picture_format::picture_format;
-use playback::playback;
-use review::review;
-use shape_format::shape_format;
-use slide_show::{record, slide_show};
-use smartart::smartart_design;
+// P3(ribbon-w4): rb.A4
+use masters::{handout_master_base, notes_master_base, slide_master_base};
+// P3(ribbon-w4): rb.A4
+use picture_format::picture_format_base;
+// P3(ribbon-w4): rb.A4
+use playback::playback_base;
+// P3(ribbon-w4): rb.A4
+use review::review_base;
+// P3(ribbon-w4): rb.A4
+use shape_format::shape_format_base;
+// P3(ribbon-w4): rb.A4
+use slide_show::{record_base, slide_show_base};
+// P3(ribbon-w4): rb.A4
+use smartart::smartart_design_base;
 pub use table::paint_table_style;
-use table::{table_design, table_layout};
+// P3(ribbon-w4): rb.A4
+use table::{table_design_base, table_layout_base};
 pub use title_bar::{MAC_CONTENT_LEFT, MAC_TITLE_BAR, TITLE_H, title_bar};
 #[cfg(test)]
 use title_bar::{MAC_LIGHT, MAC_LIGHT_PITCH, MAC_LIGHTS_LEFT, title_geometry};
 pub use transitions::paint_transition_tile;
 #[cfg(test)]
 use transitions::transition_effect_rows;
-use transitions::transitions;
-use view::view;
+// P3(ribbon-w4): rb.A4
+use transitions::transitions_base;
+// P3(ribbon-w4): rb.A4
+use view::view_base;
 
 /// Is engine command `id` enabled right now?
 /// Whether `id` names an engine or UI command.
@@ -220,26 +238,46 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     match tab.as_str() {
-                        "Home" => home(app, ui),
-                        "Insert" => insert(app, ui),
-                        "Draw" => draw(app, ui),
-                        "Design" => design(app, ui),
-                        "Transitions" => transitions(app, ui),
-                        "Animations" => animations(app, ui),
-                        "Slide Show" => slide_show(app, ui),
-                        "Record" => record(app, ui),
-                        "Review" => review(app, ui),
-                        "View" => view(app, ui),
-                        "Shape Format" => shape_format(app, ui),
-                        "Picture Format" => picture_format(app, ui),
-                        "Table Design" => table_design(app, ui),
-                        "Layout" => table_layout(app, ui),
-                        "Chart Design" => chart_design(app, ui),
-                        DIAGRAM_TAB_ID => smartart_design(app, ui),
-                        "Playback" => playback(app, ui),
-                        "Slide Master" => slide_master(app, ui),
-                        "Handout Master" => handout_master(app, ui),
-                        "Notes Master" => notes_master(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Home" => home_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Insert" => insert_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Draw" => draw_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Design" => design_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Transitions" => transitions_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Animations" => animations_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Slide Show" => slide_show_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Record" => record_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Review" => review_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "View" => view_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Shape Format" => shape_format_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Picture Format" => picture_format_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Table Design" => table_design_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Layout" => table_layout_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Chart Design" => chart_design_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        DIAGRAM_TAB_ID => smartart_design_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Playback" => playback_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Slide Master" => slide_master_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Handout Master" => handout_master_base(app, ui),
+                        // P3(ribbon-w4): rb.A4
+                        "Notes Master" => notes_master_base(app, ui),
                         _ => {}
                     }
                 });

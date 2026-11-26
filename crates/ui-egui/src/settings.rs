@@ -154,7 +154,8 @@ mod tests {
             ..Default::default()
         };
         for ui in [hostile.clone().sanitized(), UiState { zoom: Some(1.0e4), ..Default::default() }] {
-            let mut app = crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+            // P3(shell-w12): sh.A2
+            let mut app = crate::SlideApp::new_base(deckcraft_engine::Session::with_new(), crate::Services::default());
             // The second case is not sanitized: the canvas keeps a stray zoom in range itself.
             app.ui = ui;
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(

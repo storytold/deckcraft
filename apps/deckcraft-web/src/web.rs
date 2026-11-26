@@ -58,7 +58,8 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, cc.egui_ctx.clone());
                     }
-                    let mut app = SlideApp::new(Session::new(), services);
+                    // P3(platform-w5): sh.A2
+                    let mut app = SlideApp::new_base(Session::new(), services);
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -135,7 +136,8 @@ impl eframe::App for WebShell {
             bridge.report_dirty(&self.app);
         }
         if self.app.show.is_none()
-            && let Some(host) = self.app.services.presenter.as_mut()
+            // P3(platform-w5): sh.A9
+            && let Some(host) = self.app.services.presenter_base.as_mut()
         {
             host.close();
         }
@@ -185,7 +187,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         }
     };
     Services {
-        presenter,
+        // P3(platform-w5): sh.A9
+        presenter_base: presenter,
         open_async: Some(Box::new(move |purpose: &str, request: u64| {
             let inbox = open_inbox.clone();
             let ctx = ctx.clone();

@@ -119,7 +119,8 @@ mod tests {
 
     #[test]
     fn an_offered_release_opens_the_prompt() {
-        let mut app = SlideApp::new(deckcraft_engine::Session::new(), crate::Services::default());
+        // P3(dialogs-w18): sh.A2
+        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
         assert!(!app.updates_rt.updater.prompt_open());
         app.updates_rt.updater.offer(craft_update::Release { tag: "v99.0.0".into(), ..Default::default() });
@@ -130,7 +131,8 @@ mod tests {
     /// An app whose updater keeps its outcome records under `root`, reads no launcher choice and
     /// asks no server, with the check at start turned on.
     fn app_with_records(root: &std::path::Path) -> SlideApp {
-        let mut app = SlideApp::new(deckcraft_engine::Session::new(), crate::Services::default());
+        // P3(dialogs-w18): sh.A2
+        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
         app.updates_rt.updater = Updater::new(&crate::UPDATE_APP, VERSION)
             .with_paths(craft_update::Paths::under(root))
             .with_pins_path(root.join("pins.json"))
@@ -143,7 +145,8 @@ mod tests {
     /// under Stable's folders) stay untouched, and Help > Check for Updates… says so.
     #[test]
     fn a_nightly_launch_never_starts_the_stable_updater() {
-        let mut app = SlideApp::new(deckcraft_engine::Session::new(), crate::Services::default());
+        // P3(dialogs-w18): sh.A2
+        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
         assert!(app.updates_rt.stable_services, "the test binary is a stable launch");
         app.updates_rt.stable_services = false;
         assert_eq!(request_check(&mut app), Err(NIGHTLY_UPDATES.to_string()));

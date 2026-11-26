@@ -6,7 +6,8 @@ use super::{
 // ---------- Animations ----------
 
 /// Render animation preview, gallery, add/effect options, trigger, timing, and playback controls.
-pub(super) fn animations(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w8): rb.A4
+pub(super) fn animations_base(app: &mut SlideApp, ui: &mut Ui) {
     let has_sel = app.session.active().is_some_and(|d| !d.selection.shapes.is_empty());
     let cur: Option<deckcraft_model::Animation> = app.session.active().and_then(|d| {
         let s = d.current_slide()?;
@@ -329,4 +330,11 @@ mod animation_option_label_tests {
         assert_eq!(animation_option_label("changeFontSize", "increase"), "Increase");
         assert_eq!(animation_option_label("changeFontSize", "decrease"), "Decrease");
     }
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w8): rb.A4
+pub(crate) fn animations(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

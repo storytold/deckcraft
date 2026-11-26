@@ -15,7 +15,8 @@ fn harness() -> Harness<'static, SlideApp> {
     s.execute("text.exit", &json!({})).unwrap();
     s.execute("format.font", &json!({"family": "Comic Neue"})).unwrap();
     s.execute("format.size", &json!({"size": 40})).unwrap();
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w11): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     // The product's default window. The Home ribbon overflows here with the bundled interface
     // fonts; the ribbon's own edge chevron must make its Editing group reachable instead of the
     // regression widening the fixture past the width the app actually opens at.

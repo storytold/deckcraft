@@ -40,7 +40,8 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let id = s.execute("insert.textBox", &json!({"rect": [100, 150, 500, 40]})).unwrap()["id"].as_u64().unwrap();
     s.execute("text.edit", &json!({"id": id})).unwrap();
     s.execute("text.insert", &json!({"text": "Name\tRole\tTeam"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(canvas-w10): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.ruler = true;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
@@ -91,7 +92,8 @@ fn editing_harness() -> Harness<'static, SlideApp> {
     let id = s.execute("insert.textBox", &json!({"rect": [100, 150, 500, 40]})).unwrap()["id"].as_u64().unwrap();
     s.execute("text.edit", &json!({"id": id})).unwrap();
     s.execute("text.insert", &json!({"text": "Item\t9.50"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(canvas-w10): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.ruler = true;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

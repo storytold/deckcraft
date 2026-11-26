@@ -17,7 +17,8 @@ fn harness(with_sections: bool) -> Harness<'static, SlideApp> {
         s.execute("section.add", &json!({"name": "Alpha", "at": 0})).unwrap();
         s.execute("section.add", &json!({"name": "Beta", "at": 2})).unwrap();
     }
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(panels-w6): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.view = crate::ViewMode::Sorter;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

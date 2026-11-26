@@ -20,7 +20,8 @@ fn reflection_none_clears_after_a_second_preset() {
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [72.0, 36.0, 144.0, 108.0]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(panels-w9): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.pane = Some("format".into());
     app.ui.format_tab = "effects".into();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
@@ -48,7 +49,8 @@ fn reflection_none_stays_cleared_when_a_slider_only_had_focus() {
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [72.0, 36.0, 144.0, 108.0]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(panels-w9): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.pane = Some("format".into());
     app.ui.format_tab = "effects".into();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(

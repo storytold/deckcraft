@@ -542,3 +542,10 @@ fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &deck
     }
     ui.add_space(6.0);
 }
+
+/// Shows the Outline view as a pane body.
+#[allow(dead_code)] // P3(panels-w6): pn.A5
+pub(crate) fn outline_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
+    todo!("pn.A5")
+}

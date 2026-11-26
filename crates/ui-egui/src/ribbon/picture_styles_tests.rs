@@ -20,7 +20,8 @@ fn picture_format(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     let data = deckcraft_engine::cmd::base64_encode(&png);
     let id = s.execute("insert.picture", &json!({"data": data, "name": "a.png", "rect": [200, 100, 400, 250]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(ribbon-w10): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.tab = "Picture Format".into();
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

@@ -14,7 +14,8 @@ fn spelling_dialog_changes_and_ignores_words() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\nSFX S Y 1\nSFX S 0 s .\n";
     let dic = "6\nthe/S\nslide/S\nquarter/S\nplan/S\nour\nfor\n";
     deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w15): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna for teh quarter"})).unwrap();
     app.dialog = Some(crate::dialogs::Dialog::new("spelling"));
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
@@ -57,7 +58,8 @@ fn squiggles_mark_misspelt_words_in_the_background() {
     let dir = std::env::temp_dir().join(format!("deckcraft-ui-userdic-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     deckcraft_engine::spell::set_user_dictionary_path(dir.join("user.dic"));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w15): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
     let id = app
         .session
@@ -121,7 +123,8 @@ fn squiggles_in_table_cells_and_notes_and_on_the_ui_thread() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\nSFX S Y 1\nSFX S 0 s .\n";
     let dic = "10\nthe/S\nplan/S\nsales\nregion/S\ntotal/S\nnorth\nsouth\nremember\nto\nshow\n";
     deckcraft_engine::spell::install("xx-TB", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w15): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.squiggles.force_inline = true;
     app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
     let id = app.session.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80, 80, 600, 160]})).unwrap()["id"].as_u64().unwrap();
@@ -200,7 +203,8 @@ fn notes_menu_language_dialog_and_repeated_words() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
     let dic = "6\nthe\nplan\nremember\nis\ngood\nwork\n";
     deckcraft_engine::spell::install("xx-NM", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w15): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
     let id = app
         .session

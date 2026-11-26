@@ -13,7 +13,8 @@ fn ctrl_f_puts_the_caret_in_find_what() {
     s.execute("insert.textBox", &json!({"rect": [40, 40, 400, 80], "text": "Hello there"})).unwrap();
     s.execute("text.exit", &json!({})).unwrap();
     s.doc_mut().unwrap().selection.shapes.clear();
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w16): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());

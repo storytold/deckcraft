@@ -18,7 +18,8 @@ fn a_trackpad_twist_rotates_the_shape_under_the_canvas() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let id = harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 100.0, 60.0]})).unwrap();
@@ -76,7 +77,8 @@ fn web_png_export_can_leave_the_background_transparent() {
         download: Some(Box::new(move |name: &str, b: &[u8]| log.borrow_mut().push((name.to_string(), b.to_vec())))),
         ..Default::default()
     };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     let corner_alpha = |bytes: &[u8]| deckcraft_render::decode_image(bytes).unwrap().get_pixel(2, 2).0[3];
     assert!(app.export_as("png", json!({})));
     assert!(app.export_as("png", json!({"transparentBackground": true})));
@@ -97,7 +99,8 @@ fn every_listed_save_type_exports() {
     let got: Rc<RefCell<Vec<String>>> = Rc::default();
     let log = got.clone();
     let services = Services { download: Some(Box::new(move |name: &str, _: &[u8]| log.borrow_mut().push(name.to_string()))), ..Default::default() };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     app.session.execute("slide.new", &json!({})).unwrap();
     for (id, _, _) in crate::backstage::SAVE_TYPES {
         assert!(app.export_as(id, json!({})), "{id} exports");
@@ -122,7 +125,8 @@ fn quick_access_toolbar_adds_removes_resets_and_persists() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let ids = |app: &SlideApp| app.ui.qat.iter().map(|q| q.id.clone()).collect::<Vec<_>>();
@@ -184,7 +188,8 @@ fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     assert!(harness.state().toast.is_none(), "a new presentation has nothing to say");
@@ -231,7 +236,8 @@ fn change_picture_replaces_the_selected_picture() {
         read: Some(Box::new(move |_: &str| Ok(blue.clone()))),
         ..Default::default()
     };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     let before = insert(&mut app);
     app.run("app.changePictureDialog", json!({})).unwrap();
     assert_ne!(media(&app), before);
@@ -242,7 +248,8 @@ fn change_picture_replaces_the_selected_picture() {
     let record = started.clone();
     let services =
         Services { open_async: Some(Box::new(move |_: &str, id| record.lock().unwrap().push(id))), inbox: Some(inbox.clone()), ..Default::default() };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     let before = insert(&mut app);
     app.run("app.changePictureDialog", json!({})).unwrap();
     let id = started.lock().unwrap()[0];
@@ -259,7 +266,8 @@ fn home_shows_the_start_screen_over_the_open_presentation() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     // The app keeps requesting repaints, so step frames instead of run().
     harness.run_steps(2);
@@ -307,7 +315,8 @@ fn ctrl_word_keys_edit_text() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(session, Services::default()),
     );
     harness.run_steps(2);
     let title = harness.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
@@ -385,7 +394,8 @@ fn title_bar_export_opens_the_export_dialog() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     assert!(harness.state().dialog.is_none());
@@ -429,7 +439,8 @@ fn ctrl_v_pastes_the_picture_a_browser_copied_not_its_link() {
                 app.logic(ui.ctx());
                 app.ui(ui);
             },
-            SlideApp::new(session, services),
+            // P3(shell-w10): sh.A2
+            SlideApp::new_base(session, services),
         );
         harness.run_steps(2);
         let shapes_before = harness.state().session.active().unwrap().doc.slides[0].shapes.len();
@@ -463,7 +474,8 @@ fn ctrl_v_pastes_an_image_when_no_paste_event_arrives() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, services),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(session, services),
     );
     harness.run_steps(2);
     let pictures = |app: &SlideApp| {
@@ -498,7 +510,8 @@ fn typing_goes_on_after_tab_in_a_text_box() {
         {
             let mut session = Session::with_new();
             session.prefs.autocorrect = false;
-            SlideApp::new(session, Services::default())
+            // P3(shell-w10): sh.A2
+            SlideApp::new_base(session, Services::default())
         },
     );
     harness.run_steps(2);
@@ -538,7 +551,8 @@ fn tab_in_an_edited_list_keeps_the_keyboard() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let title = harness.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
@@ -563,7 +577,8 @@ fn tab_in_an_edited_list_keeps_the_keyboard() {
 
 #[test]
 fn home_needs_an_open_presentation() {
-    let mut app = SlideApp::new(Session::new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::new(), Services::default());
     app.run("app.home", json!({})).unwrap();
     assert!(!app.backstage_open(), "with nothing open the start screen shows anyway");
 }
@@ -572,11 +587,13 @@ fn home_needs_an_open_presentation() {
 /// the editor's selection stays where it was. Closing the window leaves the document open.
 #[test]
 fn new_window_shows_the_same_document_on_its_own_slide() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("slide.new", &json!({})).unwrap();
     app.session.execute("slide.go", &json!({"index": 1})).unwrap();
     let err = {
-        let mut empty = SlideApp::new(Session::new(), Services::default());
+        // P3(shell-w10): sh.A2
+        let mut empty = SlideApp::new_base(Session::new(), Services::default());
         empty.run("view.newWindow", json!({})).unwrap_err()
     };
     assert!(err.contains("presentation"), "{err}");
@@ -606,7 +623,8 @@ fn new_window_shows_the_same_document_on_its_own_slide() {
 
 #[test]
 fn grid_options_sets_spacing_and_display_or_opens_the_dialog() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     assert!((app.session.prefs.grid_spacing - 6.0).abs() < 1e-9);
     let v = app.run("view.gridOptions", json!({"spacing": 72.0, "snap": false, "smartGuides": false, "gridlines": true, "guides": true})).unwrap();
     assert_eq!(v["spacing"], 72.0);
@@ -642,7 +660,8 @@ fn grid_options_dialog_lists_spacing_and_display() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     harness.state_mut().run("view.gridOptions", json!({})).unwrap();
@@ -685,7 +704,8 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let before = harness.state().session.prefs.clone();
@@ -745,7 +765,8 @@ fn about_dialog_close_and_cancel_close_it() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     harness.state_mut().run("app.about", json!({})).unwrap();
@@ -777,7 +798,8 @@ fn canvas_harness() -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let app = harness.state_mut();
@@ -885,7 +907,8 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let copied = |h: &egui_kittest::Harness<'_, SlideApp>| {
@@ -922,7 +945,8 @@ fn copy_then_paste_shortcut_duplicates_an_object_without_text() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
@@ -951,7 +975,8 @@ fn select_all_follows_the_focused_pane() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     for _ in 0..2 {
@@ -990,7 +1015,8 @@ fn harness() -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::new(), Services::default()),
     )
 }
 
@@ -1039,7 +1065,8 @@ fn recent_entry_can_be_removed() {
 /// The existence probe tells present files from missing ones and never touches remote paths.
 #[test]
 fn recent_exists_tells_missing_from_present() {
-    let mut app = SlideApp::new(Session::new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::new(), Services::default());
     let mut path = std::env::temp_dir();
     path.push(format!("deckcraft-test-172-{}.deckcraft", std::process::id()));
     std::fs::write(&path, b"").unwrap();
@@ -1058,7 +1085,8 @@ fn the_language_dialog_marks_the_selected_text() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let title = harness.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
@@ -1088,7 +1116,8 @@ fn the_language_dialog_marks_the_whole_presentation() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let s = &mut harness.state_mut().session;
@@ -1124,7 +1153,8 @@ fn the_language_dialog_marks_the_whole_presentation_with_nothing_selected() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let s = &mut harness.state_mut().session;
@@ -1184,7 +1214,8 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(session, Services::default()),
     );
     harness.run_steps(2);
     let id = egui::Id::unique("notes_edit");
@@ -1238,7 +1269,8 @@ fn step_app(services: Services) -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), services),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), services),
     );
     h.run_steps(2);
     h
@@ -1399,7 +1431,8 @@ fn animation_preview_plays_on_the_canvas_then_stops() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let none = harness.state_mut().run("animation.preview", json!({})).unwrap();
@@ -1466,7 +1499,8 @@ fn flick_harness() -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     // Fitted: the slide is smaller than the window, so a flick turns the page instead of panning.
@@ -1691,7 +1725,8 @@ fn show_start_refuses_a_from_that_is_not_a_slide() {
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("slide.hide", &json!({"index": 1, "hidden": true})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     let ctx = egui::Context::default();
     for from in [json!(-1), json!(1.5), json!("1"), json!(3), json!(u64::MAX)] {
         assert!(app.run("show.start", json!({"from": from})).is_err(), "{from}");
@@ -1746,7 +1781,8 @@ fn interface_size_applies_when_the_slider_is_let_go() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     harness.state_mut().run("app.preferences", json!({})).unwrap();
@@ -1780,7 +1816,8 @@ fn status_zoom_slider_is_named_without_growing_the_status_bar() {
                 app.logic(ui.ctx());
                 app.ui(ui);
             },
-            SlideApp::new(Session::with_new(), Services::default()),
+            // P3(shell-w10): sh.A2
+            SlideApp::new_base(Session::with_new(), Services::default()),
         );
         harness.run_steps(3);
         let mut zoom = harness.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Zoom");
@@ -1808,7 +1845,8 @@ fn preferences_and_format_pane_name_every_input() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(3);
     harness.state_mut().run("app.preferences", json!({})).unwrap();
@@ -1837,7 +1875,8 @@ fn ui_screenshot_round_trips_through_the_callable_slot() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     let (tx, rx) = std::sync::mpsc::channel();
     harness.state_mut().control_rx = Some(rx);
@@ -1858,7 +1897,8 @@ fn ui_screenshot_round_trips_through_the_callable_slot() {
 /// not need a painted frame for those side effects.
 #[test]
 fn logic_drains_control_without_a_ui_pass() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::channel();
     app.control_rx = Some(rx);
@@ -1874,7 +1914,8 @@ fn logic_drains_control_without_a_ui_pass() {
 /// document or layout change between them must retract the already-appended events too.
 #[test]
 fn synthetic_input_is_one_pending_batch_and_never_replays() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     app.queue_input(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
     let mut raw = egui::RawInput::default();
@@ -1939,7 +1980,8 @@ fn synthetic_input_is_one_pending_batch_and_never_replays() {
 /// losing it.
 #[test]
 fn a_control_click_on_the_first_font_discard_is_requeued_and_lands() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.fonts_ready = true;
     app.styled = true;
     let ctx = egui::Context::default();
@@ -1991,7 +2033,8 @@ fn a_control_click_on_the_first_font_discard_is_requeued_and_lands() {
 /// canvas are unchanged; the injected batch is retracted before it reaches the modal.
 #[test]
 fn synthetic_batch_is_retracted_when_a_modal_opens_first() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     app.queue_input(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
     let mut raw = egui::RawInput::default();
@@ -2018,7 +2061,8 @@ fn synthetic_click_is_consumed_on_its_old_target_before_logic_changes_the_docume
     destination.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
     let data = destination.execute("file.saveBytes", &json!({})).unwrap()["data"].as_str().unwrap().to_string();
 
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.fonts_ready = true;
     app.styled = true;
     let ctx = egui::Context::default();
@@ -2088,7 +2132,8 @@ fn synthetic_click_is_consumed_on_its_old_target_before_logic_changes_the_docume
 /// selection that were on screen when it was queued; each transition is its own target.
 #[test]
 fn input_target_tracks_slideshow_opening_and_palette_selection() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let base = app.input_target();
     app.start_show(0, true);
     assert_ne!(app.input_target(), base, "a slideshow is a different input target");
@@ -2147,7 +2192,8 @@ fn input_target_tracks_slideshow_opening_and_palette_selection() {
 /// different palette entry takes over before the input pass.
 #[test]
 fn input_target_changes_retract_a_queued_click() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     let pointer = || egui::Event::PointerMoved(egui::pos2(10.0, 10.0));
 
@@ -2181,7 +2227,8 @@ fn input_target_changes_retract_a_queued_click() {
 /// the next hook instead of being delivered into the new document.
 #[test]
 fn hidden_logic_pass_carries_a_synthetic_batch_and_drops_it_when_the_document_changes() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::channel();
     app.control_rx = Some(rx);
@@ -2228,7 +2275,8 @@ fn hidden_logic_pass_carries_a_synthetic_batch_and_drops_it_when_the_document_ch
 /// from it; the batch belongs to the carried RawInput and is removed at the next hook.
 #[test]
 fn visible_logic_pass_does_not_retract_from_the_previous_input_state() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::channel();
     app.control_rx = Some(rx);
@@ -2273,7 +2321,8 @@ fn visible_logic_pass_does_not_retract_from_the_previous_input_state() {
 /// after egui has already derived the carried pointer state.
 #[test]
 fn carried_batch_is_consumed_before_the_full_pass_applies_a_control_change() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.fonts_ready = true;
     app.styled = true;
     let ctx = egui::Context::default();
@@ -2327,7 +2376,8 @@ fn carried_batch_is_consumed_before_the_full_pass_applies_a_control_change() {
 /// delivered there, not postponed until the viewport is visible.
 #[test]
 fn hidden_full_pass_receives_synthetic_ui_input() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.fonts_ready = true;
     app.styled = true;
     app.dialog = Some(crate::dialogs::Dialog::new("replaceFonts"));
@@ -2361,7 +2411,8 @@ fn paste_image_event_inserts_one_picture() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     harness.run_steps(2);
     let before = harness.state().session.active().unwrap().doc.slides[0].shapes.len();
@@ -2388,7 +2439,8 @@ fn hidden_viewport_advances_show_and_presenter_clocks_from_logic() {
         raw
     }
 
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("slide.new", &json!({})).unwrap();
     app.session.execute("slide.new", &json!({})).unwrap();
     app.session.execute("transition.timing", &json!({"index": 0, "after": 1000})).unwrap();
@@ -2452,7 +2504,8 @@ fn overdue_visible_logic_does_not_reanchor_a_later_hidden_show() {
         raw
     }
 
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.session.execute("slide.new", &json!({})).unwrap();
     app.session.execute("slide.new", &json!({})).unwrap();
     app.session.execute("transition.timing", &json!({"index": 0, "after": 2500})).unwrap();
@@ -2490,7 +2543,8 @@ fn comments_pane_keeps_its_width_and_resizes() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     h.run_steps(3);
     h.state_mut().run("comment.add", json!({"text": "Check the figures on this slide"})).unwrap();

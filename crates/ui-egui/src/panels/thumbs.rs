@@ -445,7 +445,8 @@ mod tests {
                 app.logic(ui.ctx());
                 app.ui(ui);
             },
-            SlideApp::new(Session::with_new(), Services::default()),
+            // P3(panels-w5): sh.A2
+            SlideApp::new_base(Session::with_new(), Services::default()),
         );
         h.run_steps(3);
         h
@@ -514,7 +515,8 @@ mod tests {
                 app.logic(ui.ctx());
                 app.ui(ui);
             },
-            SlideApp::new(s, Services::default()),
+            // P3(panels-w5): sh.A2
+            SlideApp::new_base(s, Services::default()),
         );
         h.run_steps(3);
         let ids = order(&h);

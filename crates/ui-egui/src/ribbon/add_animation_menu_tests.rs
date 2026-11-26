@@ -11,7 +11,8 @@ fn harness(size: egui::Vec2) -> Harness<'static, SlideApp> {
     let mut session = Session::with_new();
     let id = session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap()["id"].as_u64().unwrap();
     session.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(session, Services::default());
+    // P3(ribbon-w8): sh.A2
+    let mut app = SlideApp::new_base(session, Services::default());
     app.ui.tab = "Animations".into();
     let mut h = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

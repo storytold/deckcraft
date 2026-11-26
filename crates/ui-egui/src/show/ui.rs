@@ -2,7 +2,8 @@ use super::keys::{handle_keys, keyboard};
 use super::media::{
     Pick, Under, gif_hit, media_bar_target, media_hit, on_screen, pointer_on_media_bar, run_media_cues, shapes_under_pointer, show_media,
 };
-use super::presenter::{PresenterTimer, format_elapsed, presenter_window};
+// P3(show-w5): ss.A11
+use super::presenter::{PresenterTimer, presenter_window};
 use super::render::{below_playing_video, fit, part_textures, quad_mesh, render_frame, render_overlay, render_threads, start_prefetch};
 use super::zoom::{
     Zoom, grid_indices, norm_on_slide, paint_grid, see_all_hit, slide_aspect, slide_box, slide_to_screen, toggle_blank, tool_bar_rect, unit_uv,
@@ -54,11 +55,14 @@ struct Sl {
 
 /// Draw and advance the active show, handling hidden frames, timing, input, transitions, and
 /// presenter/reading presentation.
-pub fn ui(app: &mut SlideApp, ui: &mut Ui) {
+pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(show-w5): ss.A9
+    let _ = bcx;
     let ctx = ui.ctx().clone();
     let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
         app.show = None;
-        if let Some(host) = app.services.presenter.as_mut() {
+        // P3(show-w5): sh.A9
+        if let Some(host) = app.services.presenter_base.as_mut() {
             host.close();
         }
         return;
@@ -74,11 +78,13 @@ pub fn ui(app: &mut SlideApp, ui: &mut Ui) {
         return;
     }
     show.observe_visible_frame(now, web_time::Instant::now());
-    begin_show(&ctx, &mut show, &doc, now, app.services.presenter.is_some());
+    // P3(show-w5): sh.A9
+    begin_show(&ctx, &mut show, &doc, now, app.services.presenter_base.is_some());
     let mut out = Out { keep: keyboard(&ctx, &mut show, &doc, now, false), actions: vec![] };
     if show.presenter
         && !show.reading
-        && let Some(host) = app.services.presenter.as_mut()
+        // P3(show-w5): sh.A9
+        && let Some(host) = app.services.presenter_base.as_mut()
     {
         if show.remote_opened && show.presenter_grid && !host.is_open() {
             // A grid left open in the closed popup would hold auto-advance for the rest of the show.
@@ -140,7 +146,8 @@ pub fn ui(app: &mut SlideApp, ui: &mut Ui) {
     if out.keep
         && show.presenter
         && !show.reading
-        && let Some(host) = app.services.presenter.as_mut()
+        // P3(show-w5): sh.A9
+        && let Some(host) = app.services.presenter_base.as_mut()
     {
         if now - show.remote_sent >= 0.2 {
             let next = show.state.peek_next(&doc);
@@ -174,8 +181,10 @@ pub fn ui(app: &mut SlideApp, ui: &mut Ui) {
                 slide: show.state.slide,
                 total: doc.slides.len(),
                 ended: show.ended,
-                notes: doc.slides.get(show.state.slide).map(|s| s.notes_text()).unwrap_or_default(),
-                elapsed: format_elapsed(show.timer.elapsed(now)),
+                // P3(show-w5): ss.A11
+                notes: doc.slides.get(show.state.slide).map(|s| s.notes.clone()).unwrap_or_default(),
+                // P3(show-w5): ss.A11
+                elapsed: show.timer.elapsed(now),
                 paused: show.timer.paused(),
                 notes_px: show.notes_px,
                 blank: show.blank_name().map(str::to_owned),
@@ -580,7 +589,8 @@ fn draw_videos(app: &mut SlideApp, show: &mut Show, f: &Fr, sl: &Sl, painter: &e
         } else {
             slide_box(srect, uv, (sw, sh), (x.x as f32, x.y as f32, x.w as f32, x.h as f32))
         };
-        if crate::media::paint_frame(painter, &app.media, *id, r, clip.crop) {
+        // P3(show-w5): cv.A9
+        if crate::media::paint_frame_base(painter, &app.media, *id, r, clip.crop) {
             framed.push(*id);
         }
     }
@@ -686,7 +696,15 @@ fn draw_slide(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, f: &Fr, painter:
 fn draw_pen_and_hints(ui: &mut Ui, show: &mut Show, f: &Fr, painter: &egui::Painter, pointing: bool) {
     let Fr { ctx, doc, now, full, srect, .. } = *f;
     if let Some(c) = show.blank {
-        painter.rect_filled(full, CornerRadius::ZERO, c);
+        // P3(show-w5): ss.A4
+        painter.rect_filled(
+            full,
+            CornerRadius::ZERO,
+            match c {
+                super::Blank::Black => Color32::BLACK,
+                super::Blank::White => Color32::WHITE,
+            },
+        );
     }
     if !show.goto.is_empty() {
         let label = format!("Go to slide {}", show.goto);
@@ -711,7 +729,8 @@ fn draw_pen_and_hints(ui: &mut Ui, show: &mut Show, f: &Fr, painter: &egui::Pain
             && let Some((nx, ny)) = norm_on_slide(srect, uv, p)
             && let Some(s) = show.strokes.last_mut()
         {
-            s.push(pos2(nx, ny));
+            // P3(show-w5): ss.A4
+            s.push(craft::behavior::kurbo::Point::new(nx as f64 * doc.slide_size.width, ny as f64 * doc.slide_size.height));
         }
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     } else if show.laser {
@@ -729,7 +748,9 @@ fn draw_pen_and_hints(ui: &mut Ui, show: &mut Show, f: &Fr, painter: &egui::Pain
     let pen_col = theme::to_color32(doc.show.pen_color);
     let uv = show.zoom_uv();
     for s in &show.strokes {
-        let pts: Vec<Pos2> = s.iter().map(|q| slide_to_screen(srect, uv, q.x, q.y)).collect();
+        // P3(show-w5): ss.A4
+        let pts: Vec<Pos2> =
+            s.iter().map(|q| slide_to_screen(srect, uv, (q.x / doc.slide_size.width) as f32, (q.y / doc.slide_size.height) as f32)).collect();
         painter.add(egui::Shape::line(pts, Stroke::new(3.0, pen_col)));
     }
     if show.laser
@@ -805,10 +826,12 @@ fn draw_bars(ui: &mut Ui, show: &mut Show, f: &Fr, painter: &egui::Painter, out:
             show.set_laser(!show.laser);
         }
         if b(&mut child, "Black").clicked() {
-            toggle_blank(show, Color32::BLACK);
+            // P3(show-w5): ss.A4
+            toggle_blank(show, super::Blank::Black);
         }
         if b(&mut child, "White").clicked() {
-            toggle_blank(show, Color32::WHITE);
+            // P3(show-w5): ss.A4
+            toggle_blank(show, super::Blank::White);
         }
         if b(&mut child, "All").clicked() {
             show.grid = !show.grid;
@@ -853,7 +876,8 @@ fn finish(app: &mut SlideApp, mut show: Show, f: &Fr, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
-        if let Some(host) = app.services.presenter.as_mut() {
+        // P3(show-w5): sh.A9
+        if let Some(host) = app.services.presenter_base.as_mut() {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);

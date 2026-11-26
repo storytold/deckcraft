@@ -24,7 +24,8 @@ fn harness(select: &[usize]) -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
         .collect();
     let picked: Vec<u32> = select.iter().map(|&i| ids[i].0).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(ribbon-w5): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.tab = "Shape Format".into();
     let mut h = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

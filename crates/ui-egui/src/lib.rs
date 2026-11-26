@@ -368,7 +368,9 @@ pub struct SlideApp {
     /// Canvas screen rect and points-per-slide-point scale (for control & tests).
     pub canvas_rect: Option<egui::Rect>,
     /// The Eyedropper is waiting for a click on the slide.
-    pub eyedropper: Option<eyedropper::State>,
+    pub eyedropper: Option<eyedropper::Armed>,
+    // P3(shell-w11): cv.A1
+    eyedropper_base: Option<eyedropper::State>,
     pub canvas_scale: f32,
     pub slide_rect: Option<egui::Rect>,
     /// Where the canvas texture (the slide and the pasteboard drawn around it) is on screen.
@@ -381,7 +383,9 @@ pub struct SlideApp {
     /// creating or closing a presentation leaves it.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
-    print_previews: app::files::PrintPreviews,
+    print_previews: craft::platform::temp::TempFiles,
+    // P3(shell-w11): sh.A8
+    print_previews_base: app::files::PrintPreviews,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.

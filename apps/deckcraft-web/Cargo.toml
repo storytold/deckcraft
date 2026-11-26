@@ -14,6 +14,7 @@ name = "deckcraft-web"
 path = "src/main.rs"
 
 [dependencies]
+craft = { workspace = true, features = ["ui", "web-host"] }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 # The page command API (storytold/craft-libs#413): window.deckcraft over the control channel.

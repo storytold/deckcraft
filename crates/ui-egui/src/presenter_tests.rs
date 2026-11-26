@@ -8,7 +8,8 @@ use deckcraft_engine::Session;
 
 #[test]
 fn show_presenter_answers_on_and_window() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(show-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let v = app.run("show.presenter", json!({"on": true})).unwrap();
     assert_eq!(v, json!({"on": true, "window": true}));
     let v = app.run("show.presenter", json!({})).unwrap();
@@ -23,7 +24,8 @@ fn presenter_view_needs_a_second_display() {
     // hidden window stalled every frame.
     let presenter = |displays: Option<usize>, setting: bool| {
         let services = Services { displays: Some(Box::new(move || displays)), ..Default::default() };
-        let mut app = SlideApp::new(Session::with_new(), services);
+        // P3(show-w10): sh.A2
+        let mut app = SlideApp::new_base(Session::with_new(), services);
         app.ui.presenter_view = setting;
         app.start_show(0, false);
         app.show.as_ref().map(|s| s.presenter)

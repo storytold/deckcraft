@@ -8,7 +8,8 @@ use super::{
 
 /// Render transition preview, gallery, options, sound, and timing controls for the current
 /// slide.
-pub(super) fn transitions(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w8): rb.A4
+pub(super) fn transitions_base(app: &mut SlideApp, ui: &mut Ui) {
     let cur = app.session.active().and_then(|d| d.current_slide().and_then(|s| s.transition.clone()));
     let kind = cur.as_ref().map(|t| t.kind.clone()).unwrap_or_else(|| "none".into());
     group(ui, |ui| {
@@ -243,4 +244,11 @@ pub fn paint_transition_tile(p: &egui::Painter, r: Rect, (id, label): (&str, &st
 pub(super) fn transition_effect_rows(kind: &str, current: Option<&str>) -> Vec<(&'static str, bool)> {
     let opts = deckcraft_model::anim::TRANSITIONS.iter().find(|x| x.0 == kind).map(|x| x.4).unwrap_or(&[]);
     marked_options(opts, current)
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w8): rb.A4
+pub(crate) fn transitions(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

@@ -53,7 +53,8 @@ fn header_footer_apply_keeps_an_existing_date_format() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, crate::Services::default()),
+        // P3(dialogs-w19): sh.A2
+        SlideApp::new_base(session, crate::Services::default()),
     );
     harness.run_steps(2);
     assert_eq!(date_fields(harness.state()), vec!["datetime4".to_string()]);
@@ -94,7 +95,8 @@ fn export_dialog_writes_an_animated_gif() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, services),
+        // P3(dialogs-w19): sh.A2
+        SlideApp::new_base(session, services),
     );
     harness.run_steps(2);
     harness.state_mut().run("app.exportDialog", json!({})).unwrap();
@@ -145,7 +147,8 @@ fn export_dialog_writes_a_png_with_a_transparent_background() {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(deckcraft_engine::Session::with_new(), services),
+        // P3(dialogs-w19): sh.A2
+        SlideApp::new_base(deckcraft_engine::Session::with_new(), services),
     );
     harness.run_steps(2);
     harness.state_mut().run("app.exportDialog", json!({})).unwrap();

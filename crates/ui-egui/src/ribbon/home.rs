@@ -1,5 +1,6 @@
+// P3(ribbon-w6): rb.A16
 use super::arrange::arrange_menu;
-use super::galleries::{cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
+use super::galleries::{cref_param, effects_menu, outline_menu_base, quick_styles, shapes_gallery, smartart_gallery};
 use super::{
     Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, Value, big, big_button, big_button_ex, color_split, dropdown, enabled,
     fmt_state, group, icon_toggle, json, pos2, rows, run, scheme, small, small_button, small_button_ex, small_button_named, toggle, vec2, widgets,
@@ -385,7 +386,14 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
                     }
                 });
                 let r = icon_toggle(ui, Icon::SmartArt, "Convert to Diagram", enabled(app, "smartArt.fromText"), false);
-                egui::Popup::menu(&r).show(|ui| smartart_gallery(app, ui, "smartArt.fromText", json!({}), "", ("", ""), None));
+                // P3(ribbon-w6): rb.A16
+                egui::Popup::menu(&r).show(|ui| {
+                    craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| {
+                        smartart_gallery(app, ui, cx, "smartArt.fromText", json!({}), "", ("", ""), None)
+                    })
+                    .inner
+                    .unwrap_or_default()
+                });
                 if ui.add_enabled(en, egui::Button::new("Paragraph…").min_size(vec2(88.0, 22.0))).on_hover_text("Paragraph").clicked() {
                     run(app, "format.paragraphDialog", json!({}));
                 }
@@ -400,16 +408,30 @@ fn drawing_group(app: &mut SlideApp, ui: &mut Ui) {
         let en = enabled(app, "shape.insert");
         let r = big_button(ui, Icon::Shapes, "Shapes", en).on_hover_text("Shapes");
         egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
+            // P3(ribbon-w6): rb.A16
+            if let Some(p) = craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| shapes_gallery(ui, cx))
+                .inner
+                .flatten()
+            {
                 app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
             }
         });
         big(app, ui, Icon::TextBox, "Text Box", "insert.textBox", json!({}));
         let sel = enabled(app, "shape.fill");
         let r = big_button(ui, Icon::Arrange, "Arrange", sel);
-        egui::Popup::menu(&r).show(|ui| arrange_menu(app, ui));
+        // P3(ribbon-w6): rb.A16
+        egui::Popup::menu(&r).show(|ui| {
+            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| arrange_menu(app, ui, cx))
+                .inner
+                .unwrap_or_default()
+        });
         let r = big_button(ui, Icon::QuickStyles, "Quick\nStyles", sel);
-        egui::Popup::menu(&r).width(330.0).show(|ui| quick_styles(app, ui));
+        // P3(ribbon-w6): rb.A16
+        egui::Popup::menu(&r).width(330.0).show(|ui| {
+            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| quick_styles(app, ui, cx))
+                .inner
+                .unwrap_or_default()
+        });
         rows(ui, |ui| {
             let sc = scheme(app);
             let (m, a) = small_button_ex(ui, Icon::ShapeFill, "Shape Fill", sel, false, true);
@@ -436,17 +458,24 @@ fn drawing_group(app: &mut SlideApp, ui: &mut Ui) {
                 run(app, "shape.line", json!({"color": c}));
             }
             if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| outline_menu(app, ui, &sc));
+                // P3(ribbon-w6): rb.A16
+                widgets::color_popup(&a).show(|ui| outline_menu_base(app, ui, &sc));
             }
             let (main, arrow) = small_button_ex(ui, Icon::ShapeEffects, "Shape Effects", sel, false, true);
             if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| effects_menu(app, ui));
+                // P3(ribbon-w6): rb.A16
+                widgets::split_menu(&main, &arrow, |ui| {
+                    craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| effects_menu(app, ui, cx))
+                        .inner
+                        .unwrap_or_default()
+                });
             }
         });
     });
 }
 
-pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w6): rb.A4
+pub(super) fn home_base(app: &mut SlideApp, ui: &mut Ui) {
     let st = fmt_state(app);
     clipboard_group(app, ui);
     slides_group(app, ui);
@@ -478,4 +507,11 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
 pub(super) fn painter_toggle(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, cmd: &str, armed: bool) {
     let _ = (app, ui, icon, label, cmd, armed);
     todo!("rb.A19")
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w6): rb.A4
+pub(crate) fn home(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

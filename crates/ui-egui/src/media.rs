@@ -325,7 +325,8 @@ impl MediaHost {
     }
 
     /// The current video frame of shape `id`, once one has decoded.
-    pub fn texture(&self, id: ShapeId) -> Option<&TextureHandle> {
+    // P3(canvas-w14): cv.A9
+    fn texture_base(&self, id: ShapeId) -> Option<&TextureHandle> {
         self.videos.get(&id).and_then(|v| v.tex.as_ref())
     }
 
@@ -455,8 +456,10 @@ fn crop_uv(crop: [f64; 4]) -> Rect {
 
 /// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
 /// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(painter: &egui::Painter, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
-    let Some(tex) = host.texture(id) else { return false };
+// P3(canvas-w14): cv.A9
+pub(crate) fn paint_frame_base(painter: &egui::Painter, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+    // P3(canvas-w14): cv.A9
+    let Some(tex) = host.texture_base(id) else { return false };
     if crop.iter().any(|v| *v > 0.0) {
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
         painter.image(tex.id(), rect, crop_uv(crop), Color32::WHITE);
@@ -809,7 +812,8 @@ mod tests {
         assert!(host.videos.get(&id).is_some_and(|v| v.feed.is_none()), "VP8 opens no video feed");
         host.tick_clock(0.1, &mut s);
         host.sync_video_textures(&egui::Context::default());
-        assert!(host.texture(id).is_none(), "no VP8 frame exists to show");
+        // P3(canvas-w14): cv.A9
+        assert!(host.texture_base(id).is_none(), "no VP8 frame exists to show");
     }
 
     #[test]
@@ -888,4 +892,19 @@ mod tests {
         assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_some()), "the seek got a decoder");
         assert_eq!(host.videos.values().filter(|v| v.feed.is_some()).count(), MAX_VIDEO_FEEDS);
     }
+}
+
+impl MediaHost {
+    /// Returns the cached current video frame of the shape, once one has decoded.
+    pub fn texture(&self, id: ShapeId) -> Option<craft::ui::primitives::CachedTexture> {
+        let _ = (id,);
+        todo!("cv.A9")
+    }
+}
+
+/// Appends the playing video frame as shapes and reports whether a frame was available.
+#[allow(dead_code)] // P3(canvas-w14): cv.A9
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+    let _ = (shapes, host, id, rect, crop);
+    todo!("cv.A9")
 }

@@ -17,7 +17,8 @@ fn comment_nav(app: &mut SlideApp, ui: &mut Ui, forward: bool) {
     }
 }
 
-pub(super) fn review(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w9): rb.A4
+pub(super) fn review_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         big(app, ui, Icon::Spelling, "Spelling", "app.dialog", json!({"id": "spelling"}));
         big(app, ui, Icon::Thesaurus, "Thesaurus", "review.thesaurusPane", json!({}));
@@ -55,4 +56,11 @@ pub(super) fn review(app: &mut SlideApp, ui: &mut Ui) {
             let _ = app.run("view.pane", json!({"pane": "comments", "toggle": true}));
         }
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w9): rb.A4
+pub(crate) fn review(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

@@ -31,7 +31,8 @@ fn browse_button_applies_the_picked_files_theme() {
     };
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "title", "title": "Hello"})).unwrap();
-    let mut app = SlideApp::new(s, services);
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(s, services);
     app.ui.tab = "Design".into();
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

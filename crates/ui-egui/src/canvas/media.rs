@@ -1,7 +1,8 @@
 use super::{Rect, Sense, SlideApp, Target, Ui, Xf, json, pos2, screen_rect, vec2};
 
 /// Play/pause on an animated GIF under the pointer or selected on its own.
-pub(super) fn gif_buttons(app: &mut SlideApp, ui: &mut Ui, xf: Xf, gifs: &[crate::media::Gif]) {
+// P3(canvas-w14): cv.A3
+pub(super) fn gif_buttons_base(app: &mut SlideApp, ui: &mut Ui, xf: Xf, gifs: &[crate::media::Gif]) {
     let Some(d) = app.session.active() else { return };
     if d.selection.text.is_some() || app.session.tool.dragging() {
         return;
@@ -36,7 +37,8 @@ pub(super) fn media_frames(app: &SlideApp, painter: &egui::Painter, xf: Xf) {
     }
     for (id, x, clip) in crate::media::slide_media(&d.doc, d.selection.slide) {
         if clip.video {
-            crate::media::paint_frame(painter, &app.media, id, screen_rect(xf, &x), clip.crop);
+            // P3(canvas-w14): cv.A9
+            crate::media::paint_frame_base(painter, &app.media, id, screen_rect(xf, &x), clip.crop);
         }
     }
 }
@@ -85,5 +87,12 @@ pub(crate) fn show_frames(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &
 #[allow(dead_code)] // P3(canvas-w14): cv.A3
 pub(crate) fn show_controls(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
     let _ = (app, ui, space);
+    todo!("cv.A3")
+}
+
+/// Shows the GIF pause buttons over the slide picture.
+#[allow(dead_code)] // P3(canvas-w14): cv.A3
+pub(crate) fn gif_buttons(app: &mut SlideApp, ui: &mut Ui, space: &craft::ui::canvas::CanvasSpace, gifs: &[crate::media::Gif]) {
+    let _ = (app, ui, space, gifs);
     todo!("cv.A3")
 }

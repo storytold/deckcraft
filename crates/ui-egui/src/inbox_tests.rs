@@ -45,7 +45,8 @@ fn setup() -> (SlideApp, Inbox, Arc<Mutex<Vec<(String, u64)>>>) {
         })),
         ..Default::default()
     };
-    (SlideApp::new(Session::with_new(), services), inbox, started)
+    // P3(shell-w6): sh.A2
+    (SlideApp::new_base(Session::with_new(), services), inbox, started)
 }
 
 fn deliver(inbox: &Inbox, id: u64, name: &str, bytes: Vec<u8>) {

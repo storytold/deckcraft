@@ -392,7 +392,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             deckcraft_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
-            let mut app = SlideApp::new(Session::new(), services);
+            // P3(platform-w3): sh.A2
+            let mut app = SlideApp::new_base(Session::new(), services);
             // Presenter View asks winit how many displays there are when a show starts.
             #[cfg(all(unix, not(target_os = "macos")))]
             if let Some(window) = cc.winit_window().cloned() {
@@ -458,7 +459,8 @@ mod tests {
     fn on_exit_ends_the_process_on_macos() {
         if std::env::var_os("DECKCRAFT_TEST_ON_EXIT").is_some() {
             let mut app = App(
-                SlideApp::new(Session::new(), Services::default()),
+                // P3(platform-w3): sh.A2
+                SlideApp::new_base(Session::new(), Services::default()),
                 #[cfg(target_os = "macos")]
                 fmv_macos_events::Inbox::default(),
             );
@@ -543,7 +545,8 @@ mod tests {
             let runs = std::rc::Rc::new(std::cell::Cell::new(0));
             let counted = runs.clone();
             let services = Services { at_exit: Some(Box::new(move || counted.set(counted.get() + 1))), ..Default::default() };
-            let mut app = App(SlideApp::new(Session::new(), services));
+            // P3(platform-w3): sh.A2
+            let mut app = App(SlideApp::new_base(Session::new(), services));
             eframe::App::on_exit(&mut app);
             assert_eq!(runs.get(), 1);
             eframe::App::on_exit(&mut app);

@@ -29,7 +29,8 @@ fn photo_album_button(app: &mut SlideApp, ui: &mut Ui) {
 
 // ---------- Insert ----------
 
-pub(super) fn insert(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w7): rb.A4
+pub(super) fn insert_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let (main, arrow) = big_button_ex(ui, Icon::NewSlide, "New\nSlide", enabled(app, "slide.new"), true, false);
         if main.clicked() {
@@ -66,7 +67,11 @@ pub(super) fn insert(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::Shapes, "Shapes", enabled(app, "shape.insert"));
         egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
+            // P3(ribbon-w7): rb.A16
+            if let Some(p) = craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| shapes_gallery(ui, cx))
+                .inner
+                .flatten()
+            {
                 app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
             }
         });
@@ -271,4 +276,11 @@ pub(super) fn chart_menu_types() -> Vec<Option<deckcraft_model::chart::ChartType
     v.push(None);
     v.extend(ChartType::OFFICE_2016.iter().copied().filter(|k| !ChartType::MAIN.contains(k)).map(Some));
     v
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w7): rb.A4
+pub(crate) fn insert(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

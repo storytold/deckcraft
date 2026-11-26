@@ -20,7 +20,8 @@ fn harness() -> Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, Services::default()),
+        // P3(canvas-w13): sh.A2
+        SlideApp::new_base(session, Services::default()),
     );
     h.run_steps(4);
     h
@@ -123,7 +124,8 @@ fn set_transparent_color_takes_the_colour_clicked_in_the_picture() {
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let data = deckcraft_engine::cmd::base64_encode(&png);
     session.execute("insert.picture", &json!({"data": data, "name": "a.png", "rect": [100, 100, 400, 200]})).unwrap();
-    let mut app = SlideApp::new(session, Services::default());
+    // P3(canvas-w13): sh.A2
+    let mut app = SlideApp::new_base(session, Services::default());
     app.ui.tab = "Picture Format".into();
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

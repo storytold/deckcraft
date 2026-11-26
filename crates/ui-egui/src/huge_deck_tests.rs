@@ -18,7 +18,8 @@ fn harness(n: usize) -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(s, Services::default()),
+        // P3(shell-w10): sh.A2
+        SlideApp::new_base(s, Services::default()),
     )
 }
 

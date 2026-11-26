@@ -12,7 +12,8 @@ fn harness() -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 320.0, 80.0], "text": "Hello"})).unwrap();
     let _ = s.execute("text.exit", &json!({}));
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w9): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());

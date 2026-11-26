@@ -12,7 +12,8 @@ fn harness() -> Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(deckcraft_engine::Session::with_new(), Services::default()),
+        // P3(dialogs-w9): sh.A2
+        SlideApp::new_base(deckcraft_engine::Session::with_new(), Services::default()),
     );
     h.run_steps(2);
     h

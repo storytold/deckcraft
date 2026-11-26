@@ -44,8 +44,8 @@ pub struct Snapshot {
     pub slide: usize,
     pub total: usize,
     pub ended: bool,
-    pub notes: String,
-    pub elapsed: String,
+    pub notes: deckcraft_model::TextBody,
+    pub elapsed: f64,
     pub paused: bool,
     pub notes_px: f32,
     pub blank: Option<String>,
@@ -103,6 +103,10 @@ impl DeltaCache {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
+    /// Runs a show command, including the typed slide-number commands.
+    Run {
+        command: String,
+    },
     Key {
         name: String,
         command: bool,
@@ -164,7 +168,8 @@ impl View {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Command> {
-        if !self.prepare(ui.ctx(), &snapshot.notes) {
+        // P3(show-w8): ss.A11
+        if !self.prepare(ui.ctx(), &snapshot.notes.text()) {
             return Vec::new();
         }
         let mut commands = Vec::new();
@@ -206,7 +211,8 @@ impl View {
         update(ui.ctx(), "remote-next", &mut self.previous_next, &mut self.next, &snapshot.next);
         let key = |name: &str| Command::Key { name: name.into(), command: false, shift: false, alt: false, ctrl: false };
         ui.horizontal_wrapped(|ui| {
-            ui.heading(&snapshot.elapsed);
+            // P3(show-w8): ss.A11
+            ui.heading(crate::show::format_elapsed(snapshot.elapsed));
             ui.label(format!("Slide {} of {}", snapshot.slide.saturating_add(1), snapshot.total));
             for (label, name) in [("◀ Previous", "ArrowLeft"), ("Next ▶", "ArrowRight")] {
                 if ui.button(label).clicked() {
@@ -286,7 +292,8 @@ impl View {
             });
             egui::ScrollArea::vertical().show(right, |ui| {
                 ui.label(
-                    egui::RichText::new(if snapshot.notes.is_empty() { "No notes." } else { &snapshot.notes })
+                    // P3(show-w8): ss.A11
+                    egui::RichText::new(if snapshot.notes.is_empty() { "No notes.".to_owned() } else { snapshot.notes.text() })
                         .size(snapshot.notes_px.clamp(10.0, 72.0)),
                 );
             });
@@ -344,8 +351,10 @@ mod tests {
             slide: 0,
             total: 2,
             ended: false,
-            notes: String::new(),
-            elapsed: "00:00:00".into(),
+            // P3(show-w8): ss.A11
+            notes: deckcraft_model::TextBody::default(),
+            // P3(show-w8): ss.A11
+            elapsed: 0.0,
             paused: false,
             notes_px: 18.0,
             blank: None,
@@ -447,12 +456,14 @@ mod tests {
         let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
         let japanese = "\u{65e5}\u{672c}\u{8a9e}";
         let korean = "\u{d55c}\u{ae00}";
-        data.notes = format!("{arabic} {japanese} {korean}");
+        // P3(show-w8): ss.A11
+        data.notes = deckcraft_model::TextBody::from_text(&format!("{arabic} {japanese} {korean}"));
         let mut installing = 0;
         let mut layouts = 0;
         for _ in 0..4 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                if !view.prepare(ui.ctx(), &data.notes) {
+                // P3(show-w8): ss.A11
+                if !view.prepare(ui.ctx(), &data.notes.text()) {
                     installing += 1;
                     assert!(view.ui(ui, &data).is_empty(), "no commands during a discarded font-install pass");
                     return;
@@ -481,8 +492,10 @@ mod tests {
             slide: 0,
             total: 3,
             ended: false,
-            notes: "Synthetic notes".into(),
-            elapsed: "00:00:00".into(),
+            // P3(show-w8): ss.A11
+            notes: deckcraft_model::TextBody::from_text("Synthetic notes"),
+            // P3(show-w8): ss.A11
+            elapsed: 0.0,
             paused: false,
             notes_px: 18.0,
             blank: None,
@@ -544,4 +557,45 @@ mod tests {
             assert!(Preview { width, height, rgba }.image().is_none());
         }
     }
+}
+
+impl Command {
+    /// Reads a presenter message from the link payload.
+    pub fn from_payload(text: &str) -> Option<Command> {
+        let _ = (text,);
+        todo!("ss.A11")
+    }
+    /// Writes the presenter message inside the link envelope.
+    pub fn to_payload(&self) -> String {
+        todo!("ss.A11")
+    }
+}
+
+impl Snapshot {
+    /// Reads a presenter message from the link payload.
+    pub fn from_payload(text: &str) -> Option<Snapshot> {
+        let _ = (text,);
+        todo!("ss.A11")
+    }
+    /// Writes the presenter message inside the link envelope.
+    pub fn to_payload(&self) -> String {
+        todo!("ss.A11")
+    }
+}
+
+/// A presenter snapshot with the preview changes carried by its payload.
+pub struct SnapshotDelta {
+    /// The current presenter state.
+    pub snapshot: Snapshot,
+    /// Whether the current slide preview changed.
+    pub current_changed: bool,
+    /// Whether the next slide preview changed.
+    pub next_changed: bool,
+}
+
+/// Merges a presenter delta with the previous snapshot.
+#[allow(dead_code)] // P3(show-w8): ss.A11
+pub fn merge(previous: Option<&Snapshot>, delta: SnapshotDelta) -> Snapshot {
+    let _ = (previous, delta);
+    todo!("ss.A11")
 }

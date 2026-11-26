@@ -155,7 +155,8 @@ mod tests {
     #[test]
     fn opens_in_the_background_and_adds_the_document() {
         let path = saved_deck("ok", 3);
-        let mut app = SlideApp::new(Session::new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
         app.open_path_in_background(&path);
         assert!(app.opening.is_some(), "the read runs on a thread");
         wait(&mut app);
@@ -170,7 +171,8 @@ mod tests {
     #[test]
     fn cancel_drops_the_result() {
         let path = saved_deck("cancel", 2);
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::with_new(), crate::Services::default());
         app.open_path_in_background(&path);
         app.cancel_opening();
         assert!(app.opening.is_none());
@@ -182,7 +184,8 @@ mod tests {
 
     #[test]
     fn errors_are_shown_and_a_second_open_waits() {
-        let mut app = SlideApp::new(Session::new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
         app.open_path_in_background("/nonexistent/deckcraft/missing.pptx");
         app.open_path_in_background("/nonexistent/deckcraft/other.pptx");
         assert!(app.status.as_ref().is_some_and(|(m, _)| m.starts_with("Still opening missing.pptx")));
@@ -196,7 +199,8 @@ mod tests {
     #[test]
     fn the_progress_window_shows_and_cancel_closes_it() {
         use egui_kittest::kittest::Queryable;
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::with_new(), crate::Services::default());
         // A read that never answers: the window stays until Cancel.
         let (_tx, rx) = std::sync::mpsc::channel();
         app.opening = Some(Opening { path: "/decks/Big deck.pptx".into(), started_ms: crate::now_ms(), generation: 1, rx });
@@ -237,7 +241,8 @@ mod tests {
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, include_bytes!("../../ppt/tests/fixtures/old-talk.pps")).unwrap();
         for path in [saved_as("Talk.PPSX", 3), legacy.to_string_lossy().to_string()] {
-            let mut app = SlideApp::new(Session::new(), crate::Services::default());
+            // P3(shell-w3): sh.A2
+            let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
             assert!(app.open_from_system(std::slice::from_ref(&path)).is_empty());
             assert_eq!(app.session.documents().len(), 1);
             let show = app.show.as_ref().expect("the slide show started");
@@ -253,7 +258,8 @@ mod tests {
     fn a_pptx_from_the_system_opens_for_editing() {
         let pptx = saved_as("edit.pptx", 3);
         let ppsx = saved_as("first.ppsx", 2);
-        let mut app = SlideApp::new(Session::new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
         assert!(app.open_from_system(std::slice::from_ref(&pptx)).is_empty());
         assert!(app.show.is_none());
         assert!(app.open_from_system(&[ppsx.clone(), pptx.clone()]).is_empty());
@@ -267,7 +273,8 @@ mod tests {
     #[test]
     fn file_open_opens_a_ppsx_for_editing() {
         let path = saved_as("open.ppsx", 2);
-        let mut app = SlideApp::new(Session::new(), crate::Services::default());
+        // P3(shell-w3): sh.A2
+        let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
         app.open_path_in_background(&path);
         wait(&mut app);
         assert_eq!(app.session.active().unwrap().doc.slides.len(), 2);
@@ -282,7 +289,8 @@ mod tests {
     fn leaving_the_ppsx_show_keeps_the_deck_open() {
         let path = saved_as("leave.ppsx", 2);
         for leave in [egui::Key::Escape, egui::Key::ArrowRight] {
-            let mut app = SlideApp::new(Session::new(), crate::Services::default());
+            // P3(shell-w3): sh.A2
+            let mut app = SlideApp::new_base(Session::new(), crate::Services::default());
             assert!(app.open_from_system(std::slice::from_ref(&path)).is_empty());
             let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
                 |ui, app: &mut SlideApp| {

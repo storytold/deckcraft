@@ -1,4 +1,5 @@
-use super::arrange::{arrange_group, size_group};
+// P3(ribbon-w10): rb.A16
+use super::arrange::{arrange_group_base, size_group_base};
 use super::galleries::{cref_param, shapes_gallery};
 use super::{
     Color32, CornerRadius, Icon, Rect, SlideApp, Stroke, Ui, Value, big, big_button, color_split, enabled, group, json, pos2, rows, run, scheme,
@@ -7,7 +8,8 @@ use super::{
 
 /// Render the Picture Format tab's corrections, colour, artistic effects, transparency, styles,
 /// border, and picture actions.
-pub(super) fn picture_format(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w10): rb.A4
+pub(super) fn picture_format_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::RemoveBackground, "Remove\nBackground", enabled(app, "picture.removeBackground"));
         egui::Popup::menu(&r).show(|ui| {
@@ -169,12 +171,17 @@ pub(super) fn picture_format(app: &mut SlideApp, ui: &mut Ui) {
         }
         big(app, ui, Icon::AltText, "Alt\nText", "app.dialog", json!({"id": "altText"}));
     });
-    arrange_group(app, ui);
+    // P3(ribbon-w10): rb.A16
+    arrange_group_base(app, ui);
     group(ui, |ui| {
         let r = big_button(ui, Icon::Crop, "Crop", true);
         egui::Popup::menu(&r).show(|ui| {
             ui.label("Crop to Shape");
-            if let Some(p) = shapes_gallery(ui) {
+            // P3(ribbon-w10): rb.A16
+            if let Some(p) = craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| shapes_gallery(ui, cx))
+                .inner
+                .flatten()
+            {
                 run(app, "shape.change", json!({"preset": p}));
             }
             ui.separator();
@@ -185,7 +192,8 @@ pub(super) fn picture_format(app: &mut SlideApp, ui: &mut Ui) {
             }
         });
     });
-    size_group(app, ui);
+    // P3(ribbon-w10): rb.A16
+    size_group_base(app, ui);
 }
 
 const STYLE_TILE: egui::Vec2 = vec2(56.0, 44.0);
@@ -320,4 +328,11 @@ fn compress_menu(app: &mut SlideApp, ui: &mut Ui) {
         }
         ui.close();
     }
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w10): rb.A4
+pub(crate) fn picture_format(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

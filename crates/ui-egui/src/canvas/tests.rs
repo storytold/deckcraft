@@ -100,7 +100,8 @@ fn harness() -> Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(canvas-w11): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     h.run_steps(3);
     h
@@ -320,7 +321,8 @@ fn app_with_table() -> (egui_kittest::Harness<'static, SlideApp>, deckcraft_mode
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(s, Services::default()),
+        // P3(canvas-w11): sh.A2
+        SlideApp::new_base(s, Services::default()),
     );
     // The app keeps requesting repaints, so step frames instead of run().
     harness.run_steps(2);

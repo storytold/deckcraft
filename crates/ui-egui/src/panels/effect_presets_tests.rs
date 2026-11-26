@@ -14,7 +14,8 @@ fn harness() -> Harness<'static, SlideApp> {
     let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(panels-w9): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.pane = Some("format".into());
     app.ui.format_tab = "effects".into();
     let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(

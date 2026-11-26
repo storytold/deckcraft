@@ -272,8 +272,10 @@ impl Popup {
 impl eframe::App for Popup {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snapshot = self.snapshot.borrow();
-        let notes = snapshot.as_ref().map_or("", |snapshot| snapshot.notes.as_str());
-        if !self.view.prepare(ui.ctx(), notes) {
+        // P3(show-w8): ss.A11
+        let notes = snapshot.as_ref().map(|snapshot| snapshot.notes.text()).unwrap_or_default();
+        // P3(show-w8): ss.A11
+        if !self.view.prepare(ui.ctx(), &notes) {
             return;
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -302,5 +304,32 @@ impl Drop for Popup {
         if let Some(window) = web_sys::window() {
             let _ = window.remove_event_listener_with_callback("message", self.listener.as_ref().unchecked_ref());
         }
+    }
+}
+
+/// Creates the opener side of the presenter popup link.
+#[allow(dead_code)] // P3(show-w8): ss.A13
+pub fn opener(ctx: &egui::Context) -> Option<Box<dyn craft::web_host::link::WindowLink>> {
+    let _ = (ctx,);
+    todo!("ss.A13")
+}
+
+/// The popup page showing the presenter body as its own show scope instance.
+#[allow(dead_code)] // P3(show-w8): ss.A13
+pub struct PopupApp;
+
+impl PopupApp {
+    /// Installs the popup runtime and opens its presenter page, reporting an unavailable peer.
+    #[allow(dead_code)] // P3(show-w8): ss.A13
+    pub fn new(ctx: &egui::Context, install: craft::ui::runtime::InstallSpec) -> Result<Self, String> {
+        let _ = (ctx, install);
+        todo!("ss.A13")
+    }
+}
+
+impl eframe::App for PopupApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let _ = (ui, frame);
+        todo!("ss.A13")
     }
 }

@@ -77,7 +77,8 @@ fn pick_hex(h: &mut Harness<'_, SlideApp>, button: &str, hex: &str) {
 #[test]
 fn shape_pattern_fill_picks_a_preset_from_the_gallery() {
     let (s, id) = patterned_shape();
-    let mut h = harness(SlideApp::new(s, Services::default()), "format");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "format");
     let _ = h.get_by_label("Pattern fill");
     assert!(h.query_by_label("Transparency").is_none(), "a pattern has no solid-fill transparency");
     assert_eq!(crate::fillui::pattern_gallery().count(), 48);
@@ -103,7 +104,8 @@ fn shape_pattern_fill_keeps_preset_and_system_colors() {
     let fg = json!({"preset": "red", "lumMod": 50000});
     let bg = json!({"system": "window", "last": "#F0F0F0"});
     s.execute("shape.fill", &json!({"pattern": {"preset": "pct25", "fg": fg, "bg": bg}})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()), "format");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "format");
     let before = shape_pattern(&h, id);
     assert!(matches!(before.fg.base, ColorBase::Preset { .. }) && matches!(before.bg.base, ColorBase::System { .. }));
     h.get_by_label("Zig zag").click();
@@ -118,7 +120,8 @@ fn shape_pattern_fill_keeps_preset_and_system_colors() {
 #[test]
 fn pattern_gallery_shows_which_swatch_has_keyboard_focus() {
     let (s, _) = patterned_shape();
-    let mut h = harness(SlideApp::new(s, Services::default()), "format");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "format");
     let r = h.get_by_label("Zig zag").rect();
     let accent = crate::theme::Tokens::get(&h.ctx).accent;
     let outlined = |h: &Harness<'_, SlideApp>| {
@@ -141,7 +144,8 @@ fn pattern_gallery_shows_which_swatch_has_keyboard_focus() {
 fn shape_solid_fill_keeps_its_transparency_without_a_pattern_gallery() {
     let (mut s, _) = patterned_shape();
     s.execute("shape.fill", &json!({"color": "accent2"})).unwrap();
-    let h = harness(SlideApp::new(s, Services::default()), "format");
+    // P3(panels-w10): sh.A2
+    let h = harness(SlideApp::new_base(s, Services::default()), "format");
     // 0.37 exposes the slider's numeric entry as a SpinButton with the same name; the slider is
     // the control the user drags.
     let _ = h.get_by_role_and_label(Role::Slider, "Transparency");
@@ -152,7 +156,8 @@ fn shape_solid_fill_keeps_its_transparency_without_a_pattern_gallery() {
 #[test]
 fn shape_pattern_fill_sets_its_foreground_and_background_colors() {
     let (s, id) = patterned_shape();
-    let mut h = harness(SlideApp::new(s, Services::default()), "format");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "format");
     pick_hex(&mut h, "Foreground color", "00FF00");
     let pt = shape_pattern(&h, id);
     assert_eq!(pt.fg, ColorRef::rgb(Rgba::from_hex("00FF00").unwrap()));
@@ -167,7 +172,8 @@ fn shape_pattern_fill_sets_its_foreground_and_background_colors() {
 fn background_pattern_fill_offers_every_preset_and_both_colors() {
     let mut s = Session::with_new();
     s.execute("design.background", &json!({"pattern": {"preset": "pct20", "fg": "accent1", "bg": "bg1"}})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()), "background");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "background");
     h.get_by_label("Zig zag").click();
     h.run_steps(2);
     assert_eq!(background_pattern(&h).preset, "zigZag");
@@ -181,7 +187,8 @@ fn background_pattern_fill_keeps_a_system_color() {
     let mut s = Session::with_new();
     let bg = json!({"system": "window", "last": "#F0F0F0"});
     s.execute("design.background", &json!({"pattern": {"preset": "pct20", "fg": "accent1", "bg": bg}})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()), "background");
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()), "background");
     let before = background_pattern(&h).bg;
     assert!(matches!(before.base, ColorBase::System { .. }));
     h.get_by_label("Zig zag").click();

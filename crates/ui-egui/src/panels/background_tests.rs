@@ -37,7 +37,8 @@ fn picture_mode(h: &Harness<'_, SlideApp>) -> PictureMode {
 fn picture_fill_shows_transparency_and_tiling() {
     let mut s = Session::with_new();
     s.execute("design.background", &json!({"picture": PNG, "name": "dot.png"})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()));
     assert!(h.query_all_by_label("Format Background").next().is_some(), "the pane is open");
     let _ = h.get_by_label("Picture or texture fill");
     assert!(h.query_all_by_label("Transparency").next().is_some());
@@ -54,7 +55,8 @@ fn picture_fill_shows_transparency_and_tiling() {
 fn solid_fill_shows_transparency_without_tile_options() {
     let mut s = Session::with_new();
     s.execute("design.background", &json!({"color": "accent1"})).unwrap();
-    let h = harness(SlideApp::new(s, Services::default()));
+    // P3(panels-w10): sh.A2
+    let h = harness(SlideApp::new_base(s, Services::default()));
     assert!(h.query_all_by_label("Transparency").next().is_some());
     let _ = h.get_by_label("Solid fill");
     assert!(h.query_by_label("Tile picture as texture").is_none());
@@ -66,7 +68,8 @@ fn apply_to_all_copies_the_picture() {
     s.execute("design.background", &json!({"picture": PNG, "name": "dot.png"})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("slide.go", &json!({"index": 0})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
+    // P3(panels-w10): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()));
     h.get_by_label("Apply to All").click();
     h.run_steps(2);
     let doc = &h.state().session.active().unwrap().doc;

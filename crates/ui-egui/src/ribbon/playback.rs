@@ -1,6 +1,7 @@
 use super::{Icon, ShapeKind, SlideApp, Ui, big, big_button, group, json, rows, run};
 
-pub(super) fn playback(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w11): rb.A4
+pub(super) fn playback_base(app: &mut SlideApp, ui: &mut Ui) {
     let m = app
         .session
         .active()
@@ -52,4 +53,11 @@ pub(super) fn playback(app: &mut SlideApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w11): rb.A4
+pub(crate) fn playback(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

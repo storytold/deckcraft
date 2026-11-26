@@ -24,7 +24,8 @@ fn harness() -> (Harness<'static, SlideApp>, Vec<u32>) {
     s.execute("shape.rename", &json!({"id": g, "name": "G"})).unwrap();
     s.execute("edit.select", &json!({"ids": []})).unwrap();
     ids.push(g);
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(panels-w12): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.pane = Some("selection".into());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

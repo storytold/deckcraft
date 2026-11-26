@@ -54,15 +54,18 @@ pub fn cref_param(c: &deckcraft_model::ColorRef) -> Value {
 /// Clicking runs `cmd` with `{"kind": …}` plus `extra`; hovering shows the layout larger, drawn
 /// with `nodes` (the selected graphic's outline) when given: a live preview without touching the
 /// document.
-pub(super) fn smartart_gallery(
+pub(crate) fn smartart_gallery(
     app: &mut SlideApp,
     ui: &mut Ui,
+    cx: &mut craft::ui::contract::BodyCx<'_>,
     cmd: &str,
     extra: Value,
     current: &str,
     (style, colors): (&str, &str),
     nodes: Option<&[deckcraft_model::DiagramNode]>,
 ) {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
     ui.set_min_width(440.0);
     let slide = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
@@ -125,7 +128,9 @@ pub(super) fn smartart_gallery(
 }
 
 /// Shapes gallery popup body: every preset by category. Returns the chosen preset.
-pub fn shapes_gallery(ui: &mut Ui) -> Option<&'static str> {
+pub fn shapes_gallery(ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) -> Option<&'static str> {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     let t = Tokens::get(ui.ctx());
     let mut out = None;
     ui.set_max_width(330.0);
@@ -222,7 +227,8 @@ pub(super) fn kurbo_flatten(path: &deckcraft_geom::BezPath, mut f: impl FnMut(Fl
     });
 }
 
-pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, sc: &deckcraft_color::ColorScheme) {
+// P3(ribbon-w5): rb.A16
+pub(crate) fn outline_menu_base(app: &mut SlideApp, ui: &mut Ui, sc: &deckcraft_color::ColorScheme) {
     if let Some(c) = widgets::color_grid(ui, sc, Some("No Outline")) {
         match c {
             Some(c) => {
@@ -273,7 +279,9 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, sc: &deckcraft_color::Color
     });
 }
 
-pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui) {
+pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     ui.menu_button("Shadow", |ui| {
         for (l, v) in [
             ("No Shadow", "none"),
@@ -338,7 +346,9 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
-pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui) {
+pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     let sc = scheme(app);
     let slots = [
         deckcraft_color::SchemeSlot::Dk1,
@@ -406,5 +416,12 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui
 /// Returns the preset shape outline.
 pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
     let _ = (r, name);
+    todo!("rb.A16")
+}
+
+/// Shows the outline menu; a pick runs its command and closes the menu.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
     todo!("rb.A16")
 }

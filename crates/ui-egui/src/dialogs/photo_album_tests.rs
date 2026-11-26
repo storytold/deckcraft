@@ -35,7 +35,8 @@ fn slides(h: &Harness<'_, SlideApp>) -> usize {
 
 #[test]
 fn insert_ribbon_opens_the_dialog_without_editing() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w13): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.ui.tab = "Insert".into();
     let mut h = harness(app);
     h.get_by_label("Photo Album…").click();
@@ -53,7 +54,8 @@ fn create_inserts_the_album_in_one_step() {
         read: Some(Box::new(move |_| Ok(bytes.clone()))),
         ..Default::default()
     };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(dialogs-w13): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     app.run("insert.photoAlbum", json!({})).expect("open");
     let mut h = harness(app);
     h.get_by_label("Add Pictures…").click();
@@ -81,7 +83,8 @@ fn create_inserts_the_album_in_one_step() {
 #[test]
 fn update_reflows_the_open_album() {
     let data = deckcraft_engine::cmd::base64_encode(&png());
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w13): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.run("insert.photoAlbum", json!({"pictures": [{"name": "hill.png", "data": data}, {"name": "lake.png", "data": data}], "layout": "1"}))
         .expect("create");
     assert_eq!(slides_of(&app), 3);
@@ -117,7 +120,8 @@ fn slides_of(app: &SlideApp) -> usize {
 
 #[test]
 fn create_with_nothing_keeps_the_dialog() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w13): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.run("insert.photoAlbum", json!({})).expect("open");
     let mut h = harness(app);
     h.get_by_label("Create").click();

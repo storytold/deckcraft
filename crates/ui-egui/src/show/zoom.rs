@@ -86,8 +86,10 @@ impl Show {
 
     pub fn blank_name(&self) -> Option<&'static str> {
         match self.blank {
-            Some(c) if c == Color32::BLACK => Some("black"),
-            Some(c) if c == Color32::WHITE => Some("white"),
+            // P3(show-w4): ss.A4
+            Some(c) if c == super::Blank::Black => Some("black"),
+            // P3(show-w4): ss.A4
+            Some(c) if c == super::Blank::White => Some("white"),
             Some(_) => Some("blank"),
             None => None,
         }
@@ -259,7 +261,7 @@ pub(super) fn zoom_frame(slide: Rect, uv: Rect) -> Rect {
     )
 }
 
-pub(super) fn toggle_blank(show: &mut Show, color: Color32) {
+pub(super) fn toggle_blank(show: &mut Show, color: super::Blank) {
     show.blank = if show.blank == Some(color) { None } else { Some(color) };
 }
 

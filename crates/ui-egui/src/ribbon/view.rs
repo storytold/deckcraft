@@ -1,6 +1,7 @@
 use super::{Icon, SlideApp, Target, Ui, big_button, big_button_ex, group, json, rows, run, theme};
 
-pub(super) fn view(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w7): rb.A4
+pub(super) fn view_base(app: &mut SlideApp, ui: &mut Ui) {
     use crate::ViewMode;
     group(ui, |ui| {
         for (icon, label, id, mode) in [
@@ -160,4 +161,11 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui) {
 pub(crate) struct ZoomPick {
     kind: u8,
     picked: Vec<usize>,
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w7): rb.A4
+pub(crate) fn view(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

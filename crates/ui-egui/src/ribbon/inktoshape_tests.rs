@@ -14,7 +14,8 @@ fn pen_a_rectangle_then_ink_to_shape() {
     let _gpu = crate::gpu_lock::gpu_lock();
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(ribbon-w7): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.tab = "Draw".into();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {

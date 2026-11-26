@@ -2,7 +2,9 @@ use super::{
     Icon, ShapeId, SlideApp, Ui, big, big_button, big_button_ex, enabled, group, json, menu_item, rows, run, small_button_ex, theme, widgets,
 };
 
-pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui) {
+pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     ui.label(egui::RichText::new("Order Objects").font(theme::bold(12.0)));
     for (l, id, ic) in [
         ("Bring to Front", "arrange.bringToFront", Icon::BringToFront),
@@ -19,7 +21,12 @@ pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui) {
     menu_item(app, ui, Icon::Group, "Regroup", "arrange.regroup", json!({}));
     ui.separator();
     ui.label(egui::RichText::new("Position Objects").font(theme::bold(12.0)));
-    ui.menu_button("Align", |ui| align_menu(app, ui));
+    // P3(ribbon-w5): rb.A16
+    ui.menu_button("Align", |ui| {
+        craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| align_menu(app, ui, cx))
+            .inner
+            .unwrap_or_default()
+    });
     ui.menu_button("Rotate", |ui| {
         menu_item(app, ui, Icon::RotateRight, "Rotate Right 90°", "arrange.rotateRight", json!({}));
         menu_item(app, ui, Icon::RotateLeft, "Rotate Left 90°", "arrange.rotateLeft", json!({}));
@@ -32,7 +39,9 @@ pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
-pub fn align_menu(app: &mut SlideApp, ui: &mut Ui) {
+pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(ribbon-w5): rb.A16
+    let _ = cx;
     let selection = app.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default();
     let to_slide = align_to_slide(app.align_to.as_ref(), &selection);
     let to = if to_slide { "slide" } else { "selection" };
@@ -69,7 +78,8 @@ fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) 
 }
 
 /// Render ordering, align, group/ungroup, and rotate controls for the current selection.
-pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w5): rb.A16
+pub(super) fn arrange_group_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let sel = enabled(app, "arrange.bringForward");
         let (m, a) = big_button_ex(ui, Icon::BringForward, "Bring\nForward", sel, true, false);
@@ -94,7 +104,12 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
         }
         big(app, ui, Icon::SelectionPane, "Selection\nPane", "view.pane", json!({"pane": "selection"}));
         let r = big_button(ui, Icon::AlignObjects, "Align", sel);
-        egui::Popup::menu(&r).show(|ui| align_menu(app, ui));
+        // P3(ribbon-w5): rb.A16
+        egui::Popup::menu(&r).show(|ui| {
+            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| align_menu(app, ui, cx))
+                .inner
+                .unwrap_or_default()
+        });
         rows(ui, |ui| {
             let (main, arrow) = small_button_ex(ui, Icon::Group, "Group", sel, false, true);
             if main.clicked() {
@@ -124,7 +139,8 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 /// Render width and height controls bound to the selected shape, plus the size-position dialog.
-pub(super) fn size_group(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w5): rb.A16
+pub(super) fn size_group_base(app: &mut SlideApp, ui: &mut Ui) {
     let bx = app
         .session
         .active()
@@ -157,4 +173,18 @@ pub(super) fn size_group(app: &mut SlideApp, ui: &mut Ui) {
             run(app, "shape.sizePosition", json!({}));
         }
     });
+}
+
+/// Opens the ribbon group and runs the picked command.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A16")
+}
+
+/// Opens the ribbon group and runs the picked command.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub(crate) fn size_group(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A16")
 }

@@ -29,7 +29,8 @@ fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
 }
 
 fn new_app() -> SlideApp {
-    SlideApp::new(Session::with_new(), Services::default())
+    // P3(shell-w7): sh.A2
+    SlideApp::new_base(Session::with_new(), Services::default())
 }
 
 /// A folder of its own for one test's files.
@@ -243,7 +244,8 @@ fn open_lists_recent_files_and_opens_one() {
     let path = dir.join("Quarterly review.pptx").to_string_lossy().to_string();
     let mut s = Session::with_new();
     s.execute("file.saveAs", &json!({"path": path})).unwrap();
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w7): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.ui.recent = vec![path.clone(), dir.join("Other.pptx").to_string_lossy().to_string()];
     let mut h = harness(app);
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
@@ -276,7 +278,8 @@ fn open_lists_recent_files_and_opens_one() {
 fn save_as_and_export_run_the_file_commands() {
     let dir = temp_dir("saveas");
     let (services, asked) = saving_into(&dir);
-    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::with_new(), services));
     let title = h.state().session.active().unwrap().title();
 
     // Save on a presentation without a file goes to Save As.
@@ -329,7 +332,8 @@ fn save_as_and_export_run_the_file_commands() {
 fn change_file_type_png_can_leave_the_background_transparent() {
     let dir = temp_dir("png-clear");
     let (services, _) = saving_into(&dir);
-    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::with_new(), services));
     h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
     h.run_steps(3);
     click_on_page(&h, "Change File Type");
@@ -354,7 +358,8 @@ fn change_file_type_png_can_leave_the_background_transparent() {
 fn change_file_type_exports_all_slides_as_pictures() {
     let dir = temp_dir("all-slides");
     let (services, asked) = saving_into(&dir);
-    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::with_new(), services));
     h.state_mut().run("slide.new", json!({})).unwrap();
     h.state_mut().run("slide.new", json!({})).unwrap();
     let title = h.state().session.active().unwrap().title();
@@ -462,7 +467,8 @@ fn host_close_prompt_keeps_the_presentation_when_the_save_fails() {
             download: Some(Box::new(|_: &str, _: &[u8]| {})),
             ..Default::default()
         };
-        let mut h = harness(SlideApp::new(Session::with_new(), services));
+        // P3(shell-w7): sh.A2
+        let mut h = harness(SlideApp::new_base(Session::with_new(), services));
         h.state_mut().run("slide.new", json!({})).unwrap();
         h.run_steps(2);
         h.key_press_modifiers(Modifiers::COMMAND, Key::W);
@@ -496,7 +502,8 @@ fn host_save_as_under_the_same_name_returns_to_the_slide() {
         download: Some(Box::new(|_: &str, _: &[u8]| {})),
         ..Default::default()
     };
-    let mut app = SlideApp::new(Session::new(), services);
+    // P3(shell-w7): sh.A2
+    let mut app = SlideApp::new_base(Session::new(), services);
     app.start_for_host().unwrap();
     let deck = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
     app.open_from_host(Some("deck.pptx"), &deck);
@@ -557,7 +564,8 @@ fn info_saves_a_property_draft_when_save_is_clicked() {
     let path = dir.join("Draft.pptx").to_string_lossy().to_string();
     let mut s = Session::with_new();
     s.execute("file.saveAs", &json!({"path": path})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(s, Services::default()));
     h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
     h.run_steps(3);
     h.get_by_role_and_label(Role::TextInput, "Author").click();
@@ -576,7 +584,8 @@ fn info_saves_a_property_draft_when_save_is_clicked() {
 /// has nowhere to go.
 #[test]
 fn the_start_screen_is_file_home() {
-    let mut h = harness(SlideApp::new(Session::new(), Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), Services::default()));
     assert_eq!(page(&h), Some(Page::Home));
     assert!(h.query_by_label("Back").is_none());
     assert!(h.query_all_by_label("Info").next().is_none());
@@ -597,7 +606,8 @@ fn the_start_screen_is_file_home() {
 /// edit a presentation while the File-tab navigation keys still work.
 #[test]
 fn start_screen_ignores_text_paste_and_ime_while_file_keys_navigate() {
-    let mut h = harness(SlideApp::new(Session::new(), Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), Services::default()));
     assert_eq!(page(&h), Some(Page::Home));
     h.input_mut().events.extend([
         egui::Event::Text("x".into()),
@@ -618,13 +628,15 @@ fn start_screen_ignores_text_paste_and_ime_while_file_keys_navigate() {
 /// Preferences. Both are in-app windows, so no native dialog is involved.
 #[test]
 fn start_screen_opens_the_palette_and_preferences() {
-    let mut h = harness(SlideApp::new(Session::new(), Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), Services::default()));
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
     h.run_steps(3);
     assert!(h.state().palette.is_some(), "Ctrl+Shift+P opens the command palette");
     assert!(h.state().session.active().is_none(), "without creating a presentation");
 
-    let mut h = harness(SlideApp::new(Session::new(), Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), Services::default()));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Ctrl+, opens Preferences");
@@ -644,7 +656,8 @@ fn start_screen_opens_files_and_the_file_tab_from_the_keyboard() {
         })),
         ..Default::default()
     };
-    let mut h = harness(SlideApp::new(Session::new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), services));
     h.key_press_modifiers(Modifiers::COMMAND, Key::O);
     h.run_steps(3);
     let asked = opens.borrow();
@@ -653,7 +666,8 @@ fn start_screen_opens_files_and_the_file_tab_from_the_keyboard() {
     assert!(h.state().session.active().is_none(), "a cancelled open leaves the start screen");
     assert_eq!(page(&h), Some(Page::Home));
 
-    let mut h = harness(SlideApp::new(Session::new(), Services::default()));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), Services::default()));
     assert_eq!(h.state().backstage.as_ref().and_then(|b| b.focus), None);
     h.key_press_modifiers(Modifiers::ALT, Key::F);
     h.run_steps(3);
@@ -674,7 +688,8 @@ fn start_screen_ignores_document_shortcuts() {
         })),
         ..Default::default()
     };
-    let mut h = harness(SlideApp::new(Session::new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), services));
     for (mods, key) in [(Modifiers::COMMAND, Key::S), (Modifiers::COMMAND, Key::K), (Modifiers::COMMAND, Key::F), (Modifiers::COMMAND, Key::W)] {
         h.key_press_modifiers(mods, key);
         h.run_steps(2);
@@ -697,7 +712,8 @@ fn a_file_that_cant_be_opened_says_why() {
     std::fs::write(&path, b"not a presentation").unwrap();
     let picked = path.to_string_lossy().to_string();
     let services = Services { pick_open: Some(Box::new(move |_: &str| Some(picked.clone()))), ..Default::default() };
-    let mut h = harness(SlideApp::new(Session::new(), services));
+    // P3(shell-w7): sh.A2
+    let mut h = harness(SlideApp::new_base(Session::new(), services));
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
     h.run_steps(2);
     h.get_by_label("Browse").click();
@@ -722,7 +738,8 @@ fn a_file_that_cant_be_opened_says_why() {
 fn print_previews_pages_and_prints_a_pdf() {
     let dir = temp_dir("print");
     let (services, _) = saving_into(&dir);
-    let mut app = SlideApp::new(Session::with_new(), services);
+    // P3(shell-w7): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), services);
     for _ in 0..3 {
         app.run("slide.new", json!({})).unwrap();
     }

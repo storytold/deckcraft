@@ -1,6 +1,7 @@
 use super::presenter::NOTES_STEP;
 use super::zoom::{plain, toggle_blank};
-use super::{Color32, Presentation, Show, ShowAction};
+// P3(show-w4): ss.A4
+use super::{Presentation, Show, ShowAction};
 
 /// Read the current viewport's show keys before its widgets can consume them. Both the
 /// audience window and Presenter View use this path, including animation steps and end-of-show.
@@ -143,8 +144,10 @@ fn tool_key(show: &mut Show, k: egui::Key, m: egui::Modifiers, now: f64, present
     match k {
         L if m.command => show.set_laser(!show.laser),
         A if m.command => show.arrow(),
-        B | Period => toggle_blank(show, Color32::BLACK),
-        W | Comma => toggle_blank(show, Color32::WHITE),
+        // P3(show-w4): ss.A4
+        B | Period => toggle_blank(show, super::Blank::Black),
+        // P3(show-w4): ss.A4
+        W | Comma => toggle_blank(show, super::Blank::White),
         E => show.strokes.clear(),
         G if plain(m) => show.open_grid(presenter),
         Z if plain(m) => show.zoom_key(),

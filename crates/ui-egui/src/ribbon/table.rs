@@ -1,11 +1,13 @@
-use super::arrange::arrange_group;
+// P3(ribbon-w10): rb.A16
+use super::arrange::arrange_group_base;
 use super::galleries::cref_param;
 use super::{
     Color32, CornerRadius, Icon, Rect, Sense, ShapeKind, SlideApp, Stroke, Ui, Value, big, big_button, big_button_ex, color_split, group, json,
     menu_item, pos2, rows, run, scheme, small, theme, toggle, vec2, widgets,
 };
 
-pub(super) fn table_design(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w10): rb.A4
+pub(super) fn table_design_base(app: &mut SlideApp, ui: &mut Ui) {
     let tbl = app
         .session
         .active()
@@ -188,7 +190,8 @@ pub fn paint_table_style(p: &egui::Painter, r: Rect, id: &str, sc: &deckcraft_co
     }
 }
 
-pub(super) fn table_layout(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w10): rb.A4
+pub(super) fn table_layout_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::DeleteTable, "Delete", true);
         egui::Popup::menu(&r).show(|ui| {
@@ -235,5 +238,20 @@ pub(super) fn table_layout(app: &mut SlideApp, ui: &mut Ui) {
             });
         });
     });
-    arrange_group(app, ui);
+    // P3(ribbon-w10): rb.A16
+    arrange_group_base(app, ui);
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w10): rb.A4
+pub(crate) fn table_design(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w10): rb.A4
+pub(crate) fn table_layout(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

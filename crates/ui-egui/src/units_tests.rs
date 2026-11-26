@@ -28,7 +28,8 @@ fn app_with_shape(units: Unit) -> SlideApp {
     let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [72.0, 36.0, 144.0, 108.0]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
     s.prefs.units = units;
-    SlideApp::new(s, Services::default())
+    // P3(dialogs-w19): sh.A2
+    SlideApp::new_base(s, Services::default())
 }
 
 fn text_values(h: &Harness<'_, SlideApp>) -> Vec<String> {

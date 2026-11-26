@@ -16,7 +16,8 @@ fn harness(session: Session) -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, Services::default()),
+        // P3(shell-w9): sh.A2
+        SlideApp::new_base(session, Services::default()),
     );
     crate::install_ime_pass_hooks(&h.ctx);
     // The app keeps requesting repaints, so step frames instead of run().
@@ -202,7 +203,8 @@ fn a_discarded_pass_keeps_the_tombstone_until_a_settled_pass_publishes_the_inter
                 ui.ctx().will_discard(),
             ));
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(shell-w9): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     h.run_steps(3);
     let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
@@ -239,7 +241,8 @@ fn a_discarded_pass_keeps_the_tombstone_until_a_settled_pass_publishes_the_inter
 fn accepted_no_descriptor_pass_retires_the_settled_tombstone() {
     use std::sync::{Arc, Mutex};
 
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(shell-w9): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     let ctx = egui::Context::default();
     let title = app.session.active().unwrap().doc.slides[0].shapes[0].id.0;
     app.run("text.edit", json!({"id": title})).unwrap();

@@ -10,7 +10,8 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    // P3(dialogs-w10): sh.A2
+    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
     app.ui.tab = "Insert".into();
     let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

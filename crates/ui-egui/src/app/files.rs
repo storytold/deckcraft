@@ -271,7 +271,8 @@ impl SlideApp {
             let bytes = deckcraft_engine::cmd::file::pdf_bytes(&doc, &params);
             return self.download(&format!("{title}.pdf"), bytes);
         }
-        let preview_path = match self.print_previews.create(&title) {
+        // P3(shell-w6): sh.A8
+        let preview_path = match self.print_previews_base.create(&title) {
             Ok(path) => path,
             Err(e) => {
                 self.set_status(format!("Couldn't create a private print preview: {e}"));
@@ -290,7 +291,8 @@ impl SlideApp {
                 true
             }
             Err(_) => {
-                self.print_previews.discard(&preview_path);
+                // P3(shell-w6): sh.A8
+                self.print_previews_base.discard(&preview_path);
                 false
             }
         }

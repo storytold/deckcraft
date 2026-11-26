@@ -7,7 +7,8 @@ use super::{
 
 /// Render the Design tab's themes, variants, colours, fonts, effects, background, and slide
 /// size controls.
-pub(super) fn design(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w8): rb.A4
+pub(super) fn design_base(app: &mut SlideApp, ui: &mut Ui) {
     let themes = deckcraft_model::theme::builtin_themes();
     let cur = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.name.clone())).unwrap_or_default();
     group(ui, |ui| {
@@ -20,7 +21,8 @@ pub(super) fn design(app: &mut SlideApp, ui: &mut Ui) {
             sel,
             |p, r, i| {
                 if let Some(th) = themes.get(i) {
-                    paint_theme_tile(p, r, th);
+                    // P3(ribbon-w8): rb.A20
+                    paint_theme_tile_base(p, r, th);
                 }
             },
             |i| names.get(i).cloned().unwrap_or_default(),
@@ -46,7 +48,8 @@ pub(super) fn design(app: &mut SlideApp, ui: &mut Ui) {
                 sel,
                 |p, r, i| {
                     if let Some(t) = tiles.get(i) {
-                        paint_theme_tile(p, r, t);
+                        // P3(ribbon-w8): rb.A20
+                        paint_theme_tile_base(p, r, t);
                     }
                 },
                 |i| names.get(i).cloned().unwrap_or_default(),
@@ -160,7 +163,8 @@ pub(super) fn design(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
-pub fn paint_theme_tile(p: &egui::Painter, r: Rect, th: &deckcraft_model::Theme) {
+// P3(ribbon-w8): rb.A20
+pub(crate) fn paint_theme_tile_base(p: &egui::Painter, r: Rect, th: &deckcraft_model::Theme) {
     let bg = theme::to_color32(th.colors.get(deckcraft_color::SchemeSlot::Lt1));
     let fg = theme::to_color32(th.colors.get(deckcraft_color::SchemeSlot::Dk1));
     p.rect(r, CornerRadius::same(2), bg, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Inside);
@@ -170,4 +174,18 @@ pub fn paint_theme_tile(p: &egui::Painter, r: Rect, th: &deckcraft_model::Theme)
         let c = theme::to_color32(th.colors.colors.get(4 + k).copied().unwrap_or(deckcraft_color::Rgba::BLACK));
         p.rect_filled(Rect::from_min_size(pos2(r.min.x + 8.0 + k as f32 * w, r.max.y - 11.0), vec2(w - 1.5, 5.0)), CornerRadius::ZERO, c);
     }
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w8): rb.A4
+pub(crate) fn design(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
+}
+
+/// Paints a theme tile through the content painter.
+#[allow(dead_code)] // P3(ribbon-w8): rb.A20
+pub fn paint_theme_tile(cx: &craft::ui::primitives::ContentPainterCx<'_>, r: Rect, th: &deckcraft_model::Theme) {
+    let _ = (cx, r, th);
+    todo!("rb.A20")
 }

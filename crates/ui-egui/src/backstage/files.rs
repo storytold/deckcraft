@@ -15,7 +15,8 @@ fn tile(ui: &mut Ui, label: &str, theme: Option<&deckcraft_model::Theme>, big: b
     }
     let thumb = Rect::from_min_size(rect.min + vec2(8.0, 10.0), vec2(thumb_w, thumb_w * 9.0 / 16.0));
     match theme {
-        Some(th) => crate::ribbon::paint_theme_tile(p, thumb, th),
+        // P3(shell-w7): rb.A20
+        Some(th) => crate::ribbon::paint_theme_tile_base(p, thumb, th),
         None => {
             p.rect_filled(thumb, CornerRadius::same(2), Color32::WHITE);
             p.rect_stroke(thumb, CornerRadius::same(2), Stroke::new(1.0, Color32::from_gray(200)), StrokeKind::Inside);

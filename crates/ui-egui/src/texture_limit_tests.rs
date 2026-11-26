@@ -14,7 +14,8 @@ fn harness(session: Session, size: egui::Vec2) -> egui_kittest::Harness<'static,
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(session, Services::default()),
+        // P3(show-w10): sh.A2
+        SlideApp::new_base(session, Services::default()),
     )
 }
 

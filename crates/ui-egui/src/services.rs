@@ -41,7 +41,10 @@ pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<InboxEvent>>>;
 #[derive(Default)]
 pub struct Services {
     /// Browser-owned presenter popup; absent on native hosts.
-    pub presenter: Option<Box<dyn crate::presenter::Host>>,
+    pub presenter: Option<Box<dyn craft::web_host::link::WindowLink>>,
+    /// The base presenter host retained until its readers move to the window link.
+    // P3(shell-w11): sh.A9
+    pub presenter_base: Option<Box<dyn crate::presenter::Host>>,
     /// Open-file dialog for a purpose (`open`, `picture`, `audio`, `video`) → path.
     pub pick_open: Option<PickFn>,
     /// Save dialog with a suggested name → path.

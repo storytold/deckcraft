@@ -31,7 +31,8 @@ fn harness(file: &Rc<RefCell<Vec<u8>>>) -> Harness<'static, SlideApp> {
         read: Some(Box::new(move |_| Ok(f.borrow().clone()))),
         ..Services::default()
     };
-    let app = SlideApp::new(s, services);
+    // P3(dialogs-w14): sh.A2
+    let app = SlideApp::new_base(s, services);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());

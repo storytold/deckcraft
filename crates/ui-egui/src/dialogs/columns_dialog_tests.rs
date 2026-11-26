@@ -30,7 +30,8 @@ fn two_boxes() -> Harness<'static, SlideApp> {
 }
 
 fn harness_of(s: Session) -> Harness<'static, SlideApp> {
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w8): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());

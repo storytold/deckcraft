@@ -23,7 +23,8 @@ fn open_with_size(w: f64, h: f64) -> egui_kittest::Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(s, Services::default()),
+        // P3(dialogs-w8): sh.A2
+        SlideApp::new_base(s, Services::default()),
     )
 }
 
@@ -51,7 +52,8 @@ fn extreme_loaded_slide_sizes_open_in_every_view() {
 fn the_canvas_fit_survives_a_zero_slide_size_in_memory() {
     let mut s = Session::with_new();
     std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).slide_size = deckcraft_model::Size::new(0.0, f64::NAN);
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w8): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     let (r, scale) = crate::canvas::layout(&app, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
     assert!(scale.is_finite() && scale > 0.0, "{scale}");
     assert!(r.min.x.is_finite() && r.max.y.is_finite(), "{r:?}");

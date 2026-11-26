@@ -2,7 +2,8 @@ use super::{Icon, SlideApp, Ui, big_button, big_button_ex, group, json, run};
 
 // ---------- Draw ----------
 
-pub(super) fn draw(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w7): rb.A4
+pub(super) fn draw_base(app: &mut SlideApp, ui: &mut Ui) {
     use deckcraft_engine::ToolKind;
     let cur = app.session.tool.kind.clone();
     group(ui, |ui| {
@@ -42,4 +43,11 @@ pub(super) fn draw(app: &mut SlideApp, ui: &mut Ui) {
         let r = big_button(ui, Icon::InkToMath, "Ink to\nMath", false);
         let _ = r.on_hover_text("Ink to Math (coming soon)");
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w7): rb.A4
+pub(crate) fn draw(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

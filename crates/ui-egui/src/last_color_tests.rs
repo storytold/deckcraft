@@ -24,7 +24,8 @@ fn harness(tab: &str) -> (Harness<'static, SlideApp>, [ShapeId; 2]) {
     s.execute("shape.fill", &json!({"color": "#FF0000"})).unwrap();
     s.execute("shape.line", &json!({"color": "#0000FF", "width": 3})).unwrap();
     s.execute("selection.select", &json!({"ids": [ids[0].0]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    // P3(shell-w10): sh.A2
+    let mut app = SlideApp::new_base(s, Services::default());
     app.ui.tab = tab.into();
     let mut h = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

@@ -13,7 +13,8 @@ fn master_checks(app: &SlideApp) -> (bool, bool, bool) {
     (preserve, title, footers)
 }
 
-pub(super) fn slide_master(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w11): rb.A4
+pub(super) fn slide_master_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         big(app, ui, Icon::NewSlide, "Insert\nLayout", "master.insertLayout", json!({}));
         big(app, ui, Icon::DeleteSlide, "Delete", "master.deleteLayout", json!({}));
@@ -70,7 +71,8 @@ pub(super) fn slide_master(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
-pub(super) fn notes_master(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w11): rb.A4
+pub(super) fn notes_master_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         use deckcraft_model::PhType;
         let shown = |app: &SlideApp, k: PhType| {
@@ -100,7 +102,8 @@ pub(super) fn notes_master(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
-pub(super) fn handout_master(app: &mut SlideApp, ui: &mut Ui) {
+// P3(ribbon-w11): rb.A4
+pub(super) fn handout_master_base(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::Layout, &format!("Slides Per\nPage: {}", app.ui.handout_per_page), true);
         egui::Popup::menu(&r).show(|ui| {
@@ -138,4 +141,25 @@ pub(super) fn handout_master(app: &mut SlideApp, ui: &mut Ui) {
             run(app, "view.closeMaster", json!({}));
         }
     });
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w11): rb.A4
+pub(crate) fn slide_master(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w11): rb.A4
+pub(crate) fn notes_master(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
+}
+
+/// Opens this tab's ribbon groups.
+#[allow(dead_code)] // P3(ribbon-w11): rb.A4
+pub(crate) fn handout_master(app: &mut SlideApp, row: &mut craft::menu::ribbon::RibbonRow<'_>) {
+    let _ = (app, row);
+    todo!("rb.A4")
 }

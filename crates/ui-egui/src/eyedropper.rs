@@ -94,11 +94,13 @@ pub fn tick(app: &mut SlideApp, ctx: &Context) {
     if ctx.data_mut(|d| d.remove_temp::<bool>(key(TRANSPARENT))).unwrap_or(false) {
         begin(app, Pick::TransparentColor);
     }
-    if app.eyedropper.is_some() {
+    // P3(canvas-w13): cv.A1
+    if app.eyedropper_base.is_some() {
         let outside =
             ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|p| app.canvas_rect.is_none_or(|c| !c.contains(p))));
         if outside {
-            app.eyedropper = None;
+            // P3(canvas-w13): cv.A1
+            app.eyedropper_base = None;
         }
     }
 }
@@ -111,7 +113,8 @@ fn begin(app: &mut SlideApp, pick: Pick) {
     }
     let slide = d.selection.slide;
     let image = deckcraft_render::render_slide(&d.doc, slide, &deckcraft_render::RenderOpts { scale: SCALE, ..Default::default() });
-    app.eyedropper = Some(State { pick, slide, image });
+    // P3(canvas-w13): cv.A1
+    app.eyedropper_base = Some(State { pick, slide, image });
     app.set_status(match pick {
         Pick::Menu(_) => "Eyedropper: click the slide (Esc cancels)",
         Pick::TransparentColor => "Set Transparent Color: click the colour in the picture (Esc cancels)",
@@ -125,10 +128,12 @@ fn hex(c: [u8; 4]) -> String {
 /// The slide canvas while the Eyedropper waits: the pointer is a crosshair with the colour under it
 /// beside it, a click takes it. Returns true when it used the pointer (the tools get none).
 pub fn canvas(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf) -> bool {
-    let Some(state) = app.eyedropper.as_ref() else { return false };
+    // P3(canvas-w13): cv.A1
+    let Some(state) = app.eyedropper_base.as_ref() else { return false };
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if escape || resp.secondary_clicked() {
-        app.eyedropper = None;
+        // P3(canvas-w13): cv.A1
+        app.eyedropper_base = None;
         return true;
     }
     let Some(pos) = resp.hover_pos() else { return true };
@@ -136,7 +141,8 @@ pub fn canvas(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf) -> boo
     if !on_slide {
         ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         if resp.clicked() {
-            app.eyedropper = None;
+            // P3(canvas-w13): cv.A1
+            app.eyedropper_base = None;
         }
         return true;
     }
@@ -148,7 +154,8 @@ pub fn canvas(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf) -> boo
     }
     if resp.clicked() {
         let (pick, slide) = (state.pick, state.slide);
-        app.eyedropper = None;
+        // P3(canvas-w13): cv.A1
+        app.eyedropper_base = None;
         match pick {
             Pick::Menu(menu) => {
                 match app.session.execute("slide.colorAt", &serde_json::json!({"slide": slide, "x": p.x, "y": p.y, "scale": SCALE})) {

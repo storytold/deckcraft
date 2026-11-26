@@ -23,7 +23,8 @@ fn harness() -> Harness<'static, SlideApp> {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SlideApp::new(Session::with_new(), Services::default()),
+        // P3(dialogs-w17): sh.A2
+        SlideApp::new_base(Session::with_new(), Services::default()),
     );
     // The app keeps asking for frames, so step instead of run().
     h.run_steps(3);

@@ -12,7 +12,8 @@ fn harness() -> Harness<'static, SlideApp> {
     s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 320.0, 80.0], "text": "Hello"})).unwrap();
     // A selected shape, not a caret: the dialog then formats the text that is already there.
     let _ = s.execute("text.exit", &json!({}));
-    let app = SlideApp::new(s, Services::default());
+    // P3(dialogs-w11): sh.A2
+    let app = SlideApp::new_base(s, Services::default());
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());

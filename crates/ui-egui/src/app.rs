@@ -35,11 +35,14 @@ impl SlideApp {
     /// Remove temporary PDFs created for printing.
     pub fn cleanup_print_previews(&mut self) {
         self.print_previews.cleanup();
+        // P3(shell-w11): sh.A8
+        self.print_previews_base.cleanup();
     }
 
     /// Build application UI state, taking ownership of audio output and initialising media, dialogs,
     /// synthetic input, and timing fields.
-    pub fn new(session: Session, mut services: Services) -> Self {
+    // P3(shell-w11): sh.A2
+    pub fn new_base(session: Session, mut services: Services) -> Self {
         let audio_out = services.audio_out.take();
         // P3(shell-w11): sh.A8
         let catalog = match craft::ui::runtime::commands::AppCatalog::new(Vec::new(), 0) {
@@ -143,6 +146,8 @@ impl SlideApp {
             opening_generation: 0,
             canvas_rect: None,
             eyedropper: None,
+            // P3(shell-w11): cv.A1
+            eyedropper_base: None,
             canvas_scale: 1.0,
             slide_rect: None,
             canvas_region: None,
@@ -150,7 +155,9 @@ impl SlideApp {
             integrated_titlebar: false,
             backstage: None,
             pending_urls: vec![],
-            print_previews: files::PrintPreviews::default(),
+            print_previews: Default::default(),
+            // P3(shell-w11): sh.A8
+            print_previews_base: files::PrintPreviews::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_copy: None,
@@ -377,7 +384,8 @@ impl SlideApp {
         self.opening_ui(&ctx);
         if self.show.is_some() {
             self.anim_preview = None;
-            show::ui(self, ui);
+            // P3(shell-w11): ss.A9
+            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| show::ui(self, ui, cx));
             doc_window::show(self, &ctx);
             self.perf.frame_ms = now_ms() - t0;
             self.ui_end(&ctx);
@@ -486,5 +494,14 @@ impl crate::SlideApp {
     #[allow(dead_code)] // P3(shell-w11): cv.A1
     pub fn canvas_scale(&self) -> f32 {
         todo!("cv.A1")
+    }
+}
+
+impl SlideApp {
+    /// Installs the runtime, app icons, fonts and looks, and opens the platform settings store.
+    /// Keeps the installed host and builds spelling jobs over its shared job service.
+    pub fn new(ctx: &egui::Context, platform: crate::Platform) -> Result<SlideApp, craft::ui::runtime::InstallError> {
+        let _ = (ctx, platform);
+        todo!("sh.A2")
     }
 }

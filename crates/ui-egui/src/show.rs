@@ -23,14 +23,17 @@ pub(crate) use zoom::GRID_CAP;
 #[cfg(test)]
 use media::{on_screen, pointer_on_media_bar, shown_slide_rect, slide_media_bars};
 use presenter::{NOTES_DEFAULT, PresenterTimer};
+// P3(show-w4): ss.A11
+pub(crate) use presenter::format_elapsed;
 #[cfg(test)]
-use presenter::{NOTES_MAX, NOTES_MIN, NOTES_STEP, format_elapsed, presenter_notes, presenter_window, wall_clock};
+use presenter::{NOTES_MAX, NOTES_MIN, NOTES_STEP, presenter_notes, presenter_window, wall_clock};
 #[cfg(test)]
 use render::{below_playing_video, next_rect, render_frame, start_prefetch};
 use render::{render_backdrop, render_threads};
 #[cfg(test)]
 use ui::transition_layers;
-pub use ui::ui;
+// P3(show-w4): ss.A9
+pub(crate) use ui::ui;
 use zoom::Zoom;
 #[cfg(test)]
 use zoom::{GOTO_DIGITS, norm_on_slide, see_all_cells, see_all_hit, toggle_blank, unit_uv, wheel_zoom_lines, zoom_uv};
@@ -88,7 +91,7 @@ pub struct Show {
     prefetch: Option<Prefetch>,
     /// The current slide's backdrop, under its animation frames.
     backdrop: Option<Backdrop>,
-    blank: Option<Color32>,
+    blank: Option<Blank>,
     /// See All Slides covers the show until a slide is chosen.
     pub grid: bool,
     /// The Presenter View's own See All Slides: the grid replaces the slide and notes in that window only; the audience keeps the slide.
@@ -100,7 +103,7 @@ pub struct Show {
     pen: bool,
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
-    strokes: Vec<Vec<Pos2>>,
+    strokes: Vec<Vec<craft::behavior::kurbo::Point>>,
     /// Digits typed for Go to Slide, shown until Enter, Esc, or a short pause.
     goto: String,
     goto_at: f64,
@@ -333,7 +336,14 @@ impl Show {
             grid: self.grid,
             pen: self.pen,
             laser: self.laser,
-            blank: self.blank.map(|c| [c.r(), c.g(), c.b(), c.a()]),
+            // P3(show-w4): ss.A4
+            blank: self
+                .blank
+                .map(|c| match c {
+                    Blank::Black => Color32::BLACK,
+                    Blank::White => Color32::WHITE,
+                })
+                .map(|c| [c.r(), c.g(), c.b(), c.a()]),
             zoom: self.zoom.map(|z| [bits(z.nx), bits(z.ny), bits(z.scale)]),
             zoom_arm: self.zoom_arm,
         }

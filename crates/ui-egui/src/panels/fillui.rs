@@ -547,7 +547,8 @@ mod tests {
         let sc = deckcraft_model::Theme::default().colors;
         // P3(panels-w10): pn.A10
         let _ = &sc;
-        let mut app = crate::SlideApp::new(deckcraft_engine::Session::new(), crate::Services::default());
+        // P3(panels-w10): sh.A2
+        let mut app = crate::SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
         let start = Gradient {
             stops: vec![
                 GradientStop { pos: 0.0, color: ColorRef::scheme(SchemeSlot::Accent1) },

@@ -467,7 +467,8 @@ mod tests {
     fn screenshot_reply_is_path_only_or_explicitly_inline() {
         use std::sync::{Arc, Mutex};
 
-        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+        // P3(shell-w5): sh.A2
+        let mut app = SlideApp::new_base(deckcraft_engine::Session::with_new(), crate::Services::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&written);
         app.services.write = Some(Box::new(move |_path, bytes| {

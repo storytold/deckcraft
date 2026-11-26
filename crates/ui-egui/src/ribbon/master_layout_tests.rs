@@ -26,7 +26,8 @@ fn app_on_blank() -> (SlideApp, usize) {
     let mut session = Session::with_new();
     let blank = session.doc().unwrap().doc.masters[0].layouts.iter().position(|l| l.name == "Blank").unwrap();
     session.execute("view.slideMaster", &json!({"master": 0, "layout": blank})).unwrap();
-    let mut app = SlideApp::new(session, Services::default());
+    // P3(ribbon-w11): sh.A2
+    let mut app = SlideApp::new_base(session, Services::default());
     app.ui.tab = "Slide Master".into();
     (app, blank)
 }
