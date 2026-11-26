@@ -123,7 +123,17 @@ codegen-units = 16
 debug = 0
 
 [patch.crates-io]
-krilla = { git = "https://github.com/storytold/craft-libs", rev = "0b8bbaf4c842da2d47de7b3fddd7170ba6115541", version = "=0.8.2" }
+# BEGIN port-kit framework overrides
+krilla = { path = "../craft-libs/vendor/krilla" }
+hayro = { path = "../craft-libs/vendor/hayro" }
+hayro-interpret = { path = "../craft-libs/vendor/hayro-interpret" }
+hayro-syntax = { path = "../craft-libs/vendor/hayro-syntax" }
+hayro-jbig2 = { path = "../craft-libs/vendor/hayro-jbig2" }
+hayro-cmap = { path = "../craft-libs/vendor/hayro-cmap" }
+hayro-postscript = { path = "../craft-libs/vendor/hayro-postscript" }
+linesweeper = { path = "../craft-libs/vendor/linesweeper" }
+vello_common = { path = "../craft-libs/vendor/vello_common" }
+vello_cpu = { path = "../craft-libs/vendor/vello_cpu" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
@@ -139,8 +149,74 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f3048
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+# END port-kit framework overrides
+# port-kit overridden: krilla = { git = "https://github.com/storytold/craft-libs", rev = "0b8bbaf4c842da2d47de7b3fddd7170ba6115541", version = "=0.8.2" }
+# port-kit overridden: ecolor = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: emath = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: epaint = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui-winit = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_glow = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_extras = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: eframe = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f304896f9658d239a7b29cf8af1564" }
+# port-kit overridden: winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
 
 [workspace.metadata.cl]
 selection = ["deckcraft", "deckcraft-anim", "deckcraft-cli", "deckcraft-color", "deckcraft-engine", "deckcraft-format", "deckcraft-geom", "deckcraft-mcp", "deckcraft-model", "deckcraft-pdf", "deckcraft-ppt", "deckcraft-pptx", "deckcraft-render", "deckcraft-text", "deckcraft-ui-egui", "deckcraft-web"]
 tracked = ["egui", "eframe", "craft-ui", "craft-pptx", "craft-drawingml"]
 unset_env = ["DECKCRAFT_BUILD_CHANNEL", "DECKCRAFT_VERSION", "DECKCRAFT_REQUIRE_WINRES", "CRAFT_FONTS_REQUIRED"]
+
+# BEGIN port-kit framework patch
+[patch."https://github.com/storytold/craft-libs"]
+craft-appkit = { path = "../craft-libs/crates/appkit" }
+craft-atomic = { path = "../craft-libs/crates/atomic" }
+craft-audio = { path = "../craft-libs/crates/audio" }
+craft-behavior = { path = "../craft-libs/crates/behavior" }
+craft-cfb = { path = "../craft-libs/crates/cfb" }
+craft-cloud-ui = { path = "../craft-libs/crates/cloud-ui" }
+craft-codepage = { path = "../craft-libs/crates/codepage" }
+craft-deckcraft-format = { path = "../craft-libs/crates/deckcraft-format" }
+craft-docpath = { path = "../craft-libs/crates/docpath" }
+craft-drawingml = { path = "../craft-libs/crates/drawingml" }
+craft-font-catalog = { path = "../craft-libs/crates/font-catalog" }
+craft-fonts-build = { path = "../craft-libs/crates/fonts-build" }
+craft-host = { path = "../craft-libs/crates/host" }
+craft-i18n = { path = "../craft-libs/crates/i18n" }
+craft-keymap = { path = "../craft-libs/crates/keymap" }
+craft-mcp-server = { path = "../craft-libs/crates/mcp-server" }
+craft-media = { path = "../craft-libs/crates/media" }
+craft-metafile = { path = "../craft-libs/crates/metafile" }
+craft-mime = { path = "../craft-libs/crates/mime" }
+craft-opc = { path = "../craft-libs/crates/opc" }
+craft-pdf = { path = "../craft-libs/crates/pdf" }
+craft-platform = { path = "../craft-libs/crates/platform" }
+craft-pptx = { path = "../craft-libs/crates/pptx" }
+craft-quit = { path = "../craft-libs/crates/quit" }
+craft-rtf = { path = "../craft-libs/crates/rtf" }
+craft-settings = { path = "../craft-libs/crates/settings" }
+craft-svg = { path = "../craft-libs/crates/svg" }
+craft-theme = { path = "../craft-libs/crates/theme" }
+craft-tracked = { path = "../craft-libs/crates/tracked" }
+craft-ui = { path = "../craft-libs/crates/ui" }
+craft-ui-canvas = { path = "../craft-libs/crates/ui-canvas" }
+craft-ui-contract = { path = "../craft-libs/crates/ui-contract" }
+craft-ui-macros = { path = "../craft-libs/crates/ui-macros" }
+craft-ui-panels = { path = "../craft-libs/crates/ui-panels" }
+craft-ui-patterns = { path = "../craft-libs/crates/ui-patterns" }
+craft-ui-shell = { path = "../craft-libs/crates/ui-shell" }
+craft-ui-widgets = { path = "../craft-libs/crates/ui-widgets" }
+craft-update = { path = "../craft-libs/crates/update" }
+craft-video = { path = "../craft-libs/crates/video" }
+craft-web-api = { path = "../craft-libs/crates/web-api" }
+craft-web-host = { path = "../craft-libs/crates/web-host" }
+craft-win32 = { path = "../craft-libs/crates/win32" }
+craft-window = { path = "../craft-libs/crates/window" }
+craft-xml = { path = "../craft-libs/crates/xml" }
+craft-zip = { path = "../craft-libs/crates/zip" }
+# END port-kit framework patch
