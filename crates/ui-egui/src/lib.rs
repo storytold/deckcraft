@@ -238,6 +238,12 @@ pub struct SlideApp {
     /// Palette recents.
     #[allow(dead_code)] // P3(shell-w11): sh.A8
     palette_recents: Vec<craft::ui::runtime::commands::CommandRef>,
+    /// The bound command palette's query and selected navigable row.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    palette_state: craft::ui::patterns::panels::PaletteState,
+    /// Selected guides of the active document, kept transiently and never saved.
+    #[allow(dead_code)] // P3(shell-w11): cv.A14
+    pub(crate) guide_selection: canvas::guides::GuideSelection,
     /// Catalog.
     #[allow(dead_code)] // P3(shell-w11): sh.A8
     catalog: craft::ui::runtime::commands::AppCatalog,

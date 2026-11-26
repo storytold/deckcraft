@@ -1,5 +1,16 @@
 use super::{Color32, CornerRadius, Point, Rect, SlideApp, Stroke, Tokens, Xf, pos2, theme};
 
+/// Selected guide indices for the active document, cleared on a document switch or unexpected guide-list change.
+/// This selection is transient and never saved.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(dead_code)] // P3(canvas-w10): cv.A14
+pub(crate) struct GuideSelection {
+    /// The active document whose guides are selected.
+    pub(crate) uid: Option<u64>,
+    /// Indices passed to the guide control and updated from its selection output.
+    pub(crate) guides: Vec<usize>,
+}
+
 /// The presentation's drawing guides; the one being dragged at its new place, labelled with its
 /// distance from the slide's centre in points.
 pub(super) fn draw_guides(app: &SlideApp, painter: &egui::Painter, xf: Xf, slide: Rect, t: &Tokens) {

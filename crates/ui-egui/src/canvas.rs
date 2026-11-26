@@ -16,7 +16,7 @@ use crate::SlideApp;
 use crate::theme::{self, Tokens};
 
 pub(crate) mod context_menu;
-mod guides;
+pub(crate) mod guides; // P3(canvas-w6): cv.A14
 mod ime;
 mod input;
 mod media;

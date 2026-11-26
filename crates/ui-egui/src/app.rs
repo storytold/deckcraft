@@ -108,6 +108,10 @@ impl SlideApp {
             // P3(shell-w11): sh.A8
             palette_recents: Default::default(),
             // P3(shell-w11): sh.A8
+            palette_state: Default::default(),
+            // P3(shell-w11): cv.A14
+            guide_selection: Default::default(),
+            // P3(shell-w11): sh.A8
             catalog: catalog,
             // P3(shell-w11): sh.A8
             catalog_generation: Default::default(),
