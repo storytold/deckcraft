@@ -372,3 +372,24 @@ mod tests {
         assert!(j.sections.iter().all(|s| s.leading_space.is_finite() && s.format.font_id.size <= 24.0));
     }
 }
+
+/// Shows the pane body inside the pane host.
+#[allow(dead_code)] // P3(panels-w7): pn.A2
+pub(crate) fn pane_body(app: &mut crate::SlideApp, ui: &mut egui::Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
+    todo!("pn.A2")
+}
+
+/// Converts notes while preserving the document text formatting.
+#[allow(dead_code)] // P3(panels-w7): pn.A4
+pub fn to_notes(body: &deckcraft_model::text::TextBody) -> craft::text::ui::notes::NotesText {
+    let _ = body;
+    todo!("pn.A4")
+}
+
+/// Converts notes while preserving the document text formatting.
+#[allow(dead_code)] // P3(panels-w7): pn.A4
+pub fn apply(body: &deckcraft_model::text::TextBody, notes: &craft::text::ui::notes::NotesText) -> deckcraft_model::text::TextBody {
+    let _ = (body, notes);
+    todo!("pn.A4")
+}

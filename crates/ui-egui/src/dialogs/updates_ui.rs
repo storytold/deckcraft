@@ -2,7 +2,8 @@
 //! prompt that offers to update and restart. The flow itself is `craft_update::updater::Updater`.
 
 use craft_update::updater::{Action, Status, Updater};
-use craft_update::{CheckResultDialog, CheckResultResponse};
+// P3(dialogs-w18): dl.A10
+use craft_update::stack_dialogs::CheckChoice as CheckResultResponse;
 
 use crate::SlideApp;
 
@@ -63,9 +64,11 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
         return;
     }
     if std::mem::take(&mut rt.check_requested) {
-        rt.updater.check_now(ctx);
+        // P3(dialogs-w18): dl.A10
+        rt.updater.check_now();
     } else if rt.enabled {
-        rt.updater.check_at_start(ctx);
+        // P3(dialogs-w18): dl.A10
+        rt.updater.check_at_start();
     }
     rt.updater.tick(ctx);
 }
@@ -76,29 +79,37 @@ pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
     }
     // An installation starts, and a ready update asks the app to close, only while nothing is unsaved.
     let clean = !app.session.documents().iter().any(|d| d.is_dirty());
-    match app.updates_rt.updater.show_if(ctx, clean) {
+    // P3(dialogs-w18): dl.A10
+    let host = craft::ui::shell::WindowDialogs::of(ctx, &craft::ui::runtime::env::WindowKey::main());
+    match host.with(|host| app.updates_rt.updater.run(host, clean)) {
         Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
         // The app's close path asks about unsaved work; `on_exit` starts the restart helper.
         Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         Action::None => {}
+        // P3(dialogs-w18): dl.A10
+        _ => todo!("dl.A10"),
     }
     // The result window reports a requested check, and at the first start after an update what
     // that update came to (installed, or why it failed).
     let rt = &mut app.updates_rt;
     if !matches!(rt.updater.status(), Status::Idle) {
-        let response = CheckResultDialog::new(&crate::UPDATE_APP, VERSION).show(ctx, rt.updater.status());
+        // P3(dialogs-w18): dl.A10
+        // Updater::run consumes its hosted result; the old answer path has no separate result.
+        let response = None;
         answer(rt, response);
     }
 }
 
 /// Acts on the result window's answer.
-fn answer(rt: &mut Runtime, response: CheckResultResponse) {
+fn answer(rt: &mut Runtime, response: Option<CheckResultResponse>) {
+    // P3(dialogs-w18): dl.A10
     match response {
-        CheckResultResponse::Close => rt.updater.dismiss_status(),
-        CheckResultResponse::CheckAgain => rt.check_requested = true,
+        Some(CheckResultResponse::Close) => rt.updater.dismiss_status(),
+        Some(CheckResultResponse::CheckAgain) => rt.check_requested = true,
         // The next frame's `show_if` asks the window to close once nothing is unsaved.
-        CheckResultResponse::RestartToUpdate => rt.updater.restart_to_update(),
-        CheckResultResponse::None => {}
+        Some(CheckResultResponse::RestartToUpdate) => rt.updater.restart_to_update(),
+        None => {}
+        Some(_) => todo!("dl.A10"),
     }
 }
 
@@ -176,7 +187,8 @@ mod tests {
         .textures_delta
         .clear();
         assert!(matches!(app.updates_rt.updater.status(), Status::Updated(_)), "{:?}", app.updates_rt.updater.status());
-        answer(&mut app.updates_rt, CheckResultResponse::Close);
+        // P3(dialogs-w18): dl.A10
+        answer(&mut app.updates_rt, Some(CheckResultResponse::Close));
         assert_eq!(app.updates_rt.updater.status(), &Status::Idle);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -196,8 +208,23 @@ mod tests {
         .textures_delta
         .clear();
         assert_eq!(app.updates_rt.updater.status(), &Status::InstallFailed("the disk is full".into()));
-        answer(&mut app.updates_rt, CheckResultResponse::CheckAgain);
+        // P3(dialogs-w18): dl.A10
+        answer(&mut app.updates_rt, Some(CheckResultResponse::CheckAgain));
         assert!(app.updates_rt.check_requested);
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// Advances the update dialog in the pump host.
+#[allow(dead_code)] // P3(dialogs-w18): dl.A10
+pub(crate) fn run(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
+    let _ = (app, ctx, host);
+    todo!("dl.A10")
+}
+
+/// Offers an update or returns the Nightly update notice.
+#[allow(dead_code)] // P3(dialogs-w18): dl.A10
+pub(crate) fn offer(app: &mut crate::SlideApp, tag: &str) -> Result<(), String> {
+    let _ = (app, tag);
+    todo!("dl.A10")
 }

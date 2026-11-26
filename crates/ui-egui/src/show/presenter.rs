@@ -299,3 +299,10 @@ pub(super) fn presenter_notes(ui: &mut Ui, notes: &deckcraft_model::text::TextBo
         crate::notes::view(ui, notes, &crate::notes::Look { size: px, color: Some(color) })
     }
 }
+
+/// Shows one presenter pass over the shared presenter body.
+#[allow(dead_code)] // P3(show-w7): ss.A10
+pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &std::sync::Arc<Presentation>, now: f64) -> bool {
+    let _ = (ui, app, show, doc, now);
+    todo!("ss.A10")
+}

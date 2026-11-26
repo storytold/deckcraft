@@ -100,7 +100,8 @@ fn host_save_of_an_untitled_presentation_is_save_as() {
 #[test]
 fn a_file_the_page_never_sent_saves_as_a_new_file() {
     let (mut app, got) = host_app(false);
-    app.open_or_insert_bytes("dropped.pptx", &pptx(1));
+    // P3(shell-w6): sh.A23
+    app.open_or_insert_bytes("dropped.pptx", pptx(1));
     app.save();
     assert_eq!(calls(&got), [("dropped.deckcraft".to_string(), true)]);
 }

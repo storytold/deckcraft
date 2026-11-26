@@ -108,7 +108,10 @@ const DIRECTIONS_PATH: [(&str, [f64; 4]); 5] = [
 ];
 
 /// The editor for `g`; returns the new gradient when the user changed something.
-pub fn gradient_editor(ui: &mut Ui, id: &str, g: &Gradient, sc: &ColorScheme) -> Option<Gradient> {
+pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient) -> Option<Gradient> {
+    // P3(panels-w10): pn.A10
+    let (id, scheme) = (label, app.color_scheme());
+    let sc = &scheme;
     let t = Tokens::get(ui.ctx());
     let mut out: Option<Gradient> = None;
     let sel_id = ui.scope_id().with((id, "stop"));
@@ -174,7 +177,8 @@ pub fn gradient_editor(ui: &mut Ui, id: &str, g: &Gradient, sc: &ColorScheme) ->
     };
     ui.horizontal(|ui| {
         let field = ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Type"));
-        let combo = craft_ui::ComboBox::from_id_salt((id, "kind")).selected_text(kind).width(120.0).show_ui(ui, |ui| {
+        // P3(panels-w10): earlier framework ComboBox removal (no contract id)
+        let combo = egui::ComboBox::from_id_salt((id, "kind")).selected_text(kind).width(120.0).show_ui(ui, |ui| {
             for k in ["Linear", "Radial", "Rectangular", "Path"] {
                 if ui.selectable_label(kind == k, k).clicked() && kind != k {
                     let focus = match &g.shape {
@@ -486,7 +490,10 @@ fn paint_pattern(p: &egui::Painter, r: Rect, name: &str, fg: Color32, bg: Color3
 
 /// The editor for `pt`: a gallery of the presets drawn in the current colors, then Foreground and
 /// Background color menus. Returns the new pattern when the user changed something.
-pub fn pattern_editor(ui: &mut Ui, pt: &PatternFill, sc: &ColorScheme) -> Option<PatternFill> {
+pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &PatternFill) -> Option<PatternFill> {
+    // P3(panels-w10): pn.A10
+    let (pt, scheme) = (p, app.color_scheme());
+    let sc = &scheme;
     let t = Tokens::get(ui.ctx());
     let mut out: Option<PatternFill> = None;
     let (fg, bg) = (c32(&pt.fg, sc), c32(&pt.bg, sc));
@@ -538,6 +545,9 @@ mod tests {
     #[test]
     fn double_clicking_a_stop_opens_its_color_menu() {
         let sc = deckcraft_model::Theme::default().colors;
+        // P3(panels-w10): pn.A10
+        let _ = &sc;
+        let mut app = crate::SlideApp::new(deckcraft_engine::Session::new(), crate::Services::default());
         let start = Gradient {
             stops: vec![
                 GradientStop { pos: 0.0, color: ColorRef::scheme(SchemeSlot::Accent1) },
@@ -553,7 +563,8 @@ mod tests {
                     *fonts = true;
                     return;
                 }
-                if let Some(ng) = gradient_editor(ui, "test-grad", &g.clone(), &sc) {
+                // P3(panels-w10): pn.A10
+                if let Some(ng) = gradient_editor(&mut app, ui, "test-grad", &g.clone()) {
                     *g = ng;
                 }
             },
@@ -591,4 +602,25 @@ mod tests {
         };
         assert_eq!(gradient_json(&gradient).get("flip"), Some(&json!("xy")));
     }
+}
+
+/// The selected gradient stop and its position.
+#[allow(dead_code)] // P3(panels-w10): pn.A10
+#[derive(Default)]
+pub struct FillEditorState {
+    stop: Option<(usize, egui::Pos2)>,
+}
+
+/// Converts a gradient to framework stops.
+#[allow(dead_code)] // P3(panels-w10): pn.A10
+pub(crate) fn to_stops(g: &Gradient, sc: &ColorScheme) -> craft::color_ui::gradient::GradientStops {
+    let _ = (g, sc);
+    todo!("pn.A10")
+}
+
+/// Applies framework stops while preserving other gradient settings.
+#[allow(dead_code)] // P3(panels-w10): pn.A10
+pub(crate) fn from_stops(stops: &craft::color_ui::gradient::GradientStops, g: &Gradient) -> Gradient {
+    let _ = (stops, g);
+    todo!("pn.A10")
 }

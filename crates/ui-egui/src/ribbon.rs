@@ -480,3 +480,11 @@ mod feature_name_tests {
         assert_eq!(super::tab_label("Home"), "Home");
     }
 }
+
+pub(crate) use view::ZoomPick;
+
+pub(crate) mod diagram_thumbs;
+pub(crate) mod fonts;
+pub(crate) mod states;
+
+pub use galleries::preset_outline;

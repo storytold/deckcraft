@@ -388,3 +388,23 @@ fn paint_freeform_icon(p: &egui::Painter, r: Rect, name: &str, ink: Color32) {
     };
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, ink)));
 }
+
+/// Shows the line style menu.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
+    todo!("rb.A16")
+}
+
+/// Shows the slide layout gallery for a command.
+#[allow(dead_code)] // P3(ribbon-w5): rb.A16
+pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>, cmd: &str) {
+    let _ = (app, ui, cx, cmd);
+    todo!("rb.A16")
+}
+
+/// Returns the preset shape outline.
+pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
+    let _ = (r, name);
+    todo!("rb.A16")
+}

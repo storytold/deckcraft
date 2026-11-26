@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::theme::{self, Tokens};
 
-mod context_menu;
+pub(crate) mod context_menu;
 mod guides;
 mod ime;
 mod input;
@@ -405,3 +405,8 @@ mod guides_tests;
 #[cfg(test)]
 #[path = "media_bar_tests.rs"]
 mod media_bar_tests;
+
+pub(crate) mod handles;
+pub(crate) mod picture;
+pub(crate) mod previews;
+pub(crate) mod tool;

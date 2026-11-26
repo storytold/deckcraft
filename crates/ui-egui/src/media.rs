@@ -45,6 +45,8 @@ struct Probed {
 }
 
 pub struct MediaHost {
+    #[allow(dead_code)] // P3(canvas-w14): cv.A9
+    serials: craft::ui::primitives::Serials,
     player: Player,
     /// Presentation the voices and GIF clocks belong to. `None` before the first document is
     /// bound, and after the last one closes.
@@ -100,6 +102,8 @@ fn key(id: ShapeId) -> u64 {
 impl MediaHost {
     pub fn new(out: Option<Box<dyn AudioOut>>) -> MediaHost {
         MediaHost {
+            // P3(canvas-w14): cv.A9
+            serials: Default::default(),
             player: Player::new(out),
             doc: None,
             owners: HashMap::new(),

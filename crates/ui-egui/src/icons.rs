@@ -385,3 +385,16 @@ mod tests {
         assert_eq!(triangulate(&pts).len(), pts.len() - 2);
     }
 }
+
+impl Icon {
+    /// The registered application icon identity.
+    pub fn id(self) -> craft::behavior::IconId {
+        let _ = self;
+        todo!("wg.A1")
+    }
+}
+
+/// Registers the app icons before the runtime draws them.
+pub fn register() {
+    todo!("wg.A2")
+}

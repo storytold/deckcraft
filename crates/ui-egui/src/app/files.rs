@@ -416,11 +416,14 @@ impl SlideApp {
     }
 
     pub(crate) fn pick_and_insert(&mut self, purpose: &str, cmd: &str) {
-        self.pick_and_run(purpose, cmd, &json!({}));
+        // P3(shell-w6): sh.A23
+        self.pick_and_run(purpose, cmd, json!({}));
     }
 
     /// Pick a file and run `cmd` with it (`name` + `data`, or `path`) added to `extra`.
-    pub(super) fn pick_and_run(&mut self, purpose: &str, cmd: &str, extra: &Value) {
+    pub(crate) fn pick_and_run(&mut self, purpose: &str, command: &str, params: Value) {
+        // P3(shell-w6): sh.A23
+        let (cmd, extra) = (command, &params);
         if let Some(pick) = self.services.pick_open.as_mut() {
             if let Some(path) = pick(purpose) {
                 let mut args = if extra.is_object() { extra.clone() } else { json!({}) };
@@ -644,7 +647,9 @@ impl SlideApp {
 
     /// A dropped or picked file read synchronously: presentations open, media is inserted on
     /// the slide that is current now.
-    pub fn open_or_insert_bytes(&mut self, name: &str, bytes: &[u8]) {
+    pub(crate) fn open_or_insert_bytes(&mut self, name: &str, bytes: Vec<u8>) {
+        // P3(shell-w6): sh.A23
+        let bytes = bytes.as_slice();
         let id = self.begin_external_file("drop");
         self.apply_external_file(id, name, bytes);
     }
@@ -870,5 +875,41 @@ mod print_preview_tests {
 
         assert!(!dir.exists());
         std::fs::remove_dir(base).unwrap();
+    }
+}
+
+impl crate::SlideApp {
+    /// Consumes file answers from the installed host.
+    #[allow(dead_code)] // P3(shell-w6): sh.A23
+    pub(crate) fn take_file_answers(&mut self) {
+        todo!("sh.A23")
+    }
+}
+
+/// The closing prompt save result, including a pending file pick.
+#[allow(dead_code)] // P3(shell-w6): dl.A8
+pub(crate) enum SaveOutcome {
+    Saved,
+    Downloaded,
+    Failed(String),
+    Cancelled,
+    Pending,
+}
+
+impl crate::SlideApp {
+    /// Saves a document for the closing prompt.
+    #[allow(dead_code)] // P3(shell-w6): dl.A8
+    pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
+        let _ = uid;
+        todo!("dl.A8")
+    }
+}
+
+impl crate::SlideApp {
+    /// Settles a closing save when its file pick answers.
+    #[allow(dead_code)] // P3(shell-w6): dl.A8
+    pub(crate) fn save_settled(&mut self, uid: u64, outcome: SaveOutcome) {
+        let _ = (uid, outcome);
+        todo!("dl.A8")
     }
 }

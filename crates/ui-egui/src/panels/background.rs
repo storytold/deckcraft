@@ -65,13 +65,15 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         }
         Some(Fill::Gradient(g)) => {
             current = Some(json!({"gradient": crate::fillui::gradient_json(g)}));
-            if let Some(ng) = crate::fillui::gradient_editor(ui, "bg-grad", g, &sc) {
+            // P3(panels-w10): pn.A10
+            if let Some(ng) = crate::fillui::gradient_editor(app, ui, "bg-grad", g) {
                 run(app, "design.background", json!({"gradient": crate::fillui::gradient_json(&ng)}));
             }
         }
         Some(Fill::Pattern(pt)) => {
             current = Some(json!({"pattern": crate::fillui::pattern_json(pt)}));
-            if let Some(np) = crate::fillui::pattern_editor(ui, pt, &sc) {
+            // P3(panels-w10): pn.A10
+            if let Some(np) = crate::fillui::pattern_editor(app, ui, pt) {
                 run(app, "design.background", json!({"pattern": crate::fillui::pattern_json(&np)}));
             }
         }
@@ -156,7 +158,8 @@ fn picture_background_options(app: &mut SlideApp, ui: &mut Ui, pf: &deckcraft_mo
     };
     ui.horizontal(|ui| {
         let field = ui.add_sized(vec2(72.0, 20.0), egui::Label::new("Alignment"));
-        let combo = craft_ui::ComboBox::from_id_salt("bg-align").selected_text(align_name).width(140.0).show_ui(ui, |ui| {
+        // P3(panels-w10): earlier framework ComboBox removal (no contract id)
+        let combo = egui::ComboBox::from_id_salt("bg-align").selected_text(align_name).width(140.0).show_ui(ui, |ui| {
             for (k, l) in [
                 ("tl", "Top Left"),
                 ("t", "Top"),
@@ -183,7 +186,8 @@ fn picture_background_options(app: &mut SlideApp, ui: &mut Ui, pf: &deckcraft_mo
     };
     ui.horizontal(|ui| {
         let field = ui.add_sized(vec2(72.0, 20.0), egui::Label::new("Mirror"));
-        let combo = craft_ui::ComboBox::from_id_salt("bg-mirror").selected_text(mirror_name).width(140.0).show_ui(ui, |ui| {
+        // P3(panels-w10): earlier framework ComboBox removal (no contract id)
+        let combo = egui::ComboBox::from_id_salt("bg-mirror").selected_text(mirror_name).width(140.0).show_ui(ui, |ui| {
             for (k, l) in [("none", "None"), ("x", "Horizontal"), ("y", "Vertical"), ("xy", "Both")] {
                 if ui.selectable_label(flip == k, l).clicked() {
                     run(app, "design.background", json!({"pictureProps": {"mirror": k}}));

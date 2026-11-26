@@ -90,7 +90,8 @@ pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
-fn focus_comment(app: &mut SlideApp, slide: usize, index: usize) {
+// P3(panels-w13): pn.A13
+pub(crate) fn focus_comment(app: &mut SlideApp, slide: usize, index: usize) {
     let _ = app.run("slide.go", json!({"index": slide}));
     app.ui.comment_focus = Some((slide, index));
 }

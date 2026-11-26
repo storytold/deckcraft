@@ -405,7 +405,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 // otherwise vanish: the status bar only draws once the backstage is closed (#172).
                 // A real label, not painted text, so screen readers see it too.
                 if let Some(msg) = app.fresh_status() {
-                    ui.label(RichText::new(&msg).font(theme::font(12.0)).color(t.accent));
+                    // P3(shell-w7): sh.A12
+                    ui.label(RichText::new(msg).font(theme::font(12.0)).color(t.accent));
                     ui.add_space(8.0);
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
@@ -514,3 +515,10 @@ fn bullets(ui: &mut Ui, items: &[&str]) {
 
 #[cfg(test)]
 mod tests;
+
+/// Shows the File page as a shell page.
+#[allow(dead_code)] // P3(shell-w7): sh.A24
+pub(crate) fn page(app: &mut SlideApp, ui: &mut egui::Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
+    todo!("sh.A24")
+}

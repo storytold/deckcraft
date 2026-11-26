@@ -251,3 +251,7 @@ fn color_image_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     Ok(deckcraft_render::Image { width: w as u32, height: h as u32, pixels: rgba }.to_png())
 }
+
+/// The Alt digit chords reserved for the quick access toolbar.
+#[allow(dead_code)] // P3(shell-w4): sh.A19
+pub(crate) const QAT_CLAIMS: &'static [craft::keymap::Chord] = &[];

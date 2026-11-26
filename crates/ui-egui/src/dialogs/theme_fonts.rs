@@ -30,7 +30,8 @@ fn theme_font_choices(app: &SlideApp, selected: &str) -> Vec<String> {
 /// Draw an accessible font combo box and update the selected family; the caller supplies the
 /// visible label.
 fn font_combo(ui: &mut Ui, label: &str, choices: &[String], selected: &mut String) {
-    let resp = craft_ui::ComboBox::from_id_salt(label).selected_text(selected.as_str()).width(240.0).show_ui(ui, |ui| {
+    // P3(dialogs-w11): earlier framework ComboBox removal (no contract id)
+    let resp = egui::ComboBox::from_id_salt(label).selected_text(selected.as_str()).width(240.0).show_ui(ui, |ui| {
         for face in choices {
             if ui.selectable_label(selected == face, face).clicked() {
                 *selected = face.clone();
@@ -111,4 +112,20 @@ pub(super) fn theme_fonts_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog
         }
     }
     cancel
+}
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w11): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w11): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
 }

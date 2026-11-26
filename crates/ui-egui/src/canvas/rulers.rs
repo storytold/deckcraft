@@ -233,3 +233,17 @@ fn tab_glyph(p: &egui::Painter, at: Pos2, align: &str, col: Color32) {
         }
     }
 }
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w10): cv.A3
+pub(crate) fn show_text_ruler(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}
+
+/// Builds the canvas rulers with owned values.
+#[allow(dead_code)] // P3(canvas-w10): cv.A3
+pub(crate) fn rulers(app: &crate::SlideApp) -> Option<craft::ui::canvas::Rulers<'static>> {
+    let _ = app;
+    todo!("cv.A3")
+}

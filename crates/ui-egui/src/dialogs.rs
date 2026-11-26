@@ -262,7 +262,8 @@ fn color_label(v: &Value) -> String {
 fn choice(ui: &mut Ui, d: &mut Dialog, salt: &str, name: &str, key: &str, choices: &[(&str, &str)]) {
     let cur = d.get(key, "");
     let label = choices.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
-    let combo = craft_ui::ComboBox::from_id_salt(salt).selected_text(label).width(140.0).show_ui(ui, |ui| {
+    // P3(dialogs-w4): earlier framework ComboBox removal (no contract id)
+    let combo = egui::ComboBox::from_id_salt(salt).selected_text(label).width(140.0).show_ui(ui, |ui| {
         for (v, l) in choices {
             if ui.selectable_label(cur == *v, *l).clicked() {
                 d.fields.insert((*key).into(), (*v).into());
@@ -327,3 +328,113 @@ mod paragraph_dialog_tests;
 
 #[cfg(test)]
 mod preferences_tests;
+
+use craft::ui::dialog::{DialogHost, DialogId};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use egui::Context;
+
+/// All dialog state and pending requests.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A2
+#[derive(Default)]
+pub(crate) struct DialogState {
+    pub requests: Vec<DialogRequest>,
+    pub paragraph_draft: Option<craft::text::ui::character::ParagraphFormat>,
+    pub spelling: Option<spelling::SpellingRun>,
+    pub album_pick: Option<craft::host::PickId>,
+    pub find: find::FindProgress,
+    pub closing: Option<closing::Closing>,
+    pub preferences_opening: Option<preferences::PrefDraft>,
+}
+
+/// A queued dialog request and its parameters.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A2
+pub(crate) struct DialogRequest {
+    pub id: String,
+    pub params: Value,
+}
+
+impl crate::SlideApp {
+    /// Queues a dialog request for the current pass.
+    #[allow(dead_code)] // P3(dialogs-w4): dl.A3
+    pub(crate) fn open_dialog(&mut self, id: &str, params: Value) {
+        let _ = (id, params);
+        todo!("dl.A3")
+    }
+}
+
+/// The open, finish and per-pass steps for a hosted form.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A4
+pub(crate) struct FormSpec {
+    pub open: fn(&SlideApp, &Context, &Value) -> HostedParamDialog,
+    pub finish: fn(&mut SlideApp, &ParamResult) -> Result<(), String>,
+    pub held: bool,
+    pub each_pass: Option<fn(&mut SlideApp, &Context, &mut HostedParamDialog)>,
+}
+
+/// The hosted form registry.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A4
+const FORMS: &[(&str, FormSpec)] = &[];
+
+/// Opens a registered or typed dialog now.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A5
+pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, id: &str, params: &Value) -> Result<Option<DialogId>, String> {
+    let _ = (app, ctx, host, id, params);
+    todo!("dl.A5")
+}
+
+/// Drains requests and advances hosted dialogs.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A6
+pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
+    let _ = (app, ctx);
+    todo!("dl.A6")
+}
+
+/// Runs a dialog control request.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A7
+pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &Value) -> Option<Result<Value, String>> {
+    let _ = (app, ctx, method, params);
+    todo!("dl.A7")
+}
+
+/// Inspects the hosted dialogs.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A7
+pub(crate) fn inspect(ctx: &Context) -> Value {
+    let _ = ctx;
+    todo!("dl.A7")
+}
+
+/// Whether a hosted modal is open.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A7
+pub(crate) fn modal_open(ctx: &Context) -> bool {
+    let _ = ctx;
+    todo!("dl.A7")
+}
+
+/// The top hosted dialog.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A7
+pub(crate) fn top_dialog(ctx: &Context) -> Option<DialogId> {
+    let _ = ctx;
+    todo!("dl.A7")
+}
+
+#[cfg(test)]
+/// The ids of the open dialogs.
+#[allow(dead_code)] // P3(dialogs-w4): dl.A7
+pub(crate) fn open_keys(ctx: &Context) -> Vec<String> {
+    let _ = ctx;
+    todo!("dl.A7")
+}
+
+mod accessibility;
+mod action;
+mod bullets;
+mod chart_data;
+mod choice_forms;
+mod closing;
+mod custom_shows;
+mod header_footer;
+mod insert_forms;
+mod replace_fonts;
+mod reuse_slides;
+mod spelling;
+mod symbol;

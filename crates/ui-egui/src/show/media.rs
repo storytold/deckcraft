@@ -146,7 +146,7 @@ pub(super) enum Pick {
 
 /// The slide's shapes at the pointer, for [`ShowState::click`].
 #[derive(Default)]
-pub(super) struct Under {
+pub(crate) struct Under {
     shapes: Vec<HitShape>,
     /// Whether each of `shapes` is currently shown (an animation may have hidden it).
     visible: Vec<bool>,

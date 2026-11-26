@@ -1281,6 +1281,9 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
 
 fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
     let mut out = cd_chart::Chart {
+        // P3(unowned): earlier framework Chart fields (no contract id)
+        category_format: Default::default(),
+        date_1904: Default::default(),
         kind: chart_type_to(c.kind),
         title: c.title.clone(),
         categories: c.categories.clone(),

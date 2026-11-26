@@ -1,4 +1,6 @@
 use super::clock::{monotonic_secs, now_ms};
+pub(crate) mod catalog;
+pub(crate) mod scheme;
 use super::ime_hooks::ime_in_ui_pass_key;
 use super::services::{InboxEvent, Services};
 use super::state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, ImeTerminalStamp, LocatedPlace, RECENT_MAX, UiState, ViewMode};
@@ -39,7 +41,72 @@ impl SlideApp {
     /// synthetic input, and timing fields.
     pub fn new(session: Session, mut services: Services) -> Self {
         let audio_out = services.audio_out.take();
+        // P3(shell-w11): sh.A8
+        let catalog = match craft::ui::runtime::commands::AppCatalog::new(Vec::new(), 0) {
+            Ok(catalog) => catalog,
+            Err(_) => todo!("sh.A8"),
+        };
         SlideApp {
+            // P3(shell-w11): sh.A8
+            host: craft::host::Host::builder(craft::host::AppInfo {
+                id: "deckcraft",
+                name: "DeckCraft".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            })
+            .build(),
+            // P3(shell-w11): sh.A8
+            control: Default::default(),
+            // P3(shell-w11): sh.A8
+            autosave: Default::default(),
+            // P3(shell-w11): sh.A8
+            notices: Default::default(),
+            // P3(shell-w11): sh.A8
+            palette_open: Default::default(),
+            // P3(shell-w11): sh.A8
+            palette_recents: Default::default(),
+            // P3(shell-w11): sh.A8
+            catalog: catalog,
+            // P3(shell-w11): sh.A8
+            catalog_generation: Default::default(),
+            // P3(shell-w11): sh.A8
+            injected_target: Default::default(),
+            // P3(shell-w11): sh.A8
+            clock: Default::default(),
+            // P3(shell-w11): sh.A8
+            opening_jobs: Default::default(),
+            // P3(shell-w11): dl.A1
+            dialogs: Default::default(),
+            // P3(shell-w11): pn.A12
+            format_pane: Default::default(),
+            // P3(shell-w11): pn.A12
+            anim_pane: Default::default(),
+            // P3(shell-w11): pn.A12
+            fill_editor: Default::default(),
+            // P3(shell-w11): pn.A12
+            comments_pane: Default::default(),
+            // P3(shell-w11): pn.A12
+            pane_menu: Default::default(),
+            // P3(shell-w11): pn.A12
+            smartart_focus: Default::default(),
+            // P3(shell-w11): pn.A12
+            slide_reveal: Default::default(),
+            // P3(shell-w11): rb.A15
+            insert_zoom: Default::default(),
+            // P3(shell-w11): rb.A15
+            smooth_corners: Default::default(),
+            // P3(shell-w11): wg.A3
+            host_answers: Default::default(),
+            // P3(shell-w11): wg.A4
+            icon_sheet: Default::default(),
+            // P3(shell-w11): cv.A1
+            canvas_view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
+            // P3(shell-w11): cv.A1
+            picture: Default::default(),
+            // P3(shell-w11): cv.A1
+            ruler_tab_kind: Default::default(),
+            // P3(shell-w11): cv.A1
+            canvas_menu: Default::default(),
+
             last_fill: serde_json::json!("accent1"),
             last_outline: serde_json::json!("tx1"),
             table_pen: serde_json::json!({"width": 1.0}),
@@ -155,12 +222,14 @@ impl SlideApp {
     /// The transient status message while it is fresh; clears it once stale. Both the status bar
     /// and the start screen draw it — the start screen has no status bar, and errors raised there
     /// (a missing recent file, a failed sample) used to vanish (issue #172).
-    pub fn fresh_status(&mut self) -> Option<String> {
-        let (msg, at) = self.status.clone()?;
+    pub(crate) fn fresh_status(&self) -> Option<&str> {
+        // P3(shell-w11): sh.A12
+        let (msg, at) = self.status.as_ref()?;
         if now_ms() - at < STATUS_LINGER_MS {
-            Some(msg)
+            Some(msg.as_str())
         } else {
-            self.status = None;
+            // P3(shell-w11): sh.A12
+            let _ = &self.status;
             None
         }
     }
@@ -317,7 +386,8 @@ impl SlideApp {
         self.sync_backstage();
         self.keyboard(&ctx);
         self.sync_backstage();
-        ribbon::title_bar(self, ui);
+        // P3(shell-w11): rb.A2
+        craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| ribbon::title_bar(self, ui, cx));
         if self.backstage.is_none() && self.session.active().is_some() {
             ribbon::show(self, ui);
             status::status_bar(self, ui);
@@ -376,5 +446,45 @@ impl SlideApp {
 
     pub fn open_url(&mut self, url: &str) {
         self.pending_urls.push(url.to_string());
+    }
+}
+
+impl crate::SlideApp {
+    /// Holds closing while a document needs its closing prompt.
+    #[allow(dead_code)] // P3(shell-w11): sh.A3
+    pub fn close_decision(&mut self) -> craft::ui::shell::embed::CloseDecision {
+        todo!("sh.A3")
+    }
+}
+
+impl crate::SlideApp {
+    /// Flushes settings and runs the platform exit work once.
+    #[allow(dead_code)] // P3(shell-w11): sh.A4
+    pub fn leave(&mut self) {
+        todo!("sh.A4")
+    }
+}
+
+impl crate::SlideApp {
+    /// Derives the canvas geometry from the canvas view.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub fn canvas_rect(&self) -> Option<egui::Rect> {
+        todo!("cv.A1")
+    }
+}
+
+impl crate::SlideApp {
+    /// Derives the canvas geometry from the canvas view.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub fn slide_rect(&self) -> Option<egui::Rect> {
+        todo!("cv.A1")
+    }
+}
+
+impl crate::SlideApp {
+    /// Derives the canvas geometry from the canvas view.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub fn canvas_scale(&self) -> f32 {
+        todo!("cv.A1")
     }
 }

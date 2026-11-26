@@ -9,6 +9,7 @@ description = "DeckCraft egui frontend (PowerPoint-style UI); swappable — noth
 workspace = true
 
 [dependencies]
+craft = { path = "../../../fw-int/crates/craft", features = ["ui", "platform", "settings", "window", "color-ui", "menu", "font-manager", "font-catalog", "review", "text", "web-host", "quit", "automation"] }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-model = { workspace = true }

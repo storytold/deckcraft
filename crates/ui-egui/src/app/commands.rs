@@ -241,7 +241,8 @@ impl SlideApp {
                 if self.services.pick_open.is_none() {
                     return Err("picking a Diagram picture needs the desktop app".into());
                 }
-                self.pick_and_run("picture", "smartArt.picture", p);
+                // P3(shell-w4): sh.A23
+                self.pick_and_run("picture", "smartArt.picture", p.clone());
             }
             "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
@@ -290,5 +291,14 @@ impl SlideApp {
             _ => return Err(format!("unknown UI command `{id}`")),
         }
         Ok(Value::Null)
+    }
+}
+
+impl crate::SlideApp {
+    /// Runs a fired command, including app save and palette actions.
+    #[allow(dead_code)] // P3(shell-w4): sh.A16
+    pub(crate) fn fire(&mut self, fired: &craft::ui::runtime::commands::Fired) {
+        let _ = fired;
+        todo!("sh.A16")
     }
 }

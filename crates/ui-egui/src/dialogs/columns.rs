@@ -54,3 +54,19 @@ pub(super) fn columns_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) ->
     }
     cancel
 }
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w8): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w8): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
+}

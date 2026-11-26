@@ -49,7 +49,8 @@ pub(super) fn date_time_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) 
     let lang_label = DATE_LANGS.iter().find(|(k, _)| *k == lang).map(|(_, l)| *l).unwrap_or("English (United States)");
     ui.horizontal(|ui| {
         ui.label("Language:");
-        let opened = craft_ui::ComboBox::from_id_salt("date-lang").selected_text(lang_label).width(240.0).show_ui(ui, |ui| {
+        // P3(dialogs-w10): earlier framework ComboBox removal (no contract id)
+        let opened = egui::ComboBox::from_id_salt("date-lang").selected_text(lang_label).width(240.0).show_ui(ui, |ui| {
             for (k, l) in DATE_LANGS {
                 if ui.selectable_label(lang == *k, *l).clicked() {
                     d.fields.insert("language".into(), (*k).to_string());
@@ -80,4 +81,20 @@ pub(super) fn date_time_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) 
         return app.run("insert.dateTime", json!({"format": format, "update": update, "language": lang})).is_ok();
     }
     cancel
+}
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w10): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w10): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
 }

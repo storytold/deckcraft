@@ -472,3 +472,10 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
         big(app, ui, Icon::DesignIdeas, "Design\nIdeas", "view.pane", json!({"pane": "designer"}));
     });
 }
+
+/// Shows a command-bound painter toggle.
+#[allow(dead_code)] // P3(ribbon-w6): rb.A19
+pub(super) fn painter_toggle(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, cmd: &str, armed: bool) {
+    let _ = (app, ui, icon, label, cmd, armed);
+    todo!("rb.A19")
+}

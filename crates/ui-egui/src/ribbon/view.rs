@@ -153,3 +153,11 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui) {
         ui.close();
     }
 }
+
+/// Unsaved ribbon zoom selection.
+#[allow(dead_code)] // P3(ribbon-w7): rb.A15
+#[derive(Default)]
+pub(crate) struct ZoomPick {
+    kind: u8,
+    picked: Vec<usize>,
+}

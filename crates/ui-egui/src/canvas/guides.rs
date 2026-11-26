@@ -83,3 +83,17 @@ pub(super) fn draw_grid(painter: &egui::Painter, slide: Rect, step: f32) {
 fn grid_fits(span: f32, step: f32) -> bool {
     span.is_finite() && span > 0.0 && step >= 1.0 && span / step <= 800.0
 }
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w10): cv.A3
+pub(crate) fn show_grid(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w10): cv.A3
+pub(crate) fn show_guides(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}

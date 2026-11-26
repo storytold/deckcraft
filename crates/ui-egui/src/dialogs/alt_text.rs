@@ -23,3 +23,19 @@ mod alt_text_tests {
         assert!(!alt_text_starts_decorative([true, false]));
     }
 }
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w12): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w12): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
+}

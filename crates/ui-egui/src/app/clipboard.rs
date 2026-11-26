@@ -64,7 +64,8 @@ impl SlideApp {
     /// back into DeckCraft still uses the internal clipboard. A textless shape leaves the
     /// invisible [`OBJECTS_MARKER`] rather than a picture: with only an image on the clipboard
     /// egui-winit drops Ctrl+V, and the shortcut could no longer paste the shape here (#182).
-    pub(super) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
+    // P3(shell-w4): sh.A17
+    pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let cmd = if cut { "edit.cut" } else { "edit.copy" };
         let Ok(v) = self.session.execute(cmd, &json!({})) else { return };
         let text = v.get("text").and_then(Value::as_str).unwrap_or("").to_string();
@@ -74,5 +75,16 @@ impl SlideApp {
             return;
         }
         ctx.copy_text(system_clipboard_text(&text));
+    }
+}
+
+impl crate::SlideApp {}
+
+impl crate::SlideApp {
+    /// Pastes content from the framework clipboard.
+    #[allow(dead_code)] // P3(shell-w4): sh.A17
+    pub(crate) fn paste(&mut self, ctx: &egui::Context, pasted: Option<craft::ui::runtime::commands::ClipContent>) {
+        let _ = (ctx, pasted);
+        todo!("sh.A17")
     }
 }

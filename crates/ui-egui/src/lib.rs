@@ -179,6 +179,8 @@ struct AnimPreview {
     /// Where on the play-everything clock playback began (Play From the selected effect).
     from: f64,
     elapsed: f64,
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    held: Option<f64>,
     timeline: deckcraft_anim::Timeline,
 }
 
@@ -217,6 +219,88 @@ struct InputTarget {
 }
 
 pub struct SlideApp {
+    /// Host.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    pub(crate) host: craft::host::Host,
+    /// Control.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    control: Option<craft::automation::control::ControlChannel>,
+    /// Autosave.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    autosave: Option<craft::platform::autosave::Autosave>,
+    /// Notices.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    notices: craft::ui::notices::NoticeCenter,
+    /// Palette open.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    palette_open: bool,
+    /// Palette recents.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    palette_recents: Vec<craft::ui::runtime::commands::CommandRef>,
+    /// Catalog.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    catalog: craft::ui::runtime::commands::AppCatalog,
+    /// Catalog generation.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    catalog_generation: u64,
+    /// Injected target.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    injected_target: Option<InputTarget>,
+    /// Clock.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    clock: craft::platform::clock::Clock,
+    /// Opening jobs.
+    #[allow(dead_code)] // P3(shell-w11): sh.A8
+    opening_jobs: Option<craft::host::queue::JobQueue<u64, Result<deckcraft_engine::cmd::file::LoadedFile, String>>>,
+    /// Dialogs.
+    #[allow(dead_code)] // P3(shell-w11): dl.A1
+    pub(crate) dialogs: dialogs::DialogState,
+    /// Format pane.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    pub format_pane: panels::format_shape::FormatPaneState,
+    /// Anim pane.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    pub anim_pane: panels::animation::AnimPaneState,
+    /// Fill editor.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    pub fill_editor: panels::fillui::FillEditorState,
+    /// Comments pane.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    pub comments_pane: craft::review::ui::CommentsPanelState,
+    /// Pane menu.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    pane_menu: Option<(String, u64)>,
+    /// Smartart focus.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    smartart_focus: Option<usize>,
+    /// Slide reveal.
+    #[allow(dead_code)] // P3(shell-w11): pn.A12
+    slide_reveal: Option<deckcraft_model::SlideId>,
+    /// Insert zoom.
+    #[allow(dead_code)] // P3(shell-w11): rb.A15
+    pub(crate) insert_zoom: ribbon::ZoomPick,
+    /// Smooth corners.
+    #[allow(dead_code)] // P3(shell-w11): rb.A15
+    pub(crate) smooth_corners: HashMap<deckcraft_model::ShapeId, (f64, f64)>,
+    /// Host answers.
+    #[allow(dead_code)] // P3(shell-w11): wg.A3
+    pub host_answers: Vec<craft::ui::runtime::requests::HostAnswer>,
+    /// Icon sheet.
+    #[allow(dead_code)] // P3(shell-w11): wg.A4
+    pub(crate) icon_sheet: Option<String>,
+    /// Canvas view.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub canvas_view: craft::behavior::CanvasView,
+    /// Picture.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub picture: canvas::picture::SlidePicture,
+    /// Ruler tab kind.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub ruler_tab_kind: craft::text::ui::ruler::TabAlign,
+    /// Canvas menu.
+    #[allow(dead_code)] // P3(shell-w11): cv.A1
+    pub canvas_menu: Option<canvas::context_menu::CanvasMenu>,
+
     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
     pub last_fill: serde_json::Value,
     /// Shape Outline's last colour, likewise. Text 1 until one is picked.
@@ -498,3 +582,13 @@ mod host_save_tests;
 
 #[cfg(test)]
 mod tests;
+
+pub use platform::Platform;
+
+mod icon_sheet;
+mod platform;
+pub mod presenter_view;
+pub mod thumb_source;
+
+#[cfg(test)]
+pub(crate) mod test_harness;

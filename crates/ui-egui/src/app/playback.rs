@@ -140,7 +140,17 @@ impl SlideApp {
         }
         self.close_backstage();
         let duration = timeline.total_duration();
-        self.anim_preview = Some(AnimPreview { uid, slide, slide_ptr: ptr, started: None, from: from_secs, elapsed: from_secs, timeline });
+        self.anim_preview = Some(AnimPreview {
+            // P3(show-w9): cv.A1
+            held: Default::default(),
+            uid,
+            slide,
+            slide_ptr: ptr,
+            started: None,
+            from: from_secs,
+            elapsed: from_secs,
+            timeline,
+        });
         self.set_status("Previewing animations");
         Ok(json!({"playing": true, "slide": slide, "duration": duration, "from": from_secs}))
     }
@@ -181,5 +191,23 @@ impl SlideApp {
             // logic-only pass, not a visible frame.
             ctx.request_repaint_after_for(std::time::Duration::from_millis(100), ctx.viewport_id());
         }
+    }
+}
+
+impl crate::SlideApp {
+    /// Holds animation preview at a requested time.
+    #[allow(dead_code)] // P3(show-w9): cv.A8
+    pub fn hold_anim_preview(&mut self, time: Option<f64>) -> Result<Value, String> {
+        let _ = time;
+        todo!("cv.A8")
+    }
+}
+
+impl crate::SlideApp {
+    /// Starts a show with an explicit presenter mode.
+    #[allow(dead_code)] // P3(show-w9): ss.A6
+    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+        let _ = (from, reading, presenter);
+        todo!("ss.A6")
     }
 }

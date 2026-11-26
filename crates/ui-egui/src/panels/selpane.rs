@@ -452,3 +452,10 @@ mod tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+/// The selection list identity for a document.
+#[allow(dead_code)] // P3(panels-w12): pn.A16
+pub fn list_id(uid: u64) -> egui::Id {
+    let _ = uid;
+    todo!("pn.A16")
+}

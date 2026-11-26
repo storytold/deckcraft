@@ -10,12 +10,12 @@ use crate::ribbon::{cref_param, paint_anim_tile};
 use crate::theme::{self, Tokens};
 use crate::{SlideApp, widgets};
 
-mod animation;
+pub mod animation;
 mod background;
 mod comments;
 mod designer;
 mod effect_presets;
-mod format_shape;
+pub mod format_shape;
 mod smartart;
 mod thesaurus;
 
@@ -421,3 +421,22 @@ mod tests {
 
 #[cfg(test)]
 mod thesaurus_tests;
+
+/// An editor pane or named task pane.
+#[allow(dead_code)] // P3(panels-w5): pn.A2
+pub(crate) enum Pane {
+    Thumbs,
+    Outline,
+    Notes,
+    Task(String),
+}
+
+/// Shows the editor panes and canvas.
+#[allow(dead_code)] // P3(panels-w5): pn.A2
+pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
+    let _ = (app, ui);
+    todo!("pn.A2")
+}
+
+pub(crate) mod color_row;
+pub(crate) mod preset_grid;

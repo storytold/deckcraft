@@ -185,3 +185,10 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     }
     let _ = paint_anim_tile;
 }
+
+/// The animation pane selected effect.
+#[allow(dead_code)] // P3(panels-w11): pn.A11
+#[derive(Default)]
+pub struct AnimPaneState {
+    picked: Option<(u64, usize, usize)>,
+}

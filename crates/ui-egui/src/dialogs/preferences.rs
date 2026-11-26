@@ -24,3 +24,58 @@ pub(super) fn restore_preferences(app: &mut SlideApp, d: &Dialog) {
         app.session.prefs = prefs;
     }
 }
+
+/// Opens this typed dialog in the host.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A10
+pub(crate) fn open(
+    app: &mut crate::SlideApp,
+    ctx: &egui::Context,
+    host: &mut craft::ui::dialog::DialogHost,
+    params: &serde_json::Value,
+) -> Result<Option<craft::ui::dialog::DialogId>, String> {
+    let _ = (app, ctx, host, params);
+    todo!("dl.A10")
+}
+
+/// Advances this typed dialog in the host.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A10
+pub(crate) fn pump(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
+    let _ = (app, ctx, host);
+    todo!("dl.A10")
+}
+
+/// The preferences draft with the app and engine setting types.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A14
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrefDraft {
+    dark: bool,
+    ui_scale: f64,
+    units: deckcraft_geom::Unit,
+    smart_guides: bool,
+    snap_to_grid: bool,
+    smart_quotes: bool,
+    autocorrect: bool,
+    author: String,
+    ac_two_initials: bool,
+    ac_sentence_caps: bool,
+    ac_days: bool,
+    ac_caps_lock: bool,
+    ac_fractions: bool,
+    ac_ordinals: bool,
+    ac_lists: bool,
+}
+
+/// Copies current preferences into a draft.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A14
+pub(crate) fn of(app: &crate::SlideApp) -> PrefDraft {
+    let _ = app;
+    todo!("dl.A14")
+}
+
+/// Applies a preferences draft.
+#[allow(dead_code)] // P3(dialogs-w17): dl.A14
+pub(crate) fn write(app: &mut crate::SlideApp, draft: &PrefDraft) {
+    let _ = (app, draft);
+    todo!("dl.A14")
+}

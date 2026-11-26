@@ -69,7 +69,8 @@ fn pick_album_picture(app: &mut SlideApp) -> Option<Value> {
 fn album_choice(ui: &mut Ui, d: &mut Dialog, id: &str, name: &str, key: &str, default: &str, choices: &[(&str, &str)]) {
     let cur = d.get(key, default);
     let label = choices.iter().find(|(k, _)| *k == cur).map(|(_, l)| *l).unwrap_or(default);
-    let opened = craft_ui::ComboBox::from_id_salt(id).selected_text(label).width(220.0).show_ui(ui, |ui| {
+    // P3(dialogs-w13): earlier framework ComboBox removal (no contract id)
+    let opened = egui::ComboBox::from_id_salt(id).selected_text(label).width(220.0).show_ui(ui, |ui| {
         for (k, l) in choices {
             if ui.selectable_label(cur == *k, *l).clicked() {
                 d.fields.insert(key.into(), (*k).to_string());
@@ -336,4 +337,27 @@ fn nudge_picture(d: &mut Dialog, key: &str, delta: f64) {
         let next = (((cur + delta) * 10.0).round() / 10.0).clamp(-1.0, 1.0);
         obj.insert(key.into(), json!(next));
     });
+}
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w13): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w13): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
+}
+
+/// Advances the photo album file pick.
+#[allow(dead_code)] // P3(dialogs-w13): dl.A9
+pub(crate) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: &mut HostedParamDialog) {
+    let _ = (app, ctx, dialog);
+    todo!("dl.A9")
 }

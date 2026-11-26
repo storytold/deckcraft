@@ -263,7 +263,8 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
         if resp.drag_started() {
             start_slide_drag(app, i);
         }
-        resp.context_menu(|ui| slide_menu(app, ui, i));
+        // P3(panels-w5): pn.A3
+        resp.context_menu(|ui| slide_menu(ui, app, i as u64, &resp));
     }
     if need_more {
         ui.ctx().request_repaint();
@@ -302,7 +303,9 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
-pub fn slide_menu(app: &mut SlideApp, ui: &mut Ui, i: usize) {
+pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &egui::Response) {
+    // P3(panels-w5): pn.A3
+    let (i, _) = (key as usize, opener);
     if app.session.active().is_some_and(|d| d.selection.slide != i && !d.selection.slides.iter().any(|id| d.doc.slide_index(*id) == Some(i))) {
         let _ = app.run("slide.go", json!({"index": i}));
     }
@@ -619,4 +622,11 @@ mod tests {
         app.session.set_active(0);
         assert_eq!(order(&h), ids, "and the first presentation is untouched");
     }
+}
+
+/// Shows the pane body inside the pane host.
+#[allow(dead_code)] // P3(panels-w5): pn.A2
+pub(crate) fn body(app: &mut crate::SlideApp, ui: &mut egui::Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let _ = (app, ui, cx);
+    todo!("pn.A2")
 }

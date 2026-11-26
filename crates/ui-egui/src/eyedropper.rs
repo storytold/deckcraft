@@ -183,3 +183,36 @@ fn loupe(ui: &Ui, pos: Pos2, c: [u8; 4]) {
     painter.rect_filled(label, 3, Color32::WHITE);
     painter.text(label.center(), egui::Align2::CENTER_CENTER, format!("#{}", hex(c)), theme::bold(11.0), Color32::BLACK);
 }
+
+/// The armed target and its single dropper tool.
+#[allow(dead_code)] // P3(canvas-w13): cv.A7
+pub struct Armed {
+    target: Target,
+    tool: Option<craft::color_ui::ui::DropperTool<'static>>,
+}
+
+/// The target that receives a sampled colour.
+pub enum Target {
+    /// A colour menu identified by its request key.
+    Menu(String),
+    /// The picture transparent colour.
+    TransparentColor,
+}
+
+/// Arms the canvas eyedropper for a target.
+pub fn arm(app: &mut crate::SlideApp, target: Target) {
+    let _ = (app, target);
+    todo!("cv.A7")
+}
+
+/// Takes the arming dropper tool for this pass.
+pub fn tool(app: &mut crate::SlideApp) -> Option<craft::color_ui::ui::DropperTool<'static>> {
+    let _ = app;
+    todo!("cv.A7")
+}
+
+/// Returns the dropper tool after the pass and settles its answer.
+pub fn after_pass(app: &mut crate::SlideApp, ctx: &egui::Context, tool: craft::color_ui::ui::DropperTool<'static>, canvas_rect: Rect) {
+    let _ = (app, ctx, tool, canvas_rect);
+    todo!("cv.A7")
+}

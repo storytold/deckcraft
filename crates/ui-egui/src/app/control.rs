@@ -43,3 +43,12 @@ impl SlideApp {
         }
     }
 }
+
+impl crate::SlideApp {
+    /// Issues screenshot requests through the library control channel.
+    #[allow(dead_code)] // P3(shell-w5): sh.A20
+    pub(crate) fn issue_captures(&mut self, ui: &mut egui::Ui) {
+        let _ = ui;
+        todo!("sh.A20")
+    }
+}

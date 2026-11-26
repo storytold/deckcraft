@@ -104,7 +104,8 @@ pub(super) fn paragraph_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) 
         let kind = d.get("lineKind", "multiple");
         let value = d.get("lineValue", "1");
         let combo =
-            craft_ui::ComboBox::from_id_salt("paragraph_line").selected_text(line_preset_label(&kind, &value)).width(140.0).show_ui(ui, |ui| {
+            // P3(dialogs-w9): earlier framework ComboBox removal (no contract id)
+            egui::ComboBox::from_id_salt("paragraph_line").selected_text(line_preset_label(&kind, &value)).width(140.0).show_ui(ui, |ui| {
                 for (label, k, v) in [
                     ("Single", "multiple", Some("1")),
                     ("1.5 lines", "multiple", Some("1.5")),
@@ -195,4 +196,23 @@ pub(super) fn paragraph_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) 
         }
     }
     ok || cancel
+}
+
+/// Opens this typed dialog in the host.
+#[allow(dead_code)] // P3(dialogs-w9): dl.A10
+pub(crate) fn open(
+    app: &mut crate::SlideApp,
+    ctx: &egui::Context,
+    host: &mut craft::ui::dialog::DialogHost,
+    params: &serde_json::Value,
+) -> Result<Option<craft::ui::dialog::DialogId>, String> {
+    let _ = (app, ctx, host, params);
+    todo!("dl.A10")
+}
+
+/// Advances this typed dialog in the host.
+#[allow(dead_code)] // P3(dialogs-w9): dl.A10
+pub(crate) fn pump(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
+    let _ = (app, ctx, host);
+    todo!("dl.A10")
 }

@@ -73,3 +73,17 @@ pub(super) fn media_bar(app: &mut SlideApp, ui: &mut Ui, xf: Xf) {
         None => {}
     }
 }
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w14): cv.A3
+pub(crate) fn show_frames(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w14): cv.A3
+pub(crate) fn show_controls(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}

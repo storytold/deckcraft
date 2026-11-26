@@ -1,4 +1,4 @@
-use super::{Deserialize, LayoutId, MasterId, Serialize, SlideId, Target, qat, theme};
+use super::{Deserialize, LayoutId, MasterId, Serialize, SlideId, Target, qat};
 
 /// The operation the user asked for. Kept with the request so a late completion does not
 /// guess a command from the file name.
@@ -50,7 +50,7 @@ pub enum ViewMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
-    pub brightness: theme::Brightness,
+    pub brightness: Brightness,
     pub tab: String,
     pub ribbon_collapsed: bool,
     pub view: ViewMode,
@@ -99,7 +99,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         UiState {
-            brightness: theme::Brightness::Light,
+            brightness: Brightness::Light,
             tab: "Home".into(),
             ribbon_collapsed: false,
             view: ViewMode::Normal,
@@ -204,3 +204,6 @@ impl ImeDescriptorKey {
         Self { owner, context_generation, purpose }
     }
 }
+
+/// The interface brightness saved in app settings.
+pub use crate::theme::Brightness;

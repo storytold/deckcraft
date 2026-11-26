@@ -206,7 +206,8 @@ impl SlideApp {
         for f in std::mem::take(&mut raw.dropped_files) {
             let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped file".into());
             match f.bytes() {
-                Ok(bytes) => self.open_or_insert_bytes(&name, &bytes),
+                // P3(shell-w5): sh.A23
+                Ok(bytes) => self.open_or_insert_bytes(&name, bytes),
                 Err(e) => self.set_status(e),
             }
         }
@@ -266,5 +267,22 @@ impl SlideApp {
         self.synthetic_injected_time = raw.time;
         self.synthetic_pending = true;
         self.synthetic_focus = focus;
+    }
+}
+
+impl crate::SlideApp {
+    /// Records injected input for the current target.
+    #[allow(dead_code)] // P3(shell-w5): sh.A21
+    pub(crate) fn note_injected(&mut self) {
+        todo!("sh.A21")
+    }
+}
+
+impl crate::SlideApp {
+    /// Withdraws injected input when its target changed.
+    #[allow(dead_code)] // P3(shell-w5): sh.A21
+    pub(crate) fn withdraw_if_retargeted(&mut self, ctx: &egui::Context) {
+        let _ = ctx;
+        todo!("sh.A21")
     }
 }

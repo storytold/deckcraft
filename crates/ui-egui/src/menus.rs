@@ -336,3 +336,10 @@ mod tests {
         }
     }
 }
+
+/// Lists enabled commands that can run without arguments.
+#[allow(dead_code)] // P3(shell-w4): sh.A18
+pub(crate) fn palette_entries(session: &crate::Session) -> Vec<craft::ui::menu::HelpEntry> {
+    let _ = session;
+    todo!("sh.A18")
+}

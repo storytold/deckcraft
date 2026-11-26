@@ -169,3 +169,22 @@ mod tests {
         }
     }
 }
+
+/// Imports the old ui.json and prefs.json settings once.
+#[allow(dead_code)] // P3(shell-w12): sh.A25
+pub(crate) fn legacy() -> Vec<craft::settings::LegacyFile<DeckSettings>> {
+    todo!("sh.A25")
+}
+
+/// The application settings stored by the framework.
+#[allow(dead_code)] // P3(shell-w12): sh.A25
+pub(crate) struct DeckSettings;
+
+impl DeckSettings {
+    /// Returns settings with values brought into range.
+    #[allow(dead_code)] // P3(shell-w12): sh.A25
+    pub(crate) fn sanitized(self) -> DeckSettings {
+        let _ = self;
+        todo!("sh.A25")
+    }
+}

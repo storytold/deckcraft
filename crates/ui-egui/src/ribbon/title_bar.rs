@@ -29,7 +29,9 @@ pub(super) fn title_geometry(integrated: bool) -> (f32, f32, f32) {
 }
 
 /// The window's title row: traffic-light space, quick access, centred title, actions.
-pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
+pub fn title_bar(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    // P3(ribbon-w4): rb.A2
+    let _ = cx;
     let t = Tokens::get(ui.ctx());
     let (height, left, control_h) = title_geometry(app.integrated_titlebar);
     egui::Panel::top("title_bar").exact_size(height).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {

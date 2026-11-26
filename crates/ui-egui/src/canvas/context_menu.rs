@@ -298,3 +298,14 @@ fn slide_items(app: &mut SlideApp, ui: &mut egui::Ui) {
         ui.close();
     }
 }
+
+/// The canvas context menu state.
+#[allow(dead_code)] // P3(canvas-w11): cv.A6
+pub struct CanvasMenu;
+
+/// Shows the canvas command menu with published command states.
+#[allow(dead_code)] // P3(canvas-w11): cv.A6
+pub(crate) fn show(app: &mut crate::SlideApp, ui: &mut egui::Ui, canvas: &egui::Response, ask: Option<egui::Pos2>) {
+    let _ = (app, ui, canvas, ask);
+    todo!("cv.A6")
+}

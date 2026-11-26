@@ -36,6 +36,19 @@ use zoom::Zoom;
 use zoom::{GOTO_DIGITS, norm_on_slide, see_all_cells, see_all_hit, toggle_blank, unit_uv, wheel_zoom_lines, zoom_uv};
 
 pub struct Show {
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    view: craft::behavior::CanvasView,
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    zoomed: bool,
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    frames: frames::ShowFrames,
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    next_preview: Option<(std::sync::Arc<Presentation>, usize, std::sync::Arc<egui::ColorImage>)>,
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    presenter_start: PresenterStart,
+    #[allow(dead_code)] // P3(show-w4): ss.A4
+    remote_images: crate::presenter::DeltaCache,
+
     /// Monotonic identity of this show instance. Starting a show again (even at the same slide
     /// and step) is a new instance, so a queued click cannot cross an ABA transition.
     pub(crate) instance: u64,
@@ -119,7 +132,7 @@ pub struct Show {
     hidden_anchor: Option<(f64, web_time::Instant)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     slide: usize,
     step: usize,
@@ -140,8 +153,8 @@ struct Prefetch {
 }
 
 /// What a slide's backdrop was rendered for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BackKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BackKey {
     slide: usize,
     size: (u32, u32),
     doc: usize,
@@ -219,6 +232,19 @@ impl Show {
     /// slide starts an ended show.
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
         Show {
+            // P3(show-w4): ss.A4
+            view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
+            // P3(show-w4): ss.A4
+            zoomed: Default::default(),
+            // P3(show-w4): ss.A4
+            frames: Default::default(),
+            // P3(show-w4): ss.A4
+            next_preview: Default::default(),
+            // P3(show-w4): ss.A4
+            presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
+            // P3(show-w4): ss.A4
+            remote_images: Default::default(),
+
             instance: 0,
             state: ShowState::start_at(doc, from),
             reading,
@@ -621,3 +647,73 @@ fn show_fills_screen(reading: bool, show_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// The requested presenter start mode.
+#[allow(dead_code)] // P3(show-w4): ss.A4
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresenterStart {
+    Off,
+    Setting,
+    Forced,
+}
+
+/// The blank audience screen colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blank {
+    /// Black audience screen.
+    Black,
+    /// White audience screen.
+    White,
+}
+
+impl Show {
+    /// The current zoom window in slide space.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn zoom_window(&self) -> Option<Rect> {
+        todo!("ss.A5")
+    }
+}
+
+impl Show {
+    /// Zooms the audience at a slide point.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn zoom_at(&mut self, at: craft::behavior::kurbo::Point) {
+        let _ = at;
+        todo!("ss.A5")
+    }
+}
+
+impl Show {
+    /// The next show wake deadline.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn next_wake(&self, now: f64) -> Option<f64> {
+        let _ = now;
+        todo!("ss.A5")
+    }
+}
+
+impl Show {
+    /// Holds the show at the requested time.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn set_hold(&mut self, t: Option<f64>) {
+        let _ = t;
+        todo!("ss.A5")
+    }
+}
+
+impl Show {
+    /// The shell page kind for this show.
+    #[allow(dead_code)] // P3(show-w4): ss.A5
+    pub(crate) fn page_kind(&self, doc: &Presentation, remote: bool) -> craft::ui::shell::PageKind {
+        let _ = (doc, remote);
+        todo!("ss.A5")
+    }
+}
+
+pub use grid::GridSource;
+
+pub(crate) mod bars;
+pub(crate) mod commands;
+pub(crate) mod frames;
+pub(crate) mod grid;
+pub(crate) mod tool;

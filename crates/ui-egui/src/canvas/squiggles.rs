@@ -507,3 +507,19 @@ pub fn paint(painter: &egui::Painter, a: egui::Pos2, b: egui::Pos2, scale: f32) 
     }
     painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, egui::Color32::from_rgb(0xE0, 0x20, 0x20))));
 }
+
+/// Paints or hosts this canvas part over the slide picture.
+#[allow(dead_code)] // P3(canvas-w12): cv.A3
+pub(crate) fn show_marks(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+    let _ = (app, ui, space);
+    todo!("cv.A3")
+}
+
+impl Squiggles {
+    /// Creates spelling work over the host job queue.
+    #[allow(dead_code)] // P3(canvas-w12): cv.A10
+    pub(crate) fn new(jobs: Arc<dyn craft::host::Jobs>, wake: craft::host::Wake) -> Squiggles {
+        let _ = (jobs, wake);
+        todo!("cv.A10")
+    }
+}

@@ -251,7 +251,8 @@ fn place_slides(app: &mut SlideApp, ui: &mut Ui, g: &Grid<'_>, budget: &mut u32,
                 if resp.drag_started() && app.sorter.drag.is_none() {
                     crate::thumbs::start_slide_drag(app, i);
                 }
-                resp.context_menu(|ui| crate::thumbs::slide_menu(app, ui, i));
+                // P3(panels-w6): pn.A3
+                resp.context_menu(|ui| crate::thumbs::slide_menu(ui, app, i as u64, &resp));
             }
         });
     }

@@ -26,7 +26,8 @@ pub(super) fn font_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
     }
     ui.horizontal(|ui| {
         let field = ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Font"));
-        let combo = craft_ui::ComboBox::from_id_salt("font_dialog_family")
+        // P3(dialogs-w11): earlier framework ComboBox removal (no contract id)
+        let combo = egui::ComboBox::from_id_salt("font_dialog_family")
             .selected_text(if family.is_empty() { " " } else { family.as_str() })
             .width(300.0)
             .show_ui(ui, |ui| {
@@ -75,7 +76,8 @@ pub(super) fn font_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
         let mut spacing = d.get("spacing", "0");
         let edited = ui.add(egui::TextEdit::singleline(&mut spacing).desired_width(64.0).hint_text("pt"));
         let mut picked = None;
-        let combo = craft_ui::ComboBox::from_id_salt("font_dialog_spacing")
+        // P3(dialogs-w11): earlier framework ComboBox removal (no contract id)
+        let combo = egui::ComboBox::from_id_salt("font_dialog_spacing")
             .selected_text(match spacing.as_str() {
                 "-3" => "Very tight",
                 "-1.5" => "Tight",
@@ -159,4 +161,20 @@ pub(super) fn font_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
         let _ = app.run("format.fontDialog", params);
     }
     ok || cancel
+}
+
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+
+/// Opens this hosted form with the supplied parameters.
+#[allow(dead_code)] // P3(dialogs-w11): dl.A9
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
+    let _ = (app, ctx, params);
+    todo!("dl.A9")
+}
+
+/// Applies an accepted form result.
+#[allow(dead_code)] // P3(dialogs-w11): dl.A9
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult) -> Result<(), String> {
+    let _ = (app, result);
+    todo!("dl.A9")
 }
