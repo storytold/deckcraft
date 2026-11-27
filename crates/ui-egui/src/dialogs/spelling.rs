@@ -1,25 +1,186 @@
-/// Opens this typed dialog in the host.
-#[allow(dead_code)] // P3(dialogs-w15): dl.A10
-pub(crate) fn open(
-    app: &mut crate::SlideApp,
-    ctx: &egui::Context,
-    host: &mut craft::ui::dialog::DialogHost,
-    params: &serde_json::Value,
-) -> Result<Option<craft::ui::dialog::DialogId>, String> {
-    let _ = (app, ctx, host, params);
-    todo!("dl.A10")
+//! Document spelling review and exact-location edits through engine commands.
+
+use craft::text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem, SpellingScope};
+use craft::ui::dialog::{DialogHost, DialogId};
+use craft::ui::runtime::env::{Label, Word, WordTemplate, Words};
+use egui::Context;
+use serde_json::{Value, json};
+
+use crate::SlideApp;
+
+/// Opens a modeless spelling walk and reveals its first occurrence.
+pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _params: &Value) -> Result<Option<DialogId>, String> {
+    let (items, locations) = items(app, &[]);
+    let info = app.run("review.dictionary", json!({}))?;
+    let dialog = CheckSpellingDialog::new(items).scope(SpellingScope::Document).note(dictionary_line(&info, &app.host.words())).modeless();
+    app.dialogs.spelling = Some(SpellingRun { locations });
+    reveal(app, dialog.current());
+    Ok(Some(host.open(dialog)))
 }
 
-/// Advances this typed dialog in the host.
-#[allow(dead_code)] // P3(dialogs-w15): dl.A10
-pub(crate) fn pump(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
-    let _ = (app, ctx, host);
-    todo!("dl.A10")
+/// Applies spelling actions and settles completed checks, reporting whether an action was consumed.
+pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) -> bool {
+    if host.take::<CheckSpellingDialog>().is_some() {
+        app.dialogs.spelling = None;
+    }
+    let Some(dialog) = host.get_mut::<CheckSpellingDialog>() else { return false };
+    let Some(action) = dialog.take_action() else { return false };
+    apply_action(app, action);
+    true
 }
 
-/// The locations in the spelling review.
-#[allow(dead_code)] // P3(dialogs-w15): dl.A12
+/// Refreshes the modeless check and reveals the current item after an action consumed in this pass.
+pub(crate) fn refresh(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, acted: bool) {
+    let Some(dialog) = host.get_mut::<CheckSpellingDialog>() else { return };
+    let ignored = dialog.ignored().to_vec();
+    let (items, locations) = items(app, &ignored);
+    app.dialogs.spelling = Some(SpellingRun { locations });
+    if dialog.items() != items.as_slice() {
+        dialog.set_items(items);
+    }
+    if acted {
+        reveal(app, dialog.current());
+    }
+}
+
+/// Engine locations parallel to the dialog's items, indexed by `SpellingItem::object`.
 #[derive(Default)]
 pub(crate) struct SpellingRun {
-    pub(crate) locations: Vec<serde_json::Value>,
+    /// The engine's paragraph, character offset, slide and optional shape/cell for each item.
+    pub(crate) locations: Vec<Value>,
+}
+
+fn items(app: &mut SlideApp, ignored: &[String]) -> (Vec<SpellingItem>, Vec<Value>) {
+    let locations = app.run("review.spelling", json!({"ignore": ignored})).unwrap_or_default().as_array().cloned().unwrap_or_default();
+    let items = locations
+        .iter()
+        .enumerate()
+        .map(|(at, location)| {
+            // Keep the engine order: object remains the location index even after Ignore skips it.
+            let suggestions = location["suggestions"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            let item = SpellingItem::new(
+                at as u64,
+                index(location, "start")..index(location, "end"),
+                location["word"].as_str().unwrap_or_default(),
+                suggestions,
+            );
+            if location["repeated"].as_bool().unwrap_or(false) && !location["notes"].as_bool().unwrap_or(false) {
+                item.repeated(index(location, "deleteFrom")..index(location, "end"))
+            } else {
+                item
+            }
+        })
+        .collect();
+    (items, locations)
+}
+
+fn apply_action(app: &mut SlideApp, action: SpellingAction) {
+    match action {
+        SpellingAction::Change { item, to, .. } => {
+            if let Some(location) = location(app, &item) {
+                if location["notes"].as_bool().unwrap_or(false) {
+                    change_in_notes(app, &location, &to);
+                } else {
+                    change_at(app, &location, &item.word, &to, item.range.start);
+                }
+            }
+        }
+        SpellingAction::ChangeAll { item, to, .. } => {
+            let _ = app.run("review.spellingChange", json!({"word": item.word, "to": to, "all": true}));
+        }
+        SpellingAction::Delete { item, .. } => {
+            if let Some(location) = location(app, &item)
+                && let Some(range) = item.delete
+                && let Some(paragraph) = paragraph(app, &location)
+            {
+                let gap: String = paragraph.chars().skip(range.start).take(range.end.saturating_sub(range.start)).collect();
+                change_at(app, &location, &gap, "", range.start);
+            }
+        }
+        SpellingAction::Add(word) => {
+            let _ = app.run("review.addToDictionary", json!({"word": word}));
+        }
+        SpellingAction::Ignore(_) | SpellingAction::Relist => {}
+        _ => {}
+    }
+}
+
+fn location(app: &SlideApp, item: &SpellingItem) -> Option<Value> {
+    app.dialogs.spelling.as_ref()?.locations.get(usize::try_from(item.object).ok()?).cloned()
+}
+
+fn index(location: &Value, key: &str) -> usize {
+    location[key].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or_default()
+}
+
+fn paragraph(app: &SlideApp, location: &Value) -> Option<String> {
+    let st = app.session.active()?;
+    let slide = st.doc.slides.get(index(location, "slide"))?;
+    let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(u32::try_from(location["shape"].as_u64()?).ok()?))?;
+    let body = match (location.get("row"), location.get("col"), &shape.kind) {
+        (Some(_), Some(_), deckcraft_model::ShapeKind::Table(table)) => &table.cell(index(location, "row"), index(location, "col"))?.text,
+        _ => shape.text.as_ref()?,
+    };
+    Some(body.paragraphs.get(index(location, "para"))?.text())
+}
+
+fn change_at(app: &mut SlideApp, location: &Value, word: &str, to: &str, start: usize) {
+    let mut params = json!({"shape": location["shape"], "para": location["para"], "start": start, "word": word, "to": to});
+    if let (Some(row), Some(col)) = (location.get("row"), location.get("col")) {
+        params["row"] = row.clone();
+        params["col"] = col.clone();
+    }
+    let _ = app.run("review.spellingChange", params);
+}
+
+fn change_in_notes(app: &mut SlideApp, location: &Value, to: &str) {
+    let slide = index(location, "slide");
+    let notes = app.session.active().and_then(|st| st.doc.slides.get(slide)).map(|s| s.notes_text()).unwrap_or_default();
+    let word = location["word"].as_str().unwrap_or_default();
+    let start = index(location, "start");
+    let end = start.saturating_add(word.chars().count());
+    let lines: Vec<String> = notes
+        .split('\n')
+        .enumerate()
+        .map(|(at, line)| {
+            let mut chars: Vec<char> = line.chars().collect();
+            if at == index(location, "para") && chars.get(start..end).is_some_and(|c| c.iter().collect::<String>() == word) {
+                chars.splice(start..end, to.chars());
+                chars.into_iter().collect()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    let _ = app.run("slide.notes", json!({"text": lines.join("\n"), "index": slide}));
+}
+
+fn reveal(app: &mut SlideApp, item: Option<&SpellingItem>) {
+    if let Some(location) = item.and_then(|item| location(app, item)) {
+        let _ = app.run("slide.go", json!({"index": location["slide"]}));
+        if let Some(shape) = location.get("shape") {
+            let _ = app.run("edit.select", json!({"ids": [shape]}));
+        }
+    }
+}
+
+fn dictionary_line(info: &Value, words: &Words) -> Label {
+    if info["available"].as_bool().unwrap_or(false) {
+        let dictionary = info["found"]
+            .as_str()
+            .map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f))
+            .unwrap_or_else(|| info["lang"].as_str().unwrap_or_default());
+        WordTemplate::new(words.get(Word::plain("Dictionary: {dictionary}"))).fill(&[("dictionary", dictionary)]).into()
+    } else {
+        let fallback = words.get(Word::plain("a dictionaries folder"));
+        let folder = info["folders"].as_array().and_then(|a| a.get(1).or(a.first())).and_then(Value::as_str).unwrap_or(&fallback);
+        WordTemplate::new(words.get(Word::plain(
+            "No {lang} dictionary is installed, so only common misspellings are found. Put a Hunspell .aff/.dic pair in {folder}.",
+        )))
+        .fill(&[("lang", info["lang"].as_str().unwrap_or("en-US")), ("folder", folder)])
+        .into()
+    }
 }
