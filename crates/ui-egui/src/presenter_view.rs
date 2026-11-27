@@ -13,6 +13,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::{CachedTexture, PaintShape, StrokeWidth, TextRun};
 use craft::ui::runtime::commands::{CommandScope, CommandSet as _, CommandState, Commands as _};
+use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::style::{DataColor, SurfaceKind, TypeRole};
 use deckcraft_model::text::TextBody;
 
@@ -136,6 +137,11 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
             }
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });
+            }
+            // Plain Escape is a scope escape, not a shortcut: the window's leftover one is this window's Cancel. A
+            // presenter shown as a layer over the audience is the window in front, so it reads first.
+            if !craft::ui::runtime::measure::active(ui.ctx()) && with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+                out.push(Command::Run { command: ShowCommands::Cancel.id().to_owned() });
             }
         });
 }

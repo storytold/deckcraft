@@ -106,13 +106,12 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
                 let hidden = matches!(&slides, GridSource::Deck { doc, .. } if doc.slides.get(index).is_some_and(|slide| slide.hidden));
                 let template = if hidden { "{n}  Hidden" } else { "{n}" };
                 let label = env.words.get(Word::plain(template)).replace("{n}", &(index + 1).to_string());
+                // The tile carries the slide's name; its picture is decoration.
                 let picture = match &slides {
-                    GridSource::Deck { doc, thumbs, source } => {
-                        thumb_source::picture(label.clone(), ThumbKey::Slide(doc.slides[index].id), thumbs, source)
-                    }
+                    GridSource::Deck { doc, thumbs, source } => thumb_source::picture("", ThumbKey::Slide(doc.slides[index].id), thumbs, source),
                     GridSource::Pictures(pictures) => {
                         let texture = pictures[index];
-                        Picture::painter(label.clone(), thumb_aspect, move |cx, rect| {
+                        Picture::painter("", thumb_aspect, move |cx, rect| {
                             cx.painter.image(texture.id, rect, texture.uv(), egui::Color32::WHITE);
                         })
                     }
