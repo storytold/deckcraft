@@ -500,17 +500,9 @@ pub fn format_for_path(path: &str) -> &'static str {
 /// becomes its file. `file.save` calls it after writing; the web host bridge calls it once the
 /// page has the bytes.
 pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<()> {
-    let st = s.doc_mut()?;
-    st.saved_doc = st.doc.clone();
-    if path.is_some() {
-        st.path = path;
-    }
-    st.revision += 1;
-    let uid = st.uid;
-    if let Some(dir) = &s.recovery_dir {
-        crate::recovery::discard(dir, uid);
-    }
-    Ok(())
+    let st = s.doc()?;
+    let (uid, snapshot) = (st.uid, st.doc.clone());
+    mark_saved_snapshot(s, uid, snapshot, path)
 }
 
 fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
@@ -864,13 +856,23 @@ where
     M: FnOnce(&str) -> std::result::Result<(bool, u64), String>,
     R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
 {
-    let _ = (path, metadata, read);
-    todo!("sh.A27")
+    let bytes = crate::io::read_file_with(path, metadata, read).map_err(EngineError::Other)?;
+    loaded_file(path, &bytes)
 }
 
 /// Records the serialized snapshot as the saved state of its originating document.
 /// Leaves later edits dirty and never switches or redirects a closed document.
 pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
-    let _ = (s, uid, snapshot, path);
-    todo!("sh.A23")
+    let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
+    st.saved_doc = snapshot;
+    if path.is_some() {
+        st.path = path;
+    }
+    st.revision += 1;
+    if !st.is_dirty()
+        && let Some(dir) = &s.recovery_dir
+    {
+        crate::recovery::discard(dir, uid);
+    }
+    Ok(())
 }
