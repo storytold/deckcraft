@@ -1,3 +1,16 @@
+use super::zoom::{GRID_CAP, grid_indices};
+use crate::thumb_source::{self, ThumbKey};
+use craft::behavior::{Flow, ItemLayout as _, Proposal, ScrollPos, Selection};
+use craft::i18n::{Direction, Word};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Elide, Picture, Shade, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::ThumbAspect;
+use craft::ui::runtime::env::Env;
+use craft::ui::style::TypeRole;
+use craft::ui::tile_grid::{ColumnRule, Tile, TileGrid};
+use egui::{Rect, Ui};
+
 /// The slide pictures for a show grid.
 pub enum GridSource<'a> {
     /// Presentation slides rendered as thumbnails.
@@ -14,22 +27,111 @@ pub enum GridSource<'a> {
 }
 
 /// The selected slide and grid cell bounds.
-#[allow(dead_code)] // P3(show-w6): ss.A8
 pub(crate) struct GridPick {
+    /// The slide activated by this pass's input.
     pub picked: Option<usize>,
+    /// Tile bounds computed for this pass's room.
     pub cells: Vec<egui::Rect>,
 }
 
-/// Shows the slide grid.
-#[allow(dead_code)] // P3(show-w6): ss.A8
-pub(crate) fn sheet(ui: &mut egui::Ui, slides: GridSource<'_>, current: usize, aspect: f32) -> GridPick {
-    let _ = (ui, slides, current, aspect);
-    todo!("ss.A8")
+fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
+    TileGrid::new(Word::plain("All slides"))
+        .column_rule(ColumnRule::FitToView { most_columns: 8 })
+        .aspect(aspect)
+        .select(SelectMode::Single)
+        .activate(ActivateOn::Click)
+        .arrows_select(false)
+        .slow_click_rename(false)
 }
 
-/// The slide grid cell rectangles.
-#[allow(dead_code)] // P3(show-w6): ss.A8
-pub(crate) fn cells(ctx: &egui::Context, room: egui::Rect, count: usize, aspect: f32) -> Vec<egui::Rect> {
-    let _ = (ctx, room, count, aspect);
-    todo!("ss.A8")
+fn heading(ui: &mut Ui, note: bool) {
+    Text::new(Word::plain("All slides")).role(TypeRole::Heading).elide(Elide::End).show(ui);
+    if note {
+        let env = Env::of(ui);
+        let text = env.words.get(Word::plain("First {n} slides")).replace("{n}", &GRID_CAP.to_string());
+        Text::new(text).shade(Shade::Muted).elide(Elide::End).show(ui);
+    }
+}
+
+fn header() -> Stack<'static> {
+    Stack::new().fill_width().gap(Gap::Tight)
+}
+
+fn rooms(ctx: &egui::Context, env: &Env, room: Rect, note: bool) -> (Rect, Rect) {
+    // PLAN: assumed Stack::measure_with(&self, ctx: &egui::Context, env: &Env, proposal: Proposal, content: impl FnOnce(&mut Ui, &Env)) -> Vec2 (panels-w2)
+    let height = header().measure_with(ctx, env, Proposal::Ideal, |ui, _| heading(ui, note)).y.min(room.height().max(0.0));
+    let head = Rect::from_min_size(room.min, egui::vec2(room.width(), height));
+    let body = Rect::from_min_max(head.left_bottom(), room.max);
+    (head, body)
+}
+
+fn grid_cells(ctx: &egui::Context, env: &Env, room: Rect, indices: &[usize], aspect: f32) -> Vec<Rect> {
+    if indices.is_empty() || room.width() <= 0.0 || room.height() <= 0.0 {
+        return vec![];
+    }
+    let source = craft::behavior::keyed(indices, |key: &usize| *key);
+    let layout = grid(aspect).layout_in(&source, room.size(), env, ctx);
+    let flow = Flow::new(room, env.direction == Direction::Rtl);
+    (0..indices.len())
+        .map(|at| {
+            let local = layout.rect(at, ScrollPos::default());
+            let span = flow.span(local.left(), local.width());
+            Rect::from_min_size(egui::pos2(span.left(), room.top() + local.top()), local.size())
+        })
+        .collect()
+}
+
+/// Shows the same slide grid in the audience page, presenter page and popup.
+pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect: f32) -> GridPick {
+    let (count, note) = match &slides {
+        GridSource::Deck { doc, .. } => (doc.slides.len(), doc.slides.len() > GRID_CAP),
+        GridSource::Pictures(pictures) => (pictures.len(), false),
+    };
+    let indices = grid_indices(count);
+    let room = ui.available_rect_before_wrap();
+    let mut result = GridPick { picked: None, cells: vec![] };
+    Stack::new()
+        .fill()
+        .gap(Gap::None)
+        .header(|ui, _| {
+            header().show(ui, |ui, _| heading(ui, note));
+        })
+        .show_at(ui, room, |ui, _| {
+            let body = ui.available_rect_before_wrap();
+            let env = Env::of(ui);
+            let cells = grid_cells(ui.ctx(), &env, body, &indices, aspect);
+            let source = craft::behavior::keyed(&indices, |key: &usize| *key);
+            let mut selection = Selection::single(current);
+            let thumb_aspect = ThumbAspect::from_ratio(aspect);
+            let output = grid(aspect).selection(Bind::bound(&mut selection)).show_items(ui, &source, &mut |&index, _| {
+                let hidden = matches!(&slides, GridSource::Deck { doc, .. } if doc.slides.get(index).is_some_and(|slide| slide.hidden));
+                let template = if hidden { "{n}  Hidden" } else { "{n}" };
+                let label = env.words.get(Word::plain(template)).replace("{n}", &(index + 1).to_string());
+                let picture = match &slides {
+                    GridSource::Deck { doc, thumbs, source } => {
+                        thumb_source::picture(label.clone(), ThumbKey::Slide(doc.slides[index].id), thumbs, source)
+                    }
+                    GridSource::Pictures(pictures) => {
+                        let texture = pictures[index];
+                        Picture::painter(label.clone(), thumb_aspect, move |cx, rect| {
+                            cx.painter.image(texture.id, rect, texture.uv(), egui::Color32::WHITE);
+                        })
+                    }
+                };
+                Tile::new(label).picture(thumb_aspect, picture)
+            });
+
+            let picked = output.response.events.iter().find_map(|event| match event {
+                CollectionEvent::Activate(index) => Some(*index),
+                _ => None,
+            });
+            result = GridPick { picked, cells };
+        });
+    result
+}
+
+/// Recomputes grid bounds with the heading, note and inherited style used by the sheet.
+pub(crate) fn cells(ctx: &egui::Context, env: &Env, room: Rect, count: usize, aspect: f32) -> Vec<Rect> {
+    let (_, room) = rooms(ctx, env, room, count > GRID_CAP);
+    grid_cells(ctx, env, room, &grid_indices(count), aspect)
 }
