@@ -140,6 +140,9 @@ pub struct SlideApp {
     catalog: craft::ui::runtime::commands::AppCatalog,
     catalog_generation: u64,
     injected_target: Option<InputTarget>,
+    /// The frame a trackpad twist last turned the selection in; a repeat pass of that frame carries no
+    /// twist and must not end the gesture.
+    twist_frame: Option<u64>,
     clock: craft::platform::clock::Clock,
     /// The token-size configuration keeps one identity across frames.
     root: craft::ui::runtime::env::RootEnv,

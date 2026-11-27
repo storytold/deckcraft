@@ -40,6 +40,7 @@ impl SlideApp {
             if crate::dialogs::modal_open(ctx) || self.palette_open || self.backstage_open() {
                 break;
             }
+            diag(format_args!("keyboard event {event:?} focus={}", focus::has_any(ctx)));
             match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     let mods =
@@ -54,11 +55,23 @@ impl SlideApp {
                         qat::run_index(self, index);
                         continue;
                     }
+                    if key == egui::Key::Tab && !focus::has_any(ctx) {
+                        // The slide has the keyboard, so Tab is ours (indent, tab character, next
+                        // shape). Left to egui it would also focus the first ribbon widget, and
+                        // every key after it would go there instead of the slide (#78).
+                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    }
                     if focus::has_any(ctx) {
                         continue;
                     }
                     if let Err(error) = self.session.key(key_name(key), mods) {
                         self.set_status(error.to_string());
+                    }
+                }
+                // egui 0.37 carries a clipboard image as its own event; it inserts once.
+                egui::Event::PasteImage(image) if !focus::has_any(ctx) => {
+                    if let Err(error) = self.paste_picture(&image) {
+                        self.set_status(error);
                     }
                 }
                 egui::Event::Text(text) if !focus::has_any(ctx) => {
@@ -72,6 +85,14 @@ impl SlideApp {
             }
         }
         self.drain_requests();
+    }
+}
+
+/// Temporary: prints `what` for the running test, in the form `diag-cut.py` reads.
+pub(crate) fn diag(what: std::fmt::Arguments<'_>) {
+    let thread = std::thread::current();
+    if let Some(test) = thread.name().and_then(|name| name.strip_prefix("tests::")) {
+        eprintln!("DIAG {test}: {what}");
     }
 }
 

@@ -186,7 +186,7 @@ fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
     assert_eq!(notices(&harness.ctx).len(), 1, "one notice for the opened document");
     assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_some());
     // Closed, it stays closed for that document.
-    harness.get_by_label("Close").click();
+    harness.get_by_label("Dismiss").click();
     harness.run_steps(2);
     assert!(notices(&harness.ctx).is_empty());
     harness.run_steps(2);
@@ -547,7 +547,7 @@ fn grid_options_sets_spacing_and_display_or_opens_the_dialog() {
 }
 
 /// Preferences (#752): Cancel, Esc and the window's close button put back what the dialog
-/// changed while it was open; Done keeps it.
+/// changed while it was open; OK keeps it.
 #[test]
 fn preferences_cancel_restores_the_settings_done_keeps_them() {
     use egui_kittest::kittest::Queryable;
@@ -592,7 +592,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     unchanged(&harness, "Esc");
 
     change(&mut harness);
-    harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "Done").next().unwrap_or_else(|| panic!("no Done button")).click_accesskit();
+    harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "OK").next().unwrap_or_else(|| panic!("no OK button")).click_accesskit();
     harness.run_steps(2);
     let s = harness.state();
     assert!(!crate::dialogs::modal_open(&harness.ctx), "Done closes Preferences");
@@ -797,7 +797,7 @@ fn missing_recent_is_marked_and_its_error_shows() {
     harness.run_steps(2);
     // The row is labelled with the file's name. Clicking it raises the open error, and the
     // drawn message is a second node that mentions the name (the OS text after it varies).
-    harness.get_by_label("missing.deckcraft").click();
+    harness.get_all_by_label_contains("missing.deckcraft").next().expect("the recent entry").click();
     harness.run_steps(2);
     // The file is read in the background (#350): wait for that read to finish.
     for _ in 0..500 {
@@ -911,7 +911,7 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
     session.execute("slide.notes", &json!({"index": 0, "body": notes})).unwrap();
     let mut harness = crate::test_harness::harness(session, Services::default());
     harness.run_steps(2);
-    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Notes").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
     harness.run_steps(1);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Home);
     harness.key_press(egui::Key::End);
@@ -960,7 +960,7 @@ fn step_app(services: Services) -> egui_kittest::Harness<'static, SlideApp> {
 #[test]
 fn paste_reaches_the_focused_notes_field() {
     let mut h = step_app(Services::default());
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Notes").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
     h.run_steps(2);
     h.event(egui::Event::Text("ab".into()));
     h.run_steps(2);

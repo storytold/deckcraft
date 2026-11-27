@@ -125,7 +125,7 @@ impl SlideApp {
         }
     }
 
-    fn paste_picture(&mut self, image: &egui::ColorImage) -> Result<(), String> {
+    pub(super) fn paste_picture(&mut self, image: &egui::ColorImage) -> Result<(), String> {
         let png = color_image_png(image)?;
         self.run("insert.picture", json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})).map(|_| ())
     }
