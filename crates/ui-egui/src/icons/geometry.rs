@@ -179,7 +179,7 @@ pub(super) fn text_face() -> Option<&'static ttf_parser::Face<'static>> {
         let face = craft::ui::fonts::deflated_default_definitions()
             .font_data
             .get("Inter-Regular")
-            .map(|data| &*Box::leak(data.font.to_vec().into_boxed_slice()))
+            .map(|data| &*Box::leak((*data.font).as_ref().to_vec().into_boxed_slice()))
             .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok());
         if face.is_none() {
             log::warn!("DeckCraft icon text omitted: the framework's Inter Regular is missing or invalid");
