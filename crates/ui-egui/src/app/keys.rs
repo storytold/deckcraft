@@ -1,4 +1,4 @@
-use super::{Mods, SlideApp, qat};
+use super::{Mods, SlideApp};
 use craft::keymap::{Chord, Key, Mods as KeyMods};
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::{Intent, with_window_intents};
@@ -40,21 +40,10 @@ impl SlideApp {
             if crate::dialogs::modal_open(ctx) || self.palette_open || self.backstage_open() {
                 break;
             }
-            diag(format_args!("keyboard event {event:?} focus={}", focus::has_any(ctx)));
             match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     let mods =
                         Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command || (!self.session.mac_keys && modifiers.ctrl) };
-                    if !self.session.mac_keys
-                        && !mods.cmd
-                        && !mods.shift
-                        && mods.alt
-                        && self.session.active().is_some_and(|d| d.selection.text.is_none())
-                        && let Some(index) = QAT_CLAIMS.iter().position(|chord| chord.to_egui_shortcut().logical_key == key)
-                    {
-                        qat::run_index(self, index);
-                        continue;
-                    }
                     if key == egui::Key::Tab && !focus::has_any(ctx) {
                         // The slide has the keyboard, so Tab is ours (indent, tab character, next
                         // shape). Left to egui it would also focus the first ribbon widget, and
@@ -85,14 +74,6 @@ impl SlideApp {
             }
         }
         self.drain_requests();
-    }
-}
-
-/// Temporary: prints `what` for the running test, in the form `diag-cut.py` reads.
-pub(crate) fn diag(what: std::fmt::Arguments<'_>) {
-    let thread = std::thread::current();
-    if let Some(test) = thread.name().and_then(|name| name.strip_prefix("tests::")) {
-        eprintln!("DIAG {test}: {what}");
     }
 }
 

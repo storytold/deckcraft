@@ -61,12 +61,6 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     } else {
         &fit[..]
     };
-    let claims = if !app.session.mac_keys && !app.backstage_open() && app.session.active().is_some_and(|st| st.selection.text.is_none()) {
-        // PLAN: assumed pub(crate) use keys::QAT_CLAIMS (shell-w11)
-        crate::app::QAT_CLAIMS
-    } else {
-        &[]
-    };
     let strips = (app.ui.ruler && !app.anim_preview_active()).then(|| rulers::rulers(app)).flatten();
     let canvas_id = ui.scope_id().with("slide_canvas");
     let mut canvas = Canvas::new(Word::plain("Slide canvas"))
@@ -76,7 +70,6 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         .navigation(navigation())
         .queued(queued)
         .keys_to_body(true)
-        .key_claims(claims)
         .with_rulers(strips)
         .rulers(rulers::ruler_text(app.session.prefs.units), rulers::ruler_text(app.session.prefs.units));
     if jumped {

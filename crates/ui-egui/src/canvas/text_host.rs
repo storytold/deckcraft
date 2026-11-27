@@ -7,6 +7,7 @@ use craft::text::ui::editor::{
 };
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::{env::with_env, focus};
 use deckcraft_engine::{Session, TextReplaceKind, TextSel, cmd::text};
 use deckcraft_geom::Affine;
@@ -310,32 +311,32 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
 /// Hosts the edited shape or cell while no dialog, palette, File view or other text field owns input.
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
     if crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: blocked modal={} palette={} backstage={}", crate::dialogs::modal_open(ui.ctx()), app.palette_open, app.backstage_open());
         return None;
     }
     let state = app.session.active()?;
     let Some(target) = state.selection.text.as_ref().filter(|target| !target.notes).cloned() else {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: no text target");
+        app.text_focus_asked = None;
         return None;
     };
     let id = ui.make_persistent_id(("slide-text-editor", state.uid, target.shape, target.cell));
     if focus::focused_rec(ui.ctx())
         .is_some_and(|record| record.stop.id != id && record.stop.text && !record.stop.keys.is_document_editor())
     {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: another text stop owns focus");
         return None;
     }
+    let fresh = app.text_focus_asked != Some(id);
+    app.text_focus_asked = Some(id);
     if let Err(error) = app.session.begin_text_edit_session() {
         app.set_status(error.to_string());
         return None;
     }
     let mut host = EngineTextHost::new(&mut app.session, target);
     let Some(bounds) = host.bounds(space) else {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: no bounds, frame={}", host.frame.is_some());
         return None;
     };
     let mut selection = host.offsets.selection(&host.target);
     let editor = TextEditor::new("Text", &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
+    let editor = if fresh { editor.request_focus(FocusRequest::Take) } else { editor };
     let output = if app.caret_blink == Some(false) {
         with_env(ui, |env| env.motion = Some(MotionMode::Off), |ui| editor.show_at(ui, bounds))
     } else {

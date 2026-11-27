@@ -146,6 +146,7 @@ impl SlideApp {
             catalog_generation,
             injected_target: None,
             twist_frame: None,
+            text_focus_asked: None,
             clock: Default::default(),
             root: RootEnv::new(),
             #[cfg(not(target_arch = "wasm32"))]
