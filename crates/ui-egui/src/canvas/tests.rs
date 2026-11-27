@@ -156,6 +156,11 @@ fn empty_bullet_preview_follows_click_type_enter_and_toggle() {
     h.run_steps(3);
     let second = caret(&h);
     assert!((first.x - second.x).abs() < 0.01, "empty lines retain the bullet indent");
+    eprintln!(
+        "DIAG empty_bullet_preview_follows_click_type_enter_and_toggle: first {first:?} second {second:?} caret {:?} para count {:?}",
+        h.state().session.active().unwrap().selection.text.as_ref().map(|t| t.caret),
+        h.state().session.active().unwrap().shapes().iter().find(|s| s.id == id).map(|s| format!("{:?}", s.kind).len())
+    );
     assert!(second.y > first.y);
     let st = h.state().session.active().unwrap();
     let ts = st.selection.text.as_ref().unwrap();

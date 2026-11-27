@@ -150,6 +150,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             )
             .icon(Icon::ShapeFill.id())
             .label("Shape Fill")
+            .arrow_label("Shape Fill options")
             .show(ui);
             let command = CommandRef::with_params("shape.line", json!({"color": app.last_outline.clone()}));
             SplitButton::<String>::command(
@@ -160,6 +161,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             )
             .icon(Icon::ShapeOutline.id())
             .label("Shape Outline")
+            .arrow_label("Shape Outline options")
             .show(ui);
             let response = Button::new("Shape Effects")
                 .icon(Icon::ShapeEffects.id())

@@ -22,6 +22,7 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
         .thumb_size(ThumbSize::Small)
+        .natural_height(true)
         .selection(Bind::given(selection))
         .show_items(ui, &source, &mut |key, item| {
             let label = presets[item.at].1.clone();

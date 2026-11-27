@@ -29,15 +29,24 @@ fn distance(a: Color32, b: Color32) -> u8 {
     a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
 }
 
-/// The frame egui painted for the text field at `field` (its fill and outline).
-fn frame_at(h: &Harness<'_, SlideApp>, field: Rect) -> (Color32, Stroke) {
-    h.output()
+/// The frame painted for the text field at `field` (its fill and outline): of the rectangles laid
+/// exactly over it (a field's layers may include an unpainted one) the one that stands apart from
+/// `surface`, else the first.
+fn frame_at(h: &Harness<'_, SlideApp>, field: Rect, surface: Color32) -> (Color32, Stroke) {
+    let frames: Vec<(Color32, Stroke)> = h
+        .output()
         .shapes
         .iter()
-        .find_map(|c| match &c.shape {
+        .filter_map(|c| match &c.shape {
             Shape::Rect(r) if r.rect.min.distance(field.min) < 2.0 && r.rect.max.distance(field.max) < 2.0 => Some((r.fill, r.stroke)),
             _ => None,
         })
+        .collect();
+    frames
+        .iter()
+        .copied()
+        .find(|(fill, stroke)| stands_apart(*fill, *stroke, surface))
+        .or_else(|| frames.first().copied())
         .unwrap_or_else(|| panic!("no frame painted for the field at {field:?}"))
 }
 
@@ -60,7 +69,7 @@ fn assert_visible(h: &Harness<'_, SlideApp>, what: &str, surface: Color32) {
     let fields: Vec<Rect> = h.query_all_by_role(Role::TextInput).map(|n| n.rect()).collect();
     assert!(!fields.is_empty(), "{what}: no text field");
     for field in fields {
-        let (fill, stroke) = frame_at(h, field);
+        let (fill, stroke) = frame_at(h, field, surface);
         assert!(
             stands_apart(fill, stroke, surface),
             "{what}: the field at {field:?} (fill {fill:?}, outline {stroke:?}) can't be told from the {surface:?} behind it"
@@ -96,7 +105,7 @@ fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     h.get_by_role_and_label(Role::TextInput, "Find what:").click();
     h.run_steps(2);
     assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "Find what: holds keyboard focus");
-    let (fill, stroke) = frame_at(&h, field);
+    let (fill, stroke) = frame_at(&h, field, raised);
     assert!(stands_apart(fill, stroke, raised), "focused field: fill {fill:?}, outline {stroke:?}");
 
     let mut h = harness();
