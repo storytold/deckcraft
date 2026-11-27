@@ -1,4 +1,4 @@
-use super::{Mods, SlideApp};
+use super::SlideApp;
 use craft::keymap::{Chord, Key, Mods as KeyMods};
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::{Intent, with_window_intents};
@@ -41,21 +41,13 @@ impl SlideApp {
                 break;
             }
             match event {
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    let mods =
-                        Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command || (!self.session.mac_keys && modifiers.ctrl) };
-                    if key == egui::Key::Tab && !focus::has_any(ctx) {
-                        // The slide has the keyboard, so Tab is ours (indent, tab character, next
-                        // shape). Left to egui it would also focus the first ribbon widget, and
-                        // every key after it would go there instead of the slide (#78).
-                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-                    }
-                    if focus::has_any(ctx) {
-                        continue;
-                    }
-                    if let Err(error) = self.session.key(key_name(key), mods) {
-                        self.set_status(error.to_string());
-                    }
+                // Bound chords fire through the command catalogue and the canvas tool's key claims
+                // run the slide's own keys, so a key event here only keeps Tab on the slide.
+                egui::Event::Key { key: egui::Key::Tab, pressed: true, .. } if !focus::has_any(ctx) => {
+                    // The slide has the keyboard, so Tab is ours (indent, tab character, next
+                    // shape). Left to egui it would also focus the first ribbon widget, and
+                    // every key after it would go there instead of the slide (#78).
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 }
                 // egui 0.37 carries a clipboard image as its own event; it inserts once.
                 egui::Event::PasteImage(image) if !focus::has_any(ctx) => {
