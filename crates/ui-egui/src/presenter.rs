@@ -380,11 +380,11 @@ mod tests {
         let original_slide = data.slide;
         let mut h = popup_harness(data);
         h.run_steps(2);
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Next").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Next ▶").click();
         h.run_steps(2);
         let next = Command::Run { command: ShowCommands::Next.id().into() };
         assert_eq!(h.state().sent, vec![next.clone()]);
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Next").focus();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Next ▶").focus();
         h.run_steps(2);
         h.key_press(egui::Key::Space);
         h.run_steps(2);
