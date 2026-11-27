@@ -55,11 +55,6 @@ fn pick_hex(h: &mut Harness<'_, SlideApp>, button: &str, hex: &str) {
         h.run_steps(2);
     }
     h.run_steps(2);
-    eprintln!(
-        "DIAG shape_pattern_fill_keeps_preset_and_system_colors: opener {button} at {opener:?} hex fields {} openers {}",
-        h.query_all_by_label("More Colors…").count(),
-        h.query_all_by_role_and_label(Role::Button, button).count()
-    );
     h.get_by_role_and_label(Role::TextInput, "More Colors…").click();
     h.run_steps(1);
     for pressed in [true, false] {

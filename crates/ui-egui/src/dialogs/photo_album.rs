@@ -148,11 +148,6 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 Row::new().show(ui, |ui, _| {
                     let can_pick = Host::of(ui).files().can_pick();
                     let add = Button::new("Add Pictures…").enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
-                    eprintln!(
-                        "DIAG create_inserts_the_album_in_one_step: pass {} can_pick {can_pick} clicked {}",
-                        ui.ctx().current_pass_index(),
-                        clicked(&add)
-                    );
                     if clicked(&add) {
                         context.request_action("addPictures");
                     }
@@ -316,7 +311,6 @@ fn append_picture(dialog: &mut HostedParamDialog, name: &str, bytes: &[u8], tota
 pub(crate) fn each_pass(app: &mut SlideApp, _ctx: &egui::Context, dialog: &mut HostedParamDialog) {
     let files = app.host.files();
     let actions = dialog.take_actions();
-    eprintln!("DIAG create_inserts_the_album_in_one_step: each_pass actions {actions:?} pick {:?}", app.dialogs.album_pick.is_some());
     for action in actions {
         if action == "addPictures" && app.dialogs.album_pick.is_none() {
             if files.can_pick() {
