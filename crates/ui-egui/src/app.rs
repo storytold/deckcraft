@@ -145,6 +145,7 @@ impl SlideApp {
             catalog,
             catalog_generation,
             injected_target: None,
+            twist_frame: None,
             clock: Default::default(),
             root: RootEnv::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -398,7 +399,7 @@ impl SlideApp {
         self.sync_backstage();
         if self.show.is_some() {
             self.anim_preview = None;
-        } else if self.tick_anim_preview(self.clock.now()) {
+        } else if self.tick_anim_preview(ctx.input(|i| i.time)) {
             ctx.request_repaint();
         }
         let show_page = self.show.is_some();
