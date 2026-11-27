@@ -88,6 +88,12 @@ fn saved_path(files: &ScriptedFiles, extension: &str) -> PathBuf {
     request.directory.unwrap_or_default().join(request.file_name.unwrap())
 }
 
+/// Whether the closing guard's unsaved-changes question is open; the typed prompt carries no command key.
+fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
+    craft::ui::shell::WindowDialogs::of(&h.ctx, &craft::ui::runtime::env::WindowKey::main())
+        .with(|host| host.get::<craft::ui::dialog::UnsavedChangesDialog>().is_some())
+}
+
 fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
     for _ in 0..500 {
         h.run_steps(1);
@@ -258,7 +264,7 @@ fn close_closes_and_asks_about_unsaved_changes() {
     h.run_steps(3);
     navigation(&h).get_by_role_and_label(Role::Button, "Close").click();
     h.run_steps(3);
-    assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "close"));
+    assert!(close_prompt_open(&h));
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
     assert_eq!(h.state().session.documents().len(), 1);
@@ -281,13 +287,13 @@ fn host_close_prompt_keeps_the_presentation_when_the_save_fails() {
         h.run_steps(2);
         h.key_press_modifiers(Modifiers::COMMAND, Key::W);
         h.run_steps(3);
-        assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "close"));
+        assert!(close_prompt_open(&h));
         h.get_by_role_and_label(Role::Button, "Save").click();
         h.run_steps(4);
         if fail {
             assert_eq!(h.state().session.documents().len(), 1);
             assert!(h.state().session.active().unwrap().is_dirty());
-            assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "close"));
+            assert!(close_prompt_open(&h));
             assert!(h.query_by_label_contains(reason).is_some());
         } else {
             assert!(h.state().session.documents().is_empty());
@@ -306,6 +312,8 @@ fn host_save_as_under_the_same_name_returns_to_the_slide() {
         h.state_mut().start_for_host().unwrap();
         let deck = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
         h.state_mut().open_from_host(Some("deck.pptx"), &deck);
+        // The page's file arrives between frames: the start screen gives way before File opens again.
+        h.run_steps(1);
         h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
         h.run_steps(3);
         let original = h.state().backstage.as_ref().unwrap().instance.clone();
@@ -473,7 +481,7 @@ fn start_screen_ignores_document_shortcuts() {
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     h.run_steps(3);
-    assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "close"));
+    assert!(close_prompt_open(&h));
 }
 
 #[test]

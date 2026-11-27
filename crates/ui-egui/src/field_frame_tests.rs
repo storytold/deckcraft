@@ -96,7 +96,7 @@ fn only_a_painted_fill_or_outline_stands_apart() {
 #[test]
 fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     let mut h = harness();
-    h.state_mut().open_dialog("find-replace", json!({}));
+    h.state_mut().run("app.find", json!({})).unwrap();
     h.run_steps(3);
     let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
     let raised = color(tokens.color.surface.raised);

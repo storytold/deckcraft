@@ -66,7 +66,9 @@ fn japanese_conversion_shows_the_active_part() {
     let mut h = harness(Session::with_new());
     let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
     h.state_mut().run("text.edit", json!({"id": title})).unwrap();
-    h.run_steps(1);
+    // The platform composes only after a frame's output turned the input method on.
+    h.run_steps(2);
+    assert!(h.output().platform_output.ime.is_some());
     let undo = undo_len(h.state());
     let converted = "日本ご";
     h.event(Event::Ime(ImeEvent::Preedit { text: converted.into(), active_range_chars: Some(2..3) }));
