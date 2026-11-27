@@ -1,10 +1,10 @@
-//! Font database: bundled OFL fonts, user fonts, the installed system fonts (cataloged the first
-//! time a lookup needs them, native only), outline cache.
+//! Document font shaping and outlines over the shared font catalogue.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use kurbo::BezPath;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -170,7 +170,7 @@ pub const MISSING_FONT_FAMILY: &str = "Calibri";
 #[derive(Clone)]
 enum FontBytes {
     Static(&'static [u8]),
-    Owned(Arc<Vec<u8>>),
+    Owned(Arc<[u8]>),
 }
 
 /// One loaded font face.
@@ -279,7 +279,7 @@ impl FontFace {
     pub fn data(&self) -> &[u8] {
         match &self.bytes {
             FontBytes::Static(b) => b,
-            FontBytes::Owned(v) => v.as_slice(),
+            FontBytes::Owned(v) => v,
         }
     }
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
@@ -357,40 +357,27 @@ impl FontFace {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
-struct CatalogEntry {
-    family: String,
-    style: String,
-    path: std::path::PathBuf,
-}
-
 /// Process-wide font database.
 pub struct FontDb {
     faces: RwLock<Vec<Arc<FontFace>>>,
     outlines: Mutex<OutlineCache>,
-    #[cfg(not(target_arch = "wasm32"))]
-    catalog: RwLock<Vec<CatalogEntry>>,
-    /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    font_dirs: Vec<std::path::PathBuf>,
-    /// Set once the font folders have been scanned. Lookups by family name wait for the first
-    /// scan, so what they find doesn't depend on what ran before them.
-    #[cfg(not(target_arch = "wasm32"))]
-    cataloged: std::sync::OnceLock<()>,
+    catalog: Arc<Catalog>,
+    scope: CatalogScope,
     /// Families (lower case) whose cataloged files have all been loaded: a family's files load
     /// together, so a lookup never settles for the one face another name loaded ("Segoe UI
     /// Semibold" loads a face of the family "Segoe UI").
-    #[cfg(not(target_arch = "wasm32"))]
-    loaded_families: Mutex<std::collections::HashSet<String>>,
+    loaded_families: Mutex<(u64, std::collections::HashSet<String>)>,
     /// System fallback state: enabled, and characters no system font covers.
     #[cfg(not(target_arch = "wasm32"))]
     sys: Mutex<SysFallback>,
-    /// Held while installed fonts are loaded, so threads that need the same family wait for one
-    /// load instead of racing it: what a lookup finds doesn't depend on which thread got there
-    /// first.
+    /// Serializes broad coverage searches so parallel misses do not repeat file loads.
     #[cfg(not(target_arch = "wasm32"))]
     loading: Mutex<()>,
+}
+
+enum CatalogScope {
+    Process,
+    Isolated,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -398,6 +385,9 @@ pub struct FontDb {
 struct SysFallback {
     enabled: bool,
     misses: std::collections::HashSet<char>,
+    plain_misses: std::collections::HashSet<char>,
+    color_misses: std::collections::HashSet<char>,
+    generation: u64,
 }
 
 /// Does face `index` of `data` carry colour glyph tables?
@@ -509,212 +499,6 @@ fn instance_legacy_names(family: &str, style: &str) -> Option<(String, String)> 
     Some((format!("{family} {weight}"), if style_italic(style) { "Italic" } else { "Regular" }.into()))
 }
 
-/// The tables skrifa reads glyph outlines from: `glyf` (TrueType), `CFF `, `CFF2` and `VARC`. For a
-/// face with none of them (bitmaps only, or outlines in Apple's `hvgl` table), [`FontDb::outline`]
-/// returns an empty path for every glyph.
-#[cfg(not(target_arch = "wasm32"))]
-const OUTLINE_TABLES: [&[u8; 4]; 4] = [b"glyf", b"CFF ", b"CFF2", b"VARC"];
-
-/// (family, style) of every face in the font file at `path`, reading only its table directories
-/// and `name` tables: a scan opens hundreds of font files, many of them megabytes long. A
-/// variable font is cataloged under its default style; its named instances appear once it loads.
-/// Faces with none of the [`OUTLINE_TABLES`] are left out.
-#[cfg(not(target_arch = "wasm32"))]
-fn file_face_names(path: &std::path::Path) -> Vec<(String, String)> {
-    use std::io::{Read, Seek, SeekFrom};
-    /// Caps on what a (possibly damaged) file can make the scan read.
-    const MAX_FACES: u32 = 256;
-    const MAX_NAME_TABLE: u32 = 1 << 20;
-    let Ok(mut file) = std::fs::File::open(path) else { return vec![] };
-    let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
-        let mut buf = vec![0; len];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut buf).ok()?;
-        Some(buf)
-    };
-    let be32 = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
-    let Some(head) = read_at(0, 12) else { return vec![] };
-    // A collection lists where each face's table directory starts.
-    let starts: Vec<u32> = if head.starts_with(b"ttcf") {
-        let n = be32(&head, 8).unwrap_or(0).min(MAX_FACES) as usize;
-        read_at(12, n * 4).map(|b| b.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes(*c)).collect()).unwrap_or_default()
-    } else {
-        vec![0]
-    };
-    starts
-        .into_iter()
-        .filter_map(|start| {
-            let dir = read_at(start.into(), 12)?;
-            let tables = u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?) as usize;
-            let records = read_at(u64::from(start) + 12, tables * 16)?;
-            if !records.as_chunks::<16>().0.iter().any(|r| OUTLINE_TABLES.iter().any(|t| r.starts_with(*t))) {
-                return None;
-            }
-            let rec = records.as_chunks::<16>().0.iter().find(|r| r.starts_with(b"name"))?;
-            let (offset, len) = (be32(rec, 8)?, be32(rec, 12)?);
-            if len > MAX_NAME_TABLE {
-                return None;
-            }
-            let table = read_at(offset.into(), len as usize)?;
-            // A one-table font holding just the `name` table, to read it as the font itself would.
-            let mut font = Vec::with_capacity(28 + table.len());
-            font.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
-            font.extend_from_slice(&[0, 1, 0, 16, 0, 0, 0, 0]);
-            font.extend_from_slice(b"name");
-            for v in [0, 28, len] {
-                font.extend_from_slice(&u32::to_be_bytes(v));
-            }
-            font.extend_from_slice(&table);
-            let f = skrifa::FontRef::new(&font).ok()?;
-            let (family, style) = face_names(&f)?;
-            // Cataloged under its Windows family too, so "Segoe UI Semibold" finds the file.
-            let legacy = legacy_names(&f, &family);
-            Some(std::iter::once((family, style)).chain(legacy))
-        })
-        .flatten()
-        .collect()
-}
-
-/// Folder depth below a font folder that the system scan descends.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_SCAN_DEPTH: usize = 12;
-/// Directory entries the system scan looks at in all.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_SCAN_ENTRIES: usize = 200_000;
-/// The largest font file read (the biggest CJK collections are a few hundred MB).
-#[cfg(not(target_arch = "wasm32"))]
-pub const MAX_FONT_FILE: u64 = 512 << 20;
-
-/// A regular file of a size a font can have.
-#[cfg(not(target_arch = "wasm32"))]
-fn font_file_ok(meta: &std::fs::Metadata) -> bool {
-    meta.is_file() && meta.len() > 12 && meta.len() <= MAX_FONT_FILE
-}
-
-/// The platform's font folders (the system's and the user's), scanned by [`FontDb::global`].
-/// Empty on wasm.
-pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if cfg!(target_arch = "wasm32") {
-        return dirs;
-    }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if cfg!(target_os = "macos") {
-        dirs.extend(["/System/Library/Fonts", "/Library/Fonts"].map(Into::into));
-        if let Some(h) = &home {
-            dirs.push(h.join("Library/Fonts"));
-            // Fonts Microsoft Office downloads on demand (Aptos…), used where Office put them.
-            dirs.push(h.join("Library/Group Containers/UBF8T346G9.Office/FontCache/4/CloudFonts"));
-        }
-        // Fonts Office installs inside its apps.
-        for app in ["Microsoft PowerPoint", "Microsoft Word", "Microsoft Excel"] {
-            dirs.push(std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/DFonts")));
-        }
-        // Fonts macOS ships as assets (PingFang, Yu Mincho, …): com_apple_MobileAsset_Font<N>.
-        for parent in ["/System/Library/AssetsV2", "/System/Library/AssetsV2/PreinstalledAssetsV2/InstallWithOs"] {
-            let Ok(entries) = std::fs::read_dir(parent) else { continue };
-            for e in entries.flatten() {
-                if e.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font") {
-                    dirs.push(e.path());
-                }
-            }
-        }
-    } else if cfg!(windows) {
-        let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-        dirs.push(root.join("Fonts"));
-        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-            let l = std::path::PathBuf::from(l);
-            dirs.push(l.join("Microsoft\\Windows\\Fonts"));
-            // Fonts Microsoft Office downloads on demand (Aptos…), used where Office put them;
-            // DeckCraft never ships or needs them.
-            dirs.push(l.join("Microsoft\\FontCache\\4\\CloudFonts"));
-        }
-    } else {
-        dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(Into::into));
-        if let Some(h) = &home {
-            dirs.push(h.join(".fonts"));
-            dirs.push(h.join(".local/share/fonts"));
-        }
-        let env = |k: &str| std::env::var_os(k).map(|v| v.to_string_lossy().into_owned());
-        dirs.extend(xdg_font_dirs(env("XDG_DATA_HOME").as_deref(), env("XDG_DATA_DIRS").as_deref(), home.as_deref()));
-        // Inside Flatpak the host's fonts are mounted here.
-        dirs.extend(["/run/host/fonts", "/run/host/local-fonts", "/run/host/user-fonts"].map(Into::into));
-        // Folders fontconfig is configured with (NixOS, Guix, custom setups).
-        for conf in fontconfig_files() {
-            if let Ok(text) = std::fs::read_to_string(&conf) {
-                dirs.extend(fontconfig_dirs(&text, env("XDG_DATA_HOME").as_deref(), home.as_deref()));
-            }
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    dirs.retain(|d| seen.insert(d.clone()));
-    dirs
-}
-
-/// `<data dir>/fonts` for `XDG_DATA_HOME` (default `~/.local/share`) and each `XDG_DATA_DIRS`
-/// entry (default `/usr/local/share:/usr/share`).
-fn xdg_font_dirs(data_home: Option<&str>, data_dirs: Option<&str>, home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let mut v = vec![];
-    match data_home.filter(|d| !d.is_empty()) {
-        Some(d) => v.push(std::path::Path::new(d).join("fonts")),
-        None => {
-            if let Some(h) = home {
-                v.push(h.join(".local/share/fonts"));
-            }
-        }
-    }
-    let dirs = data_dirs.filter(|d| !d.is_empty()).unwrap_or("/usr/local/share:/usr/share");
-    v.extend(dirs.split(':').filter(|d| d.starts_with('/')).take(64).map(|d| std::path::Path::new(d).join("fonts")));
-    v
-}
-
-/// The fontconfig configuration files: `/etc/fonts/fonts.conf` and `/etc/fonts/conf.d/*.conf`.
-fn fontconfig_files() -> Vec<std::path::PathBuf> {
-    let mut v = vec![std::path::PathBuf::from("/etc/fonts/fonts.conf"), std::path::PathBuf::from("/etc/fonts/local.conf")];
-    if let Ok(entries) = std::fs::read_dir("/etc/fonts/conf.d") {
-        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "conf")).collect();
-        files.sort();
-        files.truncate(512);
-        v.extend(files);
-    }
-    v
-}
-
-/// The `<dir>` folders of a fontconfig file (`prefix="xdg"` is under `XDG_DATA_HOME`, a leading
-/// `~` under home; relative and `cachedir` entries are skipped).
-fn fontconfig_dirs(text: &str, data_home: Option<&str>, home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let mut v = vec![];
-    let mut rest = text;
-    while let Some(start) = rest.find("<dir") {
-        let after = &rest[start + 4..];
-        // `<dir>` or `<dir …>`, not `<dirname>`.
-        if !(after.starts_with('>') || after.starts_with(' ')) {
-            rest = after;
-            continue;
-        }
-        let Some(gt) = after.find('>') else { break };
-        let attrs = &after[..gt];
-        let body = &after[gt + 1..];
-        let Some(end) = body.find("</dir>") else { break };
-        let path = body[..end].trim();
-        rest = &body[end..];
-        if attrs.trim_end().ends_with('/') || path.is_empty() || v.len() >= 64 {
-            continue;
-        }
-        let p = if attrs.contains("prefix=\"xdg\"") {
-            let base = data_home.filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| home.map(|h| h.join(".local/share")));
-            base.map(|b| b.join(path))
-        } else if let Some(r) = path.strip_prefix("~/") {
-            home.map(|h| h.join(r))
-        } else if path.starts_with('/') {
-            Some(std::path::PathBuf::from(path))
-        } else {
-            None
-        };
-        v.extend(p);
-    }
-    v
-}
 
 /// One face found in a font file: index, family, style and (variable fonts) the named instance's
 /// axis settings.
@@ -832,7 +616,7 @@ fn line_split(f: &skrifa::FontRef, ascent: f64, descent: f64, upem: f64) -> f64 
 fn make_face(bytes: FontBytes, index: u32, family: String, style: String, coords: Vec<([u8; 4], f32)>) -> Option<FontFace> {
     let data: &[u8] = match &bytes {
         FontBytes::Static(b) => b,
-        FontBytes::Owned(v) => v.as_slice(),
+        FontBytes::Owned(v) => v,
     };
     let f = skrifa::FontRef::from_index(data, index).ok()?;
     let settings: Vec<(skrifa::Tag, f32)> = coords.iter().map(|(t, v)| (skrifa::Tag::new(t), *v)).collect();
@@ -936,12 +720,20 @@ fn style_italic(style: &str) -> bool {
 }
 
 impl FontDb {
-    /// A database holding the bundled fonts, then the craft-fonts Japanese faces (Mincho first,
-    /// so they are the fallback for Japanese text after the requested and bundled fonts; empty
-    /// without `CRAFT_FONTS_DIR`), whose system font scan reads `font_dirs`.
+    /// An isolated database of bundled fonts and fonts discovered only in `font_dirs`.
+    /// Neither platform services nor the process catalogue contribute fixture fonts.
     pub fn with_font_dirs(font_dirs: Vec<std::path::PathBuf>) -> Self {
+        let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+        catalog.set_app_dirs(font_dirs.clone());
+        catalog.set_confined_dirs(font_dirs);
+        Self::with_catalog(catalog, CatalogScope::Isolated)
+    }
+
+    fn with_catalog(catalog: Arc<Catalog>, scope: CatalogScope) -> Self {
         let mut faces = Vec::new();
         for data in bundled() {
+            // Registration also makes the bundled faces available to the browser's picker.
+            let _ = catalog.add_bytes(data.to_vec(), Source::Bundled, &Limits::default());
             for (i, family, style, coords) in enumerate_faces(data) {
                 if let Some(f) = make_face(FontBytes::Static(data), i, family, style, coords) {
                     faces.push(Arc::new(f));
@@ -951,13 +743,9 @@ impl FontDb {
         Self {
             faces: RwLock::new(faces),
             outlines: Mutex::new(OutlineCache::default()),
-            #[cfg(not(target_arch = "wasm32"))]
-            catalog: RwLock::new(Vec::new()),
-            font_dirs,
-            #[cfg(not(target_arch = "wasm32"))]
-            cataloged: std::sync::OnceLock::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            loaded_families: Mutex::new(std::collections::HashSet::new()),
+            catalog,
+            scope,
+            loaded_families: Mutex::new((0, std::collections::HashSet::new())),
             #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
@@ -987,30 +775,20 @@ impl FontDb {
         false
     }
 
-    /// Process-wide database: the bundled fonts, then the installed system fonts, cataloged the
-    /// first time a lookup by family name needs them (or ahead of time by
-    /// [`FontDb::scan_in_background`]).
+    /// The document adapter over the same process catalogue used by the font picker.
     pub fn global() -> &'static FontDb {
         static DB: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
-        DB.get_or_init(|| FontDb::with_font_dirs(system_font_dirs()))
+        DB.get_or_init(|| FontDb::with_catalog(Catalog::global().clone(), CatalogScope::Process))
     }
 
     pub(crate) fn read_faces(&self) -> std::sync::RwLockReadGuard<'_, Vec<Arc<FontFace>>> {
         self.faces.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The system font catalog, scanned first if it hasn't been yet.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read_catalog(&self) -> std::sync::RwLockReadGuard<'_, Vec<CatalogEntry>> {
-        self.ensure_catalog();
-        self.catalog.read().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Family names available (loaded plus cataloged system fonts), sorted and deduplicated.
     pub fn families(&self) -> Vec<String> {
         let mut v: Vec<String> = self.read_faces().iter().map(|f| f.family.clone()).collect();
-        #[cfg(not(target_arch = "wasm32"))]
-        v.extend(self.read_catalog().iter().map(|c| c.family.clone()));
+        v.extend(self.catalog.families().iter().cloned());
         v.sort_by_key(|a| a.to_lowercase());
         v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         v
@@ -1024,10 +802,9 @@ impl FontDb {
             .filter(|f| f.family.eq_ignore_ascii_case(family) && !f.style.contains('{'))
             .map(|f| (f.italic, f.weight, f.style.clone()))
             .collect();
-        #[cfg(not(target_arch = "wasm32"))]
-        for c in self.read_catalog().iter() {
-            if c.family.eq_ignore_ascii_case(family) && !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(&c.style)) {
-                v.push((style_italic(&c.style), style_weight(&c.style), c.style.clone()));
+        for c in self.catalog.styles(family) {
+            if !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(&c.style)) {
+                v.push((c.italic, c.weight, c.style));
             }
         }
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -1038,7 +815,11 @@ impl FontDb {
     /// Add a user font (TTF/OTF/TTC bytes). Returns the number of faces added (0 if unparseable or
     /// every face was already present).
     pub fn add_font(&self, bytes: Vec<u8>) -> usize {
-        self.add_fonts(vec![bytes])
+        let added = self.add_fonts(vec![bytes.clone()]);
+        if added > 0 {
+            let _ = self.catalog.add_bytes(bytes, Source::User, &Limits::default());
+        }
+        added
     }
 
     /// Add font files together: lookups see all of their faces or none, never part of a family.
@@ -1049,7 +830,7 @@ impl FontDb {
         };
         let mut new = Vec::new();
         for bytes in files {
-            let data = Arc::new(bytes);
+            let data: Arc<[u8]> = bytes.into();
             for (i, family, style, coords) in enumerate_faces(&data) {
                 if present(&self.read_faces(), &family, &style) {
                     continue;
@@ -1071,110 +852,71 @@ impl FontDb {
         added
     }
 
-    /// Catalog the installed fonts unless that has been done: the first caller scans the font
-    /// folders, any other waits for that scan to finish.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn ensure_catalog(&self) {
-        self.cataloged.get_or_init(|| {
-            self.scan_font_dirs();
-        });
-    }
-
-    /// Catalog the installed fonts on a background thread, so the first lookup by family name
-    /// (opening a file, the font menus) doesn't wait for the scan. A no-op once they are
-    /// cataloged, and on wasm.
+    /// Starts the catalogue's shared background discovery.
     pub fn scan_in_background(&'static self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.cataloged.get().is_none() {
-            // A failed spawn leaves the scan to the first lookup that needs it.
-            let _ = std::thread::Builder::new().name("font-scan".into()).spawn(move || self.ensure_catalog());
-        }
+        self.catalog.scan_in_background();
     }
 
-    /// Scan the font folders again (fonts installed or removed since), cataloging the faces
-    /// found (native only). Font data is loaded when a cataloged family is first resolved.
+    /// Refresh the shared discovery lifecycle, or only this database's isolated catalogue.
+    /// Font data is loaded when a catalogued family is first resolved.
     /// Returns the number of faces cataloged.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_system_fonts(&self) -> usize {
-        // Families load again from the new catalog when next looked up.
-        self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        // The first scan, or a rescan once it is done (never both at once).
-        let mut first = None;
-        self.cataloged.get_or_init(|| first = Some(self.scan_font_dirs()));
-        first.unwrap_or_else(|| self.scan_font_dirs())
+        let count = match self.scope {
+            CatalogScope::Process => {
+                craft::font_catalog::app::rescan_now();
+                self.catalog.faces().len()
+            }
+            CatalogScope::Isolated => self.catalog.rescan(),
+        };
+        self.invalidate_catalog();
+        count
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn scan_font_dirs(&self) -> usize {
-        let mut found = Vec::new();
-        let mut stack: Vec<(std::path::PathBuf, usize)> = self.font_dirs.iter().map(|d| (d.clone(), 0)).collect();
-        // Each folder once, however links lead back to it.
-        let mut visited = std::collections::HashSet::new();
-        let mut entries = 0usize;
-        while let Some((d, depth)) = stack.pop() {
-            if !visited.insert(std::fs::canonicalize(&d).unwrap_or_else(|_| d.clone())) {
-                continue;
-            }
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                // A link to `/` or a vast tree mustn't turn start-up into a disk crawl.
-                entries += 1;
-                if entries > MAX_SCAN_ENTRIES {
-                    log::warn!("font scan stopped after {MAX_SCAN_ENTRIES} entries");
-                    stack.clear();
-                    break;
-                }
-                let p = e.path();
-                // Follows links: what matters is what the entry leads to.
-                let Ok(meta) = std::fs::metadata(&p) else { continue };
-                if meta.is_dir() {
-                    if depth < MAX_SCAN_DEPTH {
-                        stack.push((p, depth + 1));
-                    }
-                    continue;
-                }
-                let ext = p.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
-                if !matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
-                    continue;
-                }
-                // Only regular files: opening a FIFO named like a font blocks until something
-                // writes to it (start-up hung), and a device never ends.
-                if !font_file_ok(&meta) {
-                    continue;
-                }
-                for (family, style) in file_face_names(&p) {
-                    found.push(CatalogEntry { family, style, path: p.clone() });
-                }
-            }
-        }
-        let n = found.len();
-        log::debug!("cataloged {n} system font faces");
-        *self.catalog.write().unwrap_or_else(std::sync::PoisonError::into_inner) = found;
-        n
+    /// Invalidates derived family lookups and coverage misses after catalogue changes.
+    pub fn invalidate_catalog(&self) {
+        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (self.catalog.generation(), std::collections::HashSet::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.refresh_misses(true);
     }
 
     /// Load the files of the installed `family` (faces already loaded are kept). Returns whether
     /// it is loaded.
-    #[cfg(not(target_arch = "wasm32"))]
     fn load_cataloged(&self, family: &str) -> bool {
-        let loading = self.loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.load_family(family, &loading)
+        let loaded = self.catalog.load_family(family);
+        for face in loaded.iter() {
+            self.add_catalog_face(&face.info, &face.data);
+        }
+        self.is_loaded(family)
     }
 
-    /// [`FontDb::load_cataloged`] for a caller already holding `loading`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn load_family(&self, family: &str, _loading: &std::sync::MutexGuard<'_, ()>) -> bool {
-        // Not skipped when some face of the family is loaded: a lookup by a Windows family name
-        // loads only that style's file, and the family's other files must still load later.
-        let paths: Vec<std::path::PathBuf> = {
-            let cat = self.read_catalog();
-            let mut p: Vec<_> = cat.iter().filter(|c| c.family.eq_ignore_ascii_case(family)).map(|c| c.path.clone()).collect();
-            p.sort();
-            p.dedup();
-            p
+    fn add_catalog_face(&self, info: &craft::font_catalog::FaceInfo, data: &craft::font_catalog::FontData) {
+        let present = |faces: &[Arc<FontFace>]| {
+            faces.iter().any(|f| f.family.eq_ignore_ascii_case(&info.family) && f.style.eq_ignore_ascii_case(&info.style))
         };
-        self.add_fonts(paths.iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| font_file_ok(&m))).filter_map(|p| std::fs::read(p).ok()).collect());
-        self.is_loaded(family)
+        if present(&self.read_faces()) {
+            return;
+        }
+        let Some(face) =
+            make_face(FontBytes::Owned(data.bytes.clone()), data.index, info.family.clone(), info.style.clone(), info.variations.clone())
+        else {
+            return;
+        };
+        let mut faces = self.faces.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !present(&faces) {
+            faces.push(Arc::new(face));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refresh_misses(&self, force: bool) {
+        let generation = self.catalog.generation();
+        let mut sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if force || sys.generation != generation {
+            sys.generation = generation;
+            sys.misses.clear();
+            sys.plain_misses.clear();
+            sys.color_misses.clear();
+        }
     }
 
     /// Resolve a family + style to a face, falling back to the closest style of the family, then to
@@ -1223,16 +965,24 @@ impl FontDb {
         // Every installed file of the family first, so the best style is among the candidates. The
         // lock is held while the files load, so another thread looking up the family waits for
         // them rather than finding none and falling back to another family.
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut loaded = self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Snapshot discovery before recording its generation, including the first lazy scan.
+            let _ = self.catalog.families();
+            let generation = self.catalog.generation();
+            if loaded.0 != generation {
+                *loaded = (generation, std::collections::HashSet::new());
+            }
             let key = family.to_lowercase();
-            if !loaded.contains(&key) {
+            if !loaded.1.contains(&key) {
                 self.load_cataloged(family);
-                loaded.insert(key);
+                loaded.1.insert(key);
             }
         }
-        self.find(family, style)
+        self.find(family, style).or_else(|| {
+            let (info, _) = self.catalog.resolve(family, base_style(style))?;
+            self.find(&info.family, if style.contains('{') { style } else { &info.style })
+        })
     }
 
     /// Is `family` available (loaded, or installed on the system)?
@@ -1240,11 +990,7 @@ impl FontDb {
         if self.is_loaded(family) {
             return true;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.read_catalog().iter().any(|c| c.family.eq_ignore_ascii_case(family)) {
-            return true;
-        }
-        false
+        self.catalog.family(family).is_some()
     }
 
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
@@ -1394,6 +1140,8 @@ impl FontDb {
         if c.is_control() || c.is_whitespace() {
             return false;
         }
+        let cataloged = self.catalog.families();
+        self.refresh_misses(false);
         let seen = self.read_faces().len();
         {
             let sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1402,8 +1150,7 @@ impl FontDb {
             }
         }
         let covered = |db: &FontDb| db.read_faces().iter().any(|f| f.covers(c) && accept(f));
-        let cataloged: Vec<String> = self.read_catalog().iter().map(|e| e.family.clone()).collect();
-        let loading = self.loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _loading = self.loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Another thread may have loaded a face for `c` (faces are only ever added), or found
         // there is none, while this one waited.
         if self.read_faces().len() != seen && covered(self) {
@@ -1414,26 +1161,14 @@ impl FontDb {
         }
         for fam in SYSTEM_FALLBACKS {
             if !self.is_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
-                self.load_family(fam, &loading);
+                self.load_cataloged(fam);
                 if covered(self) {
                     return true;
                 }
             }
         }
-        let mut paths: Vec<std::path::PathBuf> =
-            self.catalog.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|e| e.path.clone()).collect();
-        paths.sort();
-        paths.dedup();
-        for p in paths {
-            if std::fs::metadata(&p).map(|m| m.len() > 40 << 20).unwrap_or(true) {
-                continue;
-            }
-            let Ok(data) = std::fs::read(&p) else { continue };
-            let hit =
-                enumerate_faces(&data).iter().any(|(i, _, _, _)| skrifa::FontRef::from_index(&data, *i).is_ok_and(|f| f.charmap().map(c).is_some()));
-            if hit && self.add_font(data) > 0 && covered(self) {
-                return true;
-            }
+        if self.load_covering(c, 40 << 20, accept) {
+            return true;
         }
         if remember_miss {
             self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).misses.insert(c);
@@ -1484,8 +1219,7 @@ impl FontDb {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let cataloged: Vec<String> =
-                if self.system_fallback_enabled() { self.read_catalog().iter().map(|e| e.family.clone()).collect() } else { Vec::new() };
+            let cataloged = if self.system_fallback_enabled() { self.catalog.families().to_vec() } else { Vec::new() };
             for fam in SYSTEM_FALLBACKS.iter().filter(|f| f.contains("Symbol")) {
                 if !self.is_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
                     self.load_cataloged(fam);
@@ -1506,67 +1240,67 @@ impl FontDb {
     /// Load an installed font without colour tables covering `c`. True if one was loaded.
     #[cfg(not(target_arch = "wasm32"))]
     fn system_plain_fallback(&self, c: char) -> bool {
-        static MISSES: Mutex<Option<std::collections::HashSet<char>>> = Mutex::new(None);
         if c.is_control() || c.is_whitespace() {
             return false;
         }
-        if !self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).enabled {
-            return false;
-        }
-        if MISSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).contains(&c) {
-            return false;
-        }
-        let mut paths: Vec<std::path::PathBuf> = self.read_catalog().iter().map(|e| e.path.clone()).collect();
-        paths.sort();
-        paths.dedup();
-        for p in paths {
-            if std::fs::metadata(&p).map(|m| m.len() > 40 << 20).unwrap_or(true) {
-                continue;
-            }
-            let Ok(data) = std::fs::read(&p) else { continue };
-            let hit = enumerate_faces(&data).iter().any(|(i, _, _, _)| {
-                !has_color_tables(&data, *i) && skrifa::FontRef::from_index(&data, *i).is_ok_and(|f| f.charmap().map(c).is_some())
-            });
-            if hit && self.add_font(data) > 0 {
-                return true;
+        let _ = self.catalog.families();
+        self.refresh_misses(false);
+        {
+            let sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !sys.enabled || sys.plain_misses.contains(&c) {
+                return false;
             }
         }
-        MISSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(c);
+        if self.load_covering(c, 40 << 20, &|f| !f.is_color()) {
+            return true;
+        }
+        self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).plain_misses.insert(c);
         false
     }
 
     /// Load an installed colour font covering `c`. True if one was loaded.
     #[cfg(not(target_arch = "wasm32"))]
     fn system_color_fallback(&self, c: char) -> bool {
-        static MISSES: Mutex<Option<std::collections::HashSet<char>>> = Mutex::new(None);
         if c.is_control() || c.is_whitespace() {
             return false;
         }
+        let _ = self.catalog.families();
+        self.refresh_misses(false);
         {
             let sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !sys.enabled {
+            if !sys.enabled || sys.color_misses.contains(&c) {
                 return false;
             }
         }
-        if MISSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).contains(&c) {
-            return false;
+        if self.load_covering(c, 64 << 20, &FontFace::is_color) {
+            return true;
         }
-        let mut paths: Vec<std::path::PathBuf> = self.read_catalog().iter().map(|e| e.path.clone()).collect();
-        paths.sort();
-        paths.dedup();
-        for p in paths {
-            if std::fs::metadata(&p).map(|m| m.len() > 64 << 20).unwrap_or(true) {
+        self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).color_misses.insert(c);
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_covering(&self, c: char, max_bytes: u64, accept: &impl Fn(&FontFace) -> bool) -> bool {
+        let faces = self.catalog.faces();
+        let mut candidates: Vec<_> = faces.iter().collect();
+        candidates.sort_by(|a, b| a.path.cmp(&b.path).then(a.index.cmp(&b.index)));
+        // Keep one file alive between adjacent faces so the catalogue's weak byte cache shares
+        // a collection or variable font's data instead of reading it once per named instance.
+        let mut previous_bytes = None;
+        for info in candidates {
+            if info.file_bytes.is_some_and(|size| size > max_bytes) {
                 continue;
             }
-            let Ok(data) = std::fs::read(&p) else { continue };
-            let hit = enumerate_faces(&data).iter().any(|(i, _, _, _)| {
-                has_color_tables(&data, *i) && skrifa::FontRef::from_index(&data, *i).is_ok_and(|f| f.charmap().map(c).is_some())
-            });
-            if hit && self.add_font(data) > 0 {
+            let Ok(data) = self.catalog.load(info) else { continue };
+            let _ = previous_bytes.replace(data.bytes.clone());
+            if !skrifa::FontRef::from_index(&data.bytes, data.index).is_ok_and(|font| font.charmap().map(c).is_some()) {
+                continue;
+            }
+            self.add_catalog_face(info, &data);
+            if self.read_faces().iter().any(|face| face.covers(c) && accept(face)) {
                 return true;
             }
         }
-        MISSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(c);
         false
     }
 
@@ -1645,9 +1379,64 @@ impl OutlinePen for FlipPen {
 
 #[cfg(test)]
 mod font_dir_tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
+
+    fn assert_fixture_discovered_after_rescan(env: FontEnv, directory: &Path) {
+        let catalog = Arc::new(Catalog::new(env.clone()).with_font_service(false));
+        catalog.set_confined_dirs(vec![env.root]);
+        let db = FontDb::with_catalog(catalog.clone(), CatalogScope::Isolated);
+        assert!(!db.has_family("DeckCraft Legacy"));
+        let missing = db.face("DeckCraft Legacy", "Regular");
+        std::fs::create_dir_all(directory).unwrap();
+        let file = directory.join("regular.ttf");
+        std::fs::write(&file, include_bytes!("../tests/fixtures/legacy-regular.ttf")).unwrap();
+        db.load_system_fonts();
+        let (info, _) = catalog.resolve("DeckCraft Legacy", "Regular").unwrap();
+        assert!(db.families().contains(&info.family));
+        let face = db.face(&info.family, &info.style);
+        assert_ne!(face.family, missing.family);
+        assert_eq!(face.family, info.family);
+        assert_eq!(face.style, info.style);
+        assert!(face.covers('A'));
+        assert!(!db.outline(&face, face.glyph_for('A')).elements().is_empty());
+        let loaded = db.read_faces().len();
+        db.load_system_fonts();
+        assert_eq!(db.face(&info.family, &info.style).id(), face.id());
+        assert_eq!(db.read_faces().len(), loaded);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn user_font_registration_is_shared_with_the_adapter_catalogue_and_is_idempotent() {
+        let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+        let db = FontDb::with_catalog(catalog.clone(), CatalogScope::Isolated);
+        let bytes = include_bytes!("../tests/fixtures/legacy-semibold.ttf");
+        assert!(catalog.family("DeckCraft Legacy Semibold").is_none());
+        assert!(db.add_font(bytes.to_vec()) > 0);
+        let (info, _) = catalog.resolve("DeckCraft Legacy Semibold", "Regular").unwrap();
+        let face = db.face("DeckCraft Legacy Semibold", "Regular");
+        assert_eq!(face.family, info.family);
+        assert_eq!(face.style, info.style);
+        let before = catalog.faces().len();
+        assert_eq!(db.add_font(bytes.to_vec()), 0);
+        assert_eq!(catalog.faces().len(), before);
+        assert_eq!(db.face(&info.family, &info.style).id(), face.id());
+    }
+
+    #[test]
+    fn catalogue_added_bytes_resolve_without_a_directory_scan() {
+        let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+        let db = FontDb::with_catalog(catalog.clone(), CatalogScope::Isolated);
+        let family = "DeckCraft Legacy";
+        let missing = db.face(family, "Regular");
+        let infos = catalog.add_bytes(include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec(), Source::User, &Limits::default()).unwrap();
+        let resolved = db.face(family, "Regular");
+        assert_ne!(resolved.family, missing.family);
+        assert!(infos.iter().any(|info| info.family == resolved.family && info.style == resolved.style));
+        assert!(resolved.covers('A'));
+    }
 
     #[test]
     fn duplicate_collection_offsets_do_not_consume_face_cap() {
@@ -1718,13 +1507,24 @@ mod font_dir_tests {
 
     #[test]
     fn xdg_data_dirs_contribute_their_fonts_folders() {
-        let home = Path::new("/home/ann");
-        assert_eq!(
-            xdg_font_dirs(None, None, Some(home)),
-            [home.join(".local/share/fonts"), "/usr/local/share/fonts".into(), "/usr/share/fonts".into()]
-        );
-        let v = xdg_font_dirs(Some("/data/ann"), Some("/nix/profile/share:relative:/var/lib/flatpak/exports/share"), Some(home));
-        assert_eq!(v, [PathBuf::from("/data/ann/fonts"), "/nix/profile/share/fonts".into(), "/var/lib/flatpak/exports/share/fonts".into()]);
+        let root = std::env::temp_dir().join(format!("deckcraft-fonts-xdg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.join("home/ann");
+        let env = FontEnv { os: Os::Unix, root: root.clone(), home: Some(home.clone()), ..FontEnv::default() };
+        for directory in [home.join(".local/share/fonts"), root.join("usr/local/share/fonts"), root.join("usr/share/fonts")] {
+            assert_fixture_discovered_after_rescan(env.clone(), &directory);
+        }
+        let data_home = root.join("data/ann");
+        let env = FontEnv {
+            xdg_data_home: Some(data_home.clone()),
+            xdg_data_dirs: Some(std::env::join_paths(["/nix/profile/share", "relative", "/var/lib/flatpak/exports/share"]).unwrap()),
+            ..env
+        };
+        for directory in [data_home.join("fonts"), root.join("nix/profile/share/fonts"), root.join("var/lib/flatpak/exports/share/fonts")] {
+            assert_fixture_discovered_after_rescan(env.clone(), &directory);
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1739,23 +1539,64 @@ mod font_dir_tests {
   <dirname>ignored</dirname>
   <dir>/nix/store/abc-fonts/share/fonts</dir>
 </fontconfig>"#;
-        let home = Path::new("/home/ann");
-        let v = fontconfig_dirs(conf, None, Some(home));
-        assert_eq!(
-            v,
-            [PathBuf::from("/usr/share/fonts"), home.join(".local/share/fonts"), home.join(".fonts"), "/nix/store/abc-fonts/share/fonts".into()]
-        );
-        assert!(fontconfig_dirs("<dir>/never closed", None, Some(home)).is_empty());
+        let root = std::env::temp_dir().join(format!("deckcraft-fontconfig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.join("home/ann");
+        let file = root.join("fonts.conf");
+        std::fs::write(&file, conf).unwrap();
+        let env = FontEnv {
+            os: Os::Unix,
+            root: root.clone(),
+            home: Some(home.clone()),
+            fontconfig_file: Some(file.clone()),
+            ..FontEnv::default()
+        };
+        for directory in [
+            root.join("usr/share/fonts"),
+            home.join(".local/share/fonts"),
+            home.join(".fonts"),
+            root.join("relative/fonts"),
+            root.join("nix/store/abc-fonts/share/fonts"),
+        ] {
+            assert_fixture_discovered_after_rescan(env.clone(), &directory);
+        }
+        std::fs::write(&file, "<dir>/never closed").unwrap();
+        let relative = root.join("relative/fonts");
+        std::fs::write(relative.join("regular.ttf"), include_bytes!("../tests/fixtures/legacy-regular.ttf")).unwrap();
+        let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+        catalog.set_confined_dirs(vec![root.clone()]);
+        let db = FontDb::with_catalog(catalog.clone(), CatalogScope::Isolated);
+        assert!(!db.has_family("DeckCraft Legacy"));
+        let missing = db.face("DeckCraft Legacy", "Regular");
+        std::fs::write(&file, conf).unwrap();
+        db.load_system_fonts();
+        let (info, _) = catalog.resolve("DeckCraft Legacy", "Regular").unwrap();
+        let face = db.face(&info.family, &info.style);
+        assert_ne!(face.family, missing.family);
+        assert_eq!(face.family, info.family);
+        assert_eq!(face.style, info.style);
+        assert!(face.covers('A'));
+        assert!(!db.outline(&face, face.glyph_for('A')).elements().is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_dirs_include_flatpak_host_fonts_without_duplicates() {
-        let d = system_font_dirs();
-        assert!(d.contains(&PathBuf::from("/run/host/user-fonts")));
-        let mut u = d.clone();
-        u.sort();
-        u.dedup();
-        assert_eq!(u.len(), d.len());
+        let root = std::env::temp_dir().join(format!("deckcraft-fonts-flatpak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("fonts.conf");
+        std::fs::write(
+            &file,
+            "<fontconfig><dir>/run/host/user-fonts</dir><dir>/run/host/user-fonts</dir></fontconfig>",
+        )
+        .unwrap();
+        let env = FontEnv { os: Os::Unix, root: root.clone(), flatpak: true, fontconfig_file: Some(file), ..FontEnv::default() };
+        for directory in ["run/host/fonts", "run/host/local-fonts", "run/host/user-fonts"] {
+            assert_fixture_discovered_after_rescan(env.clone(), &root.join(directory));
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }
