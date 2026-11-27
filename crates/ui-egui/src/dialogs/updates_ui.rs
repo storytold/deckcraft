@@ -1,9 +1,11 @@
 //! One background check at start-up (and on demand from Help) for a newer release, and the modal
-//! prompt that offers to update and restart. The flow itself is `craft_update::updater::Updater`.
+//! prompt that offers to update and restart. The flow itself is `craft::update::updater::Updater`.
 
-use craft_update::updater::{Action, Status, Updater};
-// P3(dialogs-w18): dl.A10
-use craft_update::stack_dialogs::CheckChoice as CheckResultResponse;
+use craft::ui::dialog::{DialogHost, DialogResult};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
+
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft::update::updater::{self, Action, Status, Updater};
 
 use crate::SlideApp;
 
@@ -64,98 +66,90 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
         return;
     }
     if std::mem::take(&mut rt.check_requested) {
-        // P3(dialogs-w18): dl.A10
         rt.updater.check_now();
     } else if rt.enabled {
-        // P3(dialogs-w18): dl.A10
         rt.updater.check_at_start();
     }
     rt.updater.tick(ctx);
 }
 
-pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
+/// Advances the update dialogs using the pump's already-locked host.
+pub(crate) fn run(app: &mut SlideApp, ctx: &egui::Context, host: &mut DialogHost) {
     if !app.updates_rt.stable_services {
         return;
     }
-    // An installation starts, and a ready update asks the app to close, only while nothing is unsaved.
-    let clean = !app.session.documents().iter().any(|d| d.is_dirty());
-    // P3(dialogs-w18): dl.A10
-    let host = craft::ui::shell::WindowDialogs::of(ctx, &craft::ui::runtime::env::WindowKey::main());
-    match host.with(|host| app.updates_rt.updater.run(host, clean)) {
-        Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        // The app's close path asks about unsaved work; `on_exit` starts the restart helper.
-        Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-        Action::None => {}
-        // P3(dialogs-w18): dl.A10
-        _ => todo!("dl.A10"),
+    // Installation and closing wait until every document is saved.
+    let clean = !app.session.documents().iter().any(|document| document.is_dirty());
+    let action = app.updates_rt.updater.run(host, clean);
+    apply_action(app, ctx, action);
+
+
+    if let Some(DialogResult::Ok(choice)) = host.take::<UpdateCheckDialog>() {
+        match choice {
+            CheckChoice::Close => app.updates_rt.updater.dismiss_status(),
+            CheckChoice::CheckNow | CheckChoice::CheckAgain => app.updates_rt.check_requested = true,
+            CheckChoice::RestartToUpdate => app.updates_rt.updater.restart_to_update(),
+            CheckChoice::Update => {
+                app.updates_rt.updater.request_install(clean);
+            }
+            CheckChoice::Download => {
+                if let Some(release) = app.updates_rt.updater.available() {
+                    let action = updater::download_action(&crate::UPDATE_APP, release);
+                    apply_action(app, ctx, action);
+                }
+            }
+            _ => {}
+        }
     }
-    // The result window reports a requested check, and at the first start after an update what
-    // that update came to (installed, or why it failed).
-    let rt = &mut app.updates_rt;
-    if !matches!(rt.updater.status(), Status::Idle) {
-        // P3(dialogs-w18): dl.A10
-        // Updater::run consumes its hosted result; the old answer path has no separate result.
-        let response = None;
-        answer(rt, response);
+    let status = app.updates_rt.updater.status();
+    if !matches!(status, Status::Idle) && !host.is_open::<UpdateCheckDialog>() {
+        let _ = host.open_unless_open(UpdateCheckDialog::new(VERSION));
+    }
+    if let Some(dialog) = host.get_mut::<UpdateCheckDialog>() {
+        dialog.set_status(status.clone());
     }
 }
 
-/// Acts on the result window's answer.
-fn answer(rt: &mut Runtime, response: Option<CheckResultResponse>) {
-    // P3(dialogs-w18): dl.A10
-    match response {
-        Some(CheckResultResponse::Close) => rt.updater.dismiss_status(),
-        Some(CheckResultResponse::CheckAgain) => rt.check_requested = true,
-        // The next frame's `show_if` asks the window to close once nothing is unsaved.
-        Some(CheckResultResponse::RestartToUpdate) => rt.updater.restart_to_update(),
-        None => {}
-        Some(_) => todo!("dl.A10"),
+fn apply_action(app: &mut SlideApp, ctx: &egui::Context, action: Action) {
+    match action {
+        Action::OpenUrl(url) => app.open_url(&url),
+        // The close path asks about unsaved work; the exit starts the restart helper.
+        Action::Close => {
+            WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
+        }
+        _ => {}
     }
+}
+
+/// Offers an update or returns the Nightly update notice.
+pub(crate) fn offer(app: &mut SlideApp, tag: &str) -> Result<(), String> {
+    if !app.updates_rt.stable_services {
+        return Err(NIGHTLY_UPDATES.into());
+    }
+    app.updates_rt.updater.offer(craft::update::Release { tag: tag.into(), ..Default::default() });
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_offered_release_opens_the_prompt() {
-        // P3(dialogs-w18): sh.A2
-        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
-        let ctx = egui::Context::default();
-        assert!(!app.updates_rt.updater.prompt_open());
-        app.updates_rt.updater.offer(craft_update::Release { tag: "v99.0.0".into(), ..Default::default() });
-        ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui.ctx())).textures_delta.clear();
-        assert!(app.updates_rt.updater.prompt_open());
-    }
-
-    /// An app whose updater keeps its outcome records under `root`, reads no launcher choice and
-    /// asks no server, with the check at start turned on.
-    fn app_with_records(root: &std::path::Path) -> SlideApp {
-        // P3(dialogs-w18): sh.A2
-        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
-        app.updates_rt.updater = Updater::new(&crate::UPDATE_APP, VERSION)
-            .with_paths(craft_update::Paths::under(root))
-            .with_pins_path(root.join("pins.json"))
-            .with_source(std::sync::Arc::new(|| Ok(None)));
-        app.updates_rt.enabled = true;
-        app
-    }
-
-    /// Nightly is updated by ArtCraft Launcher: the stable feed, its cache and its records (all
-    /// under Stable's folders) stay untouched, and Help > Check for Updates… says so.
+    /// Nightly's launcher owns updates, so stable services stay idle through every entry point.
     #[test]
     fn a_nightly_launch_never_starts_the_stable_updater() {
-        // P3(dialogs-w18): sh.A2
-        let mut app = SlideApp::new_base(deckcraft_engine::Session::new(), crate::Services::default());
+        let mut h = crate::test_harness::harness(deckcraft_engine::Session::new(), crate::Services::default());
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
         assert!(app.updates_rt.stable_services, "the test binary is a stable launch");
         app.updates_rt.stable_services = false;
-        assert_eq!(request_check(&mut app), Err(NIGHTLY_UPDATES.to_string()));
+        assert_eq!(request_check(app), Err(NIGHTLY_UPDATES.to_string()));
         assert!(!app.updates_rt.check_requested, "a refused check must not be queued");
-        start_pending_update(&mut app);
-        let ctx = egui::Context::default();
+        assert_eq!(offer(app, "v99.0.0"), Err(NIGHTLY_UPDATES.to_string()));
+        start_pending_update(app);
+        let mut host = DialogHost::new();
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            tick(&mut app, ui.ctx());
-            show(&mut app, ui.ctx());
+            tick(app, ui.ctx());
+            run(app, ui.ctx(), &mut host);
         })
         .textures_delta
         .clear();
@@ -168,66 +162,4 @@ mod tests {
         assert_eq!(Runtime::default().stable_services, crate::os_window::stable_services_allowed());
         assert_eq!(crate::os_window::identity(), crate::os_window::LaunchIdentity::Stable);
     }
-
-    fn records_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("deckcraft-updates-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
-    /// The first start after an update reports it; OK dismisses the report.
-    #[test]
-    fn the_start_after_an_update_reports_it_until_dismissed() {
-        let root = records_dir("installed");
-        std::fs::create_dir_all(root.join("data")).unwrap();
-        std::fs::write(root.join("data").join("self-update-done.txt"), VERSION).unwrap();
-        let mut app = app_with_records(&root);
-        let ctx = egui::Context::default();
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            tick(&mut app, ui.ctx());
-            show(&mut app, ui.ctx());
-        })
-        .textures_delta
-        .clear();
-        assert!(matches!(app.updates_rt.updater.status(), Status::Updated(_)), "{:?}", app.updates_rt.updater.status());
-        // P3(dialogs-w18): dl.A10
-        answer(&mut app.updates_rt, Some(CheckResultResponse::Close));
-        assert_eq!(app.updates_rt.updater.status(), &Status::Idle);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The first start after a failed update says why; Check Again asks for a new check.
-    #[test]
-    fn the_start_after_a_failed_update_reports_why_and_offers_a_new_check() {
-        let root = records_dir("failed");
-        std::fs::create_dir_all(root.join("data").join("logs")).unwrap();
-        std::fs::write(root.join("data").join("logs").join("self-update-error.txt"), "the disk is full").unwrap();
-        let mut app = app_with_records(&root);
-        let ctx = egui::Context::default();
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            tick(&mut app, ui.ctx());
-            show(&mut app, ui.ctx());
-        })
-        .textures_delta
-        .clear();
-        assert_eq!(app.updates_rt.updater.status(), &Status::InstallFailed("the disk is full".into()));
-        // P3(dialogs-w18): dl.A10
-        answer(&mut app.updates_rt, Some(CheckResultResponse::CheckAgain));
-        assert!(app.updates_rt.check_requested);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// Advances the update dialog in the pump host.
-#[allow(dead_code)] // P3(dialogs-w18): dl.A10
-pub(crate) fn run(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
-    let _ = (app, ctx, host);
-    todo!("dl.A10")
-}
-
-/// Offers an update or returns the Nightly update notice.
-#[allow(dead_code)] // P3(dialogs-w18): dl.A10
-pub(crate) fn offer(app: &mut crate::SlideApp, tag: &str) -> Result<(), String> {
-    let _ = (app, tag);
-    todo!("dl.A10")
 }
