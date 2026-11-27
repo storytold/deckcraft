@@ -164,18 +164,26 @@ fn off_centre_and_tiled_radial_gradients_stay_vector() {
         ("centred", [0.5, 0.5, 0.5, 0.5], [0.0; 4]),
         ("corner through its tile", [0.0, 0.0, 1.0, 1.0], [-1.0, -1.0, 0.0, 0.0]),
     ] {
-        let g = Gradient { stops: two_stops(), shape: GradientShape::Path { path: "circle".into(), focus }, rotate_with_shape: true, tile };
+        let g =
+            Gradient { stops: two_stops(), shape: GradientShape::Path { path: "circle".into(), focus }, flip: None, rotate_with_shape: true, tile };
         assert_same(name, &deck_with(vec![box_shape(40, Fill::Gradient(g))]), 0);
     }
     // A linear one through a tile rectangle, and one that keeps to the slide in a turned shape.
     let g = Gradient {
         stops: two_stops(),
         shape: GradientShape::Linear { angle: 30.0, scaled: false },
+        flip: None,
         rotate_with_shape: true,
         tile: [0.25, 0.0, 0.25, 0.0],
     };
     assert_same("linear tile", &deck_with(vec![box_shape(41, Fill::Gradient(g))]), 0);
-    let g = Gradient { stops: two_stops(), shape: GradientShape::Linear { angle: 0.0, scaled: false }, rotate_with_shape: false, tile: [0.0; 4] };
+    let g = Gradient {
+        stops: two_stops(),
+        shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
+        rotate_with_shape: false,
+        tile: [0.0; 4],
+    };
     let mut sh = box_shape(42, Fill::Gradient(g));
     sh.xfrm = Some(Xfrm { rot: 60.0, ..Xfrm::new(200.0, 150.0, 300.0, 120.0) });
     assert_same("rotWithShape=0", &deck_with(vec![sh]), 0);
@@ -283,6 +291,7 @@ fn group_shadows_and_group_fills_on_vector_canvases() {
     let grad = Fill::Gradient(Gradient {
         stops: two_stops(),
         shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
         rotate_with_shape: true,
         tile: [0.0; 4],
     });
@@ -298,6 +307,7 @@ fn gradient_lines_and_heads_stay_vector() {
     let grad = Fill::Gradient(Gradient {
         stops: vec![GradientStop { pos: 0.0, color: rgb(255, 0, 0) }, GradientStop { pos: 1.0, color: rgb(0, 0, 255) }],
         shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
         rotate_with_shape: true,
         tile: [0.0; 4],
     });
