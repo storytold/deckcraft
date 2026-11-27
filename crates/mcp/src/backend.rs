@@ -1,14 +1,11 @@
 //! Where MCP tool calls end up: a control-channel method call.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::ToSocketAddrs;
 
-use serde_json::{Value, json};
-
-// Includes the newline, matching the control server's request budget. In particular a peer
-// must not be able to grow a reply indefinitely by withholding its newline.
-const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::automation::client::{ConnectError, ControlClient};
+use serde_json::Value;
 
 /// Something that answers control-channel methods (`engine.execute`, `document.inspect`,
 /// `ui.pointer`, `ui.render`, …). See `deckcraft_ui_egui::control` for the full list.
@@ -21,122 +18,64 @@ pub trait Backend {
     fn describe(&self) -> String;
 }
 
-/// A running DeckCraft app, reached through its loopback control port.
+#[cfg(not(target_arch = "wasm32"))]
+/// A running DeckCraft app, reached through its authenticated loopback control port.
 pub struct Remote {
     addr: String,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
-    next_id: u64,
+    token: String,
+    client: Option<ControlClient>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Remote {
-    /// Connect to `addr` (`127.0.0.1:7979`), failing fast when nothing is listening.
-    pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1 };
-        r.reconnect()?;
-        Ok(r)
+    /// Authenticate with `token` at `addr` (`127.0.0.1:7979`), failing fast when nothing is listening.
+    pub fn connect(addr: &str, token: &str) -> std::io::Result<Self> {
+        let client = Self::connect_client(addr, token)?;
+        Ok(Self { addr: addr.to_string(), token: token.to_string(), client: Some(client) })
     }
 
+    /// The control-channel address used for connections.
     pub fn addr(&self) -> &str {
         &self.addr
     }
 
-    fn reconnect(&mut self) -> std::io::Result<()> {
-        self.conn = None;
-        let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
-        for sa in self.addr.to_socket_addrs()? {
-            match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
-                Ok(s) => {
-                    s.set_nodelay(true).ok();
-                    // The app answers within 60 s (its own timeout); leave headroom.
-                    s.set_read_timeout(Some(Duration::from_secs(90))).ok();
-                    let read = s.try_clone()?;
-                    self.conn = Some((BufReader::new(read), s));
-                    return Ok(());
+    fn connect_client(addr: &str, token: &str) -> std::io::Result<ControlClient> {
+        let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {addr}"));
+        for address in addr.to_socket_addrs()? {
+            match ControlClient::connect(address, token) {
+                Ok(client) => return Ok(client),
+                Err(error @ ConnectError::Refused(_)) => {
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, error.to_string()));
                 }
-                Err(e) => last = e,
+                Err(error) => last = std::io::Error::other(error.to_string()),
             }
         }
         Err(last)
     }
-
-    /// Write one request line. A failure here means the app never got a complete line, so retrying is safe.
-    /// A connection the app has already closed (it restarted since the last call) is replaced before writing.
-    fn send(&mut self, line: &str) -> std::io::Result<()> {
-        if self.conn.as_ref().is_none_or(|(reader, writer)| !reader.buffer().is_empty() || is_closed(writer)) {
-            self.reconnect()?;
-        }
-        let Some((_, writer)) = self.conn.as_mut() else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
-        };
-        writer.write_all(format!("{line}\n").as_bytes())?;
-        writer.flush()
-    }
-
-    /// Read the reply to a request that was already sent.
-    fn receive(&mut self, id: u64) -> std::io::Result<Result<Value, String>> {
-        let Some((reader, _)) = self.conn.as_mut() else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
-        };
-        let mut reply = Vec::new();
-        reader.take(MAX_REPLY_BYTES + 1).read_until(b'\n', &mut reply)?;
-        if reply.len() as u64 > MAX_REPLY_BYTES {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "control reply exceeds 16 MiB"));
-        }
-        if reply.last() != Some(&b'\n') {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "control reply has no terminating newline"));
-        }
-        let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
-        let v: Value = serde_json::from_slice(&reply).map_err(|e| invalid(format!("bad reply from app: {e}")))?;
-        if v.get("id").and_then(Value::as_u64) != Some(id) {
-            return Err(invalid("control reply has an unexpected request id".to_string()));
-        }
-        match v.get("ok").and_then(Value::as_bool) {
-            Some(true) if v.get("error").is_none() => {
-                v.get("result").cloned().map(Ok).ok_or_else(|| invalid("successful control reply has no result".to_string()))
-            }
-            Some(false) if v.get("result").is_none() => v
-                .get("error")
-                .and_then(Value::as_str)
-                .map(|error| Err(error.to_string()))
-                .ok_or_else(|| invalid("failed control reply has no error string".to_string())),
-            _ => Err(invalid("control reply has an invalid envelope".to_string())),
-        }
-    }
 }
 
-/// True when the peer has closed or reset `stream`, or sent bytes nobody asked for. Between calls nothing
-/// should be waiting, so only "would block" means the connection is still good.
-fn is_closed(stream: &TcpStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return true;
-    }
-    let mut byte = [0u8; 1];
-    let open = matches!(stream.peek(&mut byte), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
-    stream.set_nonblocking(false).is_err() || !open
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 impl Backend for Remote {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let line = json!({"id": id, "method": method, "params": params}).to_string();
-        // One retry with a fresh connection (the app may have restarted), but only while the request
-        // was not sent. Once it is out, a lost reply leaves the outcome unknown and a resend could
-        // run an insert/delete/undo twice, so report that instead.
-        if self.send(&line).is_err() {
-            self.conn = None;
-            self.send(&line).map_err(|e| {
-                self.conn = None;
-                format!("DeckCraft app at {} is not reachable: {e}", self.addr)
-            })?;
+        // Replacing an unusable connection before sending cannot replay a mutation.
+        if self.client.as_ref().is_none_or(|client| !client.is_usable()) {
+            self.client = None;
+            self.client = Some(
+                Self::connect_client(&self.addr, &self.token).map_err(|error| format!("DeckCraft app at {} is not reachable: {error}", self.addr))?,
+            );
         }
-        self.receive(id).map_err(|e| {
-            self.conn = None;
-            format!(
-                "lost the reply from the DeckCraft app at {} ({e}); the command may or may not have run, check the document before retrying",
-                self.addr
-            )
-        })?
+        let client = self.client.as_mut().ok_or_else(|| format!("DeckCraft app at {} is not connected", self.addr))?;
+        match client.call(method, params) {
+            Err(error) if client.is_broken() => {
+                // Once sent, a lost reply leaves the outcome unknown; replay could apply the edit twice.
+                self.client = None;
+                Err(format!(
+                    "lost the reply from the DeckCraft app at {} ({error}); the command may or may not have run, check the document before retrying",
+                    self.addr
+                ))
+            }
+            result => result,
+        }
     }
 
     fn has_ui(&self) -> bool {
@@ -148,173 +87,72 @@ impl Backend for Remote {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
 
-    fn reply_once(reply: Vec<u8>) -> (Remote, std::thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr").to_string();
-        let peer = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-            stream.set_write_timeout(Some(Duration::from_secs(5))).expect("write timeout");
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn authenticate(stream: TcpStream) -> BufReader<TcpStream> {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
+        stream.set_write_timeout(Some(Duration::from_secs(5))).expect("write timeout");
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("auth request");
+        reader.get_mut().write_all(b"{\"id\":1,\"ok\":true,\"result\":{\"authenticated\":true}}\n").expect("auth reply");
+        reader
+    }
+
+    fn request(reader: &mut BufReader<TcpStream>) -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("request");
+        serde_json::from_str(&line).expect("request JSON")
+    }
+
+    fn answer(reader: &mut BufReader<TcpStream>, request: &Value) {
+        writeln!(reader.get_mut(), "{}", json!({"id": request["id"], "ok": true, "result": null})).expect("reply");
+    }
+
+    fn answer_until_closed(mut reader: BufReader<TcpStream>) -> Vec<Value> {
+        let mut calls = Vec::new();
+        loop {
             let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).expect("request");
-            assert_eq!(serde_json::from_str::<Value>(&line).expect("JSON")["id"], 1);
-            // An oversized reply may be rejected before the peer finishes writing it.
-            let _ = stream.write_all(&reply);
-        });
-        (Remote::connect(&addr).expect("connect"), peer)
-    }
-
-    #[test]
-    fn wrong_reply_id_is_not_command_success() {
-        let (mut remote, peer) = reply_once(b"{\"id\":999,\"ok\":true,\"result\":\"unrelated\"}\n".to_vec());
-        let result = remote.call("engine.execute", json!({"command":"slide.new"}));
-        peer.join().expect("peer");
-        let error = result.expect_err("an unrelated reply cannot confirm a mutation");
-        assert!(error.contains("may or may not have run"), "{error}");
-        assert!(remote.conn.is_none(), "discard the invalid connection without replaying");
-    }
-
-    #[test]
-    fn matching_success_and_error_replies_keep_their_meaning() {
-        for (reply, expected) in [
-            ("{\"id\":1,\"ok\":true,\"result\":null}\r\n", Ok(Value::Null)),
-            ("{\"id\":1,\"ok\":true,\"result\":{\"slides\":2}}\n", Ok(json!({"slides":2}))),
-            ("{\"id\":1,\"ok\":false,\"error\":\"disabled\"}\n", Err("disabled".into())),
-        ] {
-            let (mut remote, peer) = reply_once(reply.as_bytes().to_vec());
-            assert_eq!(remote.call("engine.execute", json!({})), expected);
-            assert!(remote.conn.is_some(), "valid responses do not invalidate the connection");
-            peer.join().expect("peer");
-        }
-    }
-
-    #[test]
-    fn malformed_reply_envelopes_leave_the_outcome_unknown() {
-        for reply in [
-            "not JSON\n",
-            "[]\n",
-            "{\"ok\":true,\"result\":null}\n",
-            "{\"id\":\"1\",\"ok\":true,\"result\":null}\n",
-            "{\"id\":1,\"ok\":1,\"result\":null}\n",
-            "{\"id\":1,\"ok\":true}\n",
-            "{\"id\":1,\"ok\":false}\n",
-            "{\"id\":1,\"ok\":false,\"error\":42}\n",
-            "{\"id\":1,\"ok\":true,\"result\":null,\"error\":\"failed\"}\n",
-            "{\"id\":1,\"ok\":false,\"result\":null,\"error\":\"failed\"}\n",
-        ] {
-            let (mut remote, peer) = reply_once(reply.as_bytes().to_vec());
-            let result = remote.call("engine.execute", json!({}));
-            peer.join().expect("peer");
-            let error = result.expect_err(reply);
-            assert!(error.contains("may or may not have run"), "{reply}: {error}");
-            assert!(remote.conn.is_none(), "{reply}: discard the invalid connection");
-        }
-    }
-
-    #[test]
-    fn eof_without_a_newline_is_not_a_complete_reply() {
-        let (mut remote, peer) = reply_once(b"{\"id\":1,\"ok\":true,\"result\":null}".to_vec());
-        let result = remote.call("engine.execute", json!({}));
-        peer.join().expect("peer");
-        assert!(result.is_err(), "a truncated frame cannot confirm a mutation");
-        assert!(remote.conn.is_none());
-    }
-
-    #[test]
-    fn oversized_reply_is_rejected() {
-        let reply = format!("{{\"id\":1,\"ok\":true,\"result\":\"{}\"}}\n", "x".repeat(16 * 1024 * 1024));
-        let (mut remote, peer) = reply_once(reply.into_bytes());
-        let result = remote.call("engine.execute", json!({}));
-        let invalidated = remote.conn.is_none();
-        // Close the socket before joining: the bounded reader need not drain the peer's reply.
-        remote.conn = None;
-        peer.join().expect("peer");
-        assert!(result.is_err(), "a reply is limited to 16 MiB");
-        let error = result.expect_err("checked above");
-        assert!(error.contains("may or may not have run"), "{error}");
-        assert!(invalidated, "discard the oversized reply's connection");
-    }
-
-    #[test]
-    fn reply_at_the_size_limit_is_accepted() {
-        let prefix = "{\"id\":1,\"ok\":true,\"result\":\"";
-        let suffix = "\"}\n";
-        let payload_len = 16 * 1024 * 1024 - prefix.len() - suffix.len();
-        let reply = format!("{prefix}{}{suffix}", "x".repeat(payload_len));
-        let (mut remote, peer) = reply_once(reply.into_bytes());
-        let result = remote.call("document.inspect", json!({})).expect("reply at the limit");
-        assert_eq!(result.as_str().map(str::len), Some(payload_len));
-        peer.join().expect("peer");
-    }
-
-    #[test]
-    fn buffered_unsolicited_reply_is_discarded_before_sending() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr").to_string();
-        let peer = std::thread::spawn(move || {
-            let (mut first, _) = listener.accept().expect("first connection");
-            first.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-            let mut line = String::new();
-            BufReader::new(&first).read_line(&mut line).expect("initial request");
-            // Even a stale frame whose ID happens to match must not answer a new request.
-            first
-                .write_all(b"{\"id\":1,\"ok\":true,\"result\":\"first\"}\n{\"id\":2,\"ok\":true,\"result\":\"stale\"}\n")
-                .expect("two replies together");
-            line.clear();
-            let sent_on_stale = BufReader::new(&first).read_line(&mut line).expect("first request") != 0;
-            if !sent_on_stale {
-                let (mut fresh, _) = listener.accept().expect("fresh connection");
-                fresh.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-                BufReader::new(&fresh).read_line(&mut line).expect("fresh request");
-                fresh.write_all(b"{\"id\":2,\"ok\":false,\"error\":\"rejected\"}\n").expect("actual reply");
+            if reader.read_line(&mut line).expect("request or EOF") == 0 {
+                return calls;
             }
-            sent_on_stale
-        });
-        let mut remote = Remote::connect(&addr).expect("connect");
-        assert_eq!(remote.call("document.inspect", json!({})), Ok(json!("first")));
-        // Force the stale frame into BufReader, where a socket-only peek cannot see it.
-        assert!(!remote.conn.as_mut().expect("connection").0.fill_buf().expect("buffer").is_empty());
-        let result = remote.call("engine.execute", json!({"command":"slide.new"}));
-        let sent_on_stale = peer.join().expect("peer");
-        assert_eq!(result, Err("rejected".into()), "only the fresh peer's response counts");
-        assert!(!sent_on_stale, "replace a connection with buffered unsolicited bytes before sending");
+            let call = serde_json::from_str(&line).expect("request JSON");
+            answer(&mut reader, &call);
+            calls.push(call);
+        }
     }
 
     #[test]
     fn lost_reply_is_not_resent() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
-        let executed = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&executed);
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                if n > 1 {
-                    let mut w = &stream;
-                    let _ = w.write_all(b"{\"id\":2,\"ok\":true,\"result\":null}\n");
-                }
-                // The first request is executed, then the connection drops without a reply.
-            }
+        let peer = std::thread::spawn(move || {
+            let mut first = authenticate(listener.accept().expect("first connection").0);
+            let mutation = request(&mut first);
+            drop(first);
+            let fresh = authenticate(listener.accept().expect("fresh connection").0);
+            let mut calls = vec![mutation];
+            calls.extend(answer_until_closed(fresh));
+            calls
         });
-        let mut remote = Remote::connect(&addr).expect("connect");
-        let err = remote.call("engine.execute", json!({})).expect_err("lost reply must be an error");
-        assert!(err.contains("may or may not have run"), "{err}");
-        assert_eq!(executed.load(Ordering::SeqCst), 1, "the command must not be replayed");
-        // The next call opens a fresh connection and works.
-        assert!(remote.call("document.inspect", json!({})).is_ok());
-        assert_eq!(executed.load(Ordering::SeqCst), 2);
+        let mut remote = Remote::connect(&addr, TOKEN).expect("connect");
+        let mutation = "engine.execute";
+        let inspection = "document.inspect";
+        let error = remote.call(mutation, json!({"command": "slide.new"})).expect_err("lost reply must be an error");
+        assert!(error.contains("may or may not have run"), "{error}");
+        assert!(remote.call(inspection, json!({})).is_ok());
+        drop(remote);
+        let calls = peer.join().expect("peer");
+        let methods: Vec<_> = calls.iter().map(|call| call["method"].clone()).collect();
+        assert_eq!(methods, vec![json!(mutation), json!(inspection)], "a lost mutation must not be replayed");
     }
 
     #[test]
@@ -322,32 +160,23 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
         let (closed_tx, closed_rx) = std::sync::mpsc::channel();
-        let executed = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&executed);
-        std::thread::spawn(move || {
-            let mut first = true;
-            for stream in listener.incoming().flatten() {
-                if first {
-                    // The app restarts: the first connection closes before any request arrives.
-                    first = false;
-                    drop(stream);
-                    let _ = closed_tx.send(());
-                    continue;
-                }
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                count.fetch_add(1, Ordering::SeqCst);
-                let mut w = &stream;
-                let _ = w.write_all(b"{\"id\":1,\"ok\":true,\"result\":null}\n");
-            }
+        let peer = std::thread::spawn(move || {
+            let first = authenticate(listener.accept().expect("first connection").0);
+            first.get_ref().shutdown(std::net::Shutdown::Both).expect("close first connection");
+            drop(first);
+            closed_tx.send(()).expect("closed notification");
+            let fresh = authenticate(listener.accept().expect("fresh connection").0);
+            answer_until_closed(fresh)
         });
-        let mut remote = Remote::connect(&addr).expect("connect");
+        let mut remote = Remote::connect(&addr, TOKEN).expect("connect");
         closed_rx.recv().expect("server closed the first connection");
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(remote.call("engine.execute", json!({})).is_ok(), "a request that never left must be sent on a fresh connection");
-        assert_eq!(executed.load(Ordering::SeqCst), 1);
+        let method = "engine.execute";
+        let params = json!({"command": "slide.new"});
+        assert!(remote.call(method, params.clone()).is_ok(), "a request that never left must be sent on a fresh connection");
+        drop(remote);
+        let calls = peer.join().expect("peer");
+        assert_eq!(calls.len(), 1, "only the unsent call is sent after reconnecting");
+        assert_eq!(calls[0]["method"], method);
+        assert_eq!(calls[0]["params"], params);
     }
 }
