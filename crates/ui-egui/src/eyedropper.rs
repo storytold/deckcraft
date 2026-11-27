@@ -19,6 +19,8 @@ pub struct Armed {
     target: Target,
     // PLAN: plan error: Armed.slide is unused; the sample carries its point and the engine uses current targets.
     tool: Option<DropperTool<'static>>,
+    /// No canvas pass has settled since arming: the press in that pass is the one that armed it.
+    fresh: bool,
 }
 
 /// The recipient of a picked colour.
@@ -51,7 +53,7 @@ pub fn arm(app: &mut SlideApp, target: Target) {
         Target::Menu(_) => "Eyedropper: click the slide (Esc cancels)",
         Target::TransparentColor => "Set Transparent Color: click the colour in the picture (Esc cancels)",
     };
-    app.eyedropper = Some(Armed { target, tool: Some(tool) });
+    app.eyedropper = Some(Armed { target, tool: Some(tool), fresh: true });
     app.set_status(status);
 }
 
@@ -64,7 +66,9 @@ pub fn tool(app: &mut SlideApp) -> Option<DropperTool<'static>> {
 pub fn after_pass(app: &mut SlideApp, ctx: &Context, mut tool: DropperTool<'static>, canvas_rect: Rect) {
     let Some(mut armed) = app.eyedropper.take() else { return };
     // A press outside the canvas disarms, as production did.
-    let outside = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|pos| !canvas_rect.contains(pos)));
+    let outside =
+        !armed.fresh && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|pos| !canvas_rect.contains(pos)));
+    armed.fresh = false;
     if outside {
         ctx.request_repaint();
         return;

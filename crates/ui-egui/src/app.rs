@@ -63,32 +63,37 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
+/// The app's font stack: the embedded craft-fonts faces, egui's monochrome emoji face as the fallback for every
+/// family (the comment reactions and other emoji text) and Hack for symbols such as ◀. Every window that draws the
+/// app's text installs this one.
+pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
+    let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
+        .iter()
+        .map(|face| craft::ui::fonts::EmbeddedFace {
+            family: face.family,
+            style: face.style,
+            scripts: face.scripts,
+            index: 0,
+            bytes: face.bytes,
+            role: None,
+        })
+        .collect();
+    // craft-fonts has no emoji face.
+    let mut emoji = craft::ui::fonts::Emoji::default();
+    emoji.monochrome = craft::ui::fonts::noto_emoji();
+    craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+        .craft_faces(&faces)
+        .emoji(emoji)
+        .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
+}
+
 impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
-        let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
-            .iter()
-            .map(|face| craft::ui::fonts::EmbeddedFace {
-                family: face.family,
-                style: face.style,
-                scripts: face.scripts,
-                index: 0,
-                bytes: face.bytes,
-                role: None,
-            })
-            .collect();
-        // craft-fonts has no emoji face; egui's monochrome one is the fallback for every family
-        // (the comment reactions and other emoji text), with Hack for symbols such as ◀.
-        let mut emoji = craft::ui::fonts::Emoji::default();
-        emoji.monochrome = craft::ui::fonts::noto_emoji();
-        let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
-            .craft_faces(&faces)
-            .emoji(emoji)
-            .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
-            .ui_language(host.language_code());
+        let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
         host.clone().install(ctx);
 

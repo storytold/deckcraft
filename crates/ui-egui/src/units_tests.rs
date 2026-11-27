@@ -114,9 +114,10 @@ fn the_slide_size_dialog_shows_and_takes_centimetres() {
     h.run_steps(3);
     let fields = dialog_fields(&h, "slideSize");
     assert_eq!(fields["w"], size.width);
-    let shown = h.get_by_role_and_label(Role::SpinButton, "Width").value().unwrap();
+    // The dialog names the unit in the field label, as production does.
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Width (cm):").value().unwrap();
     assert!(shown.ends_with("cm"), "{shown}");
-    assert!((shown_number(&h, "Width") - size.width * 2.54 / 72.0).abs() < 1e-6);
+    assert!((shown_number(&h, "Width (cm):") - size.width * 2.54 / 72.0).abs() < 1e-6);
     assert!(!shown.ends_with('"') && !shown.ends_with("in"));
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "w", "value": 720.0}));
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
@@ -215,7 +216,8 @@ fn the_format_pane_scales_and_positions_from_the_centre() {
     assert_eq!(scaled.h, base.h / 2.0);
     h.get_by_role_and_label(Role::ComboBox, "From").click();
     h.run_steps(2);
-    h.get_by_label("Center").click();
+    // The ribbon's Center alignment button shares the name; the origin is the list's option.
+    h.get_by_role_and_label(Role::ListBoxOption, "Center").click();
     h.run_steps(3);
     assert_eq!(selected_xfrm(h.state()), scaled, "choosing an origin does not move the box");
     type_into(&mut h, "Horizontal", "3");
