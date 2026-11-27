@@ -63,6 +63,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     };
     let strips = (app.ui.ruler && !app.anim_preview_active()).then(|| rulers::rulers(app)).flatten();
     let canvas_id = ui.scope_id().with("slide_canvas");
+    let strips_clip = ui.clip_rect().intersect(room);
     let mut canvas = Canvas::new(Word::plain("Slide canvas"))
         .id(canvas_id)
         .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()))
@@ -96,7 +97,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             guides::show_guides(app, ui, &space, canvas_id);
             handles::show(app, ui, &space);
             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
-            rulers::show_text_ruler(app, ui, &space, room);
+            rulers::show_text_ruler(app, ui, &space, room, strips_clip);
             squiggles::show_marks(app, ui, &space);
             media::show_controls(app, ui, &space);
             // PLAN: assumed pub(super) fn slide_gifs(app: &mut SlideApp, now: f64) -> Vec<crate::media::Gif> (canvas-w7)

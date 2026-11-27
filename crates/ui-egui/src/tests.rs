@@ -1359,6 +1359,10 @@ fn synthetic_click_is_consumed_on_its_old_target_before_logic_changes_the_docume
 /// Every target-changing app state withdraws a click captured for the earlier state.
 #[test]
 fn input_target_changes_retract_a_queued_click() {
+    // The ribbon row's own arrow, not the canvas scroll bars' of the same name.
+    let ribbon_arrow = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "Ribbon").get_by_label("Scroll right").rect().center()
+    };
     for case in [
         "show",
         "show step",
@@ -1381,7 +1385,7 @@ fn input_target_changes_retract_a_queued_click() {
         let mut h = crate::test_harness::harness_with(
             Session::with_new(),
             Services::default(),
-            egui_kittest::Harness::builder().with_size(egui::vec2(if case == "scroll" { 700.0 } else { 1440.0 }, 900.0)),
+            egui_kittest::Harness::builder().with_size(egui::vec2(if case == "scroll" { 600.0 } else { 1440.0 }, 900.0)),
             |_| {},
         );
         h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [100, 100, 200, 100]})).unwrap();
@@ -1403,7 +1407,7 @@ fn input_target_changes_retract_a_queued_click() {
         let slide = h.state().slide_rect().unwrap();
         let point = slide.min + slide.size() * 0.8;
         if case == "scroll" {
-            let arrow = h.get_by_label("Scroll right").rect().center();
+            let arrow = ribbon_arrow(&h);
             WindowHost::of(&ctx).inject_move(egui::ViewportId::ROOT, arrow, craft::keymap::Mods::default(), 0.0);
         }
         WindowHost::of(&ctx).inject_click(
@@ -1436,7 +1440,7 @@ fn input_target_changes_retract_a_queued_click() {
             "collapse" => h.state_mut().ui.ribbon_collapsed = true,
             "scroll" => {
                 let before = crate::ribbon::scroll_position(h.state(), &ctx);
-                let at = h.get_by_label("Scroll right").rect().center();
+                let at = ribbon_arrow(&h);
                 h.input_mut().events.push(egui::Event::PointerMoved(at));
                 for pressed in [true, false] {
                     h.input_mut().events.push(egui::Event::PointerButton {
@@ -1446,7 +1450,13 @@ fn input_target_changes_retract_a_queued_click() {
                         modifiers: egui::Modifiers::NONE,
                     });
                 }
-                h.run_steps(1);
+                // The press waits behind the injected batch, so the row may move a frame later.
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    if crate::ribbon::scroll_position(h.state(), &ctx) != before {
+                        break;
+                    }
+                }
                 assert_ne!(crate::ribbon::scroll_position(h.state(), &ctx), before, "the real ribbon arrow scrolls its row");
             }
             "document" | "document return" => {

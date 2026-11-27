@@ -315,17 +315,19 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
 }
 
 /// Hosts the edited shape or cell while no dialog, palette, File view, opening overlay or other text field owns input.
-/// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it.
+/// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it, including
+/// frames in which the canvas was not laid out at all (the File view replaces it).
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
     let shown = egui::Id::new("slide-text-editor-shown");
-    let hosted = ui.data(|data| data.get_temp::<egui::Id>(shown));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let hosted = ui.data(|data| data.get_temp::<(egui::Id, u64)>(shown)).filter(|(_, at)| at + 1 >= frame).map(|(id, _)| id);
     let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() || app.opening.is_some();
     let target = app.session.active().and_then(|state| {
         let target = state.selection.text.as_ref().filter(|target| !target.notes)?;
         Some((state.uid, target.clone()))
     });
     let (Some((uid, target)), false) = (target, blocked) else {
-        ui.data_mut(|data| data.remove::<egui::Id>(shown));
+        ui.data_mut(|data| data.remove::<(egui::Id, u64)>(shown));
         return None;
     };
     let id = ui.make_persistent_id(("slide-text-editor", uid, target.shape, target.cell));
@@ -343,7 +345,7 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     if hosted != Some(id) {
         editor = editor.request_focus(FocusRequest::Take);
     }
-    ui.data_mut(|data| data.insert_temp(shown, id));
+    ui.data_mut(|data| data.insert_temp(shown, (id, frame)));
     let output = if app.caret_blink == Some(false) {
         with_env(ui, |env| env.motion = Some(MotionMode::Off), |ui| editor.show_at(ui, bounds))
     } else {
