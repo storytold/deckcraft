@@ -355,12 +355,11 @@ impl SlideApp {
             return;
         }
         let id = edit_command_of(&fired.command.id);
-        super::keys::diag(format_args!("fire {} source={:?} phase={:?} pasted={}", fired.command.id, fired.source, fired.phase, fired.pasted.is_some()));
         if self.session.active().is_none() && !START_SCREEN.contains(&id) {
             return;
         }
         // The File view covers the slide: its keys edit nothing behind it.
-        if fired.source == FireSource::Key && self.backstage_open() && id.starts_with("edit.") {
+        if fired.source == FireSource::Key && self.backstage_open() && (id.starts_with("edit.") || id.starts_with("text.")) {
             return;
         }
         if fired.source == FireSource::Palette {

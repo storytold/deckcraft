@@ -37,6 +37,28 @@ const SLIDE_KEYS: &[Chord] = &[
     Chord::new(KeyMods::NONE, Key::PageDown),
 ];
 
+/// `base` followed by the quick access chords: Alt+digit runs a slot wherever the slide has the keys.
+const fn with_quick_access<const N: usize>(base: &[Chord]) -> [Chord; N] {
+    let slots = crate::app::QAT_CLAIMS;
+    assert!(N == base.len() + slots.len());
+    let mut out = [slots[0]; N];
+    let mut at = 0;
+    while at < base.len() {
+        out[at] = base[at];
+        at += 1;
+    }
+    let mut slot = 0;
+    while slot < slots.len() {
+        out[base.len() + slot] = slots[slot];
+        slot += 1;
+    }
+    out
+}
+
+static FINISH_KEYS_QAT: [Chord; 11] = with_quick_access(FINISH_KEYS);
+static SHAPE_KEYS_QAT: [Chord; 15] = with_quick_access(SHAPE_KEYS);
+static SLIDE_KEYS_QAT: [Chord; 17] = with_quick_access(SLIDE_KEYS);
+
 /// The engine pointer tool used by the editor canvas.
 pub(crate) struct EngineTool<'a> {
     app: &'a mut SlideApp,
@@ -133,15 +155,24 @@ impl<'a> EngineTool<'a> {
 
     fn contextual_keys(&self) -> &'static [Chord] {
         let Some(st) = self.app.session.active() else { return &[] };
+        // Alt+digit slots belong to the Windows-style keys; on a Mac the digits are the app's own chords.
+        let slots = !self.app.session.mac_keys;
         if st.selection.text.is_some() || self.blocked() || self.app.anim_preview_active() {
             &[]
         } else if self.app.session.tool.drawing_freeform() || self.app.session.tool.editing_points(st).is_some() {
-            FINISH_KEYS
+            if slots { &FINISH_KEYS_QAT[..] } else { FINISH_KEYS }
         } else if st.selection.shapes.is_empty() {
-            SLIDE_KEYS
+            if slots { &SLIDE_KEYS_QAT[..] } else { SLIDE_KEYS }
+        } else if slots {
+            &SHAPE_KEYS_QAT[..]
         } else {
             SHAPE_KEYS
         }
+    }
+
+    fn deletes_shapes(&self) -> bool {
+        let keys = self.contextual_keys();
+        keys == SHAPE_KEYS || keys == &SHAPE_KEYS_QAT[..]
     }
 }
 
@@ -248,13 +279,20 @@ impl CanvasTool for EngineTool<'_> {
             return ToolClaims::NONE;
         }
         let claims = ToolClaims::NONE.keys(keys).nudges();
-        if keys == SHAPE_KEYS { claims.deletes() } else { claims }
+        if self.deletes_shapes() { claims.deletes() } else { claims }
     }
 
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         let claims = self.claims();
         if claims.keys.is_empty() {
             return false;
+        }
+        if let ToolKey::Kept(chord) = key
+            && claims.keys.contains(chord)
+            && let Some(slot) = crate::app::QAT_CLAIMS.iter().position(|claimed| claimed == chord)
+        {
+            self.end_twist();
+            return crate::qat::run_index(self.app, slot);
         }
         let (name, mods) = match key {
             ToolKey::Submit => ("Enter", cx.mods),
