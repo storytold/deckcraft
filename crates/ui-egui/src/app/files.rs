@@ -240,9 +240,6 @@ impl SlideApp {
         let files = match format {
             "png" | "jpeg" => {
                 let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
-                if transparent && format != "png" {
-                    return self.file_failure("A transparent background is for PNG export".into());
-                }
                 web_image_files(&doc, slide, all, &title, ext, transparent)
             }
             _ => {

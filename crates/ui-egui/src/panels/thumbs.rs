@@ -149,12 +149,11 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // The board drains commands once. Only the command targeted at this pane changes its selection scope;
     // app commands fall through to the same run path the editor root uses.
     while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-        let params = if command == EditCommands::SelectAll && fired.target.is_some() && fired.target == cx.command_chain().innermost("pane") {
-            json!({"scope": "slides"})
+        if command == EditCommands::SelectAll && fired.target.is_some() && fired.target == cx.command_chain().innermost("pane") {
+            let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
         } else {
-            fired.command.params
-        };
-        let _ = app.run(&fired.command.id, params);
+            app.fire(ui.ctx(), &fired);
+        }
     }
     for event in out.events {
         match event {
