@@ -101,7 +101,7 @@ impl<'a> EngineTool<'a> {
 
     fn end_twist_on_input(&mut self, cx: &ToolContext<'_>) {
         let turned_this_frame = self.app.twist_frame == Some(self.ctx.cumulative_frame_nr());
-        if !turned_this_frame && cx.space().and_then(|space| space.wheel()).is_some_and(|wheel| wheel.rotation == 0.0) {
+        if !turned_this_frame && cx.space().and_then(|space| space.wheel()).is_none_or(|wheel| wheel.rotation == 0.0) {
             self.end_twist();
         }
     }
@@ -263,7 +263,6 @@ impl CanvasTool for EngineTool<'_> {
         if self.blocked() || self.app.anim_preview_active() || !cx.pointer_moved() {
             return;
         }
-        self.end_twist();
         self.pointer(pointer, cx, PointerKind::Move);
     }
 
