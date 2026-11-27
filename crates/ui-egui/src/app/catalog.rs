@@ -126,6 +126,10 @@ pub(crate) static DEFAULT_CHORDS: &[DefaultChord] = &[
     DefaultChord { keys: &["Shift+F7"], id: "review.thesaurusPane", params: "", label: "Thesaurus" },
 ];
 
+/// Chords that mean something else while slide text is edited, in the canvas editor's scope: Ctrl+] and Ctrl+[ grow
+/// and shrink the font there, as Ctrl+Shift+> and < do, where they arrange the shape elsewhere.
+const TEXT_EDITING_CHORDS: &[(&str, &str)] = &[("format.grow", "textEditor: Cmd+]"), ("format.shrink", "textEditor: Cmd+[")];
+
 // The framework owns these ids; the engine keeps its command vocabulary.
 const EDIT_IDS: &[(&str, &str)] = &[
     ("edit.cut", "edit.cut"),
@@ -188,6 +192,9 @@ pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, St
             if !taken.contains(&binding) {
                 def.defaults.push(binding);
             }
+        }
+        for (_, key) in TEXT_EDITING_CHORDS.iter().filter(|(id, _)| *id == row.id) {
+            def.defaults.push(Binding::parse(key).map_err(|e| format!("{} binding: {e}", row.id))?);
         }
         if EDIT_IDS.iter().any(|(framework, _)| *framework == id) {
             replacements.push((id.to_string(), def.defaults.clone()));

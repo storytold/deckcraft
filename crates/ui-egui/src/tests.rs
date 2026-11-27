@@ -929,7 +929,11 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
     session.execute("slide.notes", &json!({"index": 0, "body": notes})).unwrap();
     let mut harness = crate::test_harness::harness(session, Services::default());
     harness.run_steps(2);
-    harness.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
+    // Five paragraphs run past the pane's visible height, so the click goes on the first line, not the node's centre.
+    let first_line = harness.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").rect().left_top() + egui::vec2(40.0, 8.0);
+    harness.hover_at(first_line);
+    harness.drag_at(first_line);
+    harness.drop_at(first_line);
     harness.run_steps(1);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Home);
     harness.key_press(egui::Key::End);
