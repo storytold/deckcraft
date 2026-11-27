@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use craft::behavior::{MotionMode, kurbo::Point};
 use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextEditorOutput,
+    CaretAffinity, CaretLine, CaretStop, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextEditorOutput,
     TextReplacement, TextSelection,
 };
 use craft::ui::canvas::CanvasSpace;
@@ -13,7 +13,7 @@ use craft::ui::runtime::{
 };
 use deckcraft_engine::{Session, TextReplaceKind, TextSel, cmd::text};
 use deckcraft_geom::Affine;
-use deckcraft_model::text::TextBody;
+use deckcraft_model::{edit, text::TextBody};
 use deckcraft_text::{Affinity, Pos, TextLayout};
 use egui::{Rect, Ui};
 
@@ -108,6 +108,13 @@ impl<'a> EngineTextHost<'a> {
         if let Err(error) = self.session.select(|_, selection| selection.text = Some(target)) {
             self.error = Some(error.to_string());
         }
+    }
+
+    /// Reads back the text and the selection a command left in the session.
+    fn adopt_selection(&mut self) -> Option<TextSelection> {
+        self.target = self.session.active()?.selection.text.clone()?;
+        self.refresh();
+        Some(self.offsets.selection(&self.target))
     }
 
     fn bounds(&self, space: &CanvasSpace) -> Option<Rect> {
@@ -284,6 +291,59 @@ impl TextEditorHost for EngineTextHost<'_> {
             resolve::body(&context, shape)
         };
         props.vert.unwrap_or(TextDir::Horizontal) != TextDir::Horizontal
+    }
+
+    /// Tab in a cell goes to the next cell, at a paragraph start or over a range it changes the list level; Shift+Tab
+    /// elsewhere types a tab as Tab does.
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection> {
+        self.select(selection);
+        match self.session.text_tab(back) {
+            Ok(true) => self.adopt_selection(),
+            Ok(false) if back => {
+                let replaced = self.replace(selection.range(), "\t", EditKind::Typed)?;
+                Some(replaced.selection)
+            }
+            Ok(false) => None,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                Some(selection)
+            }
+        }
+    }
+
+    fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
+        let body = text::body_of(self.session.active()?, &self.target)?;
+        let pos = self.offsets.pos(offset);
+        let pos = (pos.para, pos.ch);
+        let to = match (stop, forward) {
+            (CaretStop::Word, _) => edit::word_move(body, pos, forward),
+            (CaretStop::Paragraph, false) => edit::para_up(body, pos),
+            (CaretStop::Paragraph, true) => edit::para_down(body, pos),
+            _ => return None,
+        };
+        Some(self.offsets.offset(to))
+    }
+
+    /// PowerPoint's word delete: from the selection's start, leaving the rest of it, with its smart spacing.
+    fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        self.select(selection);
+        let dir = if forward { "wordForward" } else { "wordBackward" };
+        if let Err(error) = self.session.execute("text.delete", &serde_json::json!({"dir": dir})) {
+            self.error = Some(error.to_string());
+            return Some(selection);
+        }
+        self.adopt_selection()
+    }
+
+    fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
+        self.select(selection);
+        match self.session.execute("edit.copy", &serde_json::json!({})) {
+            Ok(reply) => reply.get("html").and_then(serde_json::Value::as_str).filter(|html| !html.is_empty()).map(str::to_owned),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                None
+            }
+        }
     }
 }
 
