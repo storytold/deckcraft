@@ -80,7 +80,7 @@ fn seed(fields: &mut DialogFields, on: &str, link: Option<&Hyperlink>, slides: &
     fields.set(format!("{on}.highlight"), link.is_none_or(|link| link.highlight_click));
 }
 
-fn options<const N: usize>(values: [(&str, &str); N]) -> Vec<(String, craft::ui::runtime::env::Label)> {
+fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, craft::ui::runtime::env::Label)> {
     values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
 }
 
@@ -90,7 +90,7 @@ fn rows(on: &str, caption: &str, slides: &[(deckcraft_model::SlideId, String)], 
     vec![
         Param::new(
             key("kind"),
-            caption,
+            caption.to_owned(),
             ParamKind::radio(
                 options([("none", "None"), ("link", "Hyperlink to:"), ("program", "Run program:"), ("playMedia", "Play the shape's media")]),
                 None,

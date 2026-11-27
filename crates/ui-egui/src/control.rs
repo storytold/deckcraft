@@ -710,7 +710,7 @@ fn set_pane_and_mode_state(app: &mut SlideApp, params: &Value) -> Result<(), Str
             if index >= comments {
                 return Err(format!("slide {slide} has no comment {index}"));
             }
-            crate::panels::focus_comment(app, slide, index);
+            crate::panels::comments::focus_comment(app, slide, index);
         }
     }
     Ok(())
@@ -819,8 +819,7 @@ fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
         app.ui.notes_height = pane_sizes.notes_height;
     }
     if let Some(on) = caret_blink {
-        // PLAN: assumed SlideApp::editor_motion: Option<craft::behavior::MotionMode> (canvas-w8)
-        app.editor_motion = (!on).then_some(craft::behavior::MotionMode::Off);
+        app.caret_blink = Some(on);
     }
     if let Some(paths) = recent {
         app.recent_checked.clear();

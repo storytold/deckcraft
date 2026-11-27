@@ -82,7 +82,7 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 .close_unchanged(true)
         });
     };
-    let mut cells = vec![std::iter::once(String::new()).chain(chart.series.iter().map(|series| series.name.clone())).collect()];
+    let mut cells: Vec<Vec<String>> = vec![std::iter::once(String::new()).chain(chart.series.iter().map(|series| series.name.clone())).collect()];
     for (at, category) in chart.categories.iter().enumerate() {
         let values = chart
             .series

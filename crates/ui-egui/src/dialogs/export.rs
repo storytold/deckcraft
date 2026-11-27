@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-fn options<const N: usize>(values: [(&str, &str); N]) -> Vec<(String, Label)> {
+fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, Label)> {
     values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
 }
 

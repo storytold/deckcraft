@@ -163,7 +163,7 @@ impl CanvasTool for EngineTool<'_> {
             && rotatable
             && !self.app.backstage_open()
             && self.app.show.is_none()
-            && self.app.palette.is_none()
+            && !self.app.palette_open
         {
             let delta = wheel.rotation.clamp(-std::f32::consts::PI, std::f32::consts::PI);
             self.run("shape.rotate", json!({"by": f64::from(delta.to_degrees()), "gesture": "move"}));

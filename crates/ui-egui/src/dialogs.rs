@@ -326,7 +326,8 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| match method {
         "ui.dialog.open" => Some((|| {
             let params = Params(params).only(None, &["id", "params", "fields"])?;
-            let id = Params(&params).str_field("id")?.ok_or("missing `id`")?;
+            let params_view = Params(&params);
+            let id = params_view.str_field("id")?.ok_or("missing `id`")?;
             let fields = match params.get("fields") {
                 Some(Value::Object(fields)) => fields.iter().map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>(),
                 Some(_) => return Err("fields must be an object".into()),
