@@ -252,8 +252,8 @@ impl CanvasTool for ShowTool<'_> {
         }
     }
 
-    /// The canvas routes the arrows and Escape to its tool, not to the scope's shortcuts: they run the show
-    /// commands that bind them.
+    /// The canvas routes the arrows to its tool, not to the scope's shortcuts: they run the show commands
+    /// that bind them. Enter, Escape and the deletes stay with the show scope.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         let command = match key {
             ToolKey::Nudge { direction, mods, .. } if mods.is_none() => {
@@ -263,7 +263,6 @@ impl CanvasTool for ShowTool<'_> {
                     ShowCommands::Previous
                 }
             }
-            ToolKey::Cancel => ShowCommands::Cancel,
             _ => return false,
         };
         let Some(space) = cx.space() else { return false };
