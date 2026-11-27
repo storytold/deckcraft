@@ -170,7 +170,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             Menu::new("Shape Effects").opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
         });
     });
-    row.group(RibbonGroup::new("shapeFormat.wordArt", "WordArt Styles", Icon::TextEffects.id().into()), |ui| {
+    row.group(RibbonGroup::new("shapeFormat.wordArt", "Decorative Text Styles", Icon::TextEffects.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             let response = Button::new("Text Fill")
                 .icon(Icon::TextFill.id())

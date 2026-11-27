@@ -974,4 +974,36 @@ mod tests {
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
         Ok(())
     }
+
+    /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
+    /// forwards it and asks for a repaint, so it never touches a running pass's state.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_request_over_the_socket_is_answered_in_the_frame() -> Result<(), Box<dyn Error>> {
+        use craft::automation::{client::ControlClient, server};
+
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |_| {},
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let (receiver, listening) = server::serve(listener, "token".into(), WindowHost::of(&harness.ctx))?;
+        harness.state_mut().control = Some(ControlChannel::new(receiver));
+        let addr = listening.addr;
+        let notice = "A notice sent over the socket";
+        let client = std::thread::spawn(move || ControlClient::connect(addr, "token").map_err(|e| format!("{e:?}"))?.call("ui.notify", json!({"text": notice})));
+        let mut frames = 0;
+        while !client.is_finished() && frames < 600 {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frames += 1;
+        }
+        assert!(client.is_finished(), "the frame answered the request");
+        client.join().map_err(|_| "the client thread panicked")??;
+        harness.run_steps(2);
+        assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        Ok(())
+    }
 }
