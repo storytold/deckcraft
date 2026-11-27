@@ -1184,12 +1184,15 @@ dependencies = [
  "craft-color-ui",
  "craft-dialogs",
  "craft-draw",
+ "craft-drawingml",
  "craft-font-catalog",
  "craft-font-manager",
+ "craft-gpu",
  "craft-host",
  "craft-i18n",
  "craft-imaging",
  "craft-keymap",
+ "craft-layers",
  "craft-menu",
  "craft-pages",
  "craft-platform",
@@ -1200,14 +1203,26 @@ dependencies = [
  "craft-table",
  "craft-text",
  "craft-theme",
+ "craft-theme-editor",
  "craft-theme-store",
  "craft-timeline",
  "craft-ui",
  "craft-update",
+ "craft-web-api",
  "craft-web-host",
  "craft-window",
  "egui",
  "toml",
+]
+
+[[package]]
+name = "craft-ai-agents"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-ai-integrations?rev=d94a3593adcff504eaaad9e5aee4c84fd2f07a72#d94a3593adcff504eaaad9e5aee4c84fd2f07a72"
+dependencies = [
+ "dirs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1321,6 +1336,7 @@ version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-cms",
+ "craft-drawingml",
  "craft-host",
  "craft-i18n",
  "craft-keymap",
@@ -1338,7 +1354,12 @@ dependencies = [
 name = "craft-control"
 version = "0.1.0"
 dependencies = [
+ "craft-ai-agents",
+ "craft-atomic",
+ "craft-flags",
+ "dirs",
  "getrandom 0.3.4",
+ "log",
  "serde",
  "serde_json",
 ]
@@ -1415,6 +1436,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-flags"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "dirs",
+ "toml_edit",
+]
+
+[[package]]
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
@@ -1441,6 +1471,7 @@ dependencies = [
  "craft-theme",
  "craft-ui",
  "egui",
+ "epaint_default_fonts",
  "log",
  "serde",
  "skrifa 0.47.0",
@@ -1479,6 +1510,17 @@ dependencies = [
 [[package]]
 name = "craft-fonts-build"
 version = "0.1.0"
+
+[[package]]
+name = "craft-gpu"
+version = "0.1.0"
+dependencies = [
+ "egui-wgpu",
+ "log",
+ "pollster 1.0.1",
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "craft-host"
@@ -1548,6 +1590,19 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-layers"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "serde",
 ]
 
 [[package]]
@@ -1638,19 +1693,23 @@ dependencies = [
 name = "craft-platform"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "core-graphics2",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
  "craft-theme",
+ "fmv-macos-events",
  "futures-lite",
  "js-sys",
  "log",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde",
  "serde_json",
@@ -1659,6 +1718,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
@@ -1794,6 +1854,8 @@ dependencies = [
  "egui",
  "hypher",
  "miniz_oxide 0.8.9",
+ "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "unicode-bidi",
@@ -1815,6 +1877,16 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "craft-theme-editor"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-theme",
+ "craft-ui",
+ "egui",
 ]
 
 [[package]]
@@ -1875,6 +1947,7 @@ name = "craft-ui-canvas"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-font-catalog",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",
@@ -1982,6 +2055,7 @@ dependencies = [
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-window",
+ "eframe",
  "egui",
  "raw-window-handle",
  "serde",
@@ -2214,16 +2288,15 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "deckcraft"
 version = "0.19.0"
 dependencies = [
- "arboard",
  "chrono",
  "cpal",
+ "craft",
  "craft-update",
  "deckcraft-engine",
  "deckcraft-media",
  "deckcraft-ui-egui",
  "eframe",
  "egui",
- "fmv-macos-events",
  "image",
  "log",
  "rfd",
@@ -2247,6 +2320,7 @@ dependencies = [
 name = "deckcraft-cli"
 version = "0.19.0"
 dependencies = [
+ "craft",
  "deckcraft-engine",
  "deckcraft-mcp",
  "serde_json",
@@ -2292,6 +2366,7 @@ dependencies = [
 name = "deckcraft-fonts"
 version = "0.19.0"
 dependencies = [
+ "craft",
  "epaint_default_fonts",
  "harfrust 0.13.3",
  "kurbo",
@@ -2324,6 +2399,7 @@ dependencies = [
 name = "deckcraft-mcp"
 version = "0.19.0"
 dependencies = [
+ "craft",
  "craft-mcp-server",
  "deckcraft-engine",
  "deckcraft-render",
@@ -2434,6 +2510,7 @@ name = "deckcraft-text"
 version = "0.19.0"
 dependencies = [
  "chrono",
+ "craft",
  "deckcraft-color",
  "deckcraft-fonts",
  "deckcraft-geom",
@@ -2447,8 +2524,8 @@ dependencies = [
 name = "deckcraft-ui-egui"
 version = "0.19.0"
 dependencies = [
+ "chrono",
  "craft",
- "craft-ui",
  "craft-update",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2459,14 +2536,15 @@ dependencies = [
  "deckcraft-model",
  "deckcraft-render",
  "deckcraft-text",
+ "eframe",
  "egui",
- "egui_extras",
  "egui_kittest",
  "log",
  "serde",
  "serde_json",
  "skrifa 0.47.0",
  "toml",
+ "ttf-parser",
  "web-time",
 ]
 
@@ -2475,15 +2553,12 @@ name = "deckcraft-web"
 version = "0.19.0"
 dependencies = [
  "craft",
- "craft-web-api",
- "craft-web-host",
  "deckcraft-engine",
  "deckcraft-ui-egui",
  "eframe",
  "egui",
  "js-sys",
  "log",
- "rfd",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2805,19 +2880,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui_extras"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
-dependencies = [
- "ahash",
- "egui",
- "enum-map",
- "itertools 0.15.0",
- "log",
- "profiling",
-]
-
-[[package]]
 name = "egui_glow"
 version = "0.37.0"
 source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
@@ -2895,26 +2957,6 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
-
-[[package]]
-name = "enum-map"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4532960034c15ba2f55e9eee631040ecc473c32e6c4b200828c759840f13a06"
-dependencies = [
- "enum-map-derive",
-]
-
-[[package]]
-name = "enum-map-derive"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7127272f64b3e098f7d81f350d672081b879bff896d219c42370dc858b1af9ff"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.6",
-]
 
 [[package]]
 name = "enumflags2"
@@ -9864,6 +9906,11 @@ dependencies = [
 
 [[patch.unused]]
 name = "egui_demo_lib"
+version = "0.37.0"
+source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
+
+[[patch.unused]]
+name = "egui_extras"
 version = "0.37.0"
 source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
 
