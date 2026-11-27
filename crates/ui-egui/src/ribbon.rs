@@ -231,7 +231,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         let action = if pick.remove { "remove" } else { "add" };
         let _ = qat::command(app, &json!({action: pick.id, "params": pick.params, "label": pick.label, "icon": pick.icon}));
     }
-    if let Some(key) = output.picked {
+    // A click on a tab comes back as the shown tab; `picked` is the overflow menu's choice.
+    if let Some(key) = output.picked.or(output.shown) {
         match key {
             TabKey::File => app.open_backstage(crate::backstage::Page::Home),
             TabKey::Tab(id) => app.ui.tab = id.into(),

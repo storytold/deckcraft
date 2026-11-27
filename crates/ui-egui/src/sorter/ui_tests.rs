@@ -279,9 +279,11 @@ fn the_outline_view_leaves_footer_date_and_slide_number_out() {
     h.state_mut().ui.view = crate::ViewMode::Outline;
     h.run_steps(3);
     let words = craft::ui::runtime::env::Env::of_root(&h.ctx).words::<super::SorterWords>();
-    let values: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.value()).collect();
+    let values: Vec<_> =
+        h.query_all_by_role(Role::TextInput).chain(h.query_all_by_role(Role::MultilineTextInput)).filter_map(|node| node.value()).collect();
     assert!(h.query_all_by_role_and_label(Role::TextInput, words.slide_title.as_str()).next().is_some());
-    assert!(h.query_all_by_role_and_label(Role::TextInput, words.slide_text.as_str()).next().is_some());
+    // The body is a multi-line field, which the framework exposes with its own role.
+    assert!(h.query_all_by_role_and_label(Role::MultilineTextInput, words.slide_text.as_str()).next().is_some());
     for text in included {
         assert!(values.contains(&text), "title and body belong in the Outline");
     }

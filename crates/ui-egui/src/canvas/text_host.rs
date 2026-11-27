@@ -7,7 +7,10 @@ use craft::text::ui::editor::{
 };
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::runtime::{env::with_env, focus};
+use craft::ui::runtime::{
+    env::with_env,
+    focus::{self, FocusRequest},
+};
 use deckcraft_engine::{Session, TextReplaceKind, TextSel, cmd::text};
 use deckcraft_geom::Affine;
 use deckcraft_model::text::TextBody;
@@ -307,22 +310,29 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
     }))
 }
 
-/// Hosts the edited shape or cell while no dialog, palette, File view or other text field owns input.
+/// Hosts the edited shape or cell while no dialog, palette, File view or other text field owns input. The pass that
+/// first shows an editor takes the focus for it, as a click that opens an inline editor does.
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
+    let shown = egui::Id::new("slide-text-editor-shown");
+    let before = ui.data(|data| data.get_temp::<egui::Id>(shown));
+    let hosted = host_editor(app, ui, space, before);
+    ui.data_mut(|data| match &hosted {
+        Some((_, id)) => data.insert_temp(shown, *id),
+        None => data.remove_temp::<egui::Id>(shown),
+    });
+    hosted.map(|(output, _)| output)
+}
+
+fn host_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace, before: Option<egui::Id>) -> Option<(TextEditorOutput, egui::Id)> {
     if crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: blocked modal={} palette={} backstage={}", crate::dialogs::modal_open(ui.ctx()), app.palette_open, app.backstage_open());
         return None;
     }
     let state = app.session.active()?;
-    let Some(target) = state.selection.text.as_ref().filter(|target| !target.notes).cloned() else {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: no text target");
-        return None;
-    };
+    let target = state.selection.text.as_ref().filter(|target| !target.notes).cloned()?;
     let id = ui.make_persistent_id(("slide-text-editor", state.uid, target.shape, target.cell));
     if focus::focused_rec(ui.ctx())
         .is_some_and(|record| record.stop.id != id && record.stop.text && !record.stop.keys.is_document_editor())
     {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: another text stop owns focus");
         return None;
     }
     if let Err(error) = app.session.begin_text_edit_session() {
@@ -330,12 +340,10 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         return None;
     }
     let mut host = EngineTextHost::new(&mut app.session, target);
-    let Some(bounds) = host.bounds(space) else {
-        eprintln!("DIAG korean_composes_in_a_slide_text_box: no bounds, frame={}", host.frame.is_some());
-        return None;
-    };
+    let bounds = host.bounds(space)?;
     let mut selection = host.offsets.selection(&host.target);
     let editor = TextEditor::new("Text", &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
+    let editor = if before == Some(id) { editor } else { editor.request_focus(FocusRequest::Take) };
     let output = if app.caret_blink == Some(false) {
         with_env(ui, |env| env.motion = Some(MotionMode::Off), |ui| editor.show_at(ui, bounds))
     } else {
@@ -356,5 +364,5 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
             Err(error) => app.set_status(error.to_string()),
         }
     }
-    Some(output)
+    Some((output, id))
 }

@@ -46,7 +46,14 @@ fn background_pattern(h: &Harness<'_, SlideApp>) -> PatternFill {
 
 /// Enter a colour through the menu's named hex field and submit it with Enter.
 fn pick_hex(h: &mut Harness<'_, SlideApp>, button: &str, hex: &str) {
-    h.get_by_role_and_label(Role::Button, button).click();
+    // The opener is hovered before it is pressed, as a pointer reaches it.
+    let opener = h.get_by_role_and_label(Role::Button, button).rect().center();
+    h.input_mut().events.push(Event::PointerMoved(opener));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos: opener, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
     h.run_steps(2);
     h.get_by_role_and_label(Role::TextInput, "More Colors…").click();
     h.run_steps(1);
