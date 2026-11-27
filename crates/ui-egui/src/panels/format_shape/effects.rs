@@ -25,7 +25,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
             run(app, "shape.effects", json!({"shadow": value}));
         }
         if let Some(shadow) = fx.inner_shadow.as_ref().or(fx.outer_shadow.as_ref()) {
-            color_row(app, ui, "Color", None, |app, color| {
+            color_row(app, ui, &format!("shape:{}:shadow", sh.id.0), "Color", None, |app, color| {
                 run(app, "shape.effects", json!({"shadowProps": {"color": color.as_ref().map(cref_param)}}));
             });
             for (label, value, range, unit, key, scale) in [
@@ -80,7 +80,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
             run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
         }
         if let Some(glow) = &fx.glow {
-            color_row(app, ui, "Color", None, |app, color| {
+            color_row(app, ui, &format!("shape:{}:glow", sh.id.0), "Color", None, |app, color| {
                 run(app, "shape.effects", json!({"glowProps": {"color": color.as_ref().map(cref_param)}}));
             });
             if let Some(value) = slider(ui, "Transparency", (1.0 - glow.color.alpha()) * 100.0, 0.0..=100.0, UnitKind::Percent) {

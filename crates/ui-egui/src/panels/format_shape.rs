@@ -244,8 +244,7 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     match sh.fill.as_ref().filter(|_| !members_background) {
         Some(Fill::Picture(picture)) => picture_fill_options(app, ui, picture),
         Some(Fill::Gradient(gradient)) => {
-            // PLAN: assumed gradient_editor(app: &mut SlideApp, ui: &mut Ui, key: &str, label: &str, g: &Gradient) -> Option<Gradient> (panels-w10)
-            if let Some(changed) = crate::fillui::gradient_editor(app, ui, &format!("shape:{}:fill", sh.id.0), "Gradient", gradient) {
+            if let Some(changed) = crate::fillui::gradient_editor(app, ui, "Gradient", gradient) {
                 run(app, "shape.fill", json!({"gradient": crate::fillui::gradient_json(&changed)}));
             }
             if let Some(rotate) = checkbox(ui, "Rotate with shape", gradient.rotate_with_shape) {
@@ -254,8 +253,7 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             }
         }
         Some(Fill::Pattern(pattern)) => {
-            // PLAN: assumed pattern_editor(app: &mut SlideApp, ui: &mut Ui, key: &str, p: &PatternFill) -> Option<PatternFill> (panels-w10)
-            if let Some(changed) = crate::fillui::pattern_editor(app, ui, &format!("shape:{}:fill", sh.id.0), pattern) {
+            if let Some(changed) = crate::fillui::pattern_editor(app, ui, pattern) {
                 run(app, "shape.fill", json!({"pattern": crate::fillui::pattern_json(&changed)}));
             }
         }

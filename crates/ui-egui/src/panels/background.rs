@@ -10,10 +10,11 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, StepArrows};
+use deckcraft_model::Fill;
 use deckcraft_model::style::{PictureFill, PictureMode};
 
 use super::color_row::color_row;
-use super::{Fill, SlideApp, Ui, Value, cref_param, json, run};
+use super::{SlideApp, Ui, Value, cref_param, json, run};
 
 /// Edits the current slide's background and its master-graphics visibility.
 pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
@@ -61,7 +62,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         match &fill {
             Some(Fill::Solid { color }) => {
                 let mut picked = None;
-                color_row(app, ui, "Color", None, |_, color| {
+                color_row(app, ui, "background", "Color", None, |_, color| {
                     picked = color;
                 });
                 if let Some(color) = picked {

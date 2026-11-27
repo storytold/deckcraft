@@ -453,7 +453,7 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
         out = Some(PatternFill { preset, ..pt.clone() });
     }
     for (label, foreground) in [("Foreground", true), ("Background", false)] {
-        color_row(app, ui, label, None, |_, picked| {
+        color_row(app, ui, if foreground { "pattern-foreground" } else { "pattern-background" }, label, None, |_, picked| {
             if let Some(color) = picked {
                 let pattern = out.get_or_insert_with(|| pt.clone());
                 if foreground {

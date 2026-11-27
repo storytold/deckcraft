@@ -40,10 +40,10 @@ fn titles(h: &Harness<'_, SlideApp>) -> Vec<String> {
 
 fn control(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
     let ctx = h.ctx.clone();
-    let (request, _) = crate::control::ControlRequest::new(method, params);
+    let (request, _) = craft::automation::control::ControlRequest::new(method, params);
     match crate::control::handle(h.state_mut(), &ctx, &request) {
-        crate::control::Outcome::Done(answer) => assert!(answer["ok"].as_bool().unwrap_or(false), "{answer}"),
-        crate::control::Outcome::Screenshot { .. } => panic!("a dialog request must answer directly"),
+        craft::automation::control::Reply::Done(answer) => assert!(answer["ok"].as_bool().unwrap_or(false), "{answer}"),
+        _ => panic!("a dialog request must answer directly"),
     }
 }
 
