@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use craft::host::files::{Picked, ScriptedFiles};
+use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::windows::WindowHost;
@@ -508,7 +508,7 @@ fn new_window_shows_the_same_document_on_its_own_slide() {
     assert_eq!(again["slide"], 0, "opening again keeps the window's slide");
 
     app.session.execute("file.close", &json!({})).unwrap();
-    doc_window::show(app, &ctx);
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| doc_window::show(app, ui));
     assert!(app.doc_window.is_none(), "closing the presentation closes the extra window");
     assert!(app.session.active().is_none());
 }
@@ -1410,7 +1410,7 @@ fn input_target_changes_retract_a_queued_click() {
             "ribbon tab" => h.state_mut().ui.tab = "Insert".into(),
             "collapse" => h.state_mut().ui.ribbon_collapsed = true,
             "scroll" => {
-                let before = crate::ribbon::scroll_position(&ctx);
+                let before = crate::ribbon::scroll_position(h.state(), &ctx);
                 let at = h.get_by_label("Scroll right").rect().center();
                 h.input_mut().events.push(egui::Event::PointerMoved(at));
                 for pressed in [true, false] {
@@ -1422,7 +1422,7 @@ fn input_target_changes_retract_a_queued_click() {
                     });
                 }
                 h.run_steps(1);
-                assert_ne!(crate::ribbon::scroll_position(&ctx), before, "the real ribbon arrow scrolls its row");
+                assert_ne!(crate::ribbon::scroll_position(h.state(), &ctx), before, "the real ribbon arrow scrolls its row");
             }
             "document" | "document return" => {
                 h.state_mut().run("file.new", json!({})).unwrap();

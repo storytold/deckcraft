@@ -1,4 +1,5 @@
-use super::{Icon, ShapeId, SlideApp, Ui, json};
+use super::{Icon, SlideApp, Ui, json};
+use deckcraft_model::ShapeId;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -23,13 +24,13 @@ const ROTATE: [(&str, &str, Icon); 4] = [
     ("Flip Horizontal", "arrange.flipHorizontal", Icon::FlipH),
 ];
 
-fn command_rows(ui: &mut Ui, rows: &[(&str, &str, Icon)]) {
+fn command_rows(ui: &mut Ui, rows: &[(&'static str, &'static str, Icon)]) {
     for (label, id, icon) in rows {
         MenuItem::command(*id).label(*label).icon(icon.id()).show(ui);
     }
 }
 
-fn entries(ui: &Ui, rows: &[(&str, &str, Icon)]) -> Vec<Entry<CommandRef>> {
+fn entries(ui: &Ui, rows: &[(&'static str, &'static str, Icon)]) -> Vec<Entry<CommandRef>> {
     rows.iter()
         .map(|(label, id, icon)| {
             let command = CommandRef::new(*id);

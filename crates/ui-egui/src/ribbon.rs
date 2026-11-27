@@ -273,11 +273,15 @@ mod feature_name_tests {
         let mut session = Session::with_new();
         session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         session.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build"]})).unwrap();
-        let mut h = crate::test_harness::harness(session, crate::Services::default());
         let (tx, rx) = std::sync::mpsc::channel();
-        h.state_mut().control_rx = Some(rx);
+        let mut h = crate::test_harness::harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |p| p.control = Some(craft::automation::control::ControlChannel::new(rx)),
+        );
         let saved = "SmartArt Design";
-        let (request, reply) = crate::control::ControlRequest::new("ui.set", json!({"tab": saved}));
+        let (request, reply) = craft::automation::control::ControlRequest::new("ui.set", json!({"tab": saved}));
         tx.send(request).unwrap();
         h.run_steps(3);
         let response = reply.try_recv().expect("the tab request was answered");

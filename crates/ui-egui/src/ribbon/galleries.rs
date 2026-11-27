@@ -1,4 +1,6 @@
-use super::{Color32, Rect, SlideApp, Stroke, Ui, Value, json, pos2, theme};
+use super::{SlideApp, Ui, Value, json};
+use crate::theme;
+use egui::{Color32, Rect, Stroke, pos2};
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::ThumbAspect;
