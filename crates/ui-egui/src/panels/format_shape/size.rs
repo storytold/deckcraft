@@ -65,9 +65,9 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape, 
     });
     Section::fixed(Word::plain("Position")).id_salt((uid, sh.id.0, "position")).show(ui, |ui, _| {
         let entries = [Entry::new(false, Word::plain("Top Left Corner")), Entry::new(true, Word::plain("Center"))];
-        let mut origin = Field::new(Word::plain("From")).enabled(single).show(ui, |ui, _| {
-            Select::new(Word::plain("From"), Bind::given(single && app.format_pane.centre_origin), &entries).show(ui)
-        });
+        let mut origin = Field::new(Word::plain("From"))
+            .enabled(single)
+            .show(ui, |ui, _| Select::new(Word::plain("From"), Bind::given(single && app.format_pane.centre_origin), &entries).show(ui));
         if let Some(value) = origin.settle(|_, out| out.events.committed().copied()).flatten() {
             app.format_pane.centre_origin = value;
         }

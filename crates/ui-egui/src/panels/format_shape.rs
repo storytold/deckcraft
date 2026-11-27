@@ -100,30 +100,24 @@ fn selection_takes_background_fill(app: &SlideApp) -> bool {
 
 fn slider(ui: &mut Ui, label: &'static str, value: f64, range: std::ops::RangeInclusive<f64>, unit: UnitKind) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        SliderField::new(Word::plain(label), Bind::given(value), range.clone())
-            .layout(SliderFieldLayout::Inline)
-            .unit_kind(unit)
-            .show(ui)
+        SliderField::new(Word::plain(label), Bind::given(value), range.clone()).layout(SliderFieldLayout::Inline).unit_kind(unit).show(ui)
     });
     field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        NumberField::new(Word::plain(label), Bind::given(Some(value)))
-            .step(step)
-            .unit_kind(unit)
-            .step_arrows(StepArrows::Trailing)
-            .show(ui)
+        NumberField::new(Word::plain(label), Bind::given(Some(value))).step(step).unit_kind(unit).step_arrows(StepArrows::Trailing).show(ui)
     });
     field.settle(|_, output| output.events.committed().copied().flatten()).flatten().filter(|shown| *shown != value)
 }
 
 fn select(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static str, &str)]) -> Option<String> {
     let entries: Vec<_> = items.iter().map(|(name, value)| Entry::new((*value).to_owned(), Word::plain(name))).collect();
-    let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        Select::new(Word::plain(label), Bind::given(current.to_owned()), &entries).show(ui)
-    });
+    let mut field = Field::new(Word::plain(label))
+        .layout(FieldLayout::Beside)
+        .id_salt(label)
+        .show(ui, |ui, _| Select::new(Word::plain(label), Bind::given(current.to_owned()), &entries).show(ui));
     field.settle(|_, output| output.events.committed().cloned()).flatten().filter(|picked| picked != current)
 }
 
@@ -211,11 +205,9 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         match picked.as_str() {
             "none" => run(app, "shape.fill", json!({"none": true})),
             "solid" => run(app, "shape.fill", json!({"color": "accent1"})),
-            "gradient" => run(
-                app,
-                "shape.fill",
-                json!({"gradient": {"stops": [[0, "accent1"], [1, {"scheme": "accent1", "lumMod": 50000}]], "angle": 90}}),
-            ),
+            "gradient" => {
+                run(app, "shape.fill", json!({"gradient": {"stops": [[0, "accent1"], [1, {"scheme": "accent1", "lumMod": 50000}]], "angle": 90}}))
+            }
             "pattern" => run(app, "shape.fill", json!({"pattern": {"preset": "pct25", "fg": "accent1", "bg": "bg1"}})),
             "picture" => pick_fill_picture(app),
             "background" => run(app, "shape.fill", json!({"background": true})),
@@ -263,7 +255,13 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
 
 fn line_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     let none = matches!(sh.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None));
-    let kind = if none { "none" } else if sh.line.is_some() { "solid" } else { "auto" };
+    let kind = if none {
+        "none"
+    } else if sh.line.is_some() {
+        "solid"
+    } else {
+        "auto"
+    };
     if let Some(picked) = radios(ui, "Line type", kind, &[("No line", "none"), ("Solid line", "solid"), ("Automatic", "auto")]) {
         let params = match picked.as_str() {
             "none" => json!({"none": true}),
@@ -331,10 +329,9 @@ fn line_details(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     line_choice(app, ui, "Join type", "join", join, &[("Round", "round"), ("Bevel", "bevel"), ("Miter", "miter")]);
     let arrows = [("None", "none"), ("Arrow", "triangle"), ("Open Arrow", "arrow"), ("Stealth", "stealth"), ("Diamond", "diamond"), ("Oval", "oval")];
     let sizes = [("Small", "sm"), ("Medium", "med"), ("Large", "lg")];
-    for (label, key, size_label, size_key, end) in [
-        ("Begin arrow", "head", "Begin size", "headSize", &line.head),
-        ("End arrow", "tail", "End size", "tailSize", &line.tail),
-    ] {
+    for (label, key, size_label, size_key, end) in
+        [("Begin arrow", "head", "Begin size", "headSize", &line.head), ("End arrow", "tail", "End size", "tailSize", &line.tail)]
+    {
         line_choice(app, ui, label, key, end.as_ref().map_or("none", |end| end.kind.as_str()), &arrows);
         if let Some(end) = end {
             line_choice(app, ui, size_label, size_key, &end.w, &sizes);
@@ -349,9 +346,8 @@ fn pick_fill_picture(app: &mut SlideApp) {
 
 fn picture_fill_options(app: &mut SlideApp, ui: &mut Ui, picture: &deckcraft_model::style::PictureFill) {
     use deckcraft_model::style::PictureMode;
-    let mut source = Field::new(Word::plain("Picture source"))
-        .layout(FieldLayout::Beside)
-        .show(ui, |ui, _| Button::new(Word::plain("Insert…")).show(ui));
+    let mut source =
+        Field::new(Word::plain("Picture source")).layout(FieldLayout::Beside).show(ui, |ui, _| Button::new(Word::plain("Insert…")).show(ui));
     if source.settle(|_, output| output.clicked()).unwrap_or(false) {
         pick_fill_picture(app);
     }

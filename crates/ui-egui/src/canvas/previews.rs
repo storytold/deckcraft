@@ -25,11 +25,8 @@ pub(crate) fn paint(draw: &Draw<'_>, cx: &ToolContext<'_>, app: &SlideApp) {
         .guides
         .iter()
         .map(|g| {
-            let (a, b) = if g.vertical {
-                (Point::new(g.pos, g.from), Point::new(g.pos, g.to))
-            } else {
-                (Point::new(g.from, g.pos), Point::new(g.to, g.pos))
-            };
+            let (a, b) =
+                if g.vertical { (Point::new(g.pos, g.from), Point::new(g.pos, g.to)) } else { (Point::new(g.from, g.pos), Point::new(g.to, g.pos)) };
             SmartLine::new(a, b).dashed()
         })
         .collect();

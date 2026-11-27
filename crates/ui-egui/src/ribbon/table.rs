@@ -71,11 +71,9 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .collect();
         let mut more_pick = None;
         let mut body = |ui: &mut egui::Ui, cx: &mut BodyCx<'_>| {
-            if let Some(style) =
-                style_grid(ui, TileGrid::new("Table Styles"), &styles, Some(&current), ThumbAspect::new(48, 36), |cx, rect, id| {
-                    paint_table_style(cx, rect, id, &sc)
-                })
-            {
+            if let Some(style) = style_grid(ui, TileGrid::new("Table Styles"), &styles, Some(&current), ThumbAspect::new(48, 36), |cx, rect, id| {
+                paint_table_style(cx, rect, id, &sc)
+            }) {
                 more_pick = Some(style);
                 cx.request_close();
             }
@@ -139,12 +137,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             ] {
                 let mut params = pen.clone();
                 params["which"] = json!(which);
-                if MenuItem::command(CommandRef::with_params("table.borders", params))
-                    .icon(Icon::Borders.id())
-                    .label(label)
-                    .show(ui)
-                    .ran
-                {
+                if MenuItem::command(CommandRef::with_params("table.borders", params)).icon(Icon::Borders.id()).label(label).show(ui).ran {
                     cx.request_close();
                 }
             }
@@ -178,11 +171,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("table.draw", "Draw Borders", Icon::Pencil.id().into()), |ui| {
         for (icon, label, kind) in draw_borders() {
-            ToggleButton::command(states::tool_ref(&kind, true))
-                .icon(icon.id())
-                .label(label)
-                .arrangement(Arrangement::Stacked)
-                .show(ui);
+            ToggleButton::command(states::tool_ref(&kind, true)).icon(icon.id()).label(label).arrangement(Arrangement::Stacked).show(ui);
         }
     });
 }
@@ -302,11 +291,7 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
                 Menu::new("Cell Margins").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
                     for (label, preset) in [("Normal", "normal"), ("None", "none"), ("Narrow", "narrow"), ("Wide", "wide")] {
-                        if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset})))
-                            .label(label)
-                            .show(ui)
-                            .ran
-                        {
+                        if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset}))).label(label).show(ui).ran {
                             cx.request_close();
                         }
                     }

@@ -125,22 +125,18 @@ impl SlideApp {
             return;
         }
         self.show = None;
-        self.dialogs.closing = Some(Closing {
-            guard: CloseGuard::new(scope, uids),
-            scope,
-            asked: false,
-            pending_uid: None,
-            completion: None,
-            reason: None,
-        });
+        self.dialogs.closing =
+            Some(Closing { guard: CloseGuard::new(scope, uids), scope, asked: false, pending_uid: None, completion: None, reason: None });
     }
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
         !self.session.documents().iter().any(|doc| doc.is_dirty())
-            || self.dialogs.closing.as_ref().is_some_and(|closing| {
-                closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled()
-            })
+            || self
+                .dialogs
+                .closing
+                .as_ref()
+                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
     }
 }
 

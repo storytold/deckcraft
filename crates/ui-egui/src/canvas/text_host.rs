@@ -64,8 +64,11 @@ impl TextOffsets {
     }
 
     fn selection(&self, selection: &TextSel) -> TextSelection {
-        TextSelection::new(self.offset(selection.anchor), self.offset(selection.caret))
-            .with_affinity(if selection.at_line_end() { CaretAffinity::Upstream } else { CaretAffinity::Downstream })
+        TextSelection::new(self.offset(selection.anchor), self.offset(selection.caret)).with_affinity(if selection.at_line_end() {
+            CaretAffinity::Upstream
+        } else {
+            CaretAffinity::Downstream
+        })
     }
 
     fn apply(&self, selection: TextSelection, target: &mut TextSel) {
@@ -227,9 +230,10 @@ impl TextEditorHost for EngineTextHost<'_> {
     }
 
     fn line_range(&mut self, line: usize) -> Range<usize> {
-        self.frame.as_ref().and_then(|(layout, _)| layout.lines.get(line)).map_or(0..0, |line| {
-            self.offsets.offset((line.para, line.start))..self.offsets.offset((line.para, line.end))
-        })
+        self.frame
+            .as_ref()
+            .and_then(|(layout, _)| layout.lines.get(line))
+            .map_or(0..0, |line| self.offsets.offset((line.para, line.start))..self.offsets.offset((line.para, line.end)))
     }
 
     fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
@@ -325,9 +329,7 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         return None;
     };
     let id = ui.make_persistent_id(("slide-text-editor", uid, target.shape, target.cell));
-    if focus::focused_rec(ui.ctx())
-        .is_some_and(|record| record.stop.id != id && record.stop.text && !record.stop.keys.is_document_editor())
-    {
+    if focus::focused_rec(ui.ctx()).is_some_and(|record| record.stop.id != id && record.stop.text && !record.stop.keys.is_document_editor()) {
         return None;
     }
     if let Err(error) = app.session.begin_text_edit_session() {

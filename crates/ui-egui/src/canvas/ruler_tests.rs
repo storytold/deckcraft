@@ -94,10 +94,7 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     drag(&mut h, Pos2::new(rx(moved), strip_y), Pos2::new(rx(moved), strip_y + 80.0));
     assert_eq!(ruler(&mut h)["tabs"], initial["tabs"], "dragging off removes the stop");
 
-    h.state_mut()
-        .session
-        .execute("format.tabs", &json!({"set": [{"pos": 72}, {"pos": 144, "align": "ctr"}, {"pos": 216, "align": "dec"}]}))
-        .unwrap();
+    h.state_mut().session.execute("format.tabs", &json!({"set": [{"pos": 72}, {"pos": 144, "align": "ctr"}, {"pos": 216, "align": "dec"}]})).unwrap();
     h.run_steps(2);
     let before_all = ruler(&mut h)["tabs"].clone();
     drag_with_modifiers(
@@ -169,14 +166,9 @@ fn tabs_dialog_sets_clears_and_applies_on_ok() {
         .unwrap();
     h.run_steps(1);
     assert_eq!(ruler(&mut h), before, "draft stops stay in the dialog until OK");
-    crate::dialogs::control(
-        h.state_mut(),
-        &ctx,
-        "ui.dialog.set",
-        &json!({"dialog": "top", "field": "stops", "value": [new_stop.clone()]}),
-    )
-    .unwrap()
-    .unwrap();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "stops", "value": [new_stop.clone()]}))
+        .unwrap()
+        .unwrap();
     h.run_steps(1);
     h.get_by_label("OK").click();
     h.run_steps(2);

@@ -43,7 +43,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
         Param::number("percent", "Percent:", 100.0, 1.0, 0).bounds(Some(10.0), Some(400.0)).unit(UnitKind::Percent).on_change(percent_changed),
     ];
     HostedParamDialog::new(ctx, "zoom", fields, move |fields| {
-        ParamDialog::new("zoom", "Zoom", rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document).caption_column(true).ok_label("OK".into())
+        ParamDialog::new("zoom", "Zoom", rows.clone())
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .ok_label("OK".into())
     })
 }
 

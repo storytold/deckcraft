@@ -104,10 +104,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     let clock = cx.env.dates().format(DateTime::from_system(std::time::SystemTime::now(), TimeZone::Local), DateStyle::TIME);
                     Text::new(clock).shade(Shade::Muted).show(ui);
                     let template = cx.env.resolve(&Word::plain("Slide {n} of {N}").into());
-                    let position = WordTemplate::new(template.as_str()).fill(&[
-                        ("n", &model.slide.saturating_add(1).to_string()),
-                        ("N", &model.total.to_string()),
-                    ]);
+                    let position = WordTemplate::new(template.as_str())
+                        .fill(&[("n", &model.slide.saturating_add(1).to_string()), ("N", &model.total.to_string())]);
                     Text::new(position).shade(Shade::Muted).show(ui);
                 });
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -232,10 +230,7 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
             let mut notes = crate::notes::to_notes(model.notes);
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                craft::text::ui::notes::NotesEditor::new(Word::plain("Notes"), &mut notes)
-                    .read_only(true)
-                    .zoom(model.notes_px / 12.0)
-                    .show(ui);
+                craft::text::ui::notes::NotesEditor::new(Word::plain("Notes"), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
             });
         });
     });

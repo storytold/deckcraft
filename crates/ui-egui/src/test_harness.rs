@@ -4,12 +4,7 @@ use crate::{Platform, Services, Session, SlideApp};
 
 /// Builds the production window on its own context with isolated settings and file picks.
 pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Harness<'static, SlideApp> {
-    harness_with(
-        session,
-        services,
-        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
-        |_| {},
-    )
+    harness_with(session, services, egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {})
 }
 
 /// The production window with the trial's own frame body, for trials that wrap the window's pass

@@ -39,13 +39,8 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
                 let _ = app.run("show.start", json!({"custom": choice.name}));
             }
             "create" => {
-                let slides: Vec<usize> = choice
-                    .field
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter_map(|s| s.trim().parse::<usize>().ok()?.checked_sub(1))
-                    .collect();
+                let slides: Vec<usize> =
+                    choice.field.as_deref().unwrap_or_default().split(',').filter_map(|s| s.trim().parse::<usize>().ok()?.checked_sub(1)).collect();
                 let _ = app.run("show.customShow", json!({"name": choice.name, "slides": slides}));
             }
             _ => {}

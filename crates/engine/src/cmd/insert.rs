@@ -20,11 +20,11 @@ mod links;
 mod picture;
 mod text_fields;
 
-use album::{photo_album, photo_album_edit};
 pub use album::{
     ALBUM_MAX_BYTES, ALBUM_MAX_ITEMS, ALBUM_MAX_TEXT, ALBUM_MAX_TOTAL, album_check_item_count, album_check_picture_bytes, album_check_text,
     album_check_total_bytes,
 };
+use album::{photo_album, photo_album_edit};
 pub use chart::chart_type;
 use chart::{chart, chart_data, chart_options, chart_type_cmd};
 use links::{action_button, hyperlink, shape_action};

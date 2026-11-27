@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::arrange::arrange_menu;
 use super::galleries::{self, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
-use super::{fonts, fmt_state};
+use super::{fmt_state, fonts};
 use crate::SlideApp;
 use crate::icons::Icon;
 use crate::panels::color_row::{color_menu, take_color_answer};
@@ -80,13 +80,12 @@ fn slides(app: &mut SlideApp, ui: &mut Ui) {
                 app.open_dialog("outline", json!({}));
             }
             let desktop = app.host.files().can_pick();
-            let reuse = [
-                Entry::new(false, Word::plain("Reuse Slides…")),
-                Entry::new(true, Word::plain("Reuse Slides (Keep Source Formatting)…")),
-            ]
-            .map(|entry| {
-                if desktop { entry } else { entry.disabled_reason(Word::plain("Choosing a presentation to reuse needs the desktop app")) }
-            });
+            let reuse = [Entry::new(false, Word::plain("Reuse Slides…")), Entry::new(true, Word::plain("Reuse Slides (Keep Source Formatting)…"))]
+                .map(
+                    |entry| {
+                        if desktop { entry } else { entry.disabled_reason(Word::plain("Choosing a presentation to reuse needs the desktop app")) }
+                    },
+                );
             if let Some(keep) = Menu::inline(Word::plain("Reuse Slides")).pick(ui, &reuse).picked {
                 let _ = app.run("app.reuseSlidesDialog", json!({"keepFormatting": keep}));
             }
@@ -138,10 +137,8 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
             if picked.action == Some(0) {
                 let _ = app.run("font.rescan", json!({}));
             }
-            let presets: Vec<_> = deckcraft_engine::cmd::format::SIZES
-                .iter()
-                .map(|size| Entry::new(NumberPick::Number(*size), size.to_string()))
-                .collect();
+            let presets: Vec<_> =
+                deckcraft_engine::cmd::format::SIZES.iter().map(|size| Entry::new(NumberPick::Number(*size), size.to_string())).collect();
             let size = NumberField::new(Word::plain("Font size"), Bind::given(state["size"].as_f64()))
                 .presets(&presets)
                 .enabled(commands::resolve(ui.ctx(), "format.size").enabled)
@@ -221,9 +218,7 @@ impl TextColor {
 
 fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
     let (key, label, command, icon, color, none) = match target {
-        TextColor::Highlight => (
-            HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some("No Color"),
-        ),
+        TextColor::Highlight => (HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some("No Color")),
         TextColor::Font => (FONT_COLOR_KEY, "Font Color", "format.color", Icon::FontColor, Color32::from_rgb(0xC0, 0, 0), None),
     };
     let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
@@ -244,10 +239,9 @@ fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
 fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         Row::new().gap(Gap::None).show(ui, |ui, _| {
-            for (command, label, icon, tab) in [
-                ("format.bullets", "Bullets", Icon::Bullets, "bulleted"),
-                ("format.numbering", "Numbering", Icon::Numbering, "numbered"),
-            ] {
+            for (command, label, icon, tab) in
+                [("format.bullets", "Bullets", Icon::Bullets, "bulleted"), ("format.numbering", "Numbering", Icon::Numbering, "numbered")]
+            {
                 SplitButton::<()>::command(
                     command,
                     SplitMenu::Body(Box::new(|ui, cx| {
@@ -293,9 +287,7 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .show(ui);
             Menu::new(Word::plain("Line Spacing")).opened_by(&spacing.response, Trigger::Click).show(ui, |ui, _| {
                 for lines in [1.0, 1.5, 2.0, 2.5, 3.0] {
-                    MenuItem::command(CommandRef::with_params("format.lineSpacing", json!({"lines": lines})))
-                        .label(format!("{lines:.1}"))
-                        .show(ui);
+                    MenuItem::command(CommandRef::with_params("format.lineSpacing", json!({"lines": lines}))).label(format!("{lines:.1}")).show(ui);
                 }
                 MenuItem::command("format.paragraphDialog").label(Word::plain("Line Spacing Options…")).show(ui);
                 if MenuItem::new(Word::plain("Tabs…")).show(ui).ran {
@@ -333,12 +325,9 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .enabled(commands::resolve(ui.ctx(), "format.direction").enabled)
                 .show(ui);
             Menu::new(Word::plain("Text Direction")).opened_by(&direction.response, Trigger::Click).show(ui, |ui, _| {
-                for (label, dir) in [
-                    ("Horizontal", "horizontal"),
-                    ("Rotate all text 90°", "rotate90"),
-                    ("Rotate all text 270°", "rotate270"),
-                    ("Stacked", "stacked"),
-                ] {
+                for (label, dir) in
+                    [("Horizontal", "horizontal"), ("Rotate all text 90°", "rotate90"), ("Rotate all text 270°", "rotate270"), ("Stacked", "stacked")]
+                {
                     MenuItem::command(CommandRef::with_params("format.direction", json!({"dir": dir}))).label(Word::plain(label)).show(ui);
                 }
             });
@@ -456,11 +445,7 @@ pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("home.font", Word::plain("Font"), Icon::Fonts.id().into()), |ui| font(app, ui, &state));
     row.group(RibbonGroup::new("home.paragraph", Word::plain("Paragraph"), Icon::AlignLeft.id().into()), |ui| paragraph(app, ui));
     row.group(RibbonGroup::new("home.picture", Word::plain("Picture"), Icon::Picture.id().into()), |ui| {
-        Button::command("app.insertPictureDialog")
-            .label(Word::plain("Picture"))
-            .icon(Icon::Picture.id())
-            .arrangement(Arrangement::Stacked)
-            .show(ui);
+        Button::command("app.insertPictureDialog").label(Word::plain("Picture")).icon(Icon::Picture.id()).arrangement(Arrangement::Stacked).show(ui);
     });
     if let Some(pick) = take_color_answer(app, SHAPE_FILL_KEY) {
         apply_fill(app, pick);

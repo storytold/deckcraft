@@ -100,7 +100,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         if let Some(index) = section {
             let section = &doc.sections[index];
             let open = section.slides.first().is_none_or(|id| !app.sorter.collapsed.contains(&(uid, id.0)));
-            heads.push(TileGroup::new(Key::Section(index), keys.len(), slides.len(), section.name.clone()).detail(slides.len().to_string()).open(open));
+            heads.push(
+                TileGroup::new(Key::Section(index), keys.len(), slides.len(), section.name.clone()).detail(slides.len().to_string()).open(open),
+            );
         }
         keys.extend(slides.iter().map(|&index| Key::Slide(doc.slides[index].id)));
     }
@@ -111,136 +113,132 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let aspect = (doc.slide_size.width / doc.slide_size.height.max(1.0)) as f32;
     // PLAN: assumed SlideApp::slide_reveal: Option<SlideId> (shell-w11).
     let reveal = app.slide_reveal.take().map(Key::Slide);
-    Stack::new()
-        .id_salt(("sorter-scope", uid))
-        .command_scope(CommandScope::new("sorter"))
-        .fill()
-        .show(ui, |ui, cx| {
-            let words = cx.words::<SorterWords>();
-            cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!keys.is_empty()));
-            while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-                if command == EditCommands::SelectAll {
-                    let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
-                } else {
-                    let _ = app.run(&fired.command.id, fired.command.params);
-                }
+    Stack::new().id_salt(("sorter-scope", uid)).command_scope(CommandScope::new("sorter")).fill().show(ui, |ui, cx| {
+        let words = cx.words::<SorterWords>();
+        cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!keys.is_empty()));
+        while let Some((command, fired)) = cx.take_command::<EditCommands>() {
+            if command == EditCommands::SelectAll {
+                let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
+            } else {
+                let _ = app.run(&fired.command.id, fired.command.params);
             }
-            if Button::new(words.add_section.clone()).show(ui).clicked() {
-                let _ = app.run("section.add", json!({"at": cur}));
-            }
-            let make_grid = || {
-                TileGrid::new(words.sorter.clone())
-                    .id_salt(("sorter", uid))
-                    .caption(CaptionPlace::Below)
-                    .detail_line()
-                    .groups(&heads)
-                    .group_heads(GroupHeads::Titled)
-                    .collapsible()
-                    .can_rename_groups()
-                    .can_move_groups()
-                    .reorder(ReorderRule::new())
-                    .aspect(aspect)
+        }
+        if Button::new(words.add_section.clone()).show(ui).clicked() {
+            let _ = app.run("section.add", json!({"at": cur}));
+        }
+        let make_grid = || {
+            TileGrid::new(words.sorter.clone())
+                .id_salt(("sorter", uid))
+                .caption(CaptionPlace::Below)
+                .detail_line()
+                .groups(&heads)
+                .group_heads(GroupHeads::Titled)
+                .collapsible()
+                .can_rename_groups()
+                .can_move_groups()
+                .reorder(ReorderRule::new())
+                .aspect(aspect)
+        };
+        let mut grid = make_grid()
+            .zoom(GridZoom::Bound(Bind::bound(&mut zoom), TileZoom::bounded(0.5, 3.0, 0.1, 1.0)))
+            .selection(Bind::given(selection.clone()));
+        if let Some(key) = reveal {
+            grid = grid.reveal(key);
+        }
+        let out = grid.show_items(ui, &source, &mut |key, _| {
+            let label = match *key {
+                Key::Slide(id) => doc.slide_index(id).map(|index| (index + 1).to_string()).unwrap_or_else(|| id.0.to_string()),
+                Key::Section(index) => doc.sections.get(index).map(|section| section.name.clone()).unwrap_or_default(),
             };
-            let mut grid = make_grid()
-                .zoom(GridZoom::Bound(Bind::bound(&mut zoom), TileZoom::bounded(0.5, 3.0, 0.1, 1.0)))
-                .selection(Bind::given(selection.clone()));
-            if let Some(key) = reveal {
-                grid = grid.reveal(key);
-            }
-            let out = grid.show_items(ui, &source, &mut |key, _| {
-                    let label = match *key {
-                        Key::Slide(id) => doc.slide_index(id).map(|index| (index + 1).to_string()).unwrap_or_else(|| id.0.to_string()),
-                        Key::Section(index) => doc.sections.get(index).map(|section| section.name.clone()).unwrap_or_default(),
-                    };
-                    let mut tile = Tile::new(label);
-                    if let Key::Slide(id) = *key
-                        && let Some(index) = doc.slide_index(id)
-                    {
-                        let slide = &doc.slides[index];
-                        tile = tile.picture(
-                            ThumbAspect::from_ratio(aspect),
-                            thumb_source::picture(words.slide.fill(&[("number", &(index + 1).to_string())]), ThumbKey::Slide(id), &thumbs, &pictures),
-                        );
-                        if let Some(transition) = slide.transition.as_ref().filter(|transition| transition.kind != "none") {
-                            tile = tile.detail(words.transition.fill(&[("kind", &transition.kind)]));
-                        }
-                        if slide.hidden {
-                            tile = tile.hidden();
-                        }
-                    }
-                    tile
-                });
-            app.ui.sorter_zoom = zoom as f32;
-            let opener = &out.response.response;
-            if let Some(index) = app.sorter.renaming.take() {
-                craft::ui::contract::request_rename(ui.ctx(), opener.id, &Key::Section(index));
-            }
-            // PLAN: plan error: panels-w2 must retain pointer GroupMenu requests in CollectionResponse::menu; grid.rs emits them outside the collection menu lifecycle.
-            if let Some(request) = &out.response.menu {
-                match request.key {
-                    Key::Slide(id) => crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener),
-                    Key::Section(index) => section_menu(app, ui, index, opener, &words),
+            let mut tile = Tile::new(label);
+            if let Key::Slide(id) = *key
+                && let Some(index) = doc.slide_index(id)
+            {
+                let slide = &doc.slides[index];
+                tile = tile.picture(
+                    ThumbAspect::from_ratio(aspect),
+                    thumb_source::picture(words.slide.fill(&[("number", &(index + 1).to_string())]), ThumbKey::Slide(id), &thumbs, &pictures),
+                );
+                if let Some(transition) = slide.transition.as_ref().filter(|transition| transition.kind != "none") {
+                    tile = tile.detail(words.transition.fill(&[("kind", &transition.kind)]));
+                }
+                if slide.hidden {
+                    tile = tile.hidden();
                 }
             }
-            for event in out.response.events {
-                match event {
-                    CollectionEvent::Selection { change, .. } => {
-                        selection.apply(change);
-                        select_slides(app, &doc, &selection);
-                    }
-                    CollectionEvent::Picked { key: Key::Slide(id), .. } => {
-                        let _ = app.run("slide.go", json!({"id": id.0}));
-                    }
-                    CollectionEvent::Activate(Key::Slide(id)) => {
-                        let _ = app.run("slide.go", json!({"id": id.0}));
-                        let _ = app.run("view.normal", json!({}));
-                    }
-                    CollectionEvent::Reorder(edit) => {
-                        if let Some(movement) = edit.value()
-                            && let Some(movement) = make_grid().tile_reorder(&source, movement)
-                        {
-                            // In [hA,A,hB,B,C], A after C has outline to=4 and tile to=2.
-                            let ids: Vec<_> = movement
-                                .keys
-                                .iter()
-                                .filter_map(|key| match key {
-                                    Key::Slide(id) => Some(id.0),
-                                    Key::Section(_) => None,
-                                })
-                                .collect();
-                            let _ = app.run("slide.move", json!({"ids": ids, "to": movement.to}));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for event in out.events {
-                match event {
-                    GridEvent::GroupOpen { group, open } => {
-                        if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key)
-                            && let Some(first) = doc.sections[index].slides.first()
-                        {
-                            if open {
-                                app.sorter.collapsed.remove(&(uid, first.0));
-                            } else {
-                                app.sorter.collapsed.insert((uid, first.0));
-                            }
-                        }
-                    }
-                    GridEvent::GroupRenamed { group, title, .. } => {
-                        if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
-                            let _ = app.run("section.rename", json!({"index": index, "name": title}));
-                        }
-                    }
-                    GridEvent::GroupMoved { group, to, .. } => {
-                        if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
-                            let _ = app.run("section.move", json!({"index": index, "to": to}));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            tile
         });
+        app.ui.sorter_zoom = zoom as f32;
+        let opener = &out.response.response;
+        if let Some(index) = app.sorter.renaming.take() {
+            craft::ui::contract::request_rename(ui.ctx(), opener.id, &Key::Section(index));
+        }
+        // PLAN: plan error: panels-w2 must retain pointer GroupMenu requests in CollectionResponse::menu; grid.rs emits them outside the collection menu lifecycle.
+        if let Some(request) = &out.response.menu {
+            match request.key {
+                Key::Slide(id) => crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener),
+                Key::Section(index) => section_menu(app, ui, index, opener, &words),
+            }
+        }
+        for event in out.response.events {
+            match event {
+                CollectionEvent::Selection { change, .. } => {
+                    selection.apply(change);
+                    select_slides(app, &doc, &selection);
+                }
+                CollectionEvent::Picked { key: Key::Slide(id), .. } => {
+                    let _ = app.run("slide.go", json!({"id": id.0}));
+                }
+                CollectionEvent::Activate(Key::Slide(id)) => {
+                    let _ = app.run("slide.go", json!({"id": id.0}));
+                    let _ = app.run("view.normal", json!({}));
+                }
+                CollectionEvent::Reorder(edit) => {
+                    if let Some(movement) = edit.value()
+                        && let Some(movement) = make_grid().tile_reorder(&source, movement)
+                    {
+                        // In [hA,A,hB,B,C], A after C has outline to=4 and tile to=2.
+                        let ids: Vec<_> = movement
+                            .keys
+                            .iter()
+                            .filter_map(|key| match key {
+                                Key::Slide(id) => Some(id.0),
+                                Key::Section(_) => None,
+                            })
+                            .collect();
+                        let _ = app.run("slide.move", json!({"ids": ids, "to": movement.to}));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for event in out.events {
+            match event {
+                GridEvent::GroupOpen { group, open } => {
+                    if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key)
+                        && let Some(first) = doc.sections[index].slides.first()
+                    {
+                        if open {
+                            app.sorter.collapsed.remove(&(uid, first.0));
+                        } else {
+                            app.sorter.collapsed.insert((uid, first.0));
+                        }
+                    }
+                }
+                GridEvent::GroupRenamed { group, title, .. } => {
+                    if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
+                        let _ = app.run("section.rename", json!({"index": index, "name": title}));
+                    }
+                }
+                GridEvent::GroupMoved { group, to, .. } => {
+                    if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
+                        let _ = app.run("section.move", json!({"index": index, "to": to}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
 }
 
 fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<Key>) {
@@ -332,60 +330,54 @@ pub(crate) fn outline_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
     let Some(st) = app.session.active() else { return };
     let (uid, doc, current) = (st.uid, st.doc.clone(), st.selection.slide);
     let words = cx.words::<SorterWords>();
-    Stack::new()
-        .id_salt(("outline", uid))
-        .surface(SurfaceKind::Panel)
-        .pad(Pad::Regular)
-        .scroll(Scroll::vertical())
-        .fill()
-        .show(ui, |ui, _| {
-            for (index, slide) in doc.slides.iter().enumerate() {
-                let title = slide.shapes.iter().find(|shape| shape.ph_type().is_some_and(|kind| kind.is_title()));
-                let body: Vec<_> = slide
-                    .shapes
-                    .iter()
-                    .filter(|shape| !shape.ph_type().is_some_and(|kind| kind.is_title() || kind.is_footer_kind()))
-                    .filter(|shape| shape.text.as_ref().is_some_and(|text| !text.is_empty()))
-                    .collect();
-                // PLAN: plan error: Lazy::new has no estimate-free form; the first extent of an unshown row has no framework value.
-                let _ = Lazy::new(("outline", uid, slide.id.0), 0.0).show(ui, |ui| {
-                    Stack::new().fill_width().show(ui, |ui, _| {
-                        Row::new().fill_width().show(ui, |ui, _| {
-                            Text::new((index + 1).to_string()).show(ui);
-                            Picture::painter(Label::Empty, ThumbAspect::new(4, 3), |cx, rect| {
-                                cx.with_draw(|draw| {
-                                    let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
-                                    if index == current {
-                                        draw.fill(&shape, draw.role(|color| color.accent.solid));
-                                    } else {
-                                        draw.stroke(&shape, StrokeWidth::Thin, draw.role(|color| color.line.frame));
-                                    }
-                                });
-                            })
-                            .show(ui);
-                            if let Some(title) = title {
-                                let text = title.text.as_ref().map(|text| text.text()).unwrap_or_default();
-                                // PLAN: plan error: TextField has no title type role or weight prop for the Outline title.
-                                outline_field(app, ui, (uid, title.id.0), index, &text, words.slide_title.clone(), false);
-                            }
-                        });
-                        Stack::new().indent(2).fill_width().show(ui, |ui, _| {
-                            for shape in &body {
-                                if let Some(text) = &shape.text {
-                                    let text = text
-                                        .paragraphs
-                                        .iter()
-                                        .map(|paragraph| format!("{}{}", "\t".repeat(paragraph.level as usize), paragraph.text()))
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    outline_field(app, ui, (uid, shape.id.0), index, &text, words.slide_text.clone(), true);
+    Stack::new().id_salt(("outline", uid)).surface(SurfaceKind::Panel).pad(Pad::Regular).scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
+        for (index, slide) in doc.slides.iter().enumerate() {
+            let title = slide.shapes.iter().find(|shape| shape.ph_type().is_some_and(|kind| kind.is_title()));
+            let body: Vec<_> = slide
+                .shapes
+                .iter()
+                .filter(|shape| !shape.ph_type().is_some_and(|kind| kind.is_title() || kind.is_footer_kind()))
+                .filter(|shape| shape.text.as_ref().is_some_and(|text| !text.is_empty()))
+                .collect();
+            // PLAN: plan error: Lazy::new has no estimate-free form; the first extent of an unshown row has no framework value.
+            let _ = Lazy::new(("outline", uid, slide.id.0), 0.0).show(ui, |ui| {
+                Stack::new().fill_width().show(ui, |ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Text::new((index + 1).to_string()).show(ui);
+                        Picture::painter(Label::Empty, ThumbAspect::new(4, 3), |cx, rect| {
+                            cx.with_draw(|draw| {
+                                let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+                                if index == current {
+                                    draw.fill(&shape, draw.role(|color| color.accent.solid));
+                                } else {
+                                    draw.stroke(&shape, StrokeWidth::Thin, draw.role(|color| color.line.frame));
                                 }
+                            });
+                        })
+                        .show(ui);
+                        if let Some(title) = title {
+                            let text = title.text.as_ref().map(|text| text.text()).unwrap_or_default();
+                            // PLAN: plan error: TextField has no title type role or weight prop for the Outline title.
+                            outline_field(app, ui, (uid, title.id.0), index, &text, words.slide_title.clone(), false);
+                        }
+                    });
+                    Stack::new().indent(2).fill_width().show(ui, |ui, _| {
+                        for shape in &body {
+                            if let Some(text) = &shape.text {
+                                let text = text
+                                    .paragraphs
+                                    .iter()
+                                    .map(|paragraph| format!("{}{}", "\t".repeat(paragraph.level as usize), paragraph.text()))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                outline_field(app, ui, (uid, shape.id.0), index, &text, words.slide_text.clone(), true);
                             }
-                        });
+                        }
                     });
                 });
-            }
-        });
+            });
+        }
+    });
 }
 
 fn outline_field(app: &mut SlideApp, ui: &mut Ui, key: (u64, u32), slide: usize, text: &str, label: Label, multiline: bool) {

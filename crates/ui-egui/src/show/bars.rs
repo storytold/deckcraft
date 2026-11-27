@@ -14,11 +14,7 @@ const STRIP_HEIGHT: f32 = 34.0;
 
 /// The slide's room, reserving the Reading View strip along its bottom edge.
 pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
-    if reading {
-        Rect::from_min_max(room.min, pos2(room.max.x, (room.max.y - STRIP_HEIGHT).max(room.min.y)))
-    } else {
-        room
-    }
+    if reading { Rect::from_min_max(room.min, pos2(room.max.x, (room.max.y - STRIP_HEIGHT).max(room.min.y))) } else { room }
 }
 
 /// Shows command-bound audience controls and the document's Reading View slide count.
@@ -44,15 +40,11 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect) {
                 Text::new(count.clone()).show(ui);
             });
     } else if !show.grid && (show.pointer_awake(frame::clock(ui.ctx())) || show.zoom_arm) {
-        let rect = Rect::from_min_size(
-            pos2(room.min.x + 16.0, room.max.y - 50.0),
-            vec2((room.width() - 32.0).clamp(32.0, 520.0), STRIP_HEIGHT),
-        );
+        let rect = Rect::from_min_size(pos2(room.min.x + 16.0, room.max.y - 50.0), vec2((room.width() - 32.0).clamp(32.0, 520.0), STRIP_HEIGHT));
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.floating.bar").max_rect(rect));
-        Bar::new(Word::plain("Slide show controls"), BarKind::Tool)
-            .look(BarLook::OverPicture)
-            .background_press(BarBackgroundPress::Absorb)
-            .show(&mut child, |ui, _| {
+        Bar::new(Word::plain("Slide show controls"), BarKind::Tool).look(BarLook::OverPicture).background_press(BarBackgroundPress::Absorb).show(
+            &mut child,
+            |ui, _| {
                 IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui);
                 IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui);
                 ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui);
@@ -62,6 +54,7 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect) {
                 ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui);
                 ToggleButton::command(ShowCommands::Zoom).show(ui);
                 Button::command(ShowCommands::End).label(Word::plain("End")).show(ui);
-            });
+            },
+        );
     }
 }

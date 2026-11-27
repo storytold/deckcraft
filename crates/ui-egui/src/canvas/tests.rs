@@ -86,12 +86,8 @@ fn a_placeholder_that_inherits_its_box_has_a_resize_cursor() {
 }
 
 fn harness() -> Harness<'static, SlideApp> {
-    let mut h = crate::test_harness::harness_with(
-        Session::with_new(),
-        Services::default(),
-        Harness::builder().with_size(vec2(1200.0, 800.0)),
-        |_| {},
-    );
+    let mut h =
+        crate::test_harness::harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(vec2(1200.0, 800.0)), |_| {});
     h.run_steps(3);
     h
 }

@@ -84,10 +84,7 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
     };
     let mut cells: Vec<Vec<String>> = vec![std::iter::once(String::new()).chain(chart.series.iter().map(|series| series.name.clone())).collect()];
     for (at, category) in chart.categories.iter().enumerate() {
-        let values = chart
-            .series
-            .iter()
-            .map(|series| series.values.get(at).copied().flatten().map(|value| value.to_string()).unwrap_or_default());
+        let values = chart.series.iter().map(|series| series.values.get(at).copied().flatten().map(|value| value.to_string()).unwrap_or_default());
         cells.push(std::iter::once(category.clone()).chain(values).collect());
     }
     let fields = DialogFields::from_pairs([("id", FieldValue::Int(i64::from(id.0))), ("grid", FieldValue::Json(json!(cells)))]);

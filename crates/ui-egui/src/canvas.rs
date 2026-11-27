@@ -104,7 +104,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             media::gif_buttons(app, ui, &space, &gifs);
         }
         if let Some(pass) = tool_pass(&body.env) {
-            let result = if !app.anim_preview_active() && let Some(mut dropper) = crate::eyedropper::tool(app) {
+            let result = if !app.anim_preview_active()
+                && let Some(mut dropper) = crate::eyedropper::tool(app)
+            {
                 let result = ToolHost::new().run(ui, &pass, &mut dropper);
                 crate::eyedropper::after_pass(app, ui.ctx(), dropper, space.view.rect);
                 result

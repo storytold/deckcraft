@@ -28,13 +28,7 @@ fn dialog_method(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) -> 
 }
 
 fn dialog_fields(h: &Harness<'_, SlideApp>, key: &str) -> Value {
-    crate::control::inspect(h.state(), &h.ctx)["dialogs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["key"] == key)
-        .unwrap()["fields"]
-        .clone()
+    crate::control::inspect(h.state(), &h.ctx)["dialogs"].as_array().unwrap().iter().find(|d| d["key"] == key).unwrap()["fields"].clone()
 }
 
 fn export_harness(session: deckcraft_engine::Session, files: Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
@@ -69,12 +63,7 @@ fn header_footer_apply_keeps_an_existing_date_format() {
             })
             .collect()
     };
-    let mut harness = crate::test_harness::harness_with(
-        session,
-        Services::default(),
-        Harness::builder().with_size(vec2(1200.0, 900.0)),
-        |_| {},
-    );
+    let mut harness = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(vec2(1200.0, 900.0)), |_| {});
     harness.run_steps(2);
     assert_eq!(date_fields(harness.state()), vec!["datetime4".to_string()]);
     harness.state_mut().run("app.dialog", json!({"id": "headerFooter"})).unwrap();
@@ -157,10 +146,7 @@ fn a_text_span_reports_the_link_it_covers() {
     let slides = [SlideId(1)];
 
     assert_eq!(link_covering(&body, (0, 6), (0, 6), &slides), CurrentLink::None, "a caret inserts; it does not edit the run beside it");
-    assert_eq!(
-        link_covering(&body, (0, 6), (0, 11), &slides),
-        CurrentLink::One(UiHyperlink::new(LinkTarget::Url(address.into())).tooltip(tip)),
-    );
+    assert_eq!(link_covering(&body, (0, 6), (0, 11), &slides), CurrentLink::One(UiHyperlink::new(LinkTarget::Url(address.into())).tooltip(tip)),);
     assert_eq!(link_covering(&body, (0, 0), (0, 11), &slides), CurrentLink::Mixed);
 
     let unlinked = Shape::default();

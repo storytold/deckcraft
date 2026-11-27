@@ -303,7 +303,11 @@ impl Show {
         self.hold.is_none()
             && self.started
             && !self.ended
-            && (self.state.playing || self.state.trigger_playing() || self.trans.is_some() || self.autoplay || self.state.advance_after(doc).is_some())
+            && (self.state.playing
+                || self.state.trigger_playing()
+                || self.trans.is_some()
+                || self.autoplay
+                || self.state.advance_after(doc).is_some())
     }
 
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a

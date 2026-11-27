@@ -103,8 +103,7 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // PLAN: plan error: BodyCx exposes no enclosing container Inner::settle hook for pane mutations and request drains
     // All candidates keep their original indices; the editor hides the live caret's flag in paint.
     // PLAN: assumed Squiggles::notes(&str, &str, Option<usize>) -> Vec<(usize, usize)> (canvas-w12)
-    let flags: Vec<_> =
-        app.squiggles.notes(&plain, &lang, None).into_iter().map(|(a, b)| NotesFlag::new(a..b, Tone::Bad)).collect();
+    let flags: Vec<_> = app.squiggles.notes(&plain, &lang, None).into_iter().map(|(a, b)| NotesFlag::new(a..b, Tone::Bad)).collect();
     let out = NotesEditor::new(words.notes.clone(), &mut notes)
         .form(NotesEditorForm::Pane)
         .flags(&flags)

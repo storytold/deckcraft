@@ -520,4 +520,3 @@ mod tests {
         assert!(SnapshotDelta::from_payload("not JSON").is_none());
     }
 }
-

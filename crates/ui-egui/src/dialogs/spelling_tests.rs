@@ -18,9 +18,8 @@ fn spelling_dialog_changes_and_ignores_words() {
     let mut session = Session::with_new();
     session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     let original = "our plan\n— Our plna for teh quarter";
-    let id = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": original})).unwrap()["id"]
-        .as_u64()
-        .unwrap();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": original})).unwrap()["id"].as_u64().unwrap();
     let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
     h.state_mut().open_dialog("spelling", json!({}));
     h.run_steps(3);
@@ -28,9 +27,7 @@ fn spelling_dialog_changes_and_ignores_words() {
     let count = |h: &Harness<'_, SlideApp>| super::inspect(&h.ctx)[0]["fields"]["count"].as_u64().unwrap();
     let before = count(&h);
     let ctx = h.ctx.clone();
-    super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "changeTo", "value": "plan"}))
-        .unwrap()
-        .unwrap();
+    super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "changeTo", "value": "plan"})).unwrap().unwrap();
     // A Change must apply once in a two-pass frame.
     h.ctx.on_end_pass(
         "spelling input pass",
@@ -76,11 +73,8 @@ fn squiggles_mark_misspelt_words_in_the_background() {
     session.execute("slide.layout", &json!({"layout": "blank"})).ok();
     let original = "Our plna for teh quarter reveiw";
     let correction = "plan";
-    let id = session
-        .execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": original}))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": original})).unwrap()["id"].as_u64().unwrap();
     session.execute("format.size", &json!({"size": 40})).unwrap();
     // Mark the runs' language directly (what a PPTX run's `lang` gives).
     let sid = deckcraft_model::ShapeId(id as u32);
@@ -223,11 +217,10 @@ fn notes_menu_language_dialog_and_repeated_words() {
     deckcraft_engine::spell::install("xx-NM", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
     let mut session = Session::with_new();
     session.execute("slide.layout", &json!({"layout": "blank"})).ok();
-    let id = session
-        .execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": "the plan is is good wrok"}))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": "the plan is is good wrok"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
     session.execute("format.size", &json!({"size": 40})).unwrap();
     session.execute("format.language", &json!({"lang": "xx-NM"})).unwrap();
     let note_source = "Remmeber the the plan";

@@ -31,10 +31,7 @@ pub(crate) fn window(ui: &mut Ui, filter: &str) -> bool {
                         Row::new().show(ui, |ui, _| {
                             DisplayIcon::new(icon.id().into()).size(ControlSize::Md).show(ui);
                             DisplayIcon::new(icon.id().into()).size(ControlSize::Sm).show(ui);
-                            DisplayIcon::new(icon.id().into())
-                                .size(ControlSize::Sm)
-                                .enabled(false)
-                                .show(ui);
+                            DisplayIcon::new(icon.id().into()).size(ControlSize::Sm).enabled(false).show(ui);
                         });
                         Text::new(icon.name()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     });

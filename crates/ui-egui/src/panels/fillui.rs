@@ -207,9 +207,8 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         GradientShape::Path { .. } => "Radial",
     };
     let types: Vec<_> = ["Linear", "Radial", "Rectangular", "Path"].into_iter().map(|k| Entry::new(k, Word::plain(k))).collect();
-    let mut type_field = Field::new(Word::plain("Type")).show(ui, |ui, _| {
-        Select::new(Word::plain("Type"), Bind::given(kind), &types).show(ui).events.committed().copied()
-    });
+    let mut type_field = Field::new(Word::plain("Type"))
+        .show(ui, |ui, _| Select::new(Word::plain("Type"), Bind::given(kind), &types).show(ui).events.committed().copied());
     if let Some(k) = type_field.settle(|_, value| value.take()).flatten().filter(|k| *k != kind) {
         let focus = match &g.shape {
             GradientShape::Path { focus, .. } => *focus,
@@ -232,11 +231,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
                 .collect();
             let selected = DIRECTIONS_LINEAR.iter().position(|(_, a)| (angle - a).abs() < 0.5);
             let mut direction = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
-                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries)
-                    .show(ui)
-                    .events
-                    .committed()
-                    .copied()
+                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries).show(ui).events.committed().copied()
             });
             if let Some(i) = direction.settle(|_, value| value.take()).flatten() {
                 out = Some(Gradient { shape: GradientShape::Linear { angle: DIRECTIONS_LINEAR[i].1, scaled: *scaled }, ..g.clone() });
@@ -264,11 +259,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
                 .collect();
             let selected = DIRECTIONS_PATH.iter().position(|(_, f)| focus.iter().zip(f).all(|(a, b)| (a - b).abs() < 1e-3));
             let mut direction = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
-                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries)
-                    .show(ui)
-                    .events
-                    .committed()
-                    .copied()
+                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries).show(ui).events.committed().copied()
             });
             if let Some(i) = direction.settle(|_, value| value.take()).flatten() {
                 out = Some(Gradient { shape: GradientShape::Path { path: path.clone(), focus: DIRECTIONS_PATH[i].1 }, ..g.clone() });
@@ -519,8 +510,7 @@ fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, 
     }
     // The UI scope names the fill property; document, subject and value prevent delayed samples crossing targets.
     let prefix = format!("fill.gradient.{:?}.{label}:", ui.scope_id());
-    let subject =
-        app.session.active().map(|doc| (doc.uid, doc.current_slide().map(|s| s.id), doc.selection.target, doc.selection.shapes.clone()));
+    let subject = app.session.active().map(|doc| (doc.uid, doc.current_slide().map(|s| s.id), doc.selection.target, doc.selection.shapes.clone()));
     let identity = format!("{prefix}{subject:?}:{g:?}:");
     let keys: Vec<_> = (0..g.stops.len()).map(|i| format!("{identity}{i}")).collect();
     // Answers are consumed in their receiving pass. A second pass has no drained answer to replay.

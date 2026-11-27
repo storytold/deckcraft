@@ -141,8 +141,8 @@ fn startup(nightly: bool, args: impl IntoIterator<Item = String>) -> Result<Star
                 let value = args.next().ok_or_else(|| format!("a value is required for '{a}'"))?;
                 match a.as_str() {
                     "--control" => {
-                        let port = control_port(&value)
-                            .map_err(|_| OptionsError::NotAPort { value, shown: "--control <PORT>".into() }.to_string())?;
+                        let port =
+                            control_port(&value).map_err(|_| OptionsError::NotAPort { value, shown: "--control <PORT>".into() }.to_string())?;
                         flags.port = Some(port);
                         flags.sources.port = Some(Source::Flag);
                     }
@@ -399,9 +399,8 @@ fn main() -> eframe::Result {
             let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
             platform.intake = Some(intake);
             // The output device clocks media; disabling audio leaves playback silent.
-            platform.audio_out = std::env::var_os("DECKCRAFT_NO_AUDIO")
-                .is_none()
-                .then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+            platform.audio_out =
+                std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
             let mut listening = None;
             if let Some(port) = control.port {
                 let token = control.server_token().unwrap_or_else(|error| {

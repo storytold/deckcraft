@@ -4,7 +4,13 @@ use super::{Blank, Presentation, Rect, Show, ShowZoomInputs, json, view_zoom};
 impl Show {
     /// The label reflects whether a zoom is active or awaiting its placement click.
     pub(super) fn zoom_label(&self) -> &'static str {
-        if self.zoomed { "Zoom on" } else if self.zoom_arm { "Zoom…" } else { "Zoom" }
+        if self.zoomed {
+            "Zoom on"
+        } else if self.zoom_arm {
+            "Zoom…"
+        } else {
+            "Zoom"
+        }
     }
 
     /// Open only the grid of the window that received the command.

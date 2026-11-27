@@ -32,7 +32,6 @@ fn click(h: &mut Harness<'_, SlideApp>, label: &str) {
     h.run_steps(3);
 }
 
-
 #[test]
 fn the_current_preset_tile_is_marked_selected() {
     let mut h = harness();

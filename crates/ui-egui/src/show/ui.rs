@@ -81,11 +81,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
-    let media_wake = if show.grid {
-        grid_pass(app, ui, bcx, &mut show, &pass, &mut out)
-    } else {
-        canvas_pass(app, ui, bcx, &mut show, &pass, &mut out)
-    };
+    let media_wake =
+        if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
@@ -101,7 +98,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
-    if out.keep && let Some(wake) = wake {
+    if out.keep
+        && let Some(wake) = wake
+    {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
     finish(app, show, now, out.keep);
@@ -113,12 +112,8 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     bars::show(ui, show, p.doc, p.room);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
-    let pick = grid::sheet(
-        ui,
-        grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source },
-        show.state.slide,
-        super::zoom::slide_aspect(p.doc),
-    );
+    let pick =
+        grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
     if let Some(index) = pick.picked {
         show.grid = false;
         show.blank = None;
@@ -144,54 +139,58 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         bars::show(ui, show, p.doc, p.room);
     }
     let mut media_wake = None;
-    with_env(ui, |env| {
-        env.values.set(*p.zoom.scheme);
-    }, |ui| {
-        let mut child = ui.new_child(UiBuilder::new().id_salt("show.canvas.room").max_rect(room));
-        Canvas::new(Word::plain("Slide show"))
-            .document(target)
-            .view(Bind::given(show.view))
-            .navigation(navigation)
-            .keys_to_body(true)
-            .pasteboard(PasteboardColor::Black)
-            .show(&mut child, |ui, body| {
-                let Some(mut pass) = tool_pass(&body.env) else { return };
-                let Some(mut space) = pass.space else { return };
-                show.view = pass.view.unwrap_or_else(|| space.target());
-                show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
-                publish(bcx, show);
-                if !show.reading {
-                    bars::show(ui, show, p.doc, p.room);
-                }
-                media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    with_env(
+        ui,
+        |env| {
+            env.values.set(*p.zoom.scheme);
+        },
+        |ui| {
+            let mut child = ui.new_child(UiBuilder::new().id_salt("show.canvas.room").max_rect(room));
+            Canvas::new(Word::plain("Slide show"))
+                .document(target)
+                .view(Bind::given(show.view))
+                .navigation(navigation)
+                .keys_to_body(true)
+                .pasteboard(PasteboardColor::Black)
+                .show(&mut child, |ui, body| {
+                    let Some(mut pass) = tool_pass(&body.env) else { return };
+                    let Some(mut space) = pass.space else { return };
+                    show.view = pass.view.unwrap_or_else(|| space.target());
+                    show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
+                    publish(bcx, show);
+                    if !show.reading {
+                        bars::show(ui, show, p.doc, p.room);
+                    }
+                    media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
 
-                // Commands may reset the view; the tool must receive that view in this pass.
-                space.set_view(show.view);
-                pass.space = Some(space);
-                pass.view = Some(show.view);
-                run_tool(ui, show, p, out, &pass);
-                advance(app, show, p.doc_uid, p.doc, p.now, out);
-                if !show.zoomed {
-                    show.view.rect = pass.rect;
-                    ViewCommands::FitOnScreen.apply(&mut show.view, &target, None, p.zoom.pixels_per_point, p.zoom.scheme);
-                }
-                media_wake = prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, pass.rect);
-                space.set_view(show.view);
-                with_canvas_space(ui, space, |ui| {
-                    let frames = &show.frames;
-                    let media = &app.media;
-                    let picture = AppPaint::new(|cx, view| frames::paint(frames, media, p.doc, cx, view));
-                    RasterDisplay::painted(
-                        Word::plain("Slide"),
-                        PixelSize::new(p.zoom.size.width.max(1.0).ceil() as u32, p.zoom.size.height.max(1.0).ceil() as u32),
-                        picture,
-                    )
-                    .picture()
-                    .show_at(ui, pass.rect);
+                    // Commands may reset the view; the tool must receive that view in this pass.
+                    space.set_view(show.view);
+                    pass.space = Some(space);
+                    pass.view = Some(show.view);
+                    run_tool(ui, show, p, out, &pass);
+                    advance(app, show, p.doc_uid, p.doc, p.now, out);
+                    if !show.zoomed {
+                        show.view.rect = pass.rect;
+                        ViewCommands::FitOnScreen.apply(&mut show.view, &target, None, p.zoom.pixels_per_point, p.zoom.scheme);
+                    }
+                    media_wake = prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, pass.rect);
+                    space.set_view(show.view);
+                    with_canvas_space(ui, space, |ui| {
+                        let frames = &show.frames;
+                        let media = &app.media;
+                        let picture = AppPaint::new(|cx, view| frames::paint(frames, media, p.doc, cx, view));
+                        RasterDisplay::painted(
+                            Word::plain("Slide"),
+                            PixelSize::new(p.zoom.size.width.max(1.0).ceil() as u32, p.zoom.size.height.max(1.0).ceil() as u32),
+                            picture,
+                        )
+                        .picture()
+                        .show_at(ui, pass.rect);
+                    });
                 });
-            });
-    });
+        },
+    );
     media_wake
 }
 

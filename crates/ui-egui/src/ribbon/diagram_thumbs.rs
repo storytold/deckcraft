@@ -24,9 +24,10 @@ impl ThumbSource<u64> for DiagramThumbs<'_> {
         Revision::of(&(key, Arc::as_ptr(self.doc).addr(), self.slide))
     }
     fn render(&self, key: &u64, request: &ThumbRequest) -> ThumbRender {
-        let Some((kind, outline)) = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find_map(|(kind, _)| {
-            [false, true].into_iter().find(|outline| self.key(kind, *outline) == *key).map(|outline| (*kind, outline))
-        }) else {
+        let Some((kind, outline)) = deckcraft_engine::cmd::smartart::LAYOUTS
+            .iter()
+            .find_map(|(kind, _)| [false, true].into_iter().find(|outline| self.key(kind, *outline) == *key).map(|outline| (*kind, outline)))
+        else {
             return ThumbRender::Blank;
         };
         let Some(slide) = self.doc.slides.get(self.slide).or_else(|| self.doc.slides.first()) else {

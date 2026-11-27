@@ -51,10 +51,7 @@ fn album_json_id(v: &Value) -> Option<u64> {
 
 fn items(fields: &DialogFields) -> Result<Vec<Value>, String> {
     let value = fields.get("items").ok_or_else(|| "The picture list is invalid".to_string())?;
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_array().cloned())
-        .ok_or_else(|| "The picture list is invalid".to_string())
+    serde_json::to_value(value).ok().and_then(|value| value.as_array().cloned()).ok_or_else(|| "The picture list is invalid".to_string())
 }
 
 fn selected(fields: &DialogFields, list: &[Value]) -> Option<usize> {
@@ -98,12 +95,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     fields.set("items", FieldValue::Json(params.get("items").cloned().unwrap_or_else(|| json!([]))));
     fields.set("sel", 0_i64);
     fields.set("boxText", "Text Box");
-    let theme = params
-        .get("theme")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| current_theme(app));
+    let theme = params.get("theme").and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_string).unwrap_or_else(|| current_theme(app));
     fields.set("themeWas", theme.clone());
     fields.set("theme", theme);
     for (key, default) in [("layout", "1"), ("frame", "rect")] {
@@ -117,127 +109,129 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     let editing = params.get("items").is_some();
     HostedParamDialog::new(ctx, "photoAlbum", fields, move |fields| {
         let list = Param::custom("items", "Pictures in album", |ui, fields, context| {
-            Stack::new().show(ui, |ui, _| {
-                let Ok(mut list) = items(fields) else {
-                    Text::new("The picture list is invalid").show(ui);
-                    return;
-                };
-                let mut sel = selected(fields, &list);
-                let sel_was = sel;
-                let mut edited = false;
-                let mut selection = sel.map(Selection::single).unwrap_or_default();
-                Text::new("Pictures in album").show(ui);
-                let output = List::new("Pictures in album")
-                    .select(SelectMode::Single)
-                    .selection(Bind::bound(&mut selection))
-                    .min_rows(5)
-                    .max_rows(5)
-                    .empty("No pictures yet")
-                    .show_items(ui, &AlbumRows(&list), &mut |key, cx| ListRow::new(album_item_label(&list[*key])).state(cx.row.clone()));
-                for event in output.events {
-                    if let CollectionEvent::Selection { change, .. } = event {
-                        match change {
-                            SelectionChange::Set(keys) => sel = keys.last().copied(),
-                            SelectionChange::Toggle(key) => sel = (sel != Some(key)).then_some(key),
-                            SelectionChange::Clear => sel = None,
-                            _ => {}
+            Stack::new()
+                .show(ui, |ui, _| {
+                    let Ok(mut list) = items(fields) else {
+                        Text::new("The picture list is invalid").show(ui);
+                        return;
+                    };
+                    let mut sel = selected(fields, &list);
+                    let sel_was = sel;
+                    let mut edited = false;
+                    let mut selection = sel.map(Selection::single).unwrap_or_default();
+                    Text::new("Pictures in album").show(ui);
+                    let output = List::new("Pictures in album")
+                        .select(SelectMode::Single)
+                        .selection(Bind::bound(&mut selection))
+                        .min_rows(5)
+                        .max_rows(5)
+                        .empty("No pictures yet")
+                        .show_items(ui, &AlbumRows(&list), &mut |key, cx| ListRow::new(album_item_label(&list[*key])).state(cx.row.clone()));
+                    for event in output.events {
+                        if let CollectionEvent::Selection { change, .. } = event {
+                            match change {
+                                SelectionChange::Set(keys) => sel = keys.last().copied(),
+                                SelectionChange::Toggle(key) => sel = (sel != Some(key)).then_some(key),
+                                SelectionChange::Clear => sel = None,
+                                _ => {}
+                            }
                         }
                     }
-                }
-                let mut text = fields.text("boxText").unwrap_or("Text Box").to_string();
-                Row::new().show(ui, |ui, _| {
-                    let can_pick = Host::of(ui).files().can_pick();
-                    let add = Button::new("Add Pictures…").enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
-                    if clicked(&add) {
-                        context.request_action("addPictures");
+                    let mut text = fields.text("boxText").unwrap_or("Text Box").to_string();
+                    Row::new().show(ui, |ui, _| {
+                        let can_pick = Host::of(ui).files().can_pick();
+                        let add = Button::new("Add Pictures…").enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
+                        if clicked(&add) {
+                            context.request_action("addPictures");
+                        }
+                        let draft = album_check_item_count(list.len().saturating_add(1)).and_then(|()| album_check_text(&text).map(str::to_string));
+                        let mut add = Button::new("New Text Box").enabled(draft.is_ok());
+                        if let Err(reason) = &draft {
+                            add = add.tooltip(reason.clone());
+                        }
+                        if clicked(&add.show(ui))
+                            && let Ok(text) = draft
+                        {
+                            edited = true;
+                            list.push(json!({"text": text}));
+                            sel = Some(list.len() - 1);
+                        }
+                        if clicked(&Button::new("Remove").enabled(sel.is_some()).show(ui))
+                            && let Some(at) = sel
+                        {
+                            edited = true;
+                            list.remove(at);
+                            sel = (!list.is_empty()).then(|| at.min(list.len() - 1));
+                        }
+                    });
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(Env::of(ui).words::<AlbumWords>().text_box_caption.clone()).show(ui);
+                        let edit = TextField::new("Text box", Bind::bound(&mut text)).show(ui);
+                        if edit.value().is_some() {
+                            fields.set("boxText", text.clone());
+                        }
+                    });
+                    if sel != sel_was {
+                        fields.set("sel", sel.and_then(|i| i64::try_from(i).ok()).unwrap_or(-1));
                     }
-                    let draft = album_check_item_count(list.len().saturating_add(1)).and_then(|()| album_check_text(&text).map(str::to_string));
-                    let mut add = Button::new("New Text Box").enabled(draft.is_ok());
-                    if let Err(reason) = &draft {
-                        add = add.tooltip(reason.clone());
+                    if edited {
+                        fields.set("items", FieldValue::Json(json!(list)));
                     }
-                    if clicked(&add.show(ui))
-                        && let Ok(text) = draft
-                    {
-                        edited = true;
-                        list.push(json!({"text": text}));
-                        sel = Some(list.len() - 1);
-                    }
-                    if clicked(&Button::new("Remove").enabled(sel.is_some()).show(ui))
-                        && let Some(at) = sel
-                    {
-                        edited = true;
-                        list.remove(at);
-                        sel = (!list.is_empty()).then(|| at.min(list.len() - 1));
-                    }
-                });
-                Row::new().show(ui, |ui, _| {
-                    Text::new(Env::of(ui).words::<AlbumWords>().text_box_caption.clone()).show(ui);
-                    let edit = TextField::new("Text box", Bind::bound(&mut text)).show(ui);
-                    if edit.value().is_some() {
-                        fields.set("boxText", text.clone());
-                    }
-                });
-                if sel != sel_was {
-                    fields.set("sel", sel.and_then(|i| i64::try_from(i).ok()).unwrap_or(-1));
-                }
-                if edited {
-                    fields.set("items", FieldValue::Json(json!(list)));
-                }
-            })
-            .output
+                })
+                .output
         })
         .companions(["sel", "boxText"])
         .full_width();
         let options = Param::custom("pictureOptions", "Picture options", |ui, fields, _| {
-            Stack::new().show(ui, |ui, _| {
-                let Ok(mut list) = items(fields) else { return };
-                let sel = selected(fields, &list);
-                let picture = sel.filter(|at| is_picture(&list[*at]));
-                let mut edited = false;
-                let words = Env::of(ui).words::<AlbumWords>();
-                let status: Label = match sel.map(|at| &list[at]) {
-                    Some(item) if is_picture(item) => {
-                        let rot = item.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
-                        let brightness = item.get("brightness").and_then(Value::as_f64).unwrap_or(0.0);
-                        let contrast = item.get("contrast").and_then(Value::as_f64).unwrap_or(0.0);
-                        Label::from(words.picture_status.fill(&[
-                            ("rot", &format!("{rot:.0}")),
-                            ("brightness", &format!("{brightness:.1}")),
-                            ("contrast", &format!("{contrast:.1}")),
-                        ]))
-                    }
-                    Some(_) => words.text_box_status.clone(),
-                    None => words.nothing_selected.clone(),
-                };
-                Text::new(status).show(ui);
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    for (label, key, delta) in [
-                        ("Rotate Left", "rot", -90.0),
-                        ("Rotate Right", "rot", 90.0),
-                        ("More Brightness", "brightness", 0.1),
-                        ("Less Brightness", "brightness", -0.1),
-                        ("More Contrast", "contrast", 0.1),
-                        ("Less Contrast", "contrast", -0.1),
-                    ] {
-                        if clicked(&Button::new(label).enabled(picture.is_some()).show(ui))
-                            && let Some(obj) = picture.and_then(|at| list[at].as_object_mut())
-                        {
-                            edited = true;
-                            if key == "rot" {
-                                let cur = obj.get(key).and_then(Value::as_f64).unwrap_or(0.0);
-                                obj.insert(key.into(), json!((cur + delta).rem_euclid(360.0)));
-                            } else {
-                                nudge_picture(obj, key, delta);
+            Stack::new()
+                .show(ui, |ui, _| {
+                    let Ok(mut list) = items(fields) else { return };
+                    let sel = selected(fields, &list);
+                    let picture = sel.filter(|at| is_picture(&list[*at]));
+                    let mut edited = false;
+                    let words = Env::of(ui).words::<AlbumWords>();
+                    let status: Label = match sel.map(|at| &list[at]) {
+                        Some(item) if is_picture(item) => {
+                            let rot = item.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
+                            let brightness = item.get("brightness").and_then(Value::as_f64).unwrap_or(0.0);
+                            let contrast = item.get("contrast").and_then(Value::as_f64).unwrap_or(0.0);
+                            Label::from(words.picture_status.fill(&[
+                                ("rot", &format!("{rot:.0}")),
+                                ("brightness", &format!("{brightness:.1}")),
+                                ("contrast", &format!("{contrast:.1}")),
+                            ]))
+                        }
+                        Some(_) => words.text_box_status.clone(),
+                        None => words.nothing_selected.clone(),
+                    };
+                    Text::new(status).show(ui);
+                    Row::new().wrap(true).show(ui, |ui, _| {
+                        for (label, key, delta) in [
+                            ("Rotate Left", "rot", -90.0),
+                            ("Rotate Right", "rot", 90.0),
+                            ("More Brightness", "brightness", 0.1),
+                            ("Less Brightness", "brightness", -0.1),
+                            ("More Contrast", "contrast", 0.1),
+                            ("Less Contrast", "contrast", -0.1),
+                        ] {
+                            if clicked(&Button::new(label).enabled(picture.is_some()).show(ui))
+                                && let Some(obj) = picture.and_then(|at| list[at].as_object_mut())
+                            {
+                                edited = true;
+                                if key == "rot" {
+                                    let cur = obj.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+                                    obj.insert(key.into(), json!((cur + delta).rem_euclid(360.0)));
+                                } else {
+                                    nudge_picture(obj, key, delta);
+                                }
                             }
                         }
+                    });
+                    if edited {
+                        fields.set("items", FieldValue::Json(json!(list)));
                     }
-                });
-                if edited {
-                    fields.set("items", FieldValue::Json(json!(list)));
-                }
-            })
-            .output
+                })
+                .output
         })
         .full_width();
         let rows = vec![
@@ -295,11 +289,7 @@ fn append_picture(dialog: &mut HostedParamDialog, name: &str, bytes: &[u8], tota
     let mut list = items(dialog.fields())?;
     album_check_item_count(list.len().saturating_add(1))?;
     let next = album_check_total_bytes(*total, bytes.len())?;
-    let name = std::path::Path::new(name)
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("picture");
+    let name = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).filter(|name| !name.is_empty()).unwrap_or("picture");
     list.push(json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(bytes)}));
     dialog.set_field("sel", FieldValue::Int(i64::try_from(list.len() - 1).map_err(|error| error.to_string())?));
     dialog.set_field("items", FieldValue::Json(json!(list)));

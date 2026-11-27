@@ -80,12 +80,8 @@ fn create_inserts_the_album_in_one_step() {
     let pics: Vec<_> = st.doc.slides[before].shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
     assert_eq!(pics.len(), 1);
     assert_eq!(pics[0].line.as_ref().and_then(|l| l.width), Some(1.5));
-    let texts: Vec<_> = st.doc.slides[before + 1]
-        .shapes
-        .iter()
-        .filter(|sh| sh.text_box)
-        .filter_map(|sh| sh.text.as_ref().map(|t| t.text()))
-        .collect();
+    let texts: Vec<_> =
+        st.doc.slides[before + 1].shapes.iter().filter(|sh| sh.text_box).filter_map(|sh| sh.text.as_ref().map(|t| t.text())).collect();
     assert_eq!(texts, [text]);
 }
 

@@ -273,11 +273,8 @@ impl Pen {
         }
         let rgb = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
         if let Some(w) = stroke {
-            let _ = write!(
-                out,
-                "<{tag} {geometry} fill=\"none\" stroke=\"{rgb}\" stroke-opacity=\"{opacity}\" stroke-width=\"{}\"/>",
-                BASE_STROKE * w
-            );
+            let _ =
+                write!(out, "<{tag} {geometry} fill=\"none\" stroke=\"{rgb}\" stroke-opacity=\"{opacity}\" stroke-width=\"{}\"/>", BASE_STROKE * w);
         } else {
             let _ = write!(out, "<{tag} {geometry} fill=\"{rgb}\" fill-opacity=\"{opacity}\" stroke=\"none\"/>");
         }
@@ -532,12 +529,7 @@ impl Pen {
         for id in glyphs {
             let mut outline = GlyphOutline { path: String::new(), origin: (x, baseline), scale, current: (0.0, 0.0) };
             if face.outline_glyph(id, &mut outline).is_some() && !outline.path.is_empty() {
-                self.element(
-                    "path",
-                    &format!("d=\"{}\" transform=\"rotate({angle_deg} {} {})\"", outline.path, at.0, at.1),
-                    c,
-                    None,
-                );
+                self.element("path", &format!("d=\"{}\" transform=\"rotate({angle_deg} {} {})\"", outline.path, at.0, at.1), c, None);
             }
             x += f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
         }

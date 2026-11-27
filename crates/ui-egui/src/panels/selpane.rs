@@ -143,10 +143,9 @@ fn toolbar(ui: &mut Ui, has_selection: bool, commands: &mut Vec<Command>) {
     let mut trailing = Vec::new();
     Bar::new("Selection actions", BarKind::Tool)
         .trailing(|ui, _| {
-            for (icon, label, command) in [
-                (Icon::ChevronDown, "Send Backward", "arrange.sendBackward"),
-                (Icon::ChevronUp, "Bring Forward", "arrange.bringForward"),
-            ] {
+            for (icon, label, command) in
+                [(Icon::ChevronDown, "Send Backward", "arrange.sendBackward"), (Icon::ChevronUp, "Bring Forward", "arrange.bringForward")]
+            {
                 if IconButton::new(icon.id()).label(label).enabled(has_selection).show(ui).clicked() {
                     trailing.push((command, json!({})));
                 }
@@ -192,7 +191,6 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         .reorder(ReorderRule::new().siblings_only())
         .drag_selection(DragSelection::SelectUnselected)
         .drag_scope(DragScope::Grabbed)
-
         .show_items(ui, &source, &mut |_, icx| {
             let row = &rows[icx.at];
             let mut line = ListRow::new(row.name.clone())
@@ -269,11 +267,8 @@ fn click(state: &mut State, rows: &[Row], change: &SelectionChange<u32>, shift: 
     match change {
         SelectionChange::Set(ids) if shift => {
             if let Some(end) = ids.last().and_then(|id| rows.iter().find(|row| row.id == *id)) {
-                let ids: Vec<u32> = ids
-                    .iter()
-                    .copied()
-                    .filter(|id| rows.iter().any(|row| row.id == *id && row.parent.is_none() == end.parent.is_none()))
-                    .collect();
+                let ids: Vec<u32> =
+                    ids.iter().copied().filter(|id| rows.iter().any(|row| row.id == *id && row.parent.is_none() == end.parent.is_none())).collect();
                 commands.push(("selection.select", json!({"ids": ids, "add": cmd})));
             }
         }
@@ -305,7 +300,6 @@ fn context_menu(ui: &mut Ui, response: &egui::Response, uid: u64, row: &Row, com
     ];
     if let Some(command) = Menu::context("Selection object", response).pick(ui, &entries).picked {
         match command {
-
             "rename" => craft::ui::contract::request_rename(ui.ctx(), list_id(uid), &row.id),
             "shape.visible" => commands.push((command, json!({"id": row.id, "visible": row.hidden}))),
             "shape.lock" => commands.push((command, json!({"id": row.id}))),

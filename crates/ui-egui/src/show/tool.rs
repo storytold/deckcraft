@@ -195,7 +195,9 @@ impl CanvasTool for ShowTool<'_> {
         self.hit(pointer, cx);
         // Canvas controls own their initiating presses before the background tool. Media shape
         // clicks are independent of the visibility of their playback controls.
-        if self.on_slide() && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at) {
+        if self.on_slide()
+            && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at)
+        {
             self.show.media_cues.push((id, "pause".into()));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
@@ -319,7 +321,10 @@ impl CanvasTool for ShowTool<'_> {
                 draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
             }
         }
-        if self.show.laser && !self.show.ended && let Some(pointer) = cx.pointer {
+        if self.show.laser
+            && !self.show.ended
+            && let Some(pointer) = cx.pointer
+        {
             let color = data_color(self.doc.show.laser_color);
             draw.data_fill(
                 &PaintShape::Circle(pointer.pos, LASER_HALO_RADIUS),
@@ -376,10 +381,7 @@ fn hint(draw: &Draw<'_>, cx: &ToolContext<'_>, text: &str, top: bool) {
     let y = if top { room.top() } else { room.bottom() - size.y };
     let rect = Rect::from_min_size(pos2(room.center().x - size.x / 2.0, y), size);
     // PLAN: plan error: Draw::surface_look over-picture resolver (show-w2) is not in this tree; the scrim pill stays hand-built until it lands.
-    draw.fill(
-        &PaintShape::Rect(rect, UiTokens::corner(style.tokens.shape.radius.pill)),
-        style.color(style.tokens.color.surface.scrim),
-    );
+    draw.fill(&PaintShape::Rect(rect, UiTokens::corner(style.tokens.shape.radius.pill)), style.color(style.tokens.color.surface.scrim));
     draw.clipped(rect, |draw| {
         draw.text(rect.shrink(pad), &run);
     });

@@ -362,10 +362,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_and_are_unique() {
-        assert!(
-            geometry::text_face().is_some(),
-            "icon coverage requires the framework's parseable Inter Regular face"
-        );
+        assert!(geometry::text_face().is_some(), "icon coverage requires the framework's parseable Inter Regular face");
         register();
         register();
         let mut seen = HashSet::new();

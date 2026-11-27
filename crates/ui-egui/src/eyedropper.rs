@@ -66,8 +66,7 @@ pub fn tool(app: &mut SlideApp) -> Option<DropperTool<'static>> {
 pub fn after_pass(app: &mut SlideApp, ctx: &Context, mut tool: DropperTool<'static>, canvas_rect: Rect) {
     let Some(mut armed) = app.eyedropper.take() else { return };
     // A press outside the canvas disarms, as production did.
-    let outside =
-        !armed.fresh && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|pos| !canvas_rect.contains(pos)));
+    let outside = !armed.fresh && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|pos| !canvas_rect.contains(pos)));
     armed.fresh = false;
     if outside {
         ctx.request_repaint();

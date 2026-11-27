@@ -125,18 +125,17 @@ fn preset_label(name: &str) -> String {
 
 fn three_d_combo(app: &mut SlideApp, ui: &mut Ui, label: &'static str, key: &str, current: &str, options: &[&str]) {
     let entries: Vec<_> = options.iter().map(|&option| Entry::new(option.to_owned(), preset_label(option))).collect();
-    let mut output = Field::new(Word::plain(label)).show(ui, |ui, _| {
-        Select::new(Word::plain(label), Bind::given(current.to_owned()), &entries).show(ui)
-    });
+    let mut output =
+        Field::new(Word::plain(label)).show(ui, |ui, _| Select::new(Word::plain(label), Bind::given(current.to_owned()), &entries).show(ui));
     if let Some(value) = output.settle(|_, out| out.events.committed().cloned()).flatten() {
         run(app, "shape.effects", json!({"threeD": {key: value}}));
     }
 }
 
 fn three_d_number(app: &mut SlideApp, ui: &mut Ui, label: &'static str, value: f64, unit: UnitKind, key: &str) {
-    let mut output = Field::new(Word::plain(label)).id_salt(key).show(ui, |ui, _| {
-        NumberField::new(Word::plain(label), Bind::given(Some(value))).unit_kind(unit).show(ui)
-    });
+    let mut output = Field::new(Word::plain(label))
+        .id_salt(key)
+        .show(ui, |ui, _| NumberField::new(Word::plain(label), Bind::given(Some(value))).unit_kind(unit).show(ui));
     if let Some(value) = output.settle(|_, out| out.events.committed().copied().flatten()).flatten() {
         run(app, "shape.effects", json!({"threeD": {key: value}}));
     }

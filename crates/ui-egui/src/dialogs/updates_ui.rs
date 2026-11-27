@@ -83,7 +83,6 @@ pub(crate) fn run(app: &mut SlideApp, ctx: &egui::Context, host: &mut DialogHost
     let action = app.updates_rt.updater.run(host, clean);
     apply_action(app, ctx, action);
 
-
     if let Some(DialogResult::Ok(choice)) = host.take::<UpdateCheckDialog>() {
         match choice {
             CheckChoice::Close => app.updates_rt.updater.dismiss_status(),

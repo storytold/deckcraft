@@ -116,21 +116,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let size = ((page_size.width * scale).round().max(1.0) as u32, (page_size.height * scale).round().max(1.0) as u32);
     let visible = visible_region(space.view.visible(), scale);
     let picture = &mut app.picture;
-    let source = picture.source.get_or_insert_with(|| Reach {
-        uid,
-        page,
-        dimensions,
-        slide: None,
-        master: None,
-        estimate: Rect::ZERO,
-        drawn: Rect::ZERO,
-    });
-    if source.uid != uid
-        || source.page != page
-        || source.dimensions != dimensions
-        || !same(&source.slide, &slide)
-        || !same(&source.master, &master)
-    {
+    let source =
+        picture.source.get_or_insert_with(|| Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
+    if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
         let estimate = match layout {
             Some((master, layout)) => deckcraft_render::layout_extent(render_doc, master, layout),
             None => deckcraft_render::slide_extent(render_doc, index),
@@ -143,13 +131,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let mut region = region_for(source.estimate.union(source.drawn));
     let revision_of = |region| {
         Revision::of(&(
-            (
-                uid,
-                page,
-                dimensions,
-                source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize),
-                source.master.as_ref().map(|m| Arc::as_ptr(m) as usize),
-            ),
+            (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
             (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
         ))
     };

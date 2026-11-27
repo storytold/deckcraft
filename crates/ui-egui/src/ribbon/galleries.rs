@@ -1,6 +1,5 @@
 use super::{SlideApp, Ui, Value, json};
 use crate::theme;
-use egui::{Color32, Rect, Stroke, pos2};
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::ThumbAspect;
@@ -8,6 +7,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{DataColor, TypeRole, UiTokens};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+use egui::{Color32, Rect, Stroke, pos2};
 use std::sync::LazyLock;
 
 /// A ColorRef as a command colour parameter.
@@ -234,12 +234,7 @@ fn flattened_preset(r: Rect, name: &str) -> Vec<FlatPath> {
 pub fn paint_preset(p: &egui::Painter, r: Rect, name: &str, fill: Color32, stroke: Color32) {
     for path in flattened_preset(r, name) {
         if path.closed && fill != Color32::TRANSPARENT && path.fill != deckcraft_geom::preset::FillMode::None {
-            p.add(egui::Shape::Path(egui::epaint::PathShape {
-                points: path.points.clone(),
-                closed: true,
-                fill,
-                stroke: Stroke::NONE.into(),
-            }));
+            p.add(egui::Shape::Path(egui::epaint::PathShape { points: path.points.clone(), closed: true, fill, stroke: Stroke::NONE.into() }));
         }
         if path.stroke {
             p.add(egui::Shape::Path(egui::epaint::PathShape {
@@ -498,7 +493,9 @@ pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
     flattened_preset(r, name)
         .into_iter()
         .map(|mut path| {
-            if path.closed && let Some(first) = path.points.first().copied() {
+            if path.closed
+                && let Some(first) = path.points.first().copied()
+            {
                 path.points.push(first);
             }
             path.points

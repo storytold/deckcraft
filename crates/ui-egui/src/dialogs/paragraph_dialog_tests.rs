@@ -49,9 +49,13 @@ fn paragraph_button_aligns_text_in_one_undo() {
     h.run_steps(2);
     assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"));
     let indent = 0.5 * 72.0;
-    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "fields": [
-        {"field": "align", "value": "Right"}, {"field": "before_text", "value": indent}
-    ]}));
+    dialog(
+        &mut h,
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [
+            {"field": "align", "value": "Right"}, {"field": "before_text", "value": indent}
+        ]}),
+    );
     dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
     assert_eq!(align_of(&h).as_deref(), Some(deckcraft_model::text::Align::Right.xml()));
@@ -81,11 +85,8 @@ fn tabs_from_paragraph_applies_a_stop_and_returns() {
     assert!(super::open_keys(&h.ctx).iter().any(|key| key == "tabs"), "status {:?}", h.state().status);
     assert_eq!(align_of(&h), before, "Tabs leaves the paragraph draft unapplied");
     let position = 2.0 * 72.0;
-    let stop = craft::text::ui::ruler::TabStop::new(
-        position as f32,
-        craft::text::ui::ruler::TabAlign::Center,
-        craft::text::ui::ruler::TabLeader::None,
-    );
+    let stop =
+        craft::text::ui::ruler::TabStop::new(position as f32, craft::text::ui::ruler::TabAlign::Center, craft::text::ui::ruler::TabLeader::None);
     dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "stops", "value": [stop]}));
     dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"), "status {:?}", h.state().status);

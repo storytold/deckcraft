@@ -63,7 +63,6 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     options.push(("custom".into(), Word::plain("Custom").into()));
     let rows = vec![
         Param::new("preset", Word::plain("Slides sized for:"), ParamKind::choice(options, Some("custom".into()))).on_change(apply_preset),
-
         Param::number("w", Word::plain(width), size.width, 0.01, 2)
             .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
             .bounds(Some(*SLIDE_SIZE_RANGE.start()), Some(*SLIDE_SIZE_RANGE.end()))

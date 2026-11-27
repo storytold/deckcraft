@@ -70,10 +70,9 @@ pub(crate) fn show_guides(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasS
         .bounds(Rect::new(0.0, 0.0, size.width, size.height))
         .readout(GuideReadout::FromCentre)
         .show_at(ui, space.view.rect);
-    let mut selected = output.select.map_or_else(
-        || app.guide_selection.guides.clone(),
-        |key| key.and_then(|key| usize::try_from(key.get()).ok()).into_iter().collect(),
-    );
+    let mut selected = output
+        .select
+        .map_or_else(|| app.guide_selection.guides.clone(), |key| key.and_then(|key| usize::try_from(key.get()).ok()).into_iter().collect());
     for event in &output.edit.events {
         if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
             let round = app.session.prefs.snap_to_grid && !craft::ui::runtime::pointer::frame(ui.ctx()).pick_mods.alt;

@@ -28,12 +28,7 @@ fn open_dialog(h: &mut Harness<'_, SlideApp>) {
 #[test]
 fn save_applies_the_name_and_one_colour() {
     // PLAN: plan error: writer note 9 removes the local harness helper retained by the Files table.
-    let mut h = harness_with(
-        Session::with_new(),
-        Services::default(),
-        Harness::builder().with_size(egui::vec2(1800.0, 1100.0)),
-        |_| {},
-    );
+    let mut h = harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.tab = "Design".into();
     h.run_steps(3);
     let before = scheme(&h);

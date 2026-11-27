@@ -14,12 +14,7 @@ use crate::{Services, SlideApp};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn pane(session: Session) -> Harness<'static, SlideApp> {
-    let mut h = crate::test_harness::harness_with(
-        session,
-        Services::default(),
-        Harness::builder().with_size(egui::vec2(1800.0, 1500.0)),
-        |_| {},
-    );
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1500.0)), |_| {});
     h.state_mut().ui.pane = Some("format".into());
     h.state_mut().ui.format_tab = "fill".into();
     h.run_steps(3);
@@ -140,14 +135,7 @@ fn fill_color_and_transparency_show_only_where_they_change_the_fill() -> TestRes
         // so its slider and absent pattern controls are checked against the other fill kinds.
         ("solid", Some(json!({"color": "accent2", "transparency": 0.4})), true, true, false, false),
         ("none", Some(json!({"none": true})), false, false, false, false),
-        (
-            "gradient",
-            Some(json!({"gradient": {"stops": [[0, "accent1"], [1, "accent2"]], "angle": 90}})),
-            false,
-            false,
-            true,
-            false,
-        ),
+        ("gradient", Some(json!({"gradient": {"stops": [[0, "accent1"], [1, "accent2"]], "angle": 90}})), false, false, true, false),
         ("picture", Some(json!({"picture": picture_data(), "transparency": 0.4})), false, true, false, false),
         ("pattern", Some(json!({"pattern": {"preset": "pct25", "fg": "accent1", "bg": "bg1"}})), false, false, false, true),
     ] {
@@ -256,10 +244,8 @@ fn slide_background_fill_is_a_fill_option() -> TestResult {
     }
     let h = fill_pane(Some(json!({"background": true})))?;
     assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Slide background fill").accesskit_node().toggled(), Some(Toggled::True));
-    let chosen_automatic = h
-        .query_all_by_role_and_label(Role::RadioButton, "Automatic")
-        .filter(|node| node.accesskit_node().toggled() == Some(Toggled::True))
-        .count();
+    let chosen_automatic =
+        h.query_all_by_role_and_label(Role::RadioButton, "Automatic").filter(|node| node.accesskit_node().toggled() == Some(Toggled::True)).count();
     let line_only = fill_pane(Some(json!({"none": true})))?;
     let line_automatic = line_only
         .query_all_by_role_and_label(Role::RadioButton, "Automatic")
@@ -269,4 +255,3 @@ fn slide_background_fill_is_a_fill_option() -> TestResult {
     assert_eq!(color_rows(&h), color_rows(&line_only));
     Ok(())
 }
-

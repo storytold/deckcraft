@@ -276,10 +276,12 @@ fn choose(
     current: &'static str,
 ) -> &'static str {
     let source = keyed(rows, |row| row.0).with_text(|row| std::borrow::Cow::Borrowed(row.1));
-    let output = List::new(label).select(SelectMode::Single).sizing(Sizing::Content).natural_height(true).selection(Bind::given(Selection::single(current))).show_items(
-        ui,
-        &source,
-        &mut |key, _| {
+    let output = List::new(label)
+        .select(SelectMode::Single)
+        .sizing(Sizing::Content)
+        .natural_height(true)
+        .selection(Bind::given(Selection::single(current)))
+        .show_items(ui, &source, &mut |key, _| {
             let (_, label, detail, icon) = rows.iter().find(|row| row.0 == *key).copied().unwrap_or(("", "", "", None));
             let mut row = ListRow::new(label);
             if !detail.is_empty() {
@@ -289,8 +291,7 @@ fn choose(
                 row = row.icon(craft::behavior::IconId::new(icon.name()).into());
             }
             row
-        },
-    );
+        });
     let mut selected = Some(current);
     for event in output.events {
         if let CollectionEvent::Selection { change, .. } = event {

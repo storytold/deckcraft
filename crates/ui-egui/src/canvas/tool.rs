@@ -202,12 +202,7 @@ impl CanvasTool for EngineTool<'_> {
             self.app.twist_frame = Some(self.ctx.cumulative_frame_nr());
             self.run("shape.rotate", json!({"by": f64::from(delta.to_degrees()), "gesture": "move"}));
         }
-        if self.app.session.tool.marquee.is_some()
-            || wheel.mods.cmd
-            || wheel.mods.ctrl
-            || wheel.zooms
-            || wheel.zoom != 1.0
-            || wheel.touch_zoom != 1.0
+        if self.app.session.tool.marquee.is_some() || wheel.mods.cmd || wheel.mods.ctrl || wheel.zooms || wheel.zoom != 1.0 || wheel.touch_zoom != 1.0
         {
             return;
         }
@@ -217,8 +212,7 @@ impl CanvasTool for EngineTool<'_> {
             return;
         }
         let notch = f64::from(super::navigation().wheel_line);
-        let turn =
-            wheel_turn(&wheel, Some(true), notch, TurnAxis::Stronger).or_else(|| wheel_turn(&wheel, Some(false), notch, TurnAxis::Stronger));
+        let turn = wheel_turn(&wheel, Some(true), notch, TurnAxis::Stronger).or_else(|| wheel_turn(&wheel, Some(false), notch, TurnAxis::Stronger));
         if let Some(forward) = turn {
             self.run(if forward { "slide.next" } else { "slide.previous" }, json!({}));
         }
@@ -298,7 +292,15 @@ impl CanvasTool for EngineTool<'_> {
             ToolKey::Cancel if claims.keys.contains(&Chord::new(KeyMods::NONE, Key::Escape)) => ("Escape", cx.mods),
             ToolKey::Delete { forward, .. } if claims.deletes => (if *forward { "Delete" } else { "Backspace" }, cx.mods),
             ToolKey::Nudge { direction, mods, .. } if !mods.cmd && !mods.ctrl => {
-                let name = if direction.x < 0.0 { "Left" } else if direction.x > 0.0 { "Right" } else if direction.y < 0.0 { "Up" } else { "Down" };
+                let name = if direction.x < 0.0 {
+                    "Left"
+                } else if direction.x > 0.0 {
+                    "Right"
+                } else if direction.y < 0.0 {
+                    "Up"
+                } else {
+                    "Down"
+                };
                 (name, *mods)
             }
             ToolKey::Kept(chord) if claims.keys.contains(chord) => {

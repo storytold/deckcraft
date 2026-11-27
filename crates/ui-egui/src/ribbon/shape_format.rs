@@ -1,7 +1,6 @@
 use super::arrange::{arrange_group, size_group};
 use super::galleries::{apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
 use super::{Icon, SlideApp, Ui, json};
-use egui::{Color32, Rect, Stroke, pos2};
 use crate::panels::color_row::{color_menu, take_color_answer};
 use craft::behavior::{Selection, SelectionChange};
 use craft::keymap::CommandRef;
@@ -19,6 +18,7 @@ use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::{commands, env::UnitKind};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use egui::{Color32, Rect, Stroke, pos2};
 
 fn selected_warp(app: &SlideApp) -> Option<String> {
     let doc = app.session.active()?;

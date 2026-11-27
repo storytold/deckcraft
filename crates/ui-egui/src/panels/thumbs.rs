@@ -112,12 +112,8 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         match event {
             CollectionEvent::Selection { change, .. } => {
                 selection.apply(change);
-                let mut ids: Vec<_> = doc
-                    .slides
-                    .iter()
-                    .map(|slide| u64::from(slide.id.0))
-                    .filter(|id| selection.contains(id) && Some(*id) != selection.lead)
-                    .collect();
+                let mut ids: Vec<_> =
+                    doc.slides.iter().map(|slide| u64::from(slide.id.0)).filter(|id| selection.contains(id) && Some(*id) != selection.lead).collect();
                 ids.extend(selection.lead.filter(|id| selection.contains(id)));
                 let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false}));
             }
@@ -187,12 +183,8 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
     };
     let slide = &state.doc.slides[at];
     let hidden = slide.hidden;
-    let layouts: Vec<_> = state
-        .doc
-        .masters
-        .first()
-        .map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect())
-        .unwrap_or_default();
+    let layouts: Vec<_> =
+        state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
     let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "slides" && *held == key);
     let mut menu = Menu::context(words.slide_menu.clone(), opener);
@@ -201,9 +193,10 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
     }
     let out = menu.show(ui, |ui, _| {
         if !craft::ui::runtime::measure::active(ui.ctx())
-            && app.session.active().is_some_and(|state| {
-                state.selection.slide != at && !state.selection.slides.iter().any(|id| u64::from(id.0) == key)
-            })
+            && app
+                .session
+                .active()
+                .is_some_and(|state| state.selection.slide != at && !state.selection.slides.iter().any(|id| u64::from(id.0) == key))
         {
             let _ = app.run("slide.go", json!({"id": key}));
         }

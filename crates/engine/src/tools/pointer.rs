@@ -288,9 +288,7 @@ impl Session {
         // Clicking inside the text being edited moves the caret / starts a text selection.
         let before = self.text_selection();
         let canonical_transform = matches!(transform_hit, Some(Some(Hit::Resize { .. } | Hit::Rotate { .. })));
-        if !canonical_transform
-            && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)?
-        {
+        if !canonical_transform && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)? {
             let press = self.doc()?.selection.text.clone();
             self.tool.drag = Some(Drag::TextSelect { shape, before, press });
             return Ok(json!({"caret": [pos.0, pos.1]}));

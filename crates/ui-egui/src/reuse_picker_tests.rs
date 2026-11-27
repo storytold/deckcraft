@@ -106,11 +106,7 @@ fn inserts_into_the_presentation_the_picker_was_opened_for() {
     assert!(crate::dialogs::open_keys(&h.ctx).is_empty());
     let s = &h.state().session;
     let doc = |uid: u64| s.documents().iter().find(|d| d.uid == uid).unwrap();
-    assert_eq!(
-        doc(first).doc.slides.iter().map(|slide| slide.title()).collect::<Vec<_>>(),
-        expected,
-        "inserted where the picker was opened"
-    );
+    assert_eq!(doc(first).doc.slides.iter().map(|slide| slide.title()).collect::<Vec<_>>(), expected, "inserted where the picker was opened");
     assert_eq!(titles(&h), second_before, "the other presentation is untouched");
     assert_eq!(s.active().unwrap().uid, second, "the view stays on the presentation the user moved to");
 }

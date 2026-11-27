@@ -14,8 +14,7 @@ use crate::{Services, SlideApp};
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 fn harness(session: Session) -> Harness<'static, SlideApp> {
-    let mut h =
-        crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.tab = "Design".into();
     h.state_mut().ui.pane = Some("background".into());
     h.run_steps(3);

@@ -49,12 +49,8 @@ fn a_still_cursor_hides_over_a_clickable_shape() {
     let size = session.active().unwrap().doc.slide_size;
     let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
     session.execute("insert.hyperlink", &json!({"url": "https://example.org", "ids": [r["id"]]})).unwrap();
-    let mut harness = harness_with(
-        session,
-        Services::default(),
-        egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25),
-        |_| {},
-    );
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
     harness.state_mut().start_show(0, false);
@@ -76,12 +72,8 @@ fn keep_cursor_visible_leaves_a_still_cursor_over_a_link() {
     session.execute("slide.go", &json!({"index": 0})).unwrap();
     let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
     session.execute("insert.hyperlink", &json!({"slide": 1, "ids": [r["id"]]})).unwrap();
-    let mut harness = harness_with(
-        session,
-        Services::default(),
-        egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25),
-        |_| {},
-    );
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.state_mut().run("show.keepCursor", json!({"on": true})).unwrap();
     harness.run_steps(3);
@@ -277,12 +269,8 @@ fn show_with_gif() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) 
             Ok(())
         })
         .unwrap();
-    let mut harness = harness_with(
-        session,
-        Services::default(),
-        egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25),
-        |_| {},
-    );
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
     harness.state_mut().start_show(1, false);
@@ -330,11 +318,14 @@ fn presenter_navigation_uses_its_own_keyboard_events() {
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
     harness.state_mut().show = Some(Show::new(&doc, 0, false, true));
     harness.ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
-    harness.ctx.on_begin_pass("presenter input rerun", Arc::new(|ui| {
-        if ui.ctx().current_pass_index() == 0 {
-            ui.ctx().request_discard("exercise show input on a second pass with no events");
-        }
-    }));
+    harness.ctx.on_begin_pass(
+        "presenter input rerun",
+        Arc::new(|ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("exercise show input on a second pass with no events");
+            }
+        }),
+    );
     harness.run_steps(2);
     harness.get_by_label("Next ▶").click();
     harness.run_steps(2);
@@ -688,12 +679,8 @@ fn show_of_three() -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let mut harness = harness_with(
-        session,
-        Services::default(),
-        egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0),
-        |_| {},
-    );
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
     harness.state_mut().start_show(0, false);
@@ -1006,12 +993,8 @@ fn back_leaves_a_slide_whose_first_animation_is_with_previous() {
         .execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500}))
         .unwrap();
     // PLAN: plan error: the kept Back animation trial needs 0.25 s steps to finish its entrance in eight steps.
-    let mut harness = harness_with(
-        session,
-        Services::default(),
-        egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25),
-        |_| {},
-    );
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
     harness.run_steps(3);
     harness.state_mut().start_show(0, false);
     harness.run_steps(2);

@@ -44,11 +44,8 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
     ] {
         checked(states, id.into(), app.ui.view == mode);
     }
-    for (id, which) in [
-        ("view.slideMaster", MasterView::Slide),
-        ("view.handoutMaster", MasterView::Handout),
-        ("view.notesMaster", MasterView::Notes),
-    ] {
+    for (id, which) in [("view.slideMaster", MasterView::Slide), ("view.handoutMaster", MasterView::Handout), ("view.notesMaster", MasterView::Notes)]
+    {
         checked(states, CommandRef::with_params(id, json!({"toggle": true})), master_view_shown(&app.session, which));
     }
     for (id, on) in [

@@ -57,10 +57,8 @@ fn items(app: &mut SlideApp, ignored: &[String]) -> (Vec<SpellingItem>, Vec<Valu
         .enumerate()
         .map(|(at, location)| {
             // Keep the engine order: object remains the location index even after Ignore skips it.
-            let suggestions = location["suggestions"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_default();
+            let suggestions =
+                location["suggestions"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
             let item = SpellingItem::new(
                 at as u64,
                 index(location, "start")..index(location, "end"),
@@ -169,17 +167,17 @@ fn reveal(app: &mut SlideApp, item: Option<&SpellingItem>) {
 
 fn dictionary_line(info: &Value, words: &Words) -> Label {
     if info["available"].as_bool().unwrap_or(false) {
-        let dictionary = info["found"]
-            .as_str()
-            .map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f))
-            .unwrap_or_else(|| info["lang"].as_str().unwrap_or_default());
+        let dictionary =
+            info["found"].as_str().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f)).unwrap_or_else(|| info["lang"].as_str().unwrap_or_default());
         WordTemplate::new(words.get(Word::plain("Dictionary: {dictionary}"))).fill(&[("dictionary", dictionary)]).into()
     } else {
         let fallback = words.get(Word::plain("a dictionaries folder"));
         let folder = info["folders"].as_array().and_then(|a| a.get(1).or(a.first())).and_then(Value::as_str).unwrap_or(&fallback);
-        WordTemplate::new(words.get(Word::plain(
-            "No {lang} dictionary is installed, so only common misspellings are found. Put a Hunspell .aff/.dic pair in {folder}.",
-        )))
+        WordTemplate::new(
+            words.get(Word::plain(
+                "No {lang} dictionary is installed, so only common misspellings are found. Put a Hunspell .aff/.dic pair in {folder}.",
+            )),
+        )
         .fill(&[("lang", info["lang"].as_str().unwrap_or("en-US")), ("folder", folder)])
         .into()
     }

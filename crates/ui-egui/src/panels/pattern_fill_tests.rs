@@ -13,8 +13,7 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness(session: Session, pane: &str) -> Harness<'static, SlideApp> {
-    let mut h =
-        crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.pane = Some(pane.into());
     h.run_steps(3);
     h

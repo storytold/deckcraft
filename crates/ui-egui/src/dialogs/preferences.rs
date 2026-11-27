@@ -117,8 +117,18 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
         };
     }
     assign!(
-        units, smart_guides, snap_to_grid, smart_quotes, autocorrect, ac_two_initials, ac_sentence_caps, ac_days, ac_caps_lock,
-        ac_fractions, ac_ordinals, ac_lists,
+        units,
+        smart_guides,
+        snap_to_grid,
+        smart_quotes,
+        autocorrect,
+        ac_two_initials,
+        ac_sentence_caps,
+        ac_days,
+        ac_caps_lock,
+        ac_fractions,
+        ac_ordinals,
+        ac_lists,
     );
     if prefs.author != draft.author {
         prefs.author.clone_from(&draft.author);
@@ -444,5 +454,4 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
             _ => {}
         }
     }
-
 }

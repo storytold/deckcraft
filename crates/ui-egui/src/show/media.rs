@@ -103,9 +103,10 @@ pub(super) fn media_bar_target(doc: &Presentation, show: &Show, view: CanvasView
 
 /// The media shape under the pointer on the shown slide.
 pub(super) fn media_hit(doc: &Presentation, slide: usize, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
-    crate::media::slide_media(doc, slide).into_iter().rev().find_map(|(id, x, clip)| {
-        (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip))
-    })
+    crate::media::slide_media(doc, slide)
+        .into_iter()
+        .rev()
+        .find_map(|(id, x, clip)| (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip)))
 }
 
 /// What a click on the pointer's spot acts on.

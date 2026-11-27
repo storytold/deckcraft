@@ -121,9 +121,11 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
                     .columns(vec![ColumnSpec::toggle(CHECK, Label::Empty, ToggleColumn::sweepable())])
                     .header(false)
                     .show_items(ui, &source, &mut |key, icx| {
-                        ListRow::new(rows[icx.at].1.clone())
-                            .cells(icx.cells())
-                            .toggle(ToggleCell::check(CHECK, ToggleState::of(picked.contains(key)), "{row}"))
+                        ListRow::new(rows[icx.at].1.clone()).cells(icx.cells()).toggle(ToggleCell::check(
+                            CHECK,
+                            ToggleState::of(picked.contains(key)),
+                            "{row}",
+                        ))
                     });
                 for event in out.events {
                     let CollectionEvent::Toggle(edit) = event else { continue };

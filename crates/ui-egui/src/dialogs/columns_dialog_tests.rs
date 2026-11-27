@@ -29,7 +29,6 @@ fn two_boxes() -> Harness<'static, SlideApp> {
 }
 
 fn harness_of(s: Session) -> Harness<'static, SlideApp> {
-
     let mut h: Harness<'static, SlideApp> = crate::test_harness::harness(s, Services::default());
     h.run_steps(4);
     h

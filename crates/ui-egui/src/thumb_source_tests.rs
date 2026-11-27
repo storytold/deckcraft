@@ -6,7 +6,6 @@ use deckcraft_engine::Session;
 use serde_json::json;
 use std::sync::Arc;
 
-
 #[test]
 fn a_thumbnail_is_rendered_again_only_when_its_slide_or_master_changes() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Session::with_new();

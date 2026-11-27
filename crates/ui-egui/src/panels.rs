@@ -208,13 +208,13 @@ pub mod selpane;
 pub mod thumbs;
 
 #[cfg(test)]
-mod smartart_tests;
-#[cfg(test)]
 mod background_tests;
 #[cfg(test)]
 mod effect_presets_tests;
 #[cfg(test)]
 mod pattern_fill_tests;
+#[cfg(test)]
+mod smartart_tests;
 #[cfg(test)]
 mod thesaurus_tests;
 // PLAN: plan error: panels-w8 must supply panels/format_shape_tests.rs with the moved tests.

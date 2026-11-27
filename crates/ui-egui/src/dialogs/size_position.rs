@@ -29,9 +29,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let w = number("w", selection.map_or(72.0, |x| x.w));
     let h = number("h", selection.map_or(72.0, |x| x.h));
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
-    let mut fields = DialogFields::from_pairs([
-        ("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0),
-    ]);
+    let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
@@ -91,10 +89,8 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
         fields.set(key, value.as_bool().ok_or_else(|| "Lock aspect ratio must be true or false".to_owned())?);
         return Ok(());
     }
-    let changed = DIMENSIONS
-        .iter()
-        .position(|(dimension, scale, _, _)| key == *dimension || key == *scale)
-        .ok_or_else(|| "Unknown size field".to_owned())?;
+    let changed =
+        DIMENSIONS.iter().position(|(dimension, scale, _, _)| key == *dimension || key == *scale).ok_or_else(|| "Unknown size field".to_owned())?;
     let value = value.as_f64().filter(|value| value.is_finite()).ok_or_else(|| "Size and scale must be finite numbers".to_owned())?;
     let base = BASE_FIELDS.map(|key| fields.number(key).unwrap_or(0.0));
     let mut sizes = DIMENSIONS.map(|(key, _, _, _)| fields.number(key).unwrap_or(0.0));

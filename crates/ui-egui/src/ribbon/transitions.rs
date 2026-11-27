@@ -251,4 +251,3 @@ pub(super) fn transition_effect_rows(kind: &str, current: Option<&str>) -> Vec<(
     let opts = deckcraft_model::anim::TRANSITIONS.iter().find(|x| x.0 == kind).map(|x| x.4).unwrap_or(&[]);
     marked_options(opts, current)
 }
-

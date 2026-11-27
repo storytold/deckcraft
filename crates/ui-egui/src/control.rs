@@ -659,13 +659,7 @@ fn set_pane_state(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Re
                 })
                 .transpose()?;
             let rename = rename
-                .map(|index| {
-                    index
-                        .map(|index| {
-                            sections.get(index).map(|_| index).ok_or_else(|| format!("no section {index}"))
-                        })
-                        .transpose()
-                })
+                .map(|index| index.map(|index| sections.get(index).map(|_| index).ok_or_else(|| format!("no section {index}"))).transpose())
                 .transpose()?;
             if let Some(folds) = folds {
                 app.sorter.collapsed = folds.into_iter().collect();
@@ -766,11 +760,9 @@ fn backstage_edit(value: &Value) -> Result<BackstageEdit, String> {
 
 fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
     let mut pane_sizes = app.ui.clone();
-    for (key, size) in [
-        ("paneWidth", &mut pane_sizes.pane_width),
-        ("thumbsWidth", &mut pane_sizes.thumbs_width),
-        ("notesHeight", &mut pane_sizes.notes_height),
-    ] {
+    for (key, size) in
+        [("paneWidth", &mut pane_sizes.pane_width), ("thumbsWidth", &mut pane_sizes.thumbs_width), ("notesHeight", &mut pane_sizes.notes_height)]
+    {
         if let Some(value) = params.get(key) {
             *size = value
                 .as_f64()
@@ -994,7 +986,9 @@ mod tests {
         harness.state_mut().control = Some(ControlChannel::new(receiver));
         let addr = listening.addr;
         let notice = "A notice sent over the socket";
-        let client = std::thread::spawn(move || ControlClient::connect(addr, &token).map_err(|e| format!("{e:?}"))?.call("ui.notify", json!({"text": notice})));
+        let client = std::thread::spawn(move || {
+            ControlClient::connect(addr, &token).map_err(|e| format!("{e:?}"))?.call("ui.notify", json!({"text": notice}))
+        });
         let mut frames = 0;
         while !client.is_finished() && frames < 600 {
             harness.run_steps(1);

@@ -164,11 +164,8 @@ impl ShowFrames {
             doc,
             slide,
         });
-        let unchanged = self
-            .wanted
-            .as_ref()
-            .zip(wanted.as_ref())
-            .is_some_and(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc) && a.slide == b.slide && a.size == b.size);
+        let unchanged =
+            self.wanted.as_ref().zip(wanted.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc) && a.slide == b.slide && a.size == b.size);
         if !unchanged {
             self.next = None;
             if let Some(queues) = &self.queues {
@@ -225,9 +222,11 @@ impl ShowFrames {
                 self.next = Some((key, texture));
             }
         }
-        if self.next.as_ref().is_some_and(|(key, _)| {
-            store.source::<FrameSource>(ctx, key, key.revision()).is_none_or(|source| !Arc::ptr_eq(&source.doc, doc))
-        }) {
+        if self
+            .next
+            .as_ref()
+            .is_some_and(|(key, _)| store.source::<FrameSource>(ctx, key, key.revision()).is_none_or(|source| !Arc::ptr_eq(&source.doc, doc)))
+        {
             self.next = None;
         }
         queues.next.resume();
@@ -440,9 +439,8 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image = render_frame(
-            doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref(),
-        );
+        let image =
+            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -451,11 +449,8 @@ pub(crate) fn prepare(
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
-    let framed: Vec<_> = clips
-        .iter()
-        .filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some())
-        .map(|clip| clip.0)
-        .collect();
+    let framed: Vec<_> =
+        clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
     let skip = if full_screen { vec![] } else { below_playing_video(doc, slide, &framed) };
     let overlay = if skip.is_empty() {
@@ -474,10 +469,8 @@ pub(crate) fn prepare(
     if !animating && !tl.is_empty() {
         show.frames.prefetch_backdrop(ctx, doc, back_key);
     }
-    let wanted = (!animating && show.trans.is_none() && !show.preview_only)
-        .then(|| show.state.peek_next(doc))
-        .flatten()
-        .filter(|&next| !has_gifs(doc, next));
+    let wanted =
+        (!animating && show.trans.is_none() && !show.preview_only).then(|| show.state.peek_next(doc)).flatten().filter(|&next| !has_gifs(doc, next));
     if let Some(queues) = &show.frames.queues {
         let wanted = wanted.map(|slide| entry_key(doc, slide, size));
         queues.next.reprioritize(|queued, priority| (wanted.as_ref() == Some(queued)).then_some(priority));
@@ -494,11 +487,7 @@ pub(crate) fn prepare(
             }
         }
     }
-    if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) {
-        Some(0.0)
-    } else {
-        wake
-    }
+    if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) { Some(0.0) } else { wake }
 }
 
 fn prepare_transition(
@@ -537,15 +526,17 @@ fn prepare_transition(
         let text: Vec<_> = morph
             .text
             .iter()
-            .map(|text| deckcraft_render::TextMorph {
-                old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: morph.mix,
-            })
+            .map(|text| deckcraft_render::TextMorph { old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: morph.mix })
             .collect();
         let paths: Vec<_> = morph
             .paths
             .iter()
             .map(|path| deckcraft_render::PathMorph {
-                id: path.id, from: path.from.clone(), from_box: path.from_box, to_box: path.to_box, t: morph.mix,
+                id: path.id,
+                from: path.from.clone(),
+                from_box: path.from_box,
+                to_box: path.to_box,
+                t: morph.mix,
             })
             .collect();
         let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
@@ -555,9 +546,10 @@ fn prepare_transition(
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
             let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
-            let missing = keys.iter().enumerate().any(|(part, key)| {
-                (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none()
-            });
+            let missing = keys
+                .iter()
+                .enumerate()
+                .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
                 for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
                     if let Some(image) = image {

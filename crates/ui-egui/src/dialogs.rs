@@ -57,25 +57,25 @@ pub mod credits;
 pub(super) mod updates_ui;
 
 #[cfg(test)]
+mod columns_dialog_tests;
+#[cfg(test)]
 mod font_dialog_tests;
+#[cfg(test)]
+mod paragraph_dialog_tests;
+#[cfg(test)]
+mod photo_album_tests;
+#[cfg(test)]
+mod preferences_tests;
 #[cfg(test)]
 mod size_position_tests;
 #[cfg(test)]
-mod columns_dialog_tests;
+mod spelling_tests;
 #[cfg(test)]
-mod photo_album_tests;
+mod tests;
 #[cfg(test)]
 mod theme_colors_tests;
 #[cfg(test)]
 mod theme_fonts_tests;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod spelling_tests;
-#[cfg(test)]
-mod paragraph_dialog_tests;
-#[cfg(test)]
-mod preferences_tests;
 
 /// App-owned dialog state, independent of a UI context.
 #[derive(Default)]
@@ -177,8 +177,8 @@ fn typed_id<D: StackDialog>(host: &DialogHost) -> Option<DialogId> {
     host.get::<D>().map(StackDialog::id)
 }
 
- // PreferencesDialog and AccessibilityDialog publish their routing keys through StackDialog::key.
- // AutoCorrect belongs to Preferences; opening it must preserve the parent's transaction.
+// PreferencesDialog and AccessibilityDialog publish their routing keys through StackDialog::key.
+// AutoCorrect belongs to Preferences; opening it must preserve the parent's transaction.
 fn matching_dialog(host: &DialogHost, key: &str) -> Option<DialogId> {
     match key {
         "paragraph" => typed_id::<craft::text::ui::character::ParagraphDialog>(host),

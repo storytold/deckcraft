@@ -95,12 +95,7 @@ fn commit_values(app: &mut SlideApp, before: &RulerValues, after: &RulerValues) 
     Ok(())
 }
 
-const TAB_ALIGNS: [(&str, TabAlign); 4] = [
-    ("l", TabAlign::Left),
-    ("ctr", TabAlign::Center),
-    ("r", TabAlign::Right),
-    ("dec", TabAlign::Decimal),
-];
+const TAB_ALIGNS: [(&str, TabAlign); 4] = [("l", TabAlign::Left), ("ctr", TabAlign::Center), ("r", TabAlign::Right), ("dec", TabAlign::Decimal)];
 
 fn tab_align(code: &str) -> TabAlign {
     TAB_ALIGNS.iter().find(|(name, _)| *name == code).map_or(TabAlign::Left, |(_, align)| *align)

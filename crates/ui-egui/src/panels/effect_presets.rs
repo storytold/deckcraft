@@ -195,4 +195,3 @@ fn paint_soft(p: &Painter, tile: Rect, radius: f64) {
         p.rect_stroke(r.shrink(i as f32), CornerRadius::same(2), Stroke::new(1.0, c), StrokeKind::Inside);
     }
 }
-

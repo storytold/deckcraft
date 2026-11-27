@@ -46,9 +46,10 @@ impl DeckThumbs {
         match *key {
             ThumbKey::Slide(id) => {
                 let slide = self.doc.slides.iter().find(|slide| slide.id == id)?;
-                let master = self.doc.master_for(slide).and_then(|(master, _)| {
-                    self.doc.masters.iter().find(|candidate| std::ptr::eq(candidate.as_ref(), master))
-                });
+                let master = self
+                    .doc
+                    .master_for(slide)
+                    .and_then(|(master, _)| self.doc.masters.iter().find(|candidate| std::ptr::eq(candidate.as_ref(), master)));
                 Some(Inputs { slide: Some(slide), master })
             }
             ThumbKey::Layout { master, layout } => {
@@ -71,12 +72,7 @@ impl ThumbSource<ThumbKey> for DeckThumbs {
 
     fn revision(&self, key: &ThumbKey, _request: &ThumbRequest) -> Revision {
         let Some(Inputs { slide, master }) = self.inputs(key) else { return Revision::new(0) };
-        Revision::of(&(
-            key,
-            slide.map(|slide| Arc::as_ptr(slide) as usize),
-            master.map(|master| Arc::as_ptr(master) as usize),
-            self.grayscale,
-        ))
+        Revision::of(&(key, slide.map(|slide| Arc::as_ptr(slide) as usize), master.map(|master| Arc::as_ptr(master) as usize), self.grayscale))
     }
 
     fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {

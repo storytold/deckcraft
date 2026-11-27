@@ -19,13 +19,7 @@ const MAX_SIZE: f64 = 400.0;
 const MIN_START: i64 = 1;
 const MAX_START: i64 = 32767;
 
-fn styles(
-    key: &'static str,
-    label: &'static str,
-    cells: &'static [(&'static str, &'static str)],
-    default: &'static str,
-    wide: bool,
-) -> Param {
+fn styles(key: &'static str, label: &'static str, cells: &'static [(&'static str, &'static str)], default: &'static str, wide: bool) -> Param {
     let groups = vec![IconPickerGroup::new(
         "",
         cells

@@ -14,8 +14,7 @@ impl SlideApp {
             .or_else(|| INTERVAL_CHOICES_MINUTES.into_iter().max().and_then(interval_for_minutes));
         let autosave = self.autosave.get_or_insert_with(|| Autosave::new(interval));
         autosave.set_interval(interval);
-        let docs: Vec<_> =
-            self.session.documents().iter().map(|d| AutosaveDoc { id: d.uid, revision: d.revision, dirty: d.is_dirty() }).collect();
+        let docs: Vec<_> = self.session.documents().iter().map(|d| AutosaveDoc { id: d.uid, revision: d.revision, dirty: d.is_dirty() }).collect();
         let due = autosave.due(Instant::now(), docs.iter().copied());
         let mut failure = None;
         for uid in due.discard {

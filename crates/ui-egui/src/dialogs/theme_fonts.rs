@@ -58,7 +58,6 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         .ok_label("Save".into())
         .footer_note("Heading and body fonts for this presentation.")
         .below(|ui, fields| {
-
             Text::new(format!("Heading sample  {}", fields.text("major").unwrap_or_default())).role(TypeRole::Heading).show(ui);
             Text::new(format!("Body sample  {}", fields.text("minor").unwrap_or_default())).role(TypeRole::Body).show(ui);
         })

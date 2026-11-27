@@ -73,11 +73,8 @@ pub(crate) fn color_row_named(
 ) {
     let Some(uid) = app.session.active().map(|st| st.uid) else { return };
     let key = format!("fmt-color:{uid}:{key}");
-    let name = if plain {
-        Label::from(Word::plain("Color"))
-    } else {
-        Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)]))
-    };
+    let name =
+        if plain { Label::from(Word::plain("Color")) } else { Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)])) };
     let mut field = Field::new(label.to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
         Button::new(name.clone()).painted(Word::plain("Color")).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown()).show(ui)
     });

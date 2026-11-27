@@ -1403,7 +1403,14 @@ fn input_target_changes_retract_a_queued_click() {
             let arrow = h.get_by_label("Scroll right").rect().center();
             WindowHost::of(&ctx).inject_move(egui::ViewportId::ROOT, arrow, craft::keymap::Mods::default(), 0.0);
         }
-        WindowHost::of(&ctx).inject_click(egui::ViewportId::ROOT, point, craft::behavior::PointerButton::Primary, 1, craft::keymap::Mods::default(), false);
+        WindowHost::of(&ctx).inject_click(
+            egui::ViewportId::ROOT,
+            point,
+            craft::behavior::PointerButton::Primary,
+            1,
+            craft::keymap::Mods::default(),
+            false,
+        );
         h.state_mut().note_injected(&ctx);
         match case {
             "show" | "show instance" => h.state_mut().start_show(0, true),
@@ -1458,7 +1465,6 @@ fn input_target_changes_retract_a_queued_click() {
         h.state_mut().palette_open = false;
         h.state_mut().palette_state = Default::default();
         if crate::dialogs::modal_open(&ctx) {
-
             crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.close", &json!({})).unwrap().unwrap();
         }
         h.state_mut().ui.tab = original_tab;

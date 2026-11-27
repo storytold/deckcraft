@@ -25,4 +25,3 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
         app.notify(text);
     }
 }
-

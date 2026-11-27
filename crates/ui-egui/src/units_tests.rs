@@ -39,13 +39,7 @@ fn dialog_method(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json
 }
 
 fn dialog_fields(h: &Harness<'_, SlideApp>, key: &str) -> serde_json::Value {
-    crate::control::inspect(h.state(), &h.ctx)["dialogs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["key"] == key)
-        .unwrap()["fields"]
-        .clone()
+    crate::control::inspect(h.state(), &h.ctx)["dialogs"].as_array().unwrap().iter().find(|d| d["key"] == key).unwrap()["fields"].clone()
 }
 
 fn selected_xfrm(app: &SlideApp) -> deckcraft_geom::Xfrm {
@@ -161,10 +155,7 @@ fn ok_and_size(h: &mut Harness<'_, SlideApp>) -> (f64, f64) {
 /// be 960.09 pt; in inches 16:9, A4, B4 and B5 drift the same way).
 #[test]
 fn a_slide_size_preset_gives_its_exact_size() {
-    for (units, label, size) in [
-        (Unit::Centimeters, "Widescreen (16:9)", (960.0, 540.0)),
-        (Unit::Inches, "A4 Paper (210x297 mm)", (780.0, 540.0)),
-    ] {
+    for (units, label, size) in [(Unit::Centimeters, "Widescreen (16:9)", (960.0, 540.0)), (Unit::Inches, "A4 Paper (210x297 mm)", (780.0, 540.0))] {
         let mut h = slide_size_dialog(units, 720.0, 540.0);
         // PLAN: assumed preset: SLIDE_SIZES label (dialogs-w8)
         dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "preset", "value": label}));

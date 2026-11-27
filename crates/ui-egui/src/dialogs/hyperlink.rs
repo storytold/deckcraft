@@ -109,13 +109,15 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _p
         .active()
         .map(|st| st.doc.slides.iter().enumerate().map(|(i, slide)| LinkPlace::new(format!("{}. {}", i + 1, slide.title()), 0)).collect())
         .unwrap_or_default();
-    Ok(Some(host.open(
-        HyperlinkDialog::new(current_link_of(app.session.active()), None)
-            .key("hyperlink".to_owned())
-            .place_groups(vec![LinkPlaceGroup::new("Slide Titles", places)])
-            .parts(HyperlinkParts::Basic)
-            .held_ok(),
-    )))
+    Ok(Some(
+        host.open(
+            HyperlinkDialog::new(current_link_of(app.session.active()), None)
+                .key("hyperlink".to_owned())
+                .place_groups(vec![LinkPlaceGroup::new("Slide Titles", places)])
+                .parts(HyperlinkParts::Basic)
+                .held_ok(),
+        ),
+    ))
 }
 
 /// Applies each held answer once and leaves refused commands open with their reason.

@@ -54,9 +54,9 @@ use deckcraft_model::{LayoutId, MasterId, SlideId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use app::{AppError, key_name};
 #[cfg(test)]
 use app::web_image_files;
+pub use app::{AppError, key_name};
 use canvas::preview;
 pub use canvas::squiggles;
 #[cfg(not(target_arch = "wasm32"))]
@@ -245,15 +245,22 @@ mod browsetheme_tests;
 #[cfg(test)]
 mod compare_tests;
 #[cfg(test)]
+#[path = "datetime_tests.rs"]
+mod datetime_tests;
+#[cfg(test)]
 mod eyedropper_tests;
 #[cfg(test)]
 mod field_frame_tests;
 #[cfg(test)]
 mod gpu_lock;
 #[cfg(test)]
+mod host_save_tests;
+#[cfg(test)]
 mod huge_deck_tests;
 #[cfg(test)]
 mod ime_tests;
+#[cfg(test)]
+mod inbox_tests;
 #[cfg(test)]
 mod last_color_tests;
 #[cfg(test)]
@@ -269,6 +276,10 @@ mod slide_size_tests;
 #[cfg(test)]
 mod split_button_tests;
 #[cfg(test)]
+pub(crate) mod test_harness;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
 mod texture_limit_tests;
 #[cfg(test)]
 mod thumb_source_tests;
@@ -276,14 +287,3 @@ mod thumb_source_tests;
 mod ui_soak_tests;
 #[cfg(test)]
 mod units_tests;
-#[cfg(test)]
-#[path = "datetime_tests.rs"]
-mod datetime_tests;
-#[cfg(test)]
-mod inbox_tests;
-#[cfg(test)]
-mod host_save_tests;
-#[cfg(test)]
-pub(crate) mod test_harness;
-#[cfg(test)]
-mod tests;

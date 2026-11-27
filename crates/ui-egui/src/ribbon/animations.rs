@@ -163,7 +163,15 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 });
             });
             let armed = app.session.anim_painter.is_some();
-            super::home::painter_toggle(app, ui, Icon::AnimationPainter, "Animation\nPainter", "animation.painter", armed, "Animation Painter (double-click to keep it on)");
+            super::home::painter_toggle(
+                app,
+                ui,
+                Icon::AnimationPainter,
+                "Animation\nPainter",
+                "animation.painter",
+                armed,
+                "Animation Painter (double-click to keep it on)",
+            );
         });
     });
     row.group(RibbonGroup::new("timing", "Timing", Icon::Duration.id().into()), |ui| {

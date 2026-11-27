@@ -499,7 +499,6 @@ fn instance_legacy_names(family: &str, style: &str) -> Option<(String, String)> 
     Some((format!("{family} {weight}"), if style_italic(style) { "Italic" } else { "Regular" }.into()))
 }
 
-
 /// One face found in a font file: index, family, style and (variable fonts) the named instance's
 /// axis settings.
 type Found = (u32, String, String, Vec<([u8; 4], f32)>);
@@ -874,7 +873,8 @@ impl FontDb {
 
     /// Invalidates derived family lookups and coverage misses after catalogue changes.
     pub fn invalidate_catalog(&self) {
-        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (self.catalog.generation(), std::collections::HashSet::new());
+        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (self.catalog.generation(), std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]
         self.refresh_misses(true);
     }
@@ -890,9 +890,8 @@ impl FontDb {
     }
 
     fn add_catalog_face(&self, info: &craft::font_catalog::FaceInfo, data: &craft::font_catalog::FontData) {
-        let present = |faces: &[Arc<FontFace>]| {
-            faces.iter().any(|f| f.family.eq_ignore_ascii_case(&info.family) && f.style.eq_ignore_ascii_case(&info.style))
-        };
+        let present =
+            |faces: &[Arc<FontFace>]| faces.iter().any(|f| f.family.eq_ignore_ascii_case(&info.family) && f.style.eq_ignore_ascii_case(&info.style));
         if present(&self.read_faces()) {
             return;
         }
@@ -1545,13 +1544,7 @@ mod font_dir_tests {
         let home = root.join("home/ann");
         let file = root.join("fonts.conf");
         std::fs::write(&file, conf).unwrap();
-        let env = FontEnv {
-            os: Os::Unix,
-            root: root.clone(),
-            home: Some(home.clone()),
-            fontconfig_file: Some(file.clone()),
-            ..FontEnv::default()
-        };
+        let env = FontEnv { os: Os::Unix, root: root.clone(), home: Some(home.clone()), fontconfig_file: Some(file.clone()), ..FontEnv::default() };
         for directory in [
             root.join("usr/share/fonts"),
             home.join(".local/share/fonts"),
@@ -1588,11 +1581,7 @@ mod font_dir_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("fonts.conf");
-        std::fs::write(
-            &file,
-            "<fontconfig><dir>/run/host/user-fonts</dir><dir>/run/host/user-fonts</dir></fontconfig>",
-        )
-        .unwrap();
+        std::fs::write(&file, "<fontconfig><dir>/run/host/user-fonts</dir><dir>/run/host/user-fonts</dir></fontconfig>").unwrap();
         let env = FontEnv { os: Os::Unix, root: root.clone(), flatpak: true, fontconfig_file: Some(file), ..FontEnv::default() };
         for directory in ["run/host/fonts", "run/host/local-fonts", "run/host/user-fonts"] {
             assert_fixture_discovered_after_rescan(env.clone(), &root.join(directory));

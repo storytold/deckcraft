@@ -34,11 +34,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Menu::new("Remove Background").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             for (label, tolerance) in [("Remove Background", 20.0), ("Remove More (looser)", 35.0), ("Remove Less (tighter)", 10.0)] {
-                if MenuItem::command(CommandRef::with_params("picture.removeBackground", json!({"tolerance": tolerance})))
-                    .label(label)
-                    .show(ui)
-                    .ran
-                {
+                if MenuItem::command(CommandRef::with_params("picture.removeBackground", json!({"tolerance": tolerance}))).label(label).show(ui).ran {
                     cx.request_close();
                 }
             }
@@ -85,9 +81,11 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             MenuItem::heading("Recolor").show(ui);
             let sc = app.color_scheme();
             let presets = deckcraft_engine::cmd::recolor::presets();
-            if let Some(preset) = style_grid(ui, TileGrid::new("Recolor").natural_height(true), &presets, None, ThumbAspect::new(40, 30), |cx, rect, id| {
-                paint_recolor(cx, rect, id, &sc)
-            }) {
+            if let Some(preset) =
+                style_grid(ui, TileGrid::new("Recolor").natural_height(true), &presets, None, ThumbAspect::new(40, 30), |cx, rect, id| {
+                    paint_recolor(cx, rect, id, &sc)
+                })
+            {
                 let _ = app.run("picture.recolor", json!({"preset": preset}));
                 cx.request_close();
             }
@@ -144,8 +142,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("picture.styles", "Picture Styles", Icon::QuickStyles.id().into()), |ui| {
         use deckcraft_engine::cmd::picture_style::{STYLES, look};
         let styles: Vec<_> = STYLES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
-        let paints: Vec<_> =
-            styles.iter().map(|(id, _)| move |cx: &ContentPainterCx<'_>, rect| paint_picture_style(cx, rect, look(id))).collect();
+        let paints: Vec<_> = styles.iter().map(|(id, _)| move |cx: &ContentPainterCx<'_>, rect| paint_picture_style(cx, rect, look(id))).collect();
         let items: Vec<_> = styles
             .iter()
             .zip(&paints)
@@ -154,9 +151,8 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let mut more_pick = None;
         let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let grid = TileGrid::new("Picture Styles").card_columns(6).column_rule(ColumnRule::Exactly(6));
-            if let Some(style) = style_grid(ui, grid, &styles, None, ThumbAspect::new(56, 44), |cx, rect, id| {
-                paint_picture_style(cx, rect, look(id))
-            }) {
+            if let Some(style) = style_grid(ui, grid, &styles, None, ThumbAspect::new(56, 44), |cx, rect, id| paint_picture_style(cx, rect, look(id)))
+            {
                 more_pick = Some(style);
                 cx.request_close();
             }
@@ -209,13 +205,10 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
             Divider::horizontal().show(ui);
             for (label, value) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-                if MenuItem::command(CommandRef::with_params(
-                    "picture.crop",
-                    json!({"left": value, "top": value, "right": value, "bottom": value}),
-                ))
-                .label(label)
-                .show(ui)
-                .ran
+                if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": value, "top": value, "right": value, "bottom": value})))
+                    .label(label)
+                    .show(ui)
+                    .ran
                 {
                     cx.request_close();
                 }
@@ -236,16 +229,12 @@ pub(super) fn style_grid(
 ) -> Option<String> {
     let source = keyed(styles, |(id, _)| id.clone());
     let selection = Selection::new(current.cloned().into_iter().collect(), current.cloned(), current.cloned());
-    let out = grid
-        .select(SelectMode::Single)
-        .selection(Bind::given(selection))
-        .caption(CaptionPlace::None)
-        .show_items(ui, &source, &mut |id, _| {
-            let label = styles.iter().find(|(key, _)| key == id).map(|(_, label)| label.clone()).unwrap_or_default();
-            let id = id.clone();
-            let paint = &paint;
-            Tile::new(label).thumb(aspect, move |cx, rect| paint(cx, rect, &id))
-        });
+    let out = grid.select(SelectMode::Single).selection(Bind::given(selection)).caption(CaptionPlace::None).show_items(ui, &source, &mut |id, _| {
+        let label = styles.iter().find(|(key, _)| key == id).map(|(_, label)| label.clone()).unwrap_or_default();
+        let id = id.clone();
+        let paint = &paint;
+        Tile::new(label).thumb(aspect, move |cx, rect| paint(cx, rect, &id))
+    });
     let mut picked = None;
     for event in out.response.events {
         match event {
@@ -274,10 +263,7 @@ fn paint_picture_style(cx: &ContentPainterCx<'_>, r: Rect, lk: Option<deckcraft_
     let r = r.shrink(7.0);
     cx.with_draw(|d| {
         if lk.shadow.is_some() {
-            d.data_fill(
-                &PaintShape::Rect(r.translate(r.size() * SHADOW_OFFSET), CornerRadius::same(2)),
-                DataColor::from(SHADOW),
-            );
+            d.data_fill(&PaintShape::Rect(r.translate(r.size() * SHADOW_OFFSET), CornerRadius::same(2)), DataColor::from(SHADOW));
         }
         let sky = SKY;
         let shape = match lk.preset {
@@ -309,10 +295,7 @@ fn paint_picture_style(cx: &ContentPainterCx<'_>, r: Rect, lk: Option<deckcraft_
         }
         if lk.reflection {
             d.data_fill(
-                &PaintShape::Rect(
-                    Rect::from_min_max(pos2(r.left(), r.bottom() + 1.0), pos2(r.right(), r.bottom() + 5.0)),
-                    CornerRadius::ZERO,
-                ),
+                &PaintShape::Rect(Rect::from_min_max(pos2(r.left(), r.bottom() + 1.0), pos2(r.right(), r.bottom() + 5.0)), CornerRadius::ZERO),
                 DataColor::from(sky.gamma_multiply(0.3)),
             );
         }
@@ -350,10 +333,7 @@ fn paint_recolor(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraft_co
             let c = Color32::from_rgb(rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8);
             let w = r.width() / n as f32;
             d.data_fill(
-                &PaintShape::Rect(
-                    Rect::from_min_size(pos2(r.left() + k as f32 * w, r.top()), vec2(w + 0.5, r.height())),
-                    CornerRadius::ZERO,
-                ),
+                &PaintShape::Rect(Rect::from_min_size(pos2(r.left() + k as f32 * w, r.top()), vec2(w + 0.5, r.height())), CornerRadius::ZERO),
                 DataColor::from(c),
             );
         }

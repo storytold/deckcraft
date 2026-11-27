@@ -101,7 +101,10 @@ pub fn endpoints(x: &Xfrm) -> (Point, Point) {
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
     // Read first: taking the list mutably would unshare the edited slide even when no connector is glued.
-    if !crate::shapes_of(doc, sel).iter().any(|s| matches!(s.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. })) {
+    if !crate::shapes_of(doc, sel)
+        .iter()
+        .any(|s| matches!(s.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. }))
+    {
         return;
     }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };

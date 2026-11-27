@@ -18,11 +18,8 @@ pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
     }
     Divider::horizontal().show(ui);
     let threads = app.session.active().map(|st| threads(&st.doc)).unwrap_or_default();
-    let now = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0);
+    let now =
+        web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok().and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok()).unwrap_or(0);
     let out = CommentsPanel::new(Word::plain("Comments"), &threads, &mut app.comments_pane)
         .header(CommentsHeader::Hosted)
         .form(CommentsForm::Replies)

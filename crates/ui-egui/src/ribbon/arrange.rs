@@ -1,5 +1,4 @@
 use super::{Icon, SlideApp, Ui, json};
-use deckcraft_model::ShapeId;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuEnablement};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -11,12 +10,10 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{self, CommandRef};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::NumberField;
+use deckcraft_model::ShapeId;
 
-const GROUP: [(&str, &str, Icon); 3] = [
-    ("Group", "arrange.group", Icon::Group),
-    ("Ungroup", "arrange.ungroup", Icon::Ungroup),
-    ("Regroup", "arrange.regroup", Icon::Group),
-];
+const GROUP: [(&str, &str, Icon); 3] =
+    [("Group", "arrange.group", Icon::Group), ("Ungroup", "arrange.ungroup", Icon::Ungroup), ("Regroup", "arrange.regroup", Icon::Group)];
 const ROTATE: [(&str, &str, Icon); 4] = [
     ("Rotate Right 90°", "arrange.rotateRight", Icon::RotateRight),
     ("Rotate Left 90°", "arrange.rotateLeft", Icon::RotateLeft),
@@ -76,10 +73,8 @@ pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         MenuItem::command(CommandRef::with_params("arrange.align", json!({"edge": e, "to": to}))).label(l).icon(ic.id()).show(ui);
     }
     Divider::horizontal().show(ui);
-    for (label, dir, icon) in [
-        ("Distribute Horizontally", "horizontal", Icon::DistributeH),
-        ("Distribute Vertically", "vertical", Icon::DistributeV),
-    ] {
+    for (label, dir, icon) in [("Distribute Horizontally", "horizontal", Icon::DistributeH), ("Distribute Vertically", "vertical", Icon::DistributeV)]
+    {
         MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(label).icon(icon.id()).show(ui);
     }
     Divider::horizontal().show(ui);
@@ -109,19 +104,13 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 "arrange.bringForward",
                 "Bring Forward",
                 Icon::BringForward,
-                [
-                    ("Bring Forward", "arrange.bringForward", Icon::BringForward),
-                    ("Bring to Front", "arrange.bringToFront", Icon::BringToFront),
-                ],
+                [("Bring Forward", "arrange.bringForward", Icon::BringForward), ("Bring to Front", "arrange.bringToFront", Icon::BringToFront)],
             ),
             (
                 "arrange.sendBackward",
                 "Send Backward",
                 Icon::SendBackward,
-                [
-                    ("Send Backward", "arrange.sendBackward", Icon::SendBackward),
-                    ("Send to Back", "arrange.sendToBack", Icon::SendToBack),
-                ],
+                [("Send Backward", "arrange.sendBackward", Icon::SendBackward), ("Send to Back", "arrange.sendToBack", Icon::SendToBack)],
             ),
         ] {
             let choices = entries(ui, &options);
@@ -151,10 +140,9 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Menu::new("Align options").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
             // The arrow follows its entries: Ungroup stays reachable while Group is disabled for one selected group.
-            for (id, label, icon, options) in [
-                ("arrange.group", "Group", Icon::Group, GROUP.as_slice()),
-                ("arrange.rotateRight", "Rotate", Icon::Rotate, ROTATE.as_slice()),
-            ] {
+            for (id, label, icon, options) in
+                [("arrange.group", "Group", Icon::Group, GROUP.as_slice()), ("arrange.rotateRight", "Rotate", Icon::Rotate, ROTATE.as_slice())]
+            {
                 let choices = entries(ui, options);
                 let out = SplitButton::command(id, SplitMenu::Entries(&choices))
                     .label(label)
