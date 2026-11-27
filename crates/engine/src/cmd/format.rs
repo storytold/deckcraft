@@ -29,7 +29,10 @@ use font::{
 };
 pub use painter::Painted;
 pub(crate) use painter::apply_painted;
-use painter::{font_add, font_rescan, painter_apply, painter_pick, state};
+use painter::{font_add, font_rescan, painter_apply, painter_enabled, painter_pick, state};
+// PLAN: assumed paragraph::PARAGRAPH_PT_RANGE: RangeInclusive<f64> (dialogs-w8)
+// PLAN: assumed paragraph::COLUMN_COUNT_RANGE: RangeInclusive<u32> (dialogs-w8)
+pub use paragraph::{COLUMN_COUNT_RANGE, PARAGRAPH_PT_RANGE};
 use paragraph::{
     align, align_to, anchor, autofit, bullets, columns, direction, level, line_spacing, margins, numbering, paragraph, paragraph_dialog, rtl, wrap,
 };
@@ -260,7 +263,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text_or_shapes,
             margins
         ),
-        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool}", has_text_or_shapes, painter_pick),
+        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool, on?: bool}", painter_enabled, painter_pick),
         cmd!("format.painterApply", "Paste Formatting", [], Some("Cmd+Shift+V"), "{ids?}", has_text_or_shapes, painter_apply),
         cmd!(query "format.state", "Formatting State", [], None, "{} → the effective formatting at the selection (font, size, bold, …)", has_doc, state),
     ]
@@ -327,6 +330,24 @@ mod tests {
 
     use super::*;
     use crate::{Session, UiRequest};
+
+    #[test]
+    fn an_armed_format_painter_can_disarm_without_a_source_but_cannot_rearm() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "rect"}))?;
+        s.execute("format.painter", &json!({"sticky": true}))?;
+        s.select(|_, sel| {
+            sel.shapes.clear();
+            sel.text = None;
+        })?;
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_some(), "a refused pick keeps the armed painter available to disarm");
+        s.execute("format.painter", &json!({"on": false}))?;
+        assert!(s.painter.is_none());
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_none());
+        Ok(())
+    }
 
     fn shape() -> Session {
         let mut s = Session::with_new();
@@ -601,9 +622,3 @@ mod tests {
         assert_eq!(s.doc().unwrap().history.undo.len(), n);
     }
 }
-
-/// The supported paragraph spacing in points.
-pub const PARAGRAPH_PT_RANGE: std::ops::RangeInclusive<f64> = 0.0..=1584.0;
-
-/// The supported text column counts.
-pub const COLUMN_COUNT_RANGE: std::ops::RangeInclusive<u32> = 1..=16;

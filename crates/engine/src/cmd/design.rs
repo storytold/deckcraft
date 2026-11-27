@@ -28,7 +28,8 @@ use master_view::{
 };
 pub use master_view::{handout_placeholder, notes_placeholder};
 use slide_background::{background, hide_bg_graphics};
-pub use slide_setup::{civil, date_field_text, today};
+// PLAN: assumed slide_setup::SLIDE_SIZE_RANGE: RangeInclusive<f64> (dialogs-w8)
+pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, today};
 use slide_setup::{header_footer, scale_shapes, slide_size};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -309,6 +310,9 @@ mod tests;
 #[cfg(test)]
 mod browse_theme_tests;
 
+#[cfg(test)]
+mod master_view_tests;
+
 /// A master view whose shown state is shared by commands and the ribbon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MasterView {
@@ -321,9 +325,9 @@ pub enum MasterView {
 }
 /// Reports whether the requested master view is shown, or false without a document.
 pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
-    let _ = (s, which);
-    todo!("rb.A24")
+    s.active().is_some_and(|st| match which {
+        MasterView::Slide => st.selection.target != Target::Slides,
+        MasterView::Handout => st.selection.target == Target::Handout,
+        MasterView::Notes => st.selection.target == Target::NotesMaster,
+    })
 }
-
-/// The supported slide dimensions in points.
-pub const SLIDE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 72.0..=4032.0;
