@@ -1,24 +1,70 @@
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use craft::ui::contract::Bind;
+use craft::ui::dialog::DialogHost;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamLayout, ParamResult};
+use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
+use egui::Context;
+use serde_json::{Value, json};
 
-/// Opens this hosted form with the supplied parameters.
-#[allow(dead_code)] // P3(dialogs-w10): dl.A9
-pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
-    let _ = (app, ctx, params);
-    todo!("dl.A9")
+use crate::SlideApp;
+
+/// Opens a modeless symbol palette that inserts at the text caret.
+pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
+    let groups: Vec<_> = [
+        ("Punctuation", "–—‘’“”…•·§¶†‡‰′″‹›«»¡¿"),
+        ("Currency", "$€£¥¢₹₩₽₺₿"),
+        ("Math", "±×÷≠≈≤≥∞√∑∏∫∂∆∇∈∉∩∪⊂⊃∀∃¬∧∨⇒⇔°′"),
+        ("Greek", "αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ"),
+        ("Arrows", "←↑→↓↔↕⇐⇑⇒⇓↖↗↘↙⟵⟶"),
+        ("Shapes", "■□▪▫▲△▶▷▼▽◀◁◆◇○●◎★☆✓✔✗✘♠♣♥♦"),
+    ]
+    .into_iter()
+    .map(|(name, characters)| {
+        IconPickerGroup::new(
+            name,
+            characters
+                .chars()
+                .map(|character| {
+                    let glyph = character.to_string();
+                    IconPickerItem::new(glyph.clone(), glyph.clone()).glyph(glyph)
+                })
+                .collect(),
+        )
+    })
+    .collect();
+    HostedParamDialog::new(ctx, "symbol", DialogFields::new(), move |fields| {
+        let groups = groups.clone();
+        let params = vec![
+            Param::read_only_text("instructions", "", "Click a symbol to insert it at the insertion point.").full_width(),
+            Param::custom("symbol", "Symbols", move |ui, _, cx| {
+                let out = IconPicker::new("Symbols", Bind::given(None::<String>), &groups)
+                    .group_display(IconPickerGroups::Headings)
+                    .search(IconPickerSearch::None)
+                    .show(ui);
+                if let Some(symbol) = out.picked {
+                    cx.request_action(symbol);
+                }
+                out.response
+            })
+            .full_width(),
+        ];
+        ParamDialog::new("symbol", "Symbol", params)
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .close_unchanged(true)
+            .values(Bind::bound(fields))
+    })
+    .modeless()
 }
 
-/// Applies an accepted form result.
-#[allow(dead_code)] // P3(dialogs-w10): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
-    // P3(dialogs-w10): dl.A9
-    let _ = host;
-    let _ = (app, result);
-    todo!("dl.A9")
+/// Completes the palette's Close action without editing text.
+pub(crate) fn finish(_app: &mut SlideApp, _result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
+    Ok(())
 }
 
-/// Runs an action delivered by the Symbol form.
-#[allow(dead_code)] // P3(dialogs-w12): dl.A9
-pub(crate) fn action(app: &mut crate::SlideApp, id: &str) -> Result<(), String> {
-    let _ = (app, id);
-    todo!("dl.A9")
+/// Inserts a symbol requested by the palette at the text caret.
+pub(crate) fn action(app: &mut SlideApp, id: &str) -> Result<(), String> {
+    if app.session.active().is_some_and(|state| state.selection.text.is_none()) {
+        app.run("text.edit", json!({}))?;
+    }
+    app.run("insert.symbol", json!({"text": id})).map(|_| ())
 }

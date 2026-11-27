@@ -27,20 +27,86 @@ pub fn selected_language(app: &SlideApp) -> (String, bool) {
     (props.lang.unwrap_or_else(|| "en-US".into()), props.no_proof == Some(true))
 }
 
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use craft::behavior::{Selection, keyed};
+use craft::ui::contract::{Bind, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::dialog::DialogHost;
+use craft::ui::display::Text;
+use craft::ui::list::{List, ListRow};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use egui::Context;
+use serde_json::{Value, json};
 
-/// Opens this hosted form with the supplied parameters.
-#[allow(dead_code)] // P3(dialogs-w10): dl.A9
-pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
-    let _ = (app, ctx, params);
-    todo!("dl.A9")
+/// Opens proofing language and scope settings for the current selection.
+pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
+    let (language, no_proof) = selected_language(app);
+    let has_selection = deckcraft_engine::cmd::has_text_or_shapes(&app.session).is_ok();
+    let own = (!crate::squiggles::LANGS.iter().any(|(_, tag)| tag.eq_ignore_ascii_case(&language))).then(|| language.clone());
+    let rows: Vec<_> = own
+        .into_iter()
+        .chain(crate::squiggles::LANGS.iter().map(|(_, tag)| (*tag).to_owned()))
+        .map(|tag| {
+            let name = crate::squiggles::display_lang_name(ctx, &tag);
+            let dictionary = deckcraft_engine::spell::dictionary(&tag).is_some();
+            (name, tag, dictionary)
+        })
+        .collect();
+    let fields = DialogFields::from_pairs([("lang", language), ("scope", if has_selection { "sel" } else { "all" }.to_owned())]);
+    HostedParamDialog::new(ctx, "language", fields, move |fields| {
+        let mut scope = Param::new(
+            "scope",
+            "Apply to",
+            ParamKind::radio(
+                vec![("sel".into(), "Selected text".into()), ("all".into(), "Whole presentation".into())],
+                Some(if has_selection { "sel" } else { "all" }.into()),
+            ),
+        )
+        .options_in_row();
+        if !has_selection {
+            scope = scope.disabled_option("sel", "Select text or a shape to apply a language to selected text.");
+        }
+        let rows = rows.clone();
+        let params = vec![
+            scope,
+            Param::custom("lang", "Language", move |ui, fields, _| {
+                let heading =
+                    Text::new(if fields.text("scope") == Some("all") { "Mark all text in the presentation as:" } else { "Mark selected text as:" })
+                        .show(ui);
+                let current = fields.text("lang").and_then(|tag| rows.iter().find(|row| row.1.eq_ignore_ascii_case(tag))).map(|row| row.1.clone());
+                let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
+                let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
+                let out = List::new("Language").select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection)).show_items(
+                    ui,
+                    &source,
+                    &mut |tag, _| {
+                        let row = rows.iter().find(|row| &row.1 == tag);
+                        let mut item = ListRow::new(row.map_or_else(|| tag.clone(), |row| row.0.clone()));
+                        if row.is_some_and(|row| row.2) {
+                            item = item.detail("(dictionary)");
+                        }
+                        item
+                    },
+                );
+                if selection.items.first() != current.as_ref() {
+                    if let Some(tag) = selection.items.first() {
+                        fields.set("lang", tag.clone());
+                    } else {
+                        fields.remove("lang");
+                    }
+                }
+                heading.union(out.response)
+            })
+            .full_width(),
+            // PLAN: plan error: no secondary-text note row in ParamKind
+            Param::read_only_text("dictionary_note", "", "Spelling is checked for languages marked (dictionary).").full_width(),
+            Param::new("noProof", "Do not check spelling or grammar", ParamKind::bool(no_proof)),
+        ];
+        ParamDialog::new("language", "Language", params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
+    })
 }
 
-/// Applies an accepted form result.
-#[allow(dead_code)] // P3(dialogs-w10): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
-    // P3(dialogs-w10): dl.A9
-    let _ = host;
-    let _ = (app, result);
-    todo!("dl.A9")
+/// Applies the accepted proofing language to the chosen scope.
+pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    let command = if fields.text("scope") == Some("all") { "format.languageAll" } else { "format.language" };
+    app.run(command, json!({"lang": fields.text("lang").unwrap_or("en-US"), "noProof": fields.bool("noProof").unwrap_or(false)})).map(|_| ())
 }
