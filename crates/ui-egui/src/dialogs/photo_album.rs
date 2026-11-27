@@ -310,6 +310,7 @@ fn append_picture(dialog: &mut HostedParamDialog, name: &str, bytes: &[u8], tota
 pub(crate) fn each_pass(app: &mut SlideApp, _ctx: &egui::Context, dialog: &mut HostedParamDialog) {
     let files = app.host.files();
     for action in dialog.take_actions() {
+        eprintln!("DIAG create_inserts_the_album_in_one_step: action {action} pick={:?} can_pick={}", app.dialogs.album_pick, files.can_pick());
         if action == "addPictures" && app.dialogs.album_pick.is_none() {
             if files.can_pick() {
                 app.dialogs.album_pick = Some(files.pick(PickRequest::open_many("picture")));

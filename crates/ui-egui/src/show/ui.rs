@@ -232,6 +232,7 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
 fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
+        eprintln!("DIAG leaving_the_ppsx_show_keeps_the_deck_open: show command {command:?}");
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
 }

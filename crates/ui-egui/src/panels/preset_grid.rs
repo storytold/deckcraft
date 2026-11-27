@@ -19,6 +19,7 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     let source = keyed(&presets, |(key, _)| key.clone()).with_text(|(_, label)| label.as_str().into());
 
     let out = TileGrid::new(label.to_owned())
+        .natural_height(true)
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
         .thumb_size(ThumbSize::Small)
