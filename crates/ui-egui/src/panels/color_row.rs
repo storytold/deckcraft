@@ -58,9 +58,22 @@ pub(crate) fn color_row(
     none: Option<&str>,
     on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>),
 ) {
+    color_row_named(app, ui, key, label, label == "Color", none, on_pick);
+}
+
+/// Like [`color_row`], with the opener named by its label alone (`plain`) or as "{label} color".
+pub(crate) fn color_row_named(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    key: &str,
+    label: &str,
+    plain: bool,
+    none: Option<&str>,
+    on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>),
+) {
     let Some(uid) = app.session.active().map(|st| st.uid) else { return };
     let key = format!("fmt-color:{uid}:{key}");
-    let name = if label == "Color" {
+    let name = if plain {
         Label::from(Word::plain("Color"))
     } else {
         Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)]))

@@ -8,7 +8,6 @@ use craft::host::Wake;
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::ui::primitives::{CachedTexture, ContentPainterCx, Revision, TextureStore, TextureStoreOptions, texture_side};
 use egui::{Color32, ColorImage, Context, Rect, Vec2};
-use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,7 +118,7 @@ pub(crate) struct ShowFrames {
     current: Option<(FrameKey, CachedTexture)>,
     next: Option<(FrameKey, CachedTexture)>,
     prepared: Option<PaintFrame>,
-    shown: Cell<Option<usize>>,
+    shown: Option<usize>,
 }
 
 /// Scheduling options for the independent frame, backdrop and preview queues.
@@ -297,7 +296,7 @@ impl ShowFrames {
 
     /// The slide painted last, even after navigation selects its successor.
     pub(crate) fn shown_slide(&self) -> Option<usize> {
-        self.shown.get()
+        self.shown
     }
 
     /// The prepared current presenter picture.
@@ -396,6 +395,7 @@ pub(crate) fn prepare(
     let wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
     if slide >= doc.slides.len() {
         show.frames.current = None;
+        show.frames.shown = None;
         show.frames.prepared = None;
         return wake;
     }
@@ -446,6 +446,7 @@ pub(crate) fn prepare(
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
+    show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
@@ -593,7 +594,6 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     let image = |texture: CachedTexture| cx.painter.image(texture.id, rect, texture.uv(), Color32::WHITE);
     if let Some(texture) = texture(&FrameKey::Frame(frame.key.clone())) {
         image(texture);
-        frames.shown.set(Some(frame.key.slide));
     }
     let mut shapes = vec![];
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {

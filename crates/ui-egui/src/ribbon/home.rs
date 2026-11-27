@@ -408,6 +408,7 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
             })),
         )
         .label(Word::plain("Shape Fill"))
+        .arrow_label("Shape Fill options")
         .icon(Icon::ShapeFill.id())
         .show(ui);
         let last = app.last_outline.clone();
@@ -416,6 +417,7 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
             SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, SHAPE_OUTLINE_KEY))),
         )
         .label(Word::plain("Shape Outline"))
+        .arrow_label("Shape Outline options")
         .icon(Icon::ShapeOutline.id())
         .show(ui);
         let effects = Button::new(Word::plain("Shape Effects"))

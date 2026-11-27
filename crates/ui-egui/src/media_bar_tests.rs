@@ -128,7 +128,7 @@ fn the_media_bar_never_paints_or_clicks_into_the_notes_pane() {
 
     let bar = h.get_by_role_and_label(Role::Toolbar, name.as_str()).rect();
     // PLAN: plan error: the sheet's intersection filter also selects notes and window paint; FullOutput.shapes lacks component ownership for selecting the media bar's shapes (canvas-w5).
-    let shapes: Vec<_> = h.output().shapes.iter().filter(|cs| cs.shape.visual_bounding_rect().intersects(bar)).collect();
+    let shapes: Vec<_> = h.output().shapes.iter().filter(|cs| bar.expand(1.0).contains_rect(cs.shape.visual_bounding_rect())).collect();
     assert!(!shapes.is_empty(), "the bar is still laid out for the selected clip");
     assert!(shapes.iter().all(|cs| cs.clip_rect.max.y <= canvas.max.y + 0.5), "the bar is painted into the notes pane: {shapes:?}");
 

@@ -56,8 +56,8 @@ fn open_dialog(h: &mut Harness<'_, SlideApp>) {
 }
 
 fn press_insert(h: &mut Harness<'_, SlideApp>, ticked: &[usize]) {
-    control(h, "ui.dialog.set", json!({"field": "ticked", "value": ticked}));
-    control(h, "ui.dialog.confirm", json!({}));
+    control(h, "ui.dialog.set", json!({"dialog": "top", "field": "ticked", "value": ticked}));
+    control(h, "ui.dialog.confirm", json!({"dialog": "top"}));
     h.run_steps(4);
 }
 
