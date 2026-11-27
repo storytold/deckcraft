@@ -148,7 +148,7 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
-        Menu::new("Align").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
+        Menu::new("Align options").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
             // PLAN: plan error: SplitButton lacks independent menu enablement; disabled arrange.group blocks enabled Ungroup for one selected group
             for (id, label, icon, options) in [
@@ -185,9 +185,8 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("size", "Size", IconSpec::from(Icon::SlideSize.id())), |ui| {
         Stack::new().show(ui, |ui, _| {
             for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
-                let mut value = initial;
-                let out = NumberField::length(label, Bind::bound(&mut value), lengths).enabled(bx.is_some()).show(ui);
-                if out.response.changed() && let Some(value) = value {
+                let out = NumberField::length(label, Bind::given(initial), lengths).enabled(bx.is_some()).show(ui);
+                if let Some(value) = out.events.committed().and_then(|value| *value) {
                     let _ = app.run("shape.resize", json!({(param): value.max(0.0)}));
                 }
             }

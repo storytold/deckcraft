@@ -41,10 +41,6 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 more_pick = Some(names[i].clone());
                 cx.request_close();
             }
-            // PLAN: plan error: design.browseTheme requires import data; the picker command is app.browseThemeDialog.
-            if Button::command("app.browseThemeDialog").label("Browse for Themes…").show(ui).clicked() {
-                cx.request_close();
-            }
         };
         let output = Gallery::new("Themes", &items, selected.as_ref())
             .tiles(5, 2)
@@ -55,6 +51,8 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         if let Some(name) = output.picked.and_then(|i| names.get(i).cloned()).or(more_pick) {
             let _ = app.run("design.theme", json!({"name": name}));
         }
+        // PLAN: plan error: design.browseTheme requires import data; the picker command is app.browseThemeDialog.
+        Button::command("app.browseThemeDialog").label("Browse for Themes…").icon(Icon::Themes.id()).show(ui);
     });
     if let Some(th) = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.clone())) {
         let variants = deckcraft_model::theme::theme_variants(&th);

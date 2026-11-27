@@ -276,7 +276,7 @@ fn choose(
     current: &'static str,
 ) -> &'static str {
     let source = keyed(rows, |row| row.0).with_text(|row| std::borrow::Cow::Borrowed(row.1));
-    let output = List::new(label).select(SelectMode::Single).sizing(Sizing::Content).selection(Bind::given(Selection::single(current))).show_items(
+    let output = List::new(label).select(SelectMode::Single).sizing(Sizing::Content).natural_height(true).selection(Bind::given(Selection::single(current))).show_items(
         ui,
         &source,
         &mut |key, _| {
