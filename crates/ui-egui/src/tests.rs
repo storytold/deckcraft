@@ -100,7 +100,10 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
         .requests()
         .into_iter()
         .filter(|request| request.kind == craft::host::PickKind::Save)
-        .filter_map(|request| request.file_name.map(std::path::PathBuf::from))
+        .filter_map(|request| {
+            let name = std::path::PathBuf::from(request.file_name?);
+            Some(request.directory.map_or_else(|| name.clone(), |dir| dir.join(&name)))
+        })
         .filter(|path| files.file(path).is_some())
         .collect()
 }

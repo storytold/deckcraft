@@ -402,9 +402,11 @@ impl SlideApp {
         self.sync_backstage();
         self.keyboard(&ctx);
         self.sync_backstage();
+        // The preview clock reads the frame's time once, in the pass that receives the frame's input; a rerun pass of
+        // the same frame shows the same moment.
         if self.show.is_some() {
             self.anim_preview = None;
-        } else if self.tick_anim_preview(ctx.input(|i| i.time)) {
+        } else if ctx.current_pass_index() == 0 && self.tick_anim_preview(ctx.input(|i| i.time)) {
             ctx.request_repaint();
         }
         let show_page = self.show.is_some();
