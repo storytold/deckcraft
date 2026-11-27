@@ -1,32 +1,82 @@
-/// Shows a colour row and reports the selected colour.
-#[allow(dead_code)] // P3(panels-w8): pn.A7
+//! Colour rows share the same conversion and delayed eyedropper route as ribbon menus.
+
+use craft::color_ui::ui::{ColorPick, ThemeColorMenu};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, BodyCx, FieldLayout, Props as _, Show as _, ShowContainer as _};
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::form::Field;
+use craft::ui::popover::Popover;
+use craft::ui::runtime::env::{Env, Label, Word};
+use deckcraft_model::ColorRef;
+use egui::Ui;
+
+use crate::SlideApp;
+use crate::eyedropper::{self, Target};
+
+craft::ui::words! {
+    /// The accessible name of a colour opener beside its property label.
+    struct ColorRowWords {
+        /// `{label}` identifies the property whose colour will be edited.
+        named: template "formatShape.namedColor" = "{label} color";
+    }
+}
+
+fn color_ref(pick: ColorPick) -> Option<Option<ColorRef>> {
+    match pick {
+        ColorPick::Scheme { slot, mods, .. } => Some(Some(mods.into_iter().fold(ColorRef::scheme(slot), ColorRef::with))),
+        ColorPick::Rgb(color) => Some(Some(ColorRef::rgb(color))),
+        ColorPick::None => Some(None),
+        _ => None,
+    }
+}
+
+/// Shows the shared menu body and arms its keyed eyedropper request.
+pub(crate) fn color_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, none: Option<&str>) -> Option<Option<ColorRef>> {
+    let scheme = app.color_scheme();
+    let mut menu = ThemeColorMenu::new(Word::plain("Color"), &scheme).key(key);
+    if let Some(label) = none {
+        menu = menu.none(label.to_owned());
+    }
+    let output = menu.show(ui, cx);
+    if output.eyedropper.is_some() {
+        eyedropper::arm(app, Target::Menu(key.to_owned()));
+    }
+    output.pick.and_then(color_ref)
+}
+
+/// Takes one answer for this opener after its popover has closed.
+pub(crate) fn take_color_answer(app: &mut SlideApp, key: &str) -> Option<Option<ColorRef>> {
+    ThemeColorMenu::take_answer(&mut app.host_answers, key).and_then(color_ref)
+}
+
+/// Shows a labelled colour opener for a semantic target/property key scoped to the active document.
 pub(crate) fn color_row(
-    app: &mut crate::SlideApp,
-    ui: &mut egui::Ui,
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    key: &str,
     label: &str,
     none: Option<&str>,
-    on_pick: impl FnOnce(&mut crate::SlideApp, Option<deckcraft_model::ColorRef>),
+    on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>),
 ) {
-    let _ = (app, ui, label, none, on_pick);
-    todo!("pn.A7")
-}
-
-/// Reports the colour menu or eyedropper answer.
-#[allow(dead_code)] // P3(panels-w8): pn.A15
-pub(crate) fn color_menu(
-    app: &mut crate::SlideApp,
-    ui: &mut egui::Ui,
-    cx: &mut craft::ui::contract::BodyCx<'_>,
-    key: &str,
-    none: Option<&str>,
-) -> Option<Option<deckcraft_model::ColorRef>> {
-    let _ = (app, ui, cx, key, none);
-    todo!("pn.A15")
-}
-
-/// Reports the colour menu or eyedropper answer.
-#[allow(dead_code)] // P3(panels-w8): pn.A15
-pub(crate) fn take_color_answer(app: &mut crate::SlideApp, key: &str) -> Option<Option<deckcraft_model::ColorRef>> {
-    let _ = (app, key);
-    todo!("pn.A15")
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let key = format!("fmt-color:{uid}:{key}");
+    let name = if label == "Color" {
+        Label::from(Word::plain("Color"))
+    } else {
+        Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)]))
+    };
+    let mut field = Field::new(label.to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
+        Button::new(name.clone()).painted(Word::plain("Color")).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown()).show(ui)
+    });
+    field.settle(|_, output| {
+        let mut popup = Popover::new(Word::plain("Color"), Bind::kept().reset(false))
+            .id_salt(&key)
+            .opened_by(&output.response)
+            .show(ui, |ui, cx| color_menu(app, ui, cx, &key, none));
+        let picked = popup.settle(|_, pick| pick.take()).flatten();
+        let answer = take_color_answer(app, &key);
+        if let Some(pick) = picked.or(answer) {
+            on_pick(app, pick);
+        }
+    });
 }
