@@ -288,13 +288,14 @@ fn host_close_prompt_keeps_the_presentation_when_the_save_fails() {
         h.key_press_modifiers(Modifiers::COMMAND, Key::W);
         h.run_steps(3);
         assert!(close_prompt_open(&h));
-        h.get_by_role_and_label(Role::Button, "Save").click();
+        // The window's own Save stays in the tree behind the prompt, hidden and disabled.
+        h.get_by_role(Role::AlertDialog).get_by_role_and_label(Role::Button, "Save").click();
         h.run_steps(4);
         if fail {
             assert_eq!(h.state().session.documents().len(), 1);
             assert!(h.state().session.active().unwrap().is_dirty());
             assert!(close_prompt_open(&h));
-            assert!(h.query_by_label_contains(reason).is_some());
+            assert!(h.get_by_role(Role::AlertDialog).query_all_by_label_contains(reason).next().is_some(), "the prompt says why");
         } else {
             assert!(h.state().session.documents().is_empty());
             assert!(crate::dialogs::open_keys(&h.ctx).is_empty());
@@ -495,8 +496,9 @@ fn a_file_that_cant_be_opened_says_why() {
     page_choice(&h, "Browse").click();
     wait_for_open(&mut h);
     assert!(h.state().session.documents().is_empty());
-    let view = h.get_by_role_and_label(Role::Group, "File view");
-    assert!(view.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node)), "the read failure is visible on the page");
+    // The page stays, with the reason in the window's notice over it.
+    assert!(h.query_by_role_and_label(Role::Group, "File view").is_some(), "the File view stays");
+    assert!(h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node)), "the read failure is visible over the page");
 }
 
 #[test]

@@ -7,7 +7,7 @@ use egui::accesskit::Role;
 use egui::epaint::Shape;
 use egui::{Color32, Rect, Stroke};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -29,25 +29,56 @@ fn distance(a: Color32, b: Color32) -> u8 {
     a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
 }
 
-/// The frame painted for the text field at `field` (its fill and outline): of the rectangles laid
-/// exactly over it (a field's layers may include an unpainted one) the one that stands apart from
-/// `surface`, else the first.
+/// Every rectangle painted, with those nested in shape lists (a field paints its fill and outline as one list).
+fn painted_rects(shapes: &[Shape], out: &mut Vec<egui::epaint::RectShape>) {
+    for shape in shapes {
+        match shape {
+            Shape::Rect(r) => out.push(r.clone()),
+            Shape::Vec(nested) => painted_rects(nested, out),
+            _ => {}
+        }
+    }
+}
+
+/// The frame painted for the text field at `field` (its fill and outline): of the rectangles round
+/// it, no more than twice its size (a combo box's frame also holds its drop-down button; a field's
+/// layers may include an unpainted one), the one that stands apart from `surface`, else the smallest.
 fn frame_at(h: &Harness<'_, SlideApp>, field: Rect, surface: Color32) -> (Color32, Stroke) {
-    let frames: Vec<(Color32, Stroke)> = h
-        .output()
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            Shape::Rect(r) if r.rect.min.distance(field.min) < 2.0 && r.rect.max.distance(field.max) < 2.0 => Some((r.fill, r.stroke)),
-            _ => None,
-        })
+    let shapes: Vec<Shape> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut rects = Vec::new();
+    painted_rects(&shapes, &mut rects);
+    let mut frames: Vec<(Rect, Color32, Stroke)> = rects
+        .into_iter()
+        .filter(|r| r.rect.expand(2.0).contains_rect(field) && r.rect.width() <= field.width() * 2.0 && r.rect.height() <= field.height() * 2.0)
+        .map(|r| (r.rect, r.fill, r.stroke))
         .collect();
+    frames.sort_by(|a, b| a.0.area().total_cmp(&b.0.area()));
     frames
         .iter()
-        .copied()
+        .map(|(_, fill, stroke)| (*fill, *stroke))
         .find(|(fill, stroke)| stands_apart(*fill, *stroke, surface))
-        .or_else(|| frames.first().copied())
+        .or_else(|| frames.first().map(|(_, fill, stroke)| (*fill, *stroke)))
         .unwrap_or_else(|| panic!("no frame painted for the field at {field:?}"))
+}
+
+/// Whether `node` lies inside the group or dialog named `label`.
+fn within(node: &egui_kittest::Node<'_>, label: &str) -> bool {
+    let mut parent = node.parent();
+    while let Some(node) = parent {
+        if node.accesskit_node().label().as_deref() == Some(label) {
+            return true;
+        }
+        parent = node.parent();
+    }
+    false
+}
+
+/// The text fields on one surface: those inside `inside` when given, and none inside `outside`.
+fn fields_on(h: &Harness<'_, SlideApp>, inside: Option<&str>, outside: &[&str]) -> Vec<Rect> {
+    h.query_all_by_role(Role::TextInput)
+        .filter(|node| inside.is_none_or(|label| within(node, label)) && !outside.iter().any(|label| within(node, label)))
+        .map(|node| node.rect())
+        .collect()
 }
 
 /// What `c` shows when painted over the opaque `surface`. `Color32` is premultiplied, so each
@@ -64,9 +95,8 @@ fn stands_apart(fill: Color32, stroke: Stroke, surface: Color32) -> bool {
     outlined || distance(over(fill, surface), surface) >= 16
 }
 
-/// The field stands apart from `surface` by its fill or by its outline.
-fn assert_visible(h: &Harness<'_, SlideApp>, what: &str, surface: Color32) {
-    let fields: Vec<Rect> = h.query_all_by_role(Role::TextInput).map(|n| n.rect()).collect();
+/// Each of `fields` stands apart from `surface` by its fill or by its outline.
+fn assert_visible(h: &Harness<'_, SlideApp>, what: &str, fields: Vec<Rect>, surface: Color32) {
     assert!(!fields.is_empty(), "{what}: no text field");
     for field in fields {
         let (fill, stroke) = frame_at(h, field, surface);
@@ -100,7 +130,7 @@ fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     h.run_steps(3);
     let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
     let raised = color(tokens.color.surface.raised);
-    assert_visible(&h, "Find and Replace", raised);
+    assert_visible(&h, "Find and Replace", fields_on(&h, Some("Find and Replace"), &[]), raised);
     let field = h.get_by_role_and_label(Role::TextInput, "Find what:").rect();
     h.get_by_role_and_label(Role::TextInput, "Find what:").click();
     h.run_steps(2);
@@ -112,11 +142,12 @@ fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
     h.state_mut().ui.pane = Some("thesaurus".into());
     h.run_steps(3);
     let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
-    assert_visible(&h, "Thesaurus pane", color(tokens.color.surface.panel));
+    // The ribbon's and the status bar's fields sit on the window chrome, not on the pane.
+    assert_visible(&h, "Thesaurus pane", fields_on(&h, None, &["Ribbon", "Status Bar"]), color(tokens.color.surface.panel));
 
     let mut h = harness();
     h.state_mut().ui.tab = "Transitions".into();
     h.run_steps(3);
     let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
-    assert_visible(&h, "Transitions ribbon", color(tokens.color.surface.chrome));
+    assert_visible(&h, "Transitions ribbon", fields_on(&h, Some("Ribbon"), &[]), color(tokens.color.surface.chrome));
 }

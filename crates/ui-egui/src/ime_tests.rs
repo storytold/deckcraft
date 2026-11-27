@@ -181,7 +181,15 @@ fn opening_backstage_palette_and_modal_routes_are_explicitly_ineligible() {
                 assert!(WindowDialogs::of(&h.ctx, &WindowKey::main()).with(|host| host.cancel_by_id(&h.ctx, id)));
             }
         }
-        h.run_steps(2);
-        assert_eq!(h.output().platform_output.ime.as_ref().map(|ime| ime.owner), Some(owner), "closing route {route} restores the canvas editor");
+        // The old owner's interrupt goes out first, so the editor may publish a frame later.
+        let mut published = None;
+        for _ in 0..4 {
+            h.run_steps(1);
+            published = h.output().platform_output.ime.as_ref().map(|ime| ime.owner);
+            if published == Some(owner) {
+                break;
+            }
+        }
+        assert_eq!(published, Some(owner), "closing route {route} restores the canvas editor");
     }
 }

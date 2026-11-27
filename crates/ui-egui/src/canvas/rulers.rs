@@ -27,8 +27,9 @@ pub(crate) fn rulers(app: &SlideApp) -> Option<Rulers<'static>> {
     app.ui.ruler.then(|| Rulers::new("Rulers", Bind::given(Point::ZERO)).origin_locked(true).interactive(false))
 }
 
-/// Hosts the paragraph ruler over the full canvas's top strip, outside the clipped picture body.
-pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace, full: egui::Rect) {
+/// Hosts the paragraph ruler over the full canvas's top strip. The body is clipped to the view inside the strips, so
+/// the ruler shows with the clip opened over the canvas again (`strips_clip`), where it takes its own presses.
+pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace, full: egui::Rect, strips_clip: egui::Rect) {
     if !app.ui.ruler || app.session.active().is_none_or(|st| st.selection.text.is_none()) {
         return;
     }
@@ -51,6 +52,8 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
         .collect();
     let (top, _, corner) = Rulers::strips(ui, full);
     let unit = app.session.prefs.units;
+    let body_clip = ui.clip_rect();
+    ui.set_clip_rect(strips_clip);
     let output = TextRuler::new("Text ruler", Bind::given(values.clone()), number("width") as f32)
         .model(ParagraphModel::TextBox)
         .corner(corner)
@@ -59,6 +62,7 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
         .unit(DocUnit::new(ruler_text(unit).kind, UnitKind::POINTS_PER_INCH / Unit::Pixels.points_per_unit()))
         .kind(app.ruler_tab_kind)
         .show_at(ui, top.union(corner));
+    ui.set_clip_rect(body_clip);
     if let Some(kind) = output.kind {
         app.ruler_tab_kind = kind;
     }
