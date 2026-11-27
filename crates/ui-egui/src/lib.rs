@@ -145,7 +145,6 @@ pub struct SlideApp {
     twist_frame: Option<u64>,
     /// The slide text editor that already asked for the keyboard; it asks once per edit session, so a
     /// later click on a ribbon control keeps its focus.
-    text_focus_asked: Option<egui::Id>,
     clock: craft::platform::clock::Clock,
     /// The token-size configuration keeps one identity across frames.
     root: craft::ui::runtime::env::RootEnv,

@@ -414,7 +414,6 @@ pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut Dia
 /// Applies live settings and restores opening values for every external or window Cancel path.
 pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
     for action in host.take_actions(dialog_id("preferences")) {
-        eprintln!("DIAG autocorrect_list_edits_survive_nested_and_preferences_cancel: action {action}");
         match app.run("text.autocorrect", action) {
             Ok(reply) => {
                 if let Some(form) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.autocorrect.as_mut()) {
