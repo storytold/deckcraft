@@ -420,7 +420,8 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
     let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
     show.frames.run_inline(16);
-    assert!(show.apply(ShowAction::Slide(1), &doc, 1.0));
+    let enter = show.state.goto(&doc, 1);
+    assert!(show.apply(enter, &doc, 1.0));
     let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
     let texture = show.frames.current_texture().expect("the prefetched slide is shown");
     assert_eq!(show.frames.shown_slide(), Some(1));
