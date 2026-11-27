@@ -29,8 +29,9 @@ pub(crate) enum ShowCommands {
     /// Visit the last slide in the show's range.
     #[command(label = "Last slide", default = "End")]
     Last,
-    /// Consume a slide number, or advance when none was typed.
-    #[command(label = "Go to typed slide", default = "Enter")]
+    /// Consume a slide number, or advance when none was typed. Plain Enter is the window's, not a shortcut: the page
+    /// runs this for the Enter that no component took, the focused canvas's included.
+    #[command(label = "Go to typed slide")]
     GoToTyped,
     /// Erase a digit, or go back when none was typed.
     #[command(label = "Erase typed digit", default = "Backspace")]
