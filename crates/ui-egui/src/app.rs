@@ -6,7 +6,7 @@ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview, FileTarget, HashMap, InputTarget, Mods, PendingFile, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage,
+    AnimPreview, FileTarget, HashMap, InputTarget, PendingFile, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage,
     dialogs, doc_window, json, media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
