@@ -279,6 +279,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     };
     let mut selection = current.map(Selection::single).unwrap_or_default();
     let source = keyed(&rows, |row: &((usize, Option<usize>), String)| row.0);
+    let (store, pictures) = (&store, &pictures);
     // PLAN: plan error: List::new takes its source through show_items, not a second argument.
     let out = List::new(words.masters.clone())
         .id_salt(("masters", uid))
@@ -291,8 +292,8 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             } else {
                 words.master.fill(&[("name", &doc.masters[master].name)])
             };
-            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumb_aspect(ThumbSize::Large, aspect, |cx, rect| {
-                thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, &store, &pictures)
+            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumb_aspect(ThumbSize::Large, aspect, move |cx, rect| {
+                thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures)
             })
         });
     for event in out.events {

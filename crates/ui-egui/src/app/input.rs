@@ -6,7 +6,7 @@ impl SlideApp {
     /// Reads the owners and layout that give a queued window coordinate its meaning.
     pub(crate) fn input_target(&self, ctx: &egui::Context) -> InputTarget {
         let bits = |value: f32| if value.is_finite() { value.to_bits() } else { 0 };
-        let scroll = crate::ribbon::scroll_position(ctx).x;
+        let scroll = crate::ribbon::scroll_position(self, ctx).x;
         InputTarget {
             documents: self.session.documents().len(),
             active: self.session.active().map(|document| document.uid),

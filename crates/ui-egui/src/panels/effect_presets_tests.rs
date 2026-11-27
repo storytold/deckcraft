@@ -58,7 +58,7 @@ fn the_current_preset_tile_is_marked_selected() {
         for candidate in &radii {
             let label: Label =
                 if *candidate == 0.0 { words.no_glow.clone() } else { words.glow_radius.fill(&[("radius", &candidate.to_string())]).into() };
-            assert_eq!(h.get_by_label(label.as_str()).accesskit_node().is_selected(), Some(candidate == radius), "{radius}: {label}");
+            assert_eq!(h.get_by_label(label.as_str()).accesskit_node().is_selected(), Some(candidate == radius), "{radius}: {}", label.as_str());
         }
     }
 }
