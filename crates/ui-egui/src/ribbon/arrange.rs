@@ -1,7 +1,7 @@
 use super::{Icon, SlideApp, Ui, json};
 use deckcraft_model::ShapeId;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
-use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuEnablement};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::display::Divider;
@@ -150,7 +150,7 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Menu::new("Align options").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
-            // PLAN: plan error: SplitButton lacks independent menu enablement; disabled arrange.group blocks enabled Ungroup for one selected group
+            // The arrow follows its entries: Ungroup stays reachable while Group is disabled for one selected group.
             for (id, label, icon, options) in [
                 ("arrange.group", "Group", Icon::Group, GROUP.as_slice()),
                 ("arrange.rotateRight", "Rotate", Icon::Rotate, ROTATE.as_slice()),
@@ -159,6 +159,7 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 let out = SplitButton::command(id, SplitMenu::Entries(&choices))
                     .label(label)
                     .icon(icon.id())
+                    .menu_enablement(SplitMenuEnablement::Independent)
                     .arrow_label(format!("{label} options"))
                     .show(ui);
                 if let Some(command) = out.chosen {
