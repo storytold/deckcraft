@@ -7,13 +7,11 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        // P3(dialogs-w9): sh.A2
-        SlideApp::new_base(deckcraft_engine::Session::with_new(), Services::default()),
+    let mut h = crate::test_harness::harness_with(
+        deckcraft_engine::Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     );
     h.run_steps(2);
     h
@@ -33,24 +31,28 @@ fn size_button_sets_width_in_one_undo() {
         .unwrap();
     h.state_mut().ui.tab = "Shape Format".into();
     h.run_steps(2);
+    let before = box_of(h.state(), id);
+    let before_undo = h.state().session.active().unwrap().history.undo.len();
+    let label = h.state().session.commands().into_iter().find(|cmd| cmd.id == "shape.sizePosition").unwrap().label;
     h.get_by_label("Size and Position…").click();
     h.run_steps(2);
-    let dlg = h.state().dialog.as_ref().unwrap();
-    assert_eq!(dlg.id, "sizePosition");
-    assert_eq!(dlg.fields.get("w").map(String::as_str), Some("2.78"));
-    assert_eq!(dlg.fields.get("h").map(String::as_str), Some("1.39"));
-    assert_eq!(dlg.fields.get("lock").map(String::as_str), Some("0"));
-    h.state_mut().dialog.as_mut().unwrap().fields.insert("w".into(), "4".into());
-    h.run_steps(1);
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(2);
-    assert!(h.state().dialog.is_none());
-    assert_eq!(box_of(h.state(), id), (40.0, 50.0, 288.0, 100.0, 0.0));
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "sizePosition"));
+    let dialogs = super::inspect(&h.ctx);
+    let dlg = dialogs.as_array().unwrap().iter().find(|dialog| dialog["key"] == "sizePosition").unwrap();
+    assert_eq!(dlg["fields"]["w"].as_f64(), Some(before.2));
+    assert_eq!(dlg["fields"]["h"].as_f64(), Some(before.3));
+    assert_eq!(dlg["fields"]["lock"].as_bool(), Some(false));
+    let width = 4.0 * 72.0;
+    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "w", "value": width}));
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty());
+    assert_eq!(box_of(h.state(), id), (before.0, before.1, width, before.3, before.4));
     let undo = &h.state().session.active().unwrap().history.undo;
-    assert_eq!(undo.last().unwrap().label, "Size and Position…");
+    assert_eq!(undo.last().unwrap().label, label);
+    assert_eq!(undo.len(), before_undo + 1);
     let n = undo.len();
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(box_of(h.state(), id), (40.0, 50.0, 200.0, 100.0, 0.0));
+    assert_eq!(box_of(h.state(), id), before);
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), n - 1);
 }
 
@@ -60,15 +62,27 @@ fn lock_aspect_from_the_dialog_scales_height() {
     let id = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 200.0, 100.0]})).unwrap()["id"]
         .as_u64()
         .unwrap();
+    let before = box_of(h.state(), id);
     h.state_mut().run("shape.sizePosition", json!({})).unwrap();
     h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().unwrap().id, "sizePosition");
-    {
-        let fields = &mut h.state_mut().dialog.as_mut().unwrap().fields;
-        fields.insert("lock".into(), "1".into());
-        fields.insert("w".into(), "4".into());
-    }
-    h.get_by_label("OK").click_accesskit();
+    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "lock", "value": true}));
+    h.get_by_label("Width").click();
     h.run_steps(2);
-    assert_eq!(box_of(h.state(), id), (40.0, 50.0, 288.0, 144.0, 0.0));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_label("Width").type_text("4 in");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let after = box_of(h.state(), id);
+    let width = 4.0 * 72.0;
+    assert_eq!(after, (before.0, before.1, width, before.3 * width / before.2, before.4));
+    assert!(after.3 > before.3, "typing the width scales the height through the linked gesture");
+}
+
+fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value) {
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
+    h.run_steps(4);
 }

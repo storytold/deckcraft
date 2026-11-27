@@ -1,218 +1,107 @@
-use super::{Dialog, SlideApp, Ui, Value, buttons, choice, finite_pt, inches_text, json, json_text, labeled_text, pt_text, seed_once, vec2};
+use craft::text::ui::character::{LineSpacing, ParagraphAlign, ParagraphDialog, ParagraphFormat, SpacingKind, SpecialIndent};
+use craft::ui::dialog::{DialogHost, DialogId};
+use egui::Context;
+use serde_json::{Value, json};
 
-fn seed_paragraph_fields(d: &mut Dialog) {
-    seed_once(d, "align", json_text(d.params.get("align"), "left"));
-    seed_once(d, "before", inches_text(d.params.get("indentLeft")));
-    seed_once(d, "after", inches_text(d.params.get("indentRight")));
-    seed_once(d, "special", json_text(d.params.get("special"), "none"));
-    seed_once(d, "by", inches_text(d.params.get("specialBy")));
-    seed_once(d, "spaceBefore", pt_text(d.params.get("spaceBefore"), 0.0));
-    seed_once(d, "spaceBeforeSeed", pt_text(d.params.get("spaceBefore"), 0.0));
-    seed_once(d, "spaceAfter", pt_text(d.params.get("spaceAfter"), 0.0));
-    seed_once(d, "spaceAfterSeed", pt_text(d.params.get("spaceAfter"), 0.0));
-    seed_once(d, "lineKind", json_text(d.params.get("lineKind"), "multiple"));
-    seed_once(d, "lineValue", pt_text(d.params.get("lineValue"), 1.0));
+use crate::SlideApp;
+
+/// Opens the paragraph format supplied by the engine, whose lengths are points.
+pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
+    Ok(Some(reopen(app, ctx, host, format_of(params))))
 }
 
-fn paragraph_return_params(d: &mut Dialog) -> Value {
-    let before = finite_pt(&d.get("before", "0")).unwrap_or(0.0) * 72.0;
-    let after = finite_pt(&d.get("after", "0")).unwrap_or(0.0) * 72.0;
-    let by = finite_pt(&d.get("by", "0")).unwrap_or(0.0) * 72.0;
-    let space_before = finite_pt(&d.get("spaceBefore", "0")).unwrap_or(0.0);
-    let space_after = finite_pt(&d.get("spaceAfter", "0")).unwrap_or(0.0);
-    let line_value = finite_pt(&d.get("lineValue", "1")).unwrap_or(1.0);
-    let before_same = d.get("spaceBefore", "") == d.get("spaceBeforeSeed", "");
-    let after_same = d.get("spaceAfter", "") == d.get("spaceAfterSeed", "");
-    json!({
-        "align": d.get("align", "left"),
-        "indentLeft": before,
-        "indentRight": after,
-        "special": d.get("special", "none"),
-        "specialBy": by,
-        "spaceBefore": space_before,
-        "spaceBeforeKind": if before_same { d.params.get("spaceBeforeKind").and_then(Value::as_str).unwrap_or("pts") } else { "pts" },
-        "spaceAfter": space_after,
-        "spaceAfterKind": if after_same { d.params.get("spaceAfterKind").and_then(Value::as_str).unwrap_or("pts") } else { "pts" },
-        "lineKind": d.get("lineKind", "multiple"),
-        "lineValue": line_value,
-        "tabs": d.params.get("tabs").cloned().unwrap_or_else(|| json!([])),
-        "defaultTab": d.params.get("defaultTab").cloned().unwrap_or_else(|| json!(72.0)),
-    })
+/// Restores an unapplied paragraph draft after the Tabs dialog finishes.
+pub(crate) fn reopen(_app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, draft: ParagraphFormat) -> DialogId {
+    host.open(ParagraphDialog::new(draft).key("paragraph".to_owned()).held_ok())
 }
 
-fn line_preset_label(kind: &str, value: &str) -> &'static str {
-    if kind == "exactly" {
-        "Exactly"
+/// Applies paragraph formatting or opens Tabs with the unapplied draft.
+pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
+    let _ = host.take::<ParagraphDialog>();
+    let Some(answer) = host.get_mut::<ParagraphDialog>().and_then(ParagraphDialog::take_ok) else { return };
+    let result = if answer.open_tabs {
+        super::tabs::open_from_paragraph(app, ctx, host, answer.format).map(|_| ())
     } else {
-        match value {
-            "1" => "Single",
-            "1.5" => "1.5 lines",
-            "2" => "Double",
-            _ => "Multiple",
-        }
+        params_of(&answer.format).and_then(|params| app.run("format.paragraphDialog", params).map(|_| ()))
+    };
+    if let Some(dialog) = host.get_mut::<ParagraphDialog>() {
+        dialog.answer_ok(result.map_err(Into::into));
     }
 }
 
-/// Home › Paragraph launcher. One OK applies alignment, indentation and spacing together.
-pub(super) fn paragraph_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    ui.set_min_width(460.0);
-    seed_paragraph_fields(d);
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(110.0, 20.0), egui::Label::new("Alignment"));
-        choice(
-            ui,
-            d,
-            "paragraph_align",
-            "Alignment",
-            "align",
-            &[
-                ("left", "Left"),
-                ("center", "Center"),
-                ("right", "Right"),
-                ("justify", "Justify"),
-                ("justLow", "Justify low"),
-                ("distributed", "Distributed"),
-            ],
-        );
+fn format_of(params: &Value) -> ParagraphFormat {
+    let number = |key: &str, default| params[key].as_f64().filter(|n| n.is_finite()).unwrap_or(default) as f32;
+    let mut format = ParagraphFormat::default();
+    format.align = Some(match params["align"].as_str() {
+        Some("center" | "ctr") => ParagraphAlign::Center,
+        Some("right" | "r") => ParagraphAlign::Right,
+        Some("justify" | "just") => ParagraphAlign::Justify,
+        Some("justLow") => ParagraphAlign::JustifyLow,
+        Some("distributed" | "dist") => ParagraphAlign::Distributed,
+        _ => ParagraphAlign::Left,
     });
-    ui.label(egui::RichText::new("Indentation").strong());
-    ui.horizontal(|ui| {
-        let _ = labeled_text(ui, d, "Before text", "before", 64.0);
-        ui.label("in");
-        ui.add_space(12.0);
-        let _ = labeled_text(ui, d, "After text", "after", 64.0);
-        ui.label("in");
+    format.before_text = Some(number("indentLeft", 0.0));
+    format.after_text = Some(Some(number("indentRight", 0.0)));
+    format.special = Some(match params["special"].as_str() {
+        Some("first") => SpecialIndent::FirstLine,
+        Some("hanging") => SpecialIndent::Hanging,
+        _ => SpecialIndent::None,
     });
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(110.0, 20.0), egui::Label::new("Special"));
-        choice(ui, d, "paragraph_special", "Special", "special", &[("none", "None"), ("first", "First line"), ("hanging", "Hanging")]);
-        ui.add_space(8.0);
-        let _ = labeled_text(ui, d, "By", "by", 64.0);
-        ui.label("in");
+    format.by = Some(number("specialBy", 0.0));
+    format.space_before = Some(number("spaceBefore", 0.0));
+    format.space_after = Some(number("spaceAfter", 0.0));
+    format.space_before_kind = spacing_kind(&params["spaceBeforeKind"]);
+    format.space_after_kind = spacing_kind(&params["spaceAfterKind"]);
+    format.line_spacing = Some(if params["lineKind"] == "exactly" {
+        LineSpacing::Exactly(number("lineValue", 18.0))
+    } else {
+        LineSpacing::Multiple(number("lineValue", 1.0))
     });
-    ui.label(egui::RichText::new("Spacing").strong());
-    ui.horizontal(|ui| {
-        let _ = labeled_text(ui, d, "Spacing before", "spaceBefore", 64.0);
-        ui.label("pt");
-        ui.add_space(12.0);
-        let _ = labeled_text(ui, d, "Spacing after", "spaceAfter", 64.0);
-        ui.label("pt");
-    });
-    let mut picked: Option<(&'static str, Option<&'static str>)> = None;
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(110.0, 20.0), egui::Label::new("Line spacing"));
-        let kind = d.get("lineKind", "multiple");
-        let value = d.get("lineValue", "1");
-        let combo =
-            // P3(dialogs-w9): earlier framework ComboBox removal (no contract id)
-            egui::ComboBox::from_id_salt("paragraph_line").selected_text(line_preset_label(&kind, &value)).width(140.0).show_ui(ui, |ui| {
-                for (label, k, v) in [
-                    ("Single", "multiple", Some("1")),
-                    ("1.5 lines", "multiple", Some("1.5")),
-                    ("Double", "multiple", Some("2")),
-                    ("Multiple", "multiple", None),
-                    ("Exactly", "exactly", None),
-                ] {
-                    if ui.selectable_label(line_preset_label(&kind, &value) == label, label).clicked() {
-                        picked = Some((k, v));
-                    }
-                }
-            });
-        let _ = combo.response.labelled_by(field.id);
-        ui.add_space(8.0);
-        let _ = labeled_text(ui, d, "At", "lineValue", 64.0);
-    });
-    if let Some((kind, value)) = picked {
-        d.fields.insert("lineKind".into(), kind.into());
-        if let Some(v) = value {
-            d.fields.insert("lineValue".into(), v.into());
-        } else if kind == "exactly" && finite_pt(&d.get("lineValue", "1")).is_some_and(|n| n <= 9.99) {
-            d.fields.insert("lineValue".into(), "18".into());
-        } else if kind == "multiple" && finite_pt(&d.get("lineValue", "1")).is_some_and(|n| n > 9.99) {
-            d.fields.insert("lineValue".into(), "1".into());
-        }
-    }
-    let mut open_tabs = false;
-    ui.horizontal(|ui| {
-        if ui.button("Tabs…").clicked() {
-            open_tabs = true;
-        }
-    });
-    let (ok, cancel) = buttons(ui, "OK");
-    if open_tabs {
-        let mut tabs = Dialog::new("tabs");
-        tabs.params = json!({
-            "tabs": d.params.get("tabs").cloned().unwrap_or_else(|| json!([])),
-            "defaultTab": d.params.get("defaultTab").cloned().unwrap_or_else(|| json!(72.0)),
-            "returnId": "paragraph",
-            "returnParams": paragraph_return_params(d),
+    format
+}
+
+fn spacing_kind(value: &Value) -> SpacingKind {
+    if value == "pct" { SpacingKind::Lines } else { SpacingKind::Points }
+}
+
+fn params_of(format: &ParagraphFormat) -> Result<Value, String> {
+    let mut params = json!({});
+    if let Some(align) = format.align {
+        params["align"] = json!(match align {
+            ParagraphAlign::Center => "center",
+            ParagraphAlign::Right => "right",
+            ParagraphAlign::Justify => "justify",
+            ParagraphAlign::JustifyLow => "justLow",
+            ParagraphAlign::Distributed => "distributed",
+            _ => "left",
         });
-        app.dialog = Some(tabs);
-        return true;
     }
-    if ok {
-        let Some(before_in) = finite_pt(&d.get("before", "")) else {
-            app.set_status("Indent before text must be a number of inches");
-            return false;
-        };
-        let Some(after_in) = finite_pt(&d.get("after", "")) else {
-            app.set_status("Indent after text must be a number of inches");
-            return false;
-        };
-        let Some(by_in) = finite_pt(&d.get("by", "")) else {
-            app.set_status("Special indent must be a number of inches");
-            return false;
-        };
-        let Some(space_before) = finite_pt(&d.get("spaceBefore", "")) else {
-            app.set_status("Spacing before must be a number");
-            return false;
-        };
-        let Some(space_after) = finite_pt(&d.get("spaceAfter", "")) else {
-            app.set_status("Spacing after must be a number");
-            return false;
-        };
-        let Some(line_value) = finite_pt(&d.get("lineValue", "")) else {
-            app.set_status("Line spacing must be a number");
-            return false;
-        };
-        let mut params = json!({
-            "align": d.get("align", "left"),
-            "indentLeft": before_in * 72.0,
-            "indentRight": after_in * 72.0,
-            "special": d.get("special", "none"),
-            "specialBy": by_in * 72.0,
-            "spaceBefore": space_before,
-            "spaceAfter": space_after,
-            "spaceBeforeKind": if d.get("spaceBefore", "") == d.get("spaceBeforeSeed", "") { d.params.get("spaceBeforeKind").and_then(Value::as_str).unwrap_or("pts") } else { "pts" },
-            "spaceAfterKind": if d.get("spaceAfter", "") == d.get("spaceAfterSeed", "") { d.params.get("spaceAfterKind").and_then(Value::as_str).unwrap_or("pts") } else { "pts" },
+    for (key, value) in [
+        ("indentLeft", format.before_text),
+        ("indentRight", format.after_text.flatten()),
+        ("specialBy", format.by),
+        ("spaceBefore", format.space_before),
+        ("spaceAfter", format.space_after),
+    ] {
+        if let Some(value) = value {
+            params[key] = json!(value);
+        }
+    }
+    if let Some(special) = format.special {
+        params["special"] = json!(match special {
+            SpecialIndent::FirstLine => "first",
+            SpecialIndent::Hanging => "hanging",
+            _ => "none",
         });
-        if d.get("lineKind", "multiple") == "exactly" {
-            params["lineSpacingPt"] = json!(line_value);
-        } else {
-            params["lineSpacing"] = json!(line_value);
-        }
-        if app.run("format.paragraphDialog", params).is_err() {
-            return false;
-        }
     }
-    ok || cancel
-}
-
-/// Opens this typed dialog in the host.
-#[allow(dead_code)] // P3(dialogs-w9): dl.A10
-pub(crate) fn open(
-    app: &mut crate::SlideApp,
-    ctx: &egui::Context,
-    host: &mut craft::ui::dialog::DialogHost,
-    params: &serde_json::Value,
-) -> Result<Option<craft::ui::dialog::DialogId>, String> {
-    let _ = (app, ctx, host, params);
-    todo!("dl.A10")
-}
-
-/// Advances this typed dialog in the host.
-#[allow(dead_code)] // P3(dialogs-w9): dl.A10
-pub(crate) fn pump(app: &mut crate::SlideApp, ctx: &egui::Context, host: &mut craft::ui::dialog::DialogHost) {
-    let _ = (app, ctx, host);
-    todo!("dl.A10")
+    for (key, kind) in [("spaceBeforeKind", format.space_before_kind), ("spaceAfterKind", format.space_after_kind)] {
+        params[key] = json!(if matches!(kind, SpacingKind::Lines) { "pct" } else { "pts" });
+    }
+    match format.line_spacing {
+        Some(LineSpacing::Exactly(value)) => params["lineSpacingPt"] = json!(value),
+        Some(LineSpacing::Multiple(value)) => params["lineSpacing"] = json!(value),
+        Some(_) => return Err("Only multiple or exact line spacing is supported".to_owned()),
+        None => {}
+    }
+    Ok(params)
 }
