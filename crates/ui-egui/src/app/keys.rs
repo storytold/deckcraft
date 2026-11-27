@@ -1,6 +1,5 @@
 use super::{Mods, SlideApp, qat};
 use craft::keymap::{Chord, Key, Mods as KeyMods};
-// PLAN: assumed craft::ui::runtime::focus::has_focus(ctx: &egui::Context) -> bool (shell-w2)
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 
@@ -55,14 +54,14 @@ impl SlideApp {
                         qat::run_index(self, index);
                         continue;
                     }
-                    if focus::has_focus(ctx) {
+                    if focus::has_any(ctx) {
                         continue;
                     }
                     if let Err(error) = self.session.key(key_name(key), mods) {
                         self.set_status(error.to_string());
                     }
                 }
-                egui::Event::Text(text) if !focus::has_focus(ctx) => {
+                egui::Event::Text(text) if !focus::has_any(ctx) => {
                     if self.session.active().is_some_and(|d| d.selection.text.is_some() || d.selection.shapes.len() == 1)
                         && let Err(error) = self.session.type_text(&text)
                     {

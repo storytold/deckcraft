@@ -18,7 +18,7 @@ use crate::icons::Icon;
 
 mod files;
 mod info;
-mod print;
+pub(crate) mod print;
 
 pub use files::split_path;
 use files::{home, new_page, open_page};

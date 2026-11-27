@@ -58,8 +58,7 @@ fn header() -> Stack<'static> {
 }
 
 fn rooms(ctx: &egui::Context, env: &Env, room: Rect, note: bool) -> (Rect, Rect) {
-    // PLAN: assumed Stack::measure_with(&self, ctx: &egui::Context, env: &Env, proposal: Proposal, content: impl FnOnce(&mut Ui, &Env)) -> Vec2 (panels-w2)
-    let height = header().measure_with(ctx, env, Proposal::Ideal, |ui, _| heading(ui, note)).y.min(room.height().max(0.0));
+    let height = header().measure_with_env(ctx, env, Proposal::Ideal, |ui, _| heading(ui, note)).y.min(room.height().max(0.0));
     let head = Rect::from_min_size(room.min, egui::vec2(room.width(), height));
     let body = Rect::from_min_max(head.left_bottom(), room.max);
     (head, body)

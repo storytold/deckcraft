@@ -8,9 +8,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use crate::{Services, SlideApp};
+use crate::Services;
+use crate::test_harness::Framed;
 
-fn harness(with_sections: bool) -> Harness<'static, SlideApp> {
+fn harness(with_sections: bool) -> Harness<'static, Framed> {
     let mut s = Session::with_new();
     for _ in 0..3 {
         s.execute("slide.new", &json!({})).unwrap();
@@ -19,10 +20,11 @@ fn harness(with_sections: bool) -> Harness<'static, SlideApp> {
         s.execute("section.add", &json!({"name": "Alpha", "at": 0})).unwrap();
         s.execute("section.add", &json!({"name": "Beta", "at": 2})).unwrap();
     }
-    let mut app = SlideApp::new_base(s, Services::default());
-    app.ui.view = crate::ViewMode::Sorter;
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
+    let mut h = crate::test_harness::harness_framed(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |app, ui| {
             let rerun = ui.input(|input| !input.events.is_empty());
             app.logic(ui.ctx());
             let _ = inspect::record(ui, egui::Id::new("sorter-trial"), |ui| app.ui(ui));
@@ -31,21 +33,21 @@ fn harness(with_sections: bool) -> Harness<'static, SlideApp> {
                 craft::ui::runtime::frame::discard_pass(ui.ctx(), "exercise the input frame's second pass");
             }
         },
-        app,
     );
+    h.state_mut().ui.view = crate::ViewMode::Sorter;
     h.run_steps(3);
     h
 }
 
-fn section_names(h: &Harness<'_, SlideApp>) -> Vec<String> {
+fn section_names(h: &Harness<'_, Framed>) -> Vec<String> {
     h.state().session.active().unwrap().doc.sections.iter().map(|s| s.name.clone()).collect()
 }
 
-fn section_slides(h: &Harness<'_, SlideApp>) -> Vec<Vec<u32>> {
+fn section_slides(h: &Harness<'_, Framed>) -> Vec<Vec<u32>> {
     h.state().session.active().unwrap().doc.sections.iter().map(|s| s.slides.iter().map(|id| id.0).collect()).collect()
 }
 
-fn double_click(h: &mut Harness<'_, SlideApp>, p: Pos2) {
+fn double_click(h: &mut Harness<'_, Framed>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     for _ in 0..2 {
@@ -58,7 +60,7 @@ fn double_click(h: &mut Harness<'_, SlideApp>, p: Pos2) {
 }
 
 /// Presses at `from`, moves to `to` in a few steps and releases there.
-pub(crate) fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
+pub(crate) fn drag(h: &mut Harness<'_, Framed>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -72,7 +74,7 @@ pub(crate) fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
     h.run_steps(3);
 }
 
-fn fold(h: &mut Harness<'_, SlideApp>, group: usize) {
+fn fold(h: &mut Harness<'_, Framed>, group: usize) {
     let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
     let disclosure = record.hits.iter().find(|hit| hit.part == Some(PartKey::new("group_toggle").at(group as u64))).unwrap().rect.center();
     h.hover_at(disclosure);
@@ -84,7 +86,7 @@ fn fold(h: &mut Harness<'_, SlideApp>, group: usize) {
     h.run_steps(2);
 }
 
-fn header_rect(h: &Harness<'_, SlideApp>, index: usize) -> egui::Rect {
+fn header_rect(h: &Harness<'_, Framed>, index: usize) -> egui::Rect {
     let names = section_names(h);
     let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
     let label = record
@@ -97,15 +99,15 @@ fn header_rect(h: &Harness<'_, SlideApp>, index: usize) -> egui::Rect {
     h.get_by_role_and_label(Role::Heading, label).rect()
 }
 
-fn slide_order(h: &Harness<'_, SlideApp>) -> Vec<u32> {
+fn slide_order(h: &Harness<'_, Framed>) -> Vec<u32> {
     h.state().session.active().unwrap().doc.slides.iter().map(|s| s.id.0).collect()
 }
 
-fn selected_slides(h: &Harness<'_, SlideApp>) -> Vec<u32> {
+fn selected_slides(h: &Harness<'_, Framed>) -> Vec<u32> {
     h.state().session.active().unwrap().selection.slides.iter().map(|s| s.0).collect()
 }
 
-fn selected(h: &Harness<'_, SlideApp>) -> Vec<usize> {
+fn selected(h: &Harness<'_, Framed>) -> Vec<usize> {
     let st = h.state().session.active().unwrap();
     let mut v: Vec<usize> = st.selection.slides.iter().filter_map(|id| st.doc.slide_index(*id)).collect();
     v.sort_unstable();
@@ -222,7 +224,7 @@ fn ctrl_a_selects_every_slide() {
 fn shift_and_ctrl_shift_clicks_select_ranges() {
     use egui::Modifiers;
     let mut h = harness(false);
-    let click = |h: &mut Harness<'_, SlideApp>, n: usize, modifiers: Modifiers| {
+    let click = |h: &mut Harness<'_, Framed>, n: usize, modifiers: Modifiers| {
         h.get_by_label(&n.to_string()).click_modifiers(modifiers);
         h.run_steps(2);
     };
@@ -270,15 +272,11 @@ fn the_outline_view_leaves_footer_date_and_slide_number_out() {
         .map(|text| text.text())
         .filter(|text| !text.is_empty())
         .collect();
-    let mut app = SlideApp::new_base(s, Services::default());
-    app.ui.view = crate::ViewMode::Outline;
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            crate::panels::show_editor(app, ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_framed(s, Services::default(), Harness::builder().with_size(egui::vec2(1400.0, 900.0)), |app, ui| {
+        app.logic(ui.ctx());
+        crate::panels::show_editor(app, ui);
+    });
+    h.state_mut().ui.view = crate::ViewMode::Outline;
     h.run_steps(3);
     let words = craft::ui::runtime::env::Env::of_root(&h.ctx).words::<super::SorterWords>();
     let values: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.value()).collect();

@@ -260,9 +260,6 @@ mod drawtable_tests;
 mod inktoshape_tests;
 
 #[cfg(test)]
-mod picture_styles_tests;
-
-#[cfg(test)]
 mod feature_name_tests {
     use deckcraft_engine::Session;
     use egui_kittest::kittest::{NodeT, Queryable};

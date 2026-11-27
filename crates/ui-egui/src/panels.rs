@@ -15,7 +15,7 @@ use crate::state::ViewMode;
 pub mod animation;
 mod background;
 pub(crate) mod color_row;
-mod comments;
+pub(crate) mod comments;
 mod designer;
 mod effect_presets;
 pub mod format_shape;
