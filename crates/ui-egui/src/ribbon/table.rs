@@ -177,16 +177,24 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
     });
     row.group(RibbonGroup::new("table.draw", "Draw Borders", Icon::Pencil.id().into()), |ui| {
-        use deckcraft_engine::ToolKind;
-        use deckcraft_engine::tools::{DRAW_TABLE, TABLE_ERASER};
-        for (icon, label, preset) in [(Icon::Pencil, "Draw Table", DRAW_TABLE), (Icon::Eraser, "Table Eraser", TABLE_ERASER)] {
-            ToggleButton::command(states::tool_ref(&ToolKind::Shape { preset: preset.into() }, true))
+        for (icon, label, kind) in draw_borders() {
+            ToggleButton::command(states::tool_ref(&kind, true))
                 .icon(icon.id())
                 .label(label)
                 .arrangement(Arrangement::Stacked)
                 .show(ui);
         }
     });
+}
+
+/// The Draw Borders group's toggles.
+pub(super) fn draw_borders() -> [(Icon, &'static str, deckcraft_engine::ToolKind); 2] {
+    use deckcraft_engine::ToolKind;
+    use deckcraft_engine::tools::{DRAW_TABLE, TABLE_ERASER};
+    [
+        (Icon::Pencil, "Draw Table", ToolKind::Shape { preset: DRAW_TABLE.into() }),
+        (Icon::Eraser, "Table Eraser", ToolKind::Shape { preset: TABLE_ERASER.into() }),
+    ]
 }
 
 fn apply_shading(app: &mut SlideApp, pick: Option<ColorRef>) {

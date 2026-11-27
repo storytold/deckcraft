@@ -5,25 +5,35 @@ use craft::ui::contract::{Props as _, Show as _, TooltipSpec};
 use deckcraft_engine::ToolKind;
 use serde_json::json;
 
+/// The Tools group's toggles.
+pub(super) fn tools() -> [(Icon, &'static str, ToolKind); 2] {
+    [
+        (Icon::LassoSelect, "Select", ToolKind::Select),
+        (Icon::Eraser, "Eraser", ToolKind::Ink { mode: "eraser".into(), color: deckcraft_color::Rgba::BLACK, width: 2.0 }),
+    ]
+}
+
+/// The Pens group's toggles.
+pub(super) fn pens() -> [(Icon, &'static str, ToolKind); 5] {
+    [
+        (Icon::Pen, "Black Pen", "pen", deckcraft_color::Rgba::rgb(20, 20, 20), 1.5),
+        (Icon::Pen, "Red Pen", "pen", deckcraft_color::Rgba::rgb(0xD8, 0x3F, 0x3F), 1.5),
+        (Icon::Pen, "Blue Pen", "pen", deckcraft_color::Rgba::rgb(0x2E, 0x6F, 0xD8), 1.5),
+        (Icon::Pencil, "Pencil", "pen", deckcraft_color::Rgba::rgb(90, 90, 90), 1.0),
+        (Icon::HighlighterPen, "Highlighter", "highlighter", deckcraft_color::Rgba::rgb(255, 230, 0), 10.0),
+    ]
+    .map(|(icon, label, mode, color, width)| (icon, label, ToolKind::Ink { mode: mode.into(), color, width }))
+}
+
 /// Opens the drawing tools and ink conversion groups.
 pub(crate) fn draw(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("tools", "Tools", Icon::LassoSelect.id().into()), |ui| {
-        for (icon, label, kind) in [
-            (Icon::LassoSelect, "Select", ToolKind::Select),
-            (Icon::Eraser, "Eraser", ToolKind::Ink { mode: "eraser".into(), color: deckcraft_color::Rgba::BLACK, width: 2.0 }),
-        ] {
+        for (icon, label, kind) in tools() {
             ToggleButton::command(states::tool_ref(&kind, false)).label(label).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });
     row.group(RibbonGroup::new("pens", "Pens", Icon::Pen.id().into()), |ui| {
-        for (icon, label, mode, color, width) in [
-            (Icon::Pen, "Black Pen", "pen", deckcraft_color::Rgba::rgb(20, 20, 20), 1.5),
-            (Icon::Pen, "Red Pen", "pen", deckcraft_color::Rgba::rgb(0xD8, 0x3F, 0x3F), 1.5),
-            (Icon::Pen, "Blue Pen", "pen", deckcraft_color::Rgba::rgb(0x2E, 0x6F, 0xD8), 1.5),
-            (Icon::Pencil, "Pencil", "pen", deckcraft_color::Rgba::rgb(90, 90, 90), 1.0),
-            (Icon::HighlighterPen, "Highlighter", "highlighter", deckcraft_color::Rgba::rgb(255, 230, 0), 10.0),
-        ] {
-            let kind = ToolKind::Ink { mode: mode.into(), color, width };
+        for (icon, label, kind) in pens() {
             ToggleButton::command(states::tool_ref(&kind, false)).label(label).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });

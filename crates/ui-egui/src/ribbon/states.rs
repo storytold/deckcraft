@@ -27,8 +27,14 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         checked(states, id.into(), format["align"].as_str() == Some(align));
     }
 
+    // Every tool toggle the ribbon shows states whether it is the current tool, not only the current one.
+    let current = &app.session.tool.kind;
+    let draw = super::draw::tools().into_iter().chain(super::draw::pens()).map(|(_, _, kind)| (kind, false));
+    for (kind, toggle) in draw.chain(super::table::draw_borders().map(|(_, _, kind)| (kind, true))) {
+        checked(states, tool_ref(&kind, toggle), &kind == current);
+    }
     for toggle in [false, true] {
-        checked(states, tool_ref(&app.session.tool.kind, toggle), true);
+        checked(states, tool_ref(current, toggle), true);
     }
     for (id, mode) in [
         ("view.normal", ViewMode::Normal),
