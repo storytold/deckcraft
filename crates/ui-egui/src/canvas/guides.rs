@@ -1,110 +1,112 @@
-use super::{Color32, CornerRadius, Point, Rect, SlideApp, Stroke, Tokens, Xf, pos2, theme};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
+use craft::behavior::{Axis, EditEvent};
+use craft::ui::canvas::{CanvasSpace, Guide, GuideKey, GuideLine};
+use craft::ui::canvas_controls::{CanvasGrid, GridCrowding, GuideReadout, Guides};
+use craft::ui::contract::{Bind, Show as _};
+use deckcraft_engine::ToolKind;
+use deckcraft_model::DrawGuide;
+use serde_json::json;
 
-/// Selected guide indices for the active document, cleared on a document switch or unexpected guide-list change.
-/// This selection is transient and never saved.
+use crate::SlideApp;
+
+/// Selected guide indices and the document guide list they identify; never saved.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[allow(dead_code)] // P3(canvas-w10): cv.A14
 pub(crate) struct GuideSelection {
-    /// The active document whose guides are selected.
+    /// The document whose guides are selected.
     pub(crate) uid: Option<u64>,
-    /// Indices passed to the guide control and updated from its selection output.
+    /// Indices passed to the control and updated from its selection output.
     pub(crate) guides: Vec<usize>,
+    represented: Vec<DrawGuide>,
 }
 
-/// The presentation's drawing guides; the one being dragged at its new place, labelled with its
-/// distance from the slide's centre in points.
-pub(super) fn draw_guides(app: &SlideApp, painter: &egui::Painter, xf: Xf, slide: Rect, t: &Tokens) {
-    let Some(st) = app.session.active() else { return };
-    let size = st.doc.slide_size;
-    let drag = app.session.tool.guide_drag;
-    for (i, g) in st.doc.guides.iter().enumerate() {
-        let (pos, active) = match drag {
-            Some((di, p)) if di == i => (p, true),
-            _ => (g.pos, app.session.tool.guide_hover == Some(i)),
-        };
-        let col = if active { t.accent } else { Color32::from_rgba_unmultiplied(120, 120, 120, 170) };
-        let stroke = Stroke::new(1.0, col);
-        let (a, b) = if g.vertical {
-            let x = xf.to_screen(Point::new(pos, 0.0)).x;
-            (pos2(x, slide.min.y), pos2(x, slide.max.y))
-        } else {
-            let y = xf.to_screen(Point::new(0.0, pos)).y;
-            (pos2(slide.min.x, y), pos2(slide.max.x, y))
-        };
-        // Dashed, like PowerPoint's guides.
-        let len = (b - a).length();
-        let dir = (b - a) / len.max(1.0);
-        let mut d = 0.0;
-        while d < len {
-            painter.line_segment([a + dir * d, a + dir * (d + 4.0).min(len)], stroke);
-            d += 7.0;
-        }
-        if drag.is_some_and(|(di, _)| di == i) {
-            let centre = if g.vertical { size.width / 2.0 } else { size.height / 2.0 };
-            let off = pos - centre;
-            let side = match (g.vertical, off < 0.0, off > 0.0) {
-                (true, true, _) => " left of centre",
-                (true, _, true) => " right of centre",
-                (false, true, _) => " above centre",
-                (false, _, true) => " below centre",
-                _ => " (centre)",
-            };
-            let label = format!("{:.0} pt{side}", off.abs());
-            let at = if g.vertical { pos2(a.x + 6.0, slide.min.y + 6.0) } else { pos2(slide.min.x + 6.0, a.y + 4.0) };
-            let galley = painter.layout_no_wrap(label, theme::font(11.0), t.text);
-            let r = Rect::from_min_size(at, galley.size()).expand(3.0);
-            painter.rect_filled(r, CornerRadius::same(3), t.card);
-            painter.galley(at, galley, t.text);
-        }
-    }
-}
-
-/// Screen-point distance between grid lines. `spacing` is the grid spacing in slide points;
-/// `scale` maps slide points onto the screen. `None` when the grid would not be a finite set of
-/// lines (bad inputs, or so fine that a line would land on every pixel).
-pub(super) fn grid_line_step(spacing: f64, scale: f32) -> Option<f32> {
-    if !spacing.is_finite() || !(1.0..=288.0).contains(&spacing) || !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let step = (spacing as f32) * scale;
-    if !step.is_finite() || step < 1.0 {
-        return None;
-    }
-    Some(step)
-}
-
-pub(super) fn draw_grid(painter: &egui::Painter, slide: Rect, step: f32) {
-    let stroke = Stroke::new(0.5, Color32::from_black_alpha(40));
-    // A denser grid than this paints a grey slab and costs a frame. Skip it.
-    if !grid_fits(slide.width(), step) || !grid_fits(slide.height(), step) {
+/// Shows the document grid within the slide's bounds.
+pub(crate) fn show_grid(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
+    if !app.ui.gridlines {
         return;
     }
-    let mut x = slide.min.x + step;
-    while x < slide.max.x {
-        painter.line_segment([pos2(x, slide.min.y), pos2(x, slide.max.y)], stroke);
-        x += step;
+    let Some(st) = app.session.active() else { return };
+    let size = st.doc.slide_size;
+    let spacing = app.session.prefs.grid_spacing;
+    let _ = CanvasGrid::new("Grid")
+        .spacing(Vec2::new(spacing, spacing))
+        .origin(Point::ZERO)
+        .bounds(Rect::new(0.0, 0.0, size.width, size.height))
+        .crowding(GridCrowding::Thin)
+        .show_at(ui, space.view.rect);
+}
+
+/// Shows guides keyed by their engine indices and commits the control's edits through commands.
+pub(crate) fn show_guides(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace, canvas: egui::Id) {
+    app.session.tool.guides_visible = app.ui.guides;
+    let Some(st) = app.session.active() else {
+        app.guide_selection = GuideSelection::default();
+        return;
+    };
+    let (uid, original, size) = (st.uid, st.doc.guides.clone(), st.doc.slide_size);
+    let interactive = app.ui.guides && matches!(app.session.tool.kind, ToolKind::Select);
+    let selection = &mut app.guide_selection;
+    if selection.uid != Some(uid) || selection.represented != original || !interactive {
+        selection.guides.clear();
     }
-    let mut y = slide.min.y + step;
-    while y < slide.max.y {
-        painter.line_segment([pos2(slide.min.x, y), pos2(slide.max.x, y)], stroke);
-        y += step;
+    selection.uid = Some(uid);
+    selection.represented.clone_from(&original);
+    if !app.ui.guides {
+        return;
+    }
+    let selected: Vec<_> = selection.guides.iter().map(|&index| GuideKey::new(index as u64)).collect();
+    let guides: Vec<_> = original
+        .iter()
+        .enumerate()
+        .map(|(index, guide)| {
+            let mut value = Guide::new(GuideKey::new(index as u64), if guide.vertical { Axis::Y } else { Axis::X }, guide.pos);
+            value.line = GuideLine::Dashed;
+            value.span = Some((0.0, if guide.vertical { size.height } else { size.width }));
+            value
+        })
+        .collect();
+    let output = Guides::new("Guides", canvas, Bind::given(guides))
+        .interactive(interactive)
+        .selected_guides(&selected)
+        .bounds(Rect::new(0.0, 0.0, size.width, size.height))
+        .readout(GuideReadout::FromCentre)
+        .show_at(ui, space.view.rect);
+    let mut selected = output.select.map_or_else(
+        || app.guide_selection.guides.clone(),
+        |key| key.and_then(|key| usize::try_from(key.get()).ok()).into_iter().collect(),
+    );
+    for event in &output.edit.events {
+        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+            let round = app.session.prefs.snap_to_grid && !craft::ui::runtime::pointer::frame(ui.ctx()).pick_mods.alt;
+            match commit_guides(app, &original, after, round) {
+                Ok(keys) => {
+                    selected = selected.into_iter().filter_map(|index| keys.iter().position(|key| key.get() == index as u64)).collect();
+                    app.guide_selection.represented = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
+                }
+                Err(error) => {
+                    app.set_status(error);
+                    return;
+                }
+            }
+        }
+    }
+    if interactive {
+        app.guide_selection.guides = selected;
     }
 }
 
-fn grid_fits(span: f32, step: f32) -> bool {
-    span.is_finite() && span > 0.0 && step >= 1.0 && span / step <= 800.0
-}
-
-/// Paints or hosts this canvas part over the slide picture.
-#[allow(dead_code)] // P3(canvas-w10): cv.A3
-pub(crate) fn show_grid(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
-    let _ = (app, ui, space);
-    todo!("cv.A3")
-}
-
-/// Paints or hosts this canvas part over the slide picture.
-#[allow(dead_code)] // P3(canvas-w10): cv.A3
-pub(crate) fn show_guides(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
-    let _ = (app, ui, space);
-    todo!("cv.A3")
+fn commit_guides(app: &mut SlideApp, before: &[DrawGuide], after: &[Guide], round: bool) -> Result<Vec<GuideKey>, String> {
+    let guides: Vec<_> = after
+        .iter()
+        .map(|guide| {
+            let original = usize::try_from(guide.key.get()).ok().and_then(|index| before.get(index));
+            // A click or an unmoved member of a group keeps its fractional position.
+            let moved = original.is_none_or(|old| old.pos != guide.position);
+            DrawGuide { vertical: guide.along == Axis::Y, pos: if round && moved { guide.position.round() } else { guide.position } }
+        })
+        .collect();
+    if guides != before {
+        app.run("guide.set", json!({"guides": guides}))?;
+    }
+    // Keys identify the input vector; surviving selections must follow the committed order.
+    Ok(after.iter().map(|guide| guide.key).collect())
 }

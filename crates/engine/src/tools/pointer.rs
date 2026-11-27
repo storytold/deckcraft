@@ -14,6 +14,10 @@ impl Session {
 
     /// What's under `p` on the current slide.
     pub fn hit_test(&self, p: Point, tol: f64) -> Option<Hit> {
+        self.hit_test_with_transform(p, tol, true)
+    }
+
+    fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool) -> Option<Hit> {
         let st = self.active()?;
         // In Edit Points, the edited shape's vertices come first.
         if let Some(id) = self.tool.editing_points(st)
@@ -61,13 +65,15 @@ impl Session {
                         return Some(Hit::Warp { id: *id, index: hd.index });
                     }
                 }
-                let (pts, rot) = box_handles(&x);
-                if (rot - p).hypot() <= tol * 1.8 && st.selection.text.is_none() {
-                    return Some(Hit::Rotate { id: *id });
-                }
-                for (i, q) in pts.iter().enumerate() {
-                    if (*q - p).hypot() <= tol * 1.6 {
-                        return Some(Hit::Resize { id: *id, handle: i as u8 });
+                if transform {
+                    let (pts, rot) = box_handles(&x);
+                    if (rot - p).hypot() <= tol * 1.8 && st.selection.text.is_none() {
+                        return Some(Hit::Rotate { id: *id });
+                    }
+                    for (i, q) in pts.iter().enumerate() {
+                        if (*q - p).hypot() <= tol * 1.6 {
+                            return Some(Hit::Resize { id: *id, handle: i as u8 });
+                        }
                     }
                 }
             }
@@ -96,6 +102,10 @@ impl Session {
 
     /// Feed a pointer event to the active tool. Returns what happened (for agents).
     pub fn pointer(&mut self, ev: PointerEvent) -> Result<Value> {
+        self.pointer_route(ev, None)
+    }
+
+    fn pointer_route(&mut self, ev: PointerEvent, transform_hit: Option<Option<Hit>>) -> Result<Value> {
         let tol = if ev.tol > 0.0 { ev.tol } else { 4.0 };
         let p = Point::new(ev.x, ev.y);
         self.tool.pressure = ev.pressure.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
@@ -106,7 +116,8 @@ impl Session {
         if !matches!(ev.kind, PointerKind::Move) {
             self.settle_composition();
         }
-        match ev.kind {
+        let before_target = self.text_selection().map(|(shape, cell, notes, _, _)| (shape, cell, notes));
+        let result = match ev.kind {
             PointerKind::Move => {
                 if let Some(Drag::Freeform { points, mode, .. }) = &self.tool.drag {
                     let closing = points.len() > 2 && points.first().is_some_and(|s| (*s - p).hypot() <= tol * 2.0);
@@ -117,9 +128,7 @@ impl Session {
                     self.tool.path_closing = closing;
                     return Ok(Value::Null);
                 }
-                self.tool.hover = self.hit_test(p, tol);
-                self.tool.guide_hover =
-                    if self.tool.hover.is_none() && matches!(self.tool.kind, ToolKind::Select) { self.guide_at(p, tol) } else { None };
+                self.tool.hover = self.pointer_hit(p, tol, transform_hit);
                 let line_tool = matches!(&self.tool.kind, ToolKind::Shape { preset } if deckcraft_geom::preset::is_line_like(preset));
                 if line_tool {
                     self.update_sites(p, tol, None);
@@ -129,7 +138,7 @@ impl Session {
                 }
                 Ok(Value::Null)
             }
-            PointerKind::Down => self.down(p, ev.mods, tol),
+            PointerKind::Down => self.down(p, ev.mods, tol, transform_hit),
             PointerKind::Drag => self.drag(p, ev.mods, tol),
             PointerKind::Up => self.up(p, ev.mods),
             PointerKind::DoubleClick => {
@@ -147,6 +156,18 @@ impl Session {
                     Ok(Value::Null)
                 }
             }
+        };
+        let after_target = self.text_selection().map(|(shape, cell, notes, _, _)| (shape, cell, notes));
+        if result.is_ok() && after_target.is_some() && after_target != before_target {
+            self.begin_text_edit_session()?;
+        }
+        result
+    }
+
+    fn pointer_hit(&self, p: Point, tol: f64, transform_hit: Option<Option<Hit>>) -> Option<Hit> {
+        match transform_hit {
+            Some(hit) => hit.or_else(|| self.hit_test_with_transform(p, tol, false)),
+            None => self.hit_test(p, tol),
         }
     }
 
@@ -221,7 +242,7 @@ impl Session {
     }
 
     /// Handle a pointer press and start the applicable tool interaction.
-    fn down(&mut self, p: Point, mods: Mods, tol: f64) -> Result<Value> {
+    fn down(&mut self, p: Point, mods: Mods, tol: f64, transform_hit: Option<Option<Hit>>) -> Result<Value> {
         if let Some(Drag::Freeform { mode, mut points, .. }) = self.tool.drag.clone() {
             // Next click of a freeform: close on the start point, else add a vertex.
             if points.len() > 2 && points.first().is_some_and(|s| (*s - p).hypot() <= tol * 2.0) {
@@ -266,12 +287,15 @@ impl Session {
         }
         // Clicking inside the text being edited moves the caret / starts a text selection.
         let before = self.text_selection();
-        if let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)? {
+        let canonical_transform = matches!(transform_hit, Some(Some(Hit::Resize { .. } | Hit::Rotate { .. })));
+        if !canonical_transform
+            && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)?
+        {
             let press = self.doc()?.selection.text.clone();
             self.tool.drag = Some(Drag::TextSelect { shape, before, press });
             return Ok(json!({"caret": [pos.0, pos.1]}));
         }
-        let hit = self.hit_test(p, tol);
+        let hit = self.pointer_hit(p, tol, transform_hit);
         // Edit Points: drag a vertex, Ctrl-click one to delete it or the outline to add one;
         // a click anywhere else leaves Edit Points.
         if let Some(eid) = self.doc().ok().and_then(|st| self.tool.editing_points(st)) {
@@ -420,14 +444,6 @@ impl Session {
                     let _ = self.execute("animation.painterApply", &json!({"ids": [id]}));
                 }
             }
-            None if self.guide_at(p, tol).is_some() => {
-                // Away from every shape a press on a guide picks the guide up.
-                if let Some(index) = self.guide_at(p, tol) {
-                    let pos = st.doc.guides.get(index).map(|g| g.pos).unwrap_or(0.0);
-                    self.tool.drag = Some(Drag::Guide { index });
-                    self.tool.guide_drag = Some((index, pos));
-                }
-            }
             None => {
                 let add = mods.shift || mods.cmd;
                 self.select(|_, sel| {
@@ -452,18 +468,6 @@ impl Session {
         self.tool.glue = None;
         let mut out = Value::Null;
         match drag {
-            Some(Drag::Guide { index }) => {
-                // Dropped off the slide: the guide is deleted.
-                let (_, pos) = self.tool.guide_drag.take().unwrap_or((index, 0.0));
-                let size = self.doc()?.doc.slide_size;
-                let vertical = self.doc()?.doc.guides.get(index).is_some_and(|g| g.vertical);
-                let limit = if vertical { size.width } else { size.height };
-                out = if pos < 0.0 || pos > limit {
-                    self.execute("guide.delete", &json!({"index": index}))?
-                } else {
-                    self.execute("guide.move", &json!({"index": index, "pos": pos}))?
-                };
-            }
             Some(Drag::Move { moved: false, enter_text: Some((id, at)), .. })
                 // Plain click on text: caret at the click (in a table, in the clicked cell).
                 if self.edit_text_at(id, at)? => {
@@ -603,10 +607,9 @@ impl Session {
 }
 
 impl Session {
-    /// Uses the canonical canvas transform hit for hover and press gestures.
-    /// Keeps ordinary document hits while suppressing transform re-hits on this route.
-    pub fn pointer_with_hit(&mut self, ev: crate::tools::PointerEvent, transform_hit: Option<crate::tools::Hit>) -> crate::Result<serde_json::Value> {
-        let _ = (ev, transform_hit);
-        todo!("cv.A13")
+    /// Uses the canvas's canonical resize/rotate hit for hover and press, preserving its chosen drag on drag/up.
+    /// `None` suppresses transform re-hits while retaining ordinary shape, text and edit-point hits.
+    pub fn pointer_with_hit(&mut self, ev: PointerEvent, transform_hit: Option<Hit>) -> Result<Value> {
+        self.pointer_route(ev, Some(transform_hit))
     }
 }
