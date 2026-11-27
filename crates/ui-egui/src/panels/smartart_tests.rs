@@ -26,7 +26,7 @@ fn text_pane_types_adds_and_demotes() {
     let mut h = harness(s, Services::default());
     h.state_mut().ui.pane = Some("smartart".into());
     h.run_steps(3);
-    assert!(h.query_by_label("Text Pane").is_some());
+    assert!(h.query_all_by_label("Text Pane").any(|n| n.accesskit_node().role() != egui::accesskit::Role::Button), "the pane is titled");
     let initial = levels(&h);
 
     line(&h, "Build").click();
@@ -113,7 +113,7 @@ fn home_convert_to_smartart_gallery_converts_the_text() {
     h.get_by_label("Convert to Diagram").click();
     h.run_steps(3);
     let layout = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(kind, _)| *kind == "blockList").unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, layout.1).click();
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).click();
     h.run_steps(3);
     let st = h.state().session.active().unwrap();
     let (_, d) = deckcraft_engine::cmd::smartart::selected(st).expect("the text became a Diagram graphic");
@@ -135,12 +135,12 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     );
     h.state_mut().ui.tab = "SmartArt Design".into();
     h.run_steps(3);
-    h.get_by_label("Layouts").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Layouts").click();
     h.run_steps(3);
     let first = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert!(first.entries > 0, "gallery pictures were drawn");
     let layout = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(kind, _)| *kind == "verticalBoxList").unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, layout.1).hover();
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).hover();
     // The tile's rich tip opens after the pointer rests; each harness step advances 1/60 s.
     h.run_steps(60);
     let hovered = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
@@ -148,7 +148,7 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     h.run_steps(60);
     let settled = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert_eq!(settled.entries, hovered.entries, "pictures are cached, not redrawn every frame");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, layout.1).click();
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).click();
     h.run_steps(3);
     let st = h.state().session.active().unwrap();
     assert_eq!(deckcraft_engine::cmd::smartart::selected(st).unwrap().1.kind, layout.0);

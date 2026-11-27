@@ -74,7 +74,7 @@ fn lock_aspect_from_the_dialog_scales_height() {
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty(), "Enter in the width field is OK");
     let after = box_of(h.state(), id);
     let width = 4.0 * 72.0;
     assert_eq!(after, (before.0, before.1, width, before.3 * width / before.2, before.4));

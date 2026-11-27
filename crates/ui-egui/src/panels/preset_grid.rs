@@ -22,6 +22,7 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
         .natural_height(true)
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
+        .natural_height(true)
         .thumb_size(ThumbSize::Small)
         .natural_height(true)
         .selection(Bind::given(selection))

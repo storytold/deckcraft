@@ -364,7 +364,7 @@ mod tests {
     fn names_round_trip_and_are_unique() {
         assert!(
             geometry::text_face().is_some(),
-            "icon coverage requires CRAFT_FONTS_DIR to embed a parseable Inter Regular face"
+            "icon coverage requires the framework's parseable Inter Regular face"
         );
         register();
         register();

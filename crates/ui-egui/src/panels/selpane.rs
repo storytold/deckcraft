@@ -181,6 +181,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         .rename(true)
         .rename_column(NAME)
         .header(false)
+        .natural_height(true)
         .columns(vec![
             ColumnSpec::new(NAME, "", craft::behavior::ColumnWidth::fill(1.0)),
             ColumnSpec::toggle(EYE, "", ToggleColumn::default()).icon(Icon::Eye.id()),
