@@ -10,19 +10,18 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use crate::{Services, SlideApp, theme};
+use crate::{Services, SlideApp};
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
-    // The app keeps asking for frames, so step instead of run().
+fn harness() -> Harness<'static, SlideApp> {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.state_mut().ui.brightness = Default::default();
     h.run_steps(3);
     h
+}
+
+fn color(c: craft::theme::color::Rgba) -> Color32 {
+    let [r, g, b, a] = c.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// The largest per-channel difference between two colours.
@@ -87,35 +86,28 @@ fn only_a_painted_fill_or_outline_stands_apart() {
 
 #[test]
 fn light_text_fields_show_in_dialogs_panes_and_the_ribbon() {
-    let light = theme::Tokens::light();
-
-    // Home › Find: "Find what:" in the dialog card.
-    // P3(shell-w10): sh.A2
-    let mut h = harness(SlideApp::new_base(Session::with_new(), Services::default()));
-    h.state_mut().run("app.find", json!({})).unwrap();
+    let mut h = harness();
+    h.state_mut().open_dialog("find-replace", json!({}));
     h.run_steps(3);
-    assert_visible(&h, "Find and Replace", h.ctx.global_style().visuals.window_fill);
-    // Still visible with the keyboard in it.
-    let field = h.get_by_role(Role::TextInput).rect();
-    h.get_by_role(Role::TextInput).click();
+    let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
+    let raised = color(tokens.color.surface.raised);
+    assert_visible(&h, "Find and Replace", raised);
+    let field = h.get_by_role_and_label(Role::TextInput, "Find what:").rect();
+    h.get_by_role_and_label(Role::TextInput, "Find what:").click();
     h.run_steps(2);
-    assert!(h.ctx.memory(|m| m.focused().is_some()), "the click puts the keyboard in the field");
+    assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "Find what: holds keyboard focus");
     let (fill, stroke) = frame_at(&h, field);
-    // Same surface as the dialog check above: the field sits on the dialog's window fill.
-    let surface = h.ctx.global_style().visuals.window_fill;
-    assert!(stands_apart(fill, stroke, surface), "focused field: fill {fill:?}, outline {stroke:?}");
+    assert!(stands_apart(fill, stroke, raised), "focused field: fill {fill:?}, outline {stroke:?}");
 
-    // Review › Thesaurus: the search box on the task pane.
-    // P3(shell-w10): sh.A2
-    let mut h = harness(SlideApp::new_base(Session::with_new(), Services::default()));
+    let mut h = harness();
     h.state_mut().ui.pane = Some("thesaurus".into());
     h.run_steps(3);
-    assert_visible(&h, "Thesaurus pane", light.card);
+    let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
+    assert_visible(&h, "Thesaurus pane", color(tokens.color.surface.panel));
 
-    // Transitions › Duration: the spinner on the ribbon.
-    // P3(shell-w10): sh.A2
-    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
-    app.ui.tab = "Transitions".into();
-    let h = harness(app);
-    assert_visible(&h, "Transitions ribbon", light.card);
+    let mut h = harness();
+    h.state_mut().ui.tab = "Transitions".into();
+    h.run_steps(3);
+    let tokens = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.clone();
+    assert_visible(&h, "Transitions ribbon", color(tokens.color.surface.chrome));
 }

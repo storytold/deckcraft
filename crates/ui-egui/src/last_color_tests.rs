@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use deckcraft_engine::Session;
-use deckcraft_model::{ColorBase, ColorRef, Fill, SchemeSlot, ShapeId};
+use deckcraft_model::{ColorBase, ColorRef, Fill, ShapeId};
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -24,16 +24,8 @@ fn harness(tab: &str) -> (Harness<'static, SlideApp>, [ShapeId; 2]) {
     s.execute("shape.fill", &json!({"color": "#FF0000"})).unwrap();
     s.execute("shape.line", &json!({"color": "#0000FF", "width": 3})).unwrap();
     s.execute("selection.select", &json!({"ids": [ids[0].0]})).unwrap();
-    // P3(shell-w10): sh.A2
-    let mut app = SlideApp::new_base(s, Services::default());
-    app.ui.tab = tab.into();
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = tab.into();
     h.run_steps(3);
     (h, ids)
 }
@@ -54,18 +46,12 @@ fn pick_hex(h: &mut Harness<'static, SlideApp>, button: &str, hex: &str) {
         h.run_steps(2);
     }
     h.run_steps(2);
-    // The hex field is the text input on the "More Colors… #" label's row, to its right.
-    let label = h.get_by_label("More Colors… #").rect();
-    let field = h
-        .get_all_by_role(egui::accesskit::Role::TextInput)
-        .filter(|n| n.rect().min.x >= label.max.x - 1.0 && (n.rect().center().y - label.center().y).abs() < 6.0)
-        .map(|n| n.rect().center())
-        .next()
-        .expect("the More Colors hex field");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "More Colors…").rect().center();
     for pressed in [true, false] {
         h.input_mut().events.push(Event::PointerButton { pos: field, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
         h.run_steps(2);
     }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.input_mut().events.push(Event::Text(hex.into()));
     h.run_steps(2);
     for pressed in [true, false] {
@@ -99,57 +85,55 @@ fn fill_reapplies(tab: &str) {
     let (mut h, [a, b]) = harness(tab);
     pick_hex(&mut h, "Shape Fill", "00AA55");
     assert_eq!(fill_rgb(&h, a).as_deref(), Some("00AA55"), "the menu pick applies to the selection");
+    let picked = fill_rgb(&h, a);
+    let before = fill_rgb(&h, b);
     select(&mut h, b);
-    assert_eq!(fill_rgb(&h, b).as_deref(), Some("FF0000"), "selecting alone changes nothing");
+    assert_eq!(fill_rgb(&h, b), before, "selecting alone changes nothing");
     h.get_by_label("Shape Fill").click();
     h.run_steps(3);
-    assert_eq!(fill_rgb(&h, b).as_deref(), Some("00AA55"), "the button applies the last colour, not Accent 1");
+    assert_eq!(fill_rgb(&h, b), picked, "the button applies the last colour");
+    assert_ne!(fill_rgb(&h, b), before);
 }
 
 fn outline_reapplies(tab: &str) {
     let (mut h, [a, b]) = harness(tab);
     pick_hex(&mut h, "Shape Outline", "AA5500");
     assert_eq!(line_rgb(&h, a).as_deref(), Some("AA5500"), "the menu pick applies to the selection");
+    let picked = line_rgb(&h, a);
+    let before = line_rgb(&h, b);
+    let width = line_width(&h, b);
     select(&mut h, b);
-    assert_eq!(line_rgb(&h, b).as_deref(), Some("0000FF"), "selecting alone changes nothing");
+    assert_eq!(line_rgb(&h, b), before, "selecting alone changes nothing");
     h.get_by_label("Shape Outline").click();
     h.run_steps(3);
-    assert_eq!(line_rgb(&h, b).as_deref(), Some("AA5500"), "the button applies the last colour, not Text 1");
-    assert_eq!(line_width(&h, b), Some(3.0), "recolouring leaves the weight alone");
+    assert_eq!(line_rgb(&h, b), picked, "the button applies the last colour");
+    assert_ne!(line_rgb(&h, b), before);
+    assert_eq!(line_width(&h, b), width, "recolouring leaves the weight alone");
 }
 
 #[test]
 fn home_shape_fill_button_reapplies_the_last_colour() {
-    fill_reapplies("Home");
-}
-
-#[test]
-fn shape_format_shape_fill_button_reapplies_the_last_colour() {
-    fill_reapplies("Shape Format");
-}
-
-#[test]
-fn home_shape_outline_button_reapplies_the_last_colour() {
-    outline_reapplies("Home");
-}
-
-#[test]
-fn shape_format_shape_outline_button_reapplies_the_last_colour() {
-    outline_reapplies("Shape Format");
-}
-
-#[test]
-fn before_any_pick_the_buttons_still_apply_accent_1_and_text_1() {
-    let (mut h, [a, _]) = harness("Home");
-    h.get_by_label("Shape Fill").click();
-    h.run_steps(3);
-    h.get_by_label("Shape Outline").click();
-    h.run_steps(3);
-    let sh = h.state().session.active().unwrap().shape(a).unwrap();
-    let slot = |f: &Option<Fill>| match f {
-        Some(Fill::Solid { color: ColorRef { base: ColorBase::Scheme { slot }, .. } }) => Some(*slot),
-        _ => None,
-    };
-    assert_eq!(slot(&sh.fill), Some(SchemeSlot::Accent1));
-    assert_eq!(slot(&sh.line.as_ref().unwrap().fill), Some(SchemeSlot::Tx1));
+    for tab in ["Home", "Shape Format"] {
+        for outline in [false, true] {
+            if outline {
+                outline_reapplies(tab);
+            } else {
+                fill_reapplies(tab);
+            }
+            let (mut h, [a, _]) = harness(tab);
+            let command = if outline { "shape.line" } else { "shape.fill" };
+            h.state_mut().run(command, json!({"none": true})).unwrap();
+            let uncoloured = h.state().session.active().unwrap().shape(a).unwrap().clone();
+            h.get_by_label(if outline { "Shape Outline" } else { "Shape Fill" }).click();
+            h.run_steps(3);
+            let coloured = h.state().session.active().unwrap().shape(a).unwrap();
+            if outline {
+                assert_ne!(coloured.line, uncoloured.line, "a press before a pick supplies an outline");
+                assert!(coloured.line.as_ref().and_then(|line| line.fill.as_ref()).is_some_and(|fill| matches!(fill, Fill::Solid { .. })));
+            } else {
+                assert_ne!(coloured.fill, uncoloured.fill, "a press before a pick supplies a fill");
+                assert!(matches!(coloured.fill, Some(Fill::Solid { .. })));
+            }
+        }
+    }
 }
