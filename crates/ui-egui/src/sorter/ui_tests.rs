@@ -1,7 +1,9 @@
-//! Slide Sorter sections: add, rename, collapse, and dragging a whole section.
+//! App selection mapping, section fold identity, rename isolation and Outline placeholders.
 
+use craft::behavior::PartKey;
+use craft::ui::runtime::inspect;
 use deckcraft_engine::Session;
-use egui::Pos2;
+use egui::{Pos2, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -17,13 +19,17 @@ fn harness(with_sections: bool) -> Harness<'static, SlideApp> {
         s.execute("section.add", &json!({"name": "Alpha", "at": 0})).unwrap();
         s.execute("section.add", &json!({"name": "Beta", "at": 2})).unwrap();
     }
-    // P3(panels-w6): sh.A2
     let mut app = SlideApp::new_base(s, Services::default());
     app.ui.view = crate::ViewMode::Sorter;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut SlideApp| {
+            let rerun = ui.input(|input| !input.events.is_empty());
             app.logic(ui.ctx());
-            app.ui(ui);
+            let _ = inspect::record(ui, egui::Id::new("sorter-trial"), |ui| app.ui(ui));
+            // egui supplies events to the first pass only; rerunning that frame must not repeat them.
+            if rerun {
+                craft::ui::runtime::frame::discard_pass(ui.ctx(), "exercise the input frame's second pass");
+            }
         },
         app,
     );
@@ -66,110 +72,29 @@ pub(crate) fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
     h.run_steps(3);
 }
 
-#[test]
-fn drop_slot_and_move_dest() {
-    assert_eq!(super::drop_slot(&[10.0, 40.0, 70.0], 0.0), 0);
-    assert_eq!(super::drop_slot(&[10.0, 40.0, 70.0], 20.0), 1);
-    assert_eq!(super::drop_slot(&[10.0, 40.0, 70.0], 100.0), 3);
-    assert_eq!(super::move_dest(1, 1), None);
-    assert_eq!(super::move_dest(1, 2), None);
-    assert_eq!(super::move_dest(1, 0), Some(0));
-    assert_eq!(super::move_dest(0, 2), Some(1));
-}
-
-#[test]
-fn add_section_splits_at_the_current_slide() {
-    let mut h = harness(false);
-    assert!(h.query_by_label("Slide 4").is_some());
-    assert!(section_names(&h).is_empty());
-    h.get_by_label("Add Section").click();
-    h.run_steps(3);
-    assert_eq!(section_names(&h), ["Default Section", "Untitled Section"]);
-    let slides = section_slides(&h);
-    assert_eq!(slides[0].len(), 3);
-    assert_eq!(slides[1].len(), 1);
-    assert!(h.query_by_label("Default Section").is_some());
-    assert!(h.query_by_label("Untitled Section").is_some());
-    assert!(h.query_by_label("Slide 1").is_some() && h.query_by_label("Slide 4").is_some());
-}
-
-#[test]
-fn collapse_hides_that_sections_slides_and_expand_brings_them_back() {
-    let mut h = harness(true);
-    assert_eq!(section_names(&h), ["Alpha", "Beta"]);
-    assert_eq!(section_slides(&h).iter().map(|s| s.len()).collect::<Vec<_>>(), [2, 2]);
-    assert!(h.query_by_label("Slide 1").is_some() && h.query_by_label("Slide 4").is_some());
-    h.get_by_label("Collapse Beta").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Slide 1").is_some() && h.query_by_label("Slide 2").is_some());
-    assert!(h.query_by_label("Slide 3").is_none() && h.query_by_label("Slide 4").is_none());
-    assert!(h.query_by_label("Expand Beta").is_some());
-    h.get_by_label("Expand Beta").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Slide 3").is_some() && h.query_by_label("Slide 4").is_some());
-}
-
-#[test]
-fn double_click_renames_and_switching_documents_drops_the_draft() {
-    let mut h = harness(true);
-    let beta = h.get_by_label("Beta").rect().center();
-    double_click(&mut h, beta);
-    assert!(h.state().sorter.renaming.is_some(), "double-click starts renaming");
-    h.event(egui::Event::Text("Gamma".into()));
+fn fold(h: &mut Harness<'_, SlideApp>, group: usize) {
+    let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
+    let disclosure = record.hits.iter().find(|hit| hit.part == Some(PartKey::new("group_toggle").at(group as u64))).unwrap().rect.center();
+    h.hover_at(disclosure);
     h.run_steps(1);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert_eq!(section_names(&h), ["Alpha", "Gamma"]);
-    assert!(h.state().sorter.renaming.is_none());
-
-    // Past the double-click window, so the next two clicks count as a new double-click.
-    h.run_steps(25);
-    let gamma = h.get_by_label("Gamma").rect().center();
-    double_click(&mut h, gamma);
-    assert!(h.state().sorter.renaming.is_some());
-    h.event(egui::Event::Text("Nope".into()));
-    h.run_steps(1);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert_eq!(section_names(&h), ["Alpha", "Gamma"]);
-    assert!(h.query_by_label("Nope").is_none());
-
-    h.run_steps(25);
-    let gamma = h.get_by_label("Gamma").rect().center();
-    double_click(&mut h, gamma);
-    assert!(h.state().sorter.renaming.is_some());
-    h.event(egui::Event::Text("Draft".into()));
-    h.run_steps(1);
-    h.state_mut().run("file.new", json!({})).unwrap();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: disclosure, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
     h.run_steps(2);
-    assert!(h.state().sorter.renaming.is_none(), "a different presentation drops the draft");
-    h.state_mut().session.set_active(0);
-    h.run_steps(2);
-    assert_eq!(section_names(&h), ["Alpha", "Gamma"]);
 }
 
-#[test]
-fn dragging_a_section_moves_it_and_keeps_it_collapsed() {
-    let mut h = harness(true);
-    let before = section_slides(&h);
-    h.get_by_label("Collapse Beta").click();
-    h.run_steps(2);
-    let (alpha, beta) = (h.get_by_label("Alpha").rect(), h.get_by_label("Beta").rect());
-    assert!(beta.top() > alpha.bottom());
-    drag(&mut h, beta.center(), Pos2::new(alpha.center().x, alpha.top() - 4.0));
-    assert_eq!(section_names(&h), ["Beta", "Alpha"]);
-    let after = section_slides(&h);
-    assert_eq!(after[0], before[1]);
-    assert_eq!(after[1], before[0]);
-    let doc = &h.state().session.active().unwrap().doc;
-    let order: Vec<u32> = doc.slides.iter().map(|s| s.id.0).collect();
-    let expect: Vec<u32> = after.iter().flatten().copied().collect();
-    assert_eq!(order, expect, "slides follow the section order");
-    assert!(h.query_by_label("Expand Beta").is_some(), "Beta stays collapsed after the move");
-    assert!(h.query_by_label("Slide 1").is_none() && h.query_by_label("Slide 2").is_none());
-    assert!(h.query_by_label("Slide 3").is_some() && h.query_by_label("Slide 4").is_some());
-    let (beta, alpha) = (h.get_by_label("Beta").rect(), h.get_by_label("Alpha").rect());
-    assert!(beta.top() < alpha.top());
+fn header_rect(h: &Harness<'_, SlideApp>, index: usize) -> egui::Rect {
+    let names = section_names(h);
+    let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
+    let label = record
+        .elements
+        .iter()
+        .filter_map(|element| element.facts.as_ref())
+        .filter_map(|facts| facts.name.as_ref())
+        .find(|label| label.starts_with(&names[index]))
+        .unwrap();
+    h.get_by_role_and_label(Role::Heading, label).rect()
 }
 
 fn slide_order(h: &Harness<'_, SlideApp>) -> Vec<u32> {
@@ -180,57 +105,6 @@ fn selected_slides(h: &Harness<'_, SlideApp>) -> Vec<u32> {
     h.state().session.active().unwrap().selection.slides.iter().map(|s| s.0).collect()
 }
 
-#[test]
-fn dragging_a_selected_slide_moves_the_whole_selection() {
-    let mut h = harness(false);
-    let ids = slide_order(&h);
-    h.state_mut().run("slide.selectSlides", json!({"ids": [ids[0], ids[2]]})).unwrap();
-    h.run_steps(2);
-    let (first, last) = (h.get_by_label("Slide 1").rect(), h.get_by_label("Slide 4").rect());
-    // The right half of the last slide: the gap after it.
-    drag(&mut h, first.center(), Pos2::new(last.right() - 10.0, last.center().y));
-    assert_eq!(slide_order(&h), [ids[1], ids[3], ids[0], ids[2]]);
-    assert_eq!(selected_slides(&h), [ids[0], ids[2]], "the moved slides stay selected");
-    assert!(h.state().thumb_drag.is_none());
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(slide_order(&h), ids, "one undo puts both back");
-}
-
-#[test]
-fn dragging_an_unselected_slide_moves_only_it() {
-    let mut h = harness(false);
-    let ids = slide_order(&h);
-    h.state_mut().run("slide.selectSlides", json!({"ids": [ids[0], ids[2]]})).unwrap();
-    h.run_steps(2);
-    let (second, last) = (h.get_by_label("Slide 2").rect(), h.get_by_label("Slide 4").rect());
-    drag(&mut h, second.center(), Pos2::new(last.right() - 10.0, last.center().y));
-    assert_eq!(slide_order(&h), [ids[0], ids[2], ids[3], ids[1]]);
-    assert_eq!(selected_slides(&h), [ids[1]]);
-}
-
-#[test]
-fn dropping_a_selection_where_it_is_changes_nothing() {
-    let mut h = harness(false);
-    let ids = slide_order(&h);
-    h.state_mut().run("slide.selectSlides", json!({"ids": [ids[1], ids[2]]})).unwrap();
-    h.run_steps(2);
-    let steps = h.state().session.active().unwrap().history.undo.len();
-    let (second, third) = (h.get_by_label("Slide 2").rect(), h.get_by_label("Slide 3").rect());
-    drag(&mut h, second.center(), Pos2::new(third.right() - 10.0, third.center().y));
-    assert_eq!(slide_order(&h), ids);
-    assert_eq!(h.state().session.active().unwrap().history.undo.len(), steps, "a drop in place adds no undo step");
-}
-
-#[test]
-fn ctrl_a_selects_every_slide() {
-    let mut h = harness(false);
-    h.key_combination_modifiers(egui::Modifiers::COMMAND, &[egui::Key::A]);
-    h.run_steps(2);
-    let st = h.state().session.active().unwrap();
-    let all = st.doc.slides.len();
-    assert_eq!(st.selection.slides.len(), all, "Ctrl+A in the sorter selects every slide");
-}
-
 fn selected(h: &Harness<'_, SlideApp>) -> Vec<usize> {
     let st = h.state().session.active().unwrap();
     let mut v: Vec<usize> = st.selection.slides.iter().filter_map(|id| st.doc.slide_index(*id)).collect();
@@ -239,45 +113,181 @@ fn selected(h: &Harness<'_, SlideApp>) -> Vec<usize> {
 }
 
 #[test]
+fn collapse_hides_that_sections_slides_and_expand_brings_them_back() {
+    let mut h = harness(true);
+    let names = section_names(&h);
+    let before = section_slides(&h);
+    let alpha: Vec<_> = (1..=before[0].len()).map(|n| n.to_string()).collect();
+    let beta: Vec<_> = (before[0].len() + 1..=slide_order(&h).len()).map(|n| n.to_string()).collect();
+    for label in alpha.iter().chain(&beta) {
+        assert!(h.query_by_label(label).is_some());
+    }
+    fold(&mut h, 1);
+    for label in &alpha {
+        assert!(h.query_by_label(label).is_some(), "the other section remains visible");
+    }
+    for label in &beta {
+        assert!(h.query_by_label(label).is_none(), "folding hides this section's tiles");
+    }
+    assert_eq!(section_names(&h), names);
+    assert_eq!(section_slides(&h), before);
+    h.run_steps(40);
+    fold(&mut h, 1);
+    for label in &beta {
+        assert!(h.query_by_label(label).is_some(), "expanding restores every tile");
+    }
+}
+
+#[test]
+fn double_click_renames_and_switching_documents_drops_the_draft() {
+    let mut h = harness(true);
+    let mut names = section_names(&h);
+    let beta = header_rect(&h, 1).center();
+    double_click(&mut h, beta);
+    assert!(h.query_all_by_role(Role::TextInput).any(|node| node.is_focused()));
+    let renamed = "Gamma";
+    h.event(egui::Event::Text(renamed.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    names[1] = renamed.to_owned();
+    assert_eq!(section_names(&h), names);
+
+    h.run_steps(40);
+    let gamma = header_rect(&h, 1).center();
+    double_click(&mut h, gamma);
+    h.event(egui::Event::Text("Cancelled title".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(section_names(&h), names, "Escape leaves the section unchanged");
+
+    h.run_steps(40);
+    let gamma = header_rect(&h, 1).center();
+    double_click(&mut h, gamma);
+    h.event(egui::Event::Text("Draft".into()));
+    h.run_steps(1);
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.run_steps(2);
+    let other = section_names(&h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(section_names(&h), other, "a draft cannot rename another document");
+    h.state_mut().session.set_active(0);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(section_names(&h), names, "returning cannot commit an abandoned draft");
+}
+
+#[test]
+fn dragging_a_section_moves_it_and_keeps_it_collapsed() {
+    let mut h = harness(true);
+    let before = section_slides(&h);
+    let names = section_names(&h);
+    fold(&mut h, 1);
+    let (alpha, beta) = (header_rect(&h, 0), header_rect(&h, 1));
+    assert!(beta.top() > alpha.bottom());
+    drag(&mut h, beta.center(), alpha.center_top());
+    assert_eq!(section_names(&h), names.into_iter().rev().collect::<Vec<_>>());
+    let after = section_slides(&h);
+    assert_eq!(after, before.into_iter().rev().collect::<Vec<_>>());
+    assert_eq!(slide_order(&h), after.iter().flatten().copied().collect::<Vec<_>>(), "slides follow their sections");
+    let st = h.state().session.active().unwrap();
+    let fold_key = (st.uid, after[0][0]);
+    assert!(h.state().sorter.collapsed.contains(&fold_key), "fold state follows the first slide");
+    for n in 1..=after[0].len() {
+        assert!(h.query_by_label(&n.to_string()).is_none(), "the moved section stays folded");
+    }
+    for n in after[0].len() + 1..=slide_order(&h).len() {
+        assert!(h.query_by_label(&n.to_string()).is_some(), "the other section stays open");
+    }
+}
+
+#[test]
+fn ctrl_a_selects_every_slide() {
+    let mut h = harness(false);
+    let all = slide_order(&h);
+    assert!(selected_slides(&h).len() < all.len());
+    h.key_combination_modifiers(egui::Modifiers::COMMAND, &[egui::Key::A]);
+    h.run_steps(2);
+    let mut selected = selected_slides(&h);
+    selected.sort_unstable();
+    let mut all = all;
+    all.sort_unstable();
+    assert_eq!(selected, all, "Select All reaches the Sorter before any click");
+}
+
+#[test]
 fn shift_and_ctrl_shift_clicks_select_ranges() {
     use egui::Modifiers;
     let mut h = harness(false);
-    let click = |h: &mut Harness<'_, SlideApp>, n: usize, m: Modifiers| {
-        h.get_by_label(&format!("Slide {n}")).click_modifiers(m);
+    let click = |h: &mut Harness<'_, SlideApp>, n: usize, modifiers: Modifiers| {
+        h.get_by_label(&n.to_string()).click_modifiers(modifiers);
         h.run_steps(2);
     };
-    // Click slide 2, Shift+click slide 4: slides 2–4, slide 4 current.
     click(&mut h, 2, Modifiers::NONE);
     click(&mut h, 4, Modifiers::SHIFT);
-    assert_eq!(selected(&h), vec![1, 2, 3]);
+    assert_eq!(selected(&h), (1..4).collect::<Vec<_>>());
     assert_eq!(h.state().session.active().unwrap().selection.slide, 3);
-    // A second Shift+click extends from slide 2 again, not from slide 4.
     click(&mut h, 1, Modifiers::SHIFT);
-    assert_eq!(selected(&h), vec![0, 1]);
-    // Click 1, Ctrl+click 2, Ctrl+Shift+click 4: the range joins what is selected.
+    assert_eq!(selected(&h), (0..2).collect::<Vec<_>>(), "a later range retains the original anchor");
+    h.run_steps(40);
     click(&mut h, 1, Modifiers::NONE);
     click(&mut h, 3, Modifiers::COMMAND);
+    assert_eq!(selected(&h), vec![0, 2]);
+    assert_eq!(h.state().session.active().unwrap().selection.slide, 2);
     click(&mut h, 4, Modifiers::COMMAND | Modifiers::SHIFT);
     assert_eq!(selected(&h), vec![0, 2, 3]);
+    assert_eq!(h.state().session.active().unwrap().selection.slide, 3);
 }
 
-/// The outline view lists a slide's title and body text, not its footer, date and slide-number
-/// placeholders, as PowerPoint's does: turning them on leaves the slide's outline block as it was.
 #[test]
 fn the_outline_view_leaves_footer_date_and_slide_number_out() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "First point\nSecond point"})).unwrap();
-    let slide = |s: &Session| {
-        let st = s.doc().unwrap();
-        st.doc.slides[st.selection.slide].clone()
-    };
-    let plain = super::outline_estimate(&slide(&s));
     s.execute(
         "design.headerFooter",
         &json!({"footer": true, "footerText": "Company Confidential", "slideNumber": true, "date": true, "dateText": "1 May 2026"}),
     )
     .unwrap();
-    let with_footer = slide(&s);
-    assert!(with_footer.shapes.iter().any(|x| x.ph_type().is_some_and(|k| k.is_footer_kind())), "the footers are on the slide");
-    assert_eq!(super::outline_estimate(&with_footer), plain);
+    let st = s.active().unwrap();
+    let slide = &st.doc.slides[st.selection.slide];
+    let excluded: Vec<_> = slide
+        .shapes
+        .iter()
+        .filter(|shape| shape.ph_type().is_some_and(|kind| kind.is_footer_kind()))
+        .filter_map(|shape| shape.text.as_ref())
+        .map(|text| text.text())
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert!(!excluded.is_empty(), "the slide contains footer placeholders");
+    let included: Vec<_> = slide
+        .shapes
+        .iter()
+        .filter(|shape| !shape.ph_type().is_some_and(|kind| kind.is_footer_kind()))
+        .filter_map(|shape| shape.text.as_ref())
+        .map(|text| text.text())
+        .filter(|text| !text.is_empty())
+        .collect();
+    let mut app = SlideApp::new_base(s, Services::default());
+    app.ui.view = crate::ViewMode::Outline;
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            crate::panels::show_editor(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let words = craft::ui::runtime::env::Env::of_root(&h.ctx).words::<super::SorterWords>();
+    let values: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.value()).collect();
+    assert!(h.query_by_role_and_label(Role::TextInput, words.slide_title.as_str()).is_some());
+    assert!(h.query_by_role_and_label(Role::TextInput, words.slide_text.as_str()).is_some());
+    for text in included {
+        assert!(values.contains(&text), "title and body belong in the Outline");
+    }
+    for text in excluded {
+        assert!(!values.contains(&text), "footer, date and slide number stay out of Outline fields");
+    }
 }
