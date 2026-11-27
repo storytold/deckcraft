@@ -209,6 +209,10 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     if let Some(view) = reply.view {
         show.view = view;
     }
+    // A still pointer hides over everything, links included; the pen's and the magnifier's crosshair stay.
+    if !show.pen && !show.zoom_arm && show.hides_idle_cursor(show.hold.unwrap_or(p.now)) {
+        pass.hide_pointer(ui);
+    }
 }
 
 fn publish(bcx: &mut BodyCx<'_>, show: &Show) {

@@ -1,3 +1,4 @@
+use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
 use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
@@ -251,8 +252,31 @@ impl CanvasTool for ShowTool<'_> {
         }
     }
 
-    fn key(&mut self, _key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
-        false
+    /// The canvas routes the arrows and Escape to its tool, not to the scope's shortcuts: they run the show
+    /// commands that bind them.
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        let command = match key {
+            ToolKey::Nudge { direction, mods, .. } if mods.is_none() => {
+                if direction.x > 0.0 || direction.y > 0.0 {
+                    ShowCommands::Next
+                } else {
+                    ShowCommands::Previous
+                }
+            }
+            ToolKey::Cancel => ShowCommands::Cancel,
+            _ => return false,
+        };
+        let Some(space) = cx.space() else { return false };
+        let scheme = space.zoom_scheme();
+        let zoom = ShowZoomInputs {
+            size: Size::new(self.doc.slide_size.width, self.doc.slide_size.height),
+            pixels_per_point: space.pixels_per_point,
+            scheme: &scheme,
+        };
+        let now = self.time(cx);
+        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom);
+        cx.request_repaint();
+        true
     }
 
     fn takes_every_move(&self) -> bool {
@@ -266,7 +290,7 @@ impl CanvasTool for ShowTool<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let icon = if self.show.pen || self.show.zoom_arm || self.show.grid {
             CursorIcon::Crosshair
-        } else if self.show.laser || self.show.hides_idle_cursor(self.time(cx)) {
+        } else if self.show.laser {
             CursorIcon::None
         } else if self.under.as_ref().is_some_and(|under| under.pick.is_some()) {
             CursorIcon::PointingHand
