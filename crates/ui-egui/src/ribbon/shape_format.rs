@@ -1,6 +1,7 @@
 use super::arrange::{arrange_group, size_group};
 use super::galleries::{apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
-use super::{Color32, Icon, Rect, SlideApp, Stroke, Ui, json, pos2};
+use super::{Icon, SlideApp, Ui, json};
+use egui::{Color32, Rect, Stroke, pos2};
 use crate::panels::color_row::{color_menu, take_color_answer};
 use craft::behavior::{Selection, SelectionChange};
 use craft::keymap::CommandRef;
@@ -257,7 +258,7 @@ fn warp_grid(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, label: &str, 
     let selection =
         presets.iter().find(|(id, _)| *id == current.as_deref().unwrap_or("none")).map(|(id, _)| Selection::single(*id)).unwrap_or_default();
     let source = craft::behavior::keyed(presets, |(id, _)| *id);
-    let grid = TileGrid::new(label)
+    let grid = TileGrid::new(label.to_owned())
         .select(SelectMode::Single)
         .selection(Bind::given(selection))
         .allow_empty(false)

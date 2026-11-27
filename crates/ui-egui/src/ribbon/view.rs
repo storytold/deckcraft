@@ -105,7 +105,7 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             for (i, label) in items.iter().enumerate() {
                 let was = app.insert_zoom.picked.contains(&i);
                 let mut on = was;
-                Checkbox::new(Bind::bound(&mut on)).label(label.as_str()).show(ui);
+                Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
                 if on != was {
                     if on {
                         app.insert_zoom.picked.push(i);

@@ -135,7 +135,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         bars::show(ui, show, p.doc, p.room);
     }
     let mut media_wake = None;
-    with_env(ui, |env| env.values.set(*p.zoom.scheme), |ui| {
+    with_env(ui, |env| {
+        env.values.set(*p.zoom.scheme);
+    }, |ui| {
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.canvas.room").max_rect(room));
         Canvas::new(Word::plain("Slide show"))
             .document(target)
@@ -177,7 +179,6 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         picture,
                     )
                     .picture()
-                    .checkerboard(None)
                     .show_at(ui, pass.rect);
                 });
             });

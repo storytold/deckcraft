@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft::host::files::{Picked, ScriptedFiles};
+use craft::host::{Picked, ScriptedFiles};
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;

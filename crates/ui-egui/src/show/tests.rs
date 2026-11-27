@@ -195,8 +195,7 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     harness.run_steps(2);
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
-    let slide = Rect::from_two_pos(view.to_screen(Point::ZERO), view.to_screen(Point::new(doc.slide_size.width, doc.slide_size.height)));
-    let bar = slide_media_bars(slide, &doc, 0)[0].3;
+    let bar = slide_media_bars(view, &doc, 0)[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }
@@ -447,7 +446,7 @@ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::
 
 fn uploaded_picture(ctx: &egui::Context, id: egui::TextureId) -> Arc<egui::ColorImage> {
     let delta = ctx.tex_manager().write().take_delta();
-    let image = delta.set.into_iter().rev().find(|(key, _)| *key == id).expect("the shown picture was uploaded").1.image;
+    let image = delta.set.get(&id).and_then(|deltas| deltas.last()).expect("the shown picture was uploaded").image.clone();
     let egui::ImageData::Color(image) = image;
     image
 }
