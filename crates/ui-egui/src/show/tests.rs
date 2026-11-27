@@ -423,9 +423,9 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     let enter = show.state.goto(&doc, 1);
     assert!(show.apply(enter, &doc, 1.0));
     let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
-    let texture = show.frames.current_texture().expect("the prefetched slide is shown");
     assert_eq!(show.frames.shown_slide(), Some(1));
-    let got = uploaded_picture(ctx, texture.id);
+    let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
+    let got = &got.image;
     let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
@@ -443,13 +443,6 @@ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::
             previews: QueueOptions { lanes: 0, ..Default::default() },
         },
     );
-}
-
-fn uploaded_picture(ctx: &egui::Context, id: egui::TextureId) -> Arc<egui::ColorImage> {
-    let delta = ctx.tex_manager().write().take_delta();
-    let image = delta.set.get(&id).and_then(|deltas| deltas.last()).expect("the shown picture was uploaded").image.clone();
-    let egui::ImageData::Color(image) = image;
-    image
 }
 
 /// A glowing layout is expensive to render; reusing its backdrop must preserve the animation's pixels.
@@ -515,14 +508,19 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
     let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
     let old = *show.frames.current_texture().expect("the slide left is shown");
-    assert!(show.apply(ShowAction::Slide(1), &doc, 0.0));
+    let old_key = show.frames.current_key();
+    let enter = show.state.goto(&doc, 1);
+    assert_eq!(enter, ShowAction::Slide(1));
+    assert!(show.apply(enter, &doc, 0.0));
     let tr = show.trans.as_ref().expect("the fade plays");
     assert_eq!(tr.from, Some(0));
-    assert_eq!(show.frames.current_texture(), Some(&old), "the transition keeps the frame left on screen");
+    assert_eq!(show.frames.current_key(), old_key, "the transition keeps the frame left on screen");
     assert_eq!(show.frames.shown_slide(), Some(0));
     let _ = prepare(&mut show, &doc, &media, ctx, 0.1, &[], room);
     let new = show.frames.current_texture().expect("the new slide has a frame");
-    assert_ne!(new.id, old.id, "the new slide cannot overwrite the transition's old picture");
+    assert_ne!(show.frames.current_key(), old_key, "the new slide is stored under its own key");
+    // Store pages share texture ids; a picture is its page and its place on it.
+    assert_ne!(*new, old, "the new slide cannot overwrite the transition's old picture");
 }
 
 /// #2089: a slide's With Previous entrance waits for the slide's transition to finish, as in

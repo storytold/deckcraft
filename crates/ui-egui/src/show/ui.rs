@@ -19,6 +19,7 @@ use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as 
 use craft::ui::primitives::texture_side;
 use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Word, with_env};
+use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
 use deckcraft_model::Presentation;
 use egui::{Rect, Ui, UiBuilder};
@@ -87,6 +88,14 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     };
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
+    }
+    // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
+    // pass.
+    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
+    }
+    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
