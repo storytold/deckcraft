@@ -321,7 +321,7 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         Some((state.uid, target.clone()))
     });
     let (Some((uid, target)), false) = (target, blocked) else {
-        ui.data_mut(|data| data.remove_temp::<egui::Id>(shown));
+        ui.data_mut(|data| data.remove::<egui::Id>(shown));
         return None;
     };
     let id = ui.make_persistent_id(("slide-text-editor", uid, target.shape, target.cell));
