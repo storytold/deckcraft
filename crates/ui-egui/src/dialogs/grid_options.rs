@@ -1,60 +1,43 @@
-use super::{Color32, Dialog, SlideApp, Ui, buttons, check, field, json, num, theme};
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::{UnitKind, Word};
+use serde_json::json;
 
-fn format_spacing(v: f64) -> String {
-    if !v.is_finite() {
-        return "6".into();
-    }
-    if (v - v.round()).abs() < 1e-6 && v.abs() < 1.0e6 { format!("{}", v.round() as i64) } else { format!("{v:.2}") }
+// PLAN: assumed pub(crate) const GRID_SPACING_RANGE: RangeInclusive<f64> (shell-w4, re-exported by shell-w11)
+use crate::app::GRID_SPACING_RANGE;
+
+/// Opens Grid Options with the current snapping and display preferences.
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_json::Value) -> HostedParamDialog {
+    let prefs = &app.session.prefs;
+    let rows = vec![
+        Param::section(Word::plain("Snap")),
+        Param::new("snap", Word::plain("Snap objects to grid"), ParamKind::bool(prefs.snap_to_grid)),
+        Param::new("smart", Word::plain("Snap objects to other objects"), ParamKind::bool(prefs.smart_guides)),
+        Param::number("spacing", Word::plain("Spacing (pt):"), prefs.grid_spacing, 1.0, 2)
+            .unit(UnitKind::Points)
+            .bounds(Some(*GRID_SPACING_RANGE.start()), Some(*GRID_SPACING_RANGE.end())),
+        Param::section(Word::plain("Display")),
+        Param::new("gridlines", Word::plain("Display grid on screen"), ParamKind::bool(app.ui.gridlines)),
+        Param::new("guides", Word::plain("Display drawing guides on screen"), ParamKind::bool(app.ui.guides)),
+    ];
+    HostedParamDialog::new(ctx, "gridOptions", DialogFields::new(), move |fields| {
+        ParamDialog::new("gridOptions", Word::plain("Grid Options"), rows.clone())
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .values(Bind::bound(fields))
+    })
+    .held_ok()
 }
 
-/// Grid Options: spacing, snap and whether the grid and guides are drawn. OK applies one
-/// `view.gridOptions` call; Cancel leaves the presentation as it was.
-pub(super) fn grid_options(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    ui.label(egui::RichText::new("Snap").font(theme::bold(13.0)));
-    let snap = check(ui, d, "Snap objects to grid", "snap", app.session.prefs.snap_to_grid);
-    let smart = check(ui, d, "Snap objects to other objects", "smart", app.session.prefs.smart_guides);
-    let spacing_default = format_spacing(app.session.prefs.grid_spacing);
-    field(ui, d, "Spacing (pt):", "spacing", &spacing_default);
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Display").font(theme::bold(13.0)));
-    let gridlines = check(ui, d, "Display grid on screen", "gridlines", app.ui.gridlines);
-    let guides = check(ui, d, "Display drawing guides on screen", "guides", app.ui.guides);
-    if let Some(err) = d.fields.get("error").cloned().filter(|s| !s.is_empty()) {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(err).color(Color32::from_rgb(0xB0, 0x30, 0x30)));
-    }
-    let (ok, cancel) = buttons(ui, "OK");
-    if ok {
-        let spacing = num(d, "spacing", app.session.prefs.grid_spacing);
-        match app.run("view.gridOptions", json!({"spacing": spacing, "snap": snap, "smartGuides": smart, "gridlines": gridlines, "guides": guides})) {
-            Ok(_) => return true,
-            Err(e) => {
-                d.fields.insert("error".into(), e);
-                return false;
-            }
-        }
-    }
-    cancel
+/// Applies grid preferences, returning a command refusal to the held form.
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    app.run(
+        "view.gridOptions",
+        json!({
+            "spacing": fields.number("spacing"), "snap": fields.bool("snap"), "smartGuides": fields.bool("smart"),
+            "gridlines": fields.bool("gridlines"), "guides": fields.bool("guides"),
+        }),
+    )
+    .map(|_| ())
 }
-
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
-
-/// Opens this hosted form with the supplied parameters.
-#[allow(dead_code)] // P3(dialogs-w8): dl.A9
-pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
-    let _ = (app, ctx, params);
-    todo!("dl.A9")
-}
-
-/// Applies an accepted form result.
-#[allow(dead_code)] // P3(dialogs-w8): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
-    // P3(dialogs-w8): dl.A9
-    let _ = host;
-    let _ = (app, result);
-    todo!("dl.A9")
-}
-
-/// The supported grid spacing in points.
-#[allow(dead_code)] // P3(dialogs-w7): dl.A15
-pub(crate) const GRID_SPACING_RANGE: std::ops::RangeInclusive<f64> = 1.0..=288.0;

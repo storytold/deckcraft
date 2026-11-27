@@ -18,13 +18,12 @@ fn open_with_size(w: f64, h: f64) -> egui_kittest::Harness<'static, SlideApp> {
     let mut s = Session::new();
     s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
     let _ = std::fs::remove_file(&path);
-    egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        // P3(dialogs-w8): sh.A2
-        SlideApp::new_base(s, Services::default()),
+
+    crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        egui_kittest::Harness::<SlideApp>::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     )
 }
 
@@ -52,9 +51,10 @@ fn extreme_loaded_slide_sizes_open_in_every_view() {
 fn the_canvas_fit_survives_a_zero_slide_size_in_memory() {
     let mut s = Session::with_new();
     std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).slide_size = deckcraft_model::Size::new(0.0, f64::NAN);
-    // P3(dialogs-w8): sh.A2
-    let app = SlideApp::new_base(s, Services::default());
-    let (r, scale) = crate::canvas::layout(&app, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
+    let mut h: egui_kittest::Harness<'static, SlideApp> = crate::test_harness::harness(s, Services::default());
+    h.run_steps(3);
+    let scale = h.state().canvas_scale();
+    let r = h.state().slide_rect().unwrap();
     assert!(scale.is_finite() && scale > 0.0, "{scale}");
-    assert!(r.min.x.is_finite() && r.max.y.is_finite(), "{r:?}");
+    assert!(r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite(), "{r:?}");
 }

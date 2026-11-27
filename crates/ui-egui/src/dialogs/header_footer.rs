@@ -1,17 +1,47 @@
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
+use craft::ui::sections::{DialogRole, FooterButton};
+use serde_json::json;
 
-/// Opens this hosted form with the supplied parameters.
-#[allow(dead_code)] // P3(dialogs-w8): dl.A9
-pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &serde_json::Value) -> HostedParamDialog {
-    let _ = (app, ctx, params);
-    todo!("dl.A9")
+/// Opens Header and Footer with dependent rows nested under their check boxes.
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_json::Value) -> HostedParamDialog {
+    let hf = app.session.active().map(|st| st.doc.header_footer.clone()).unwrap_or_default();
+    let fmt_now = if hf.date_format.is_empty() { "datetime1".to_owned() } else { hf.date_format };
+    let formats = super::date_time::date_rows("en-US").into_iter().map(|(id, label)| (id.to_owned(), label.into())).collect();
+    let rows = vec![
+        Param::new("date", Word::plain("Date and time"), ParamKind::bool(hf.date)),
+        Param::new("dateText", Word::plain("Fixed date (empty = update automatically):"), ParamKind::text(hf.date_text)).under_row("date"),
+        Param::new("dateFormat", Word::plain("Format:"), ParamKind::choice(formats, Some(fmt_now.clone())))
+            .under_row("date")
+            .enabled_when("date", true)
+            .enabled_when("dateText", ""),
+        Param::new("num", Word::plain("Slide number"), ParamKind::bool(hf.slide_number)),
+        Param::new("footer", Word::plain("Footer"), ParamKind::bool(hf.footer)),
+        Param::new("footerText", Word::plain("Footer text:"), ParamKind::text(hf.footer_text)).under_row("footer"),
+        Param::new("hide", Word::plain("Don't show on title slide"), ParamKind::bool(hf.hide_on_title)),
+        Param::new("shownFormat", "", ParamKind::text(fmt_now)).shown(false),
+    ];
+    HostedParamDialog::new(ctx, "headerFooter", DialogFields::new(), move |fields| {
+        ParamDialog::new("headerFooter", Word::plain("Header and Footer"), rows.clone())
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .ok_label(Word::plain("Apply to All").into())
+            .extra_buttons(vec![("apply".to_owned(), FooterButton::new(Word::plain("Apply"), DialogRole::Alternative))])
+            .values(Bind::bound(fields))
+    })
 }
 
-/// Applies an accepted form result.
-#[allow(dead_code)] // P3(dialogs-w8): dl.A9
-pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
-    // P3(dialogs-w8): dl.A9
-    let _ = host;
-    let _ = (app, result);
-    todo!("dl.A9")
+/// Applies the selected scope without rewriting imported date formats left untouched.
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    let mut params = json!({
+        "date": fields.bool("date"), "dateText": fields.text("dateText"), "slideNumber": fields.bool("num"),
+        "footer": fields.bool("footer"), "footerText": fields.text("footerText"), "hideOnTitle": fields.bool("hide"),
+        "all": result.button.is_none(),
+    });
+    if fields.text("dateFormat") != fields.text("shownFormat") {
+        params["dateFormat"] = json!(fields.text("dateFormat"));
+    }
+    app.run("design.headerFooter", params).map(|_| ())
 }
