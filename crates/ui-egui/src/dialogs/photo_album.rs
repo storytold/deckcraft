@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-craft_ui::words! {
+craft::ui::words! {
     /// The sentences the album's custom rows write themselves; `{rot}`, `{brightness}` and `{contrast}` stand for the
     /// selected picture's values.
     struct AlbumWords {

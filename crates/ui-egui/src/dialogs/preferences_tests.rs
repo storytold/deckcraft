@@ -5,7 +5,9 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, Node};
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, Outcome, handle};
+use craft::automation::control::{ControlRequest, Reply};
+
+use crate::control::handle;
 use crate::state::Brightness;
 use crate::test_harness::harness;
 use crate::{Services, SlideApp};
@@ -30,7 +32,7 @@ fn dark(app: &SlideApp) -> bool {
 fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
     let (request, _reply) = ControlRequest::new(method, params);
     let ctx = h.ctx.clone();
-    let Outcome::Done(answer) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} must reply") };
+    let Reply::Done(answer) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} must reply") };
     assert_eq!(answer["ok"], true, "{method}: {answer}");
 }
 

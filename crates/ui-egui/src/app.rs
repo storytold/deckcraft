@@ -159,7 +159,7 @@ impl SlideApp {
             picture: Default::default(),
             ruler_tab_kind: Default::default(),
             canvas_menu: None,
-            editor_motion: None,
+            caret_blink: None,
             last_fill: json!("accent1"),
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
@@ -432,7 +432,7 @@ impl SlideApp {
 
     fn shell_body_end(&mut self, ui: &mut egui::Ui, _cx: &mut craft::ui::contract::BodyCx<'_>) {
         let ctx = ui.ctx().clone();
-        self.opening_ui(&ctx);
+        self.opening_ui(ui);
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);

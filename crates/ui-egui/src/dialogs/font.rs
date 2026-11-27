@@ -14,6 +14,15 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
+/// The colour box's text for the engine's colour value: a scheme name or an RGB string.
+fn color_label(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(object) => object.get("scheme").or_else(|| object.get("rgb")).and_then(Value::as_str).unwrap_or("").to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// The sizes the sample shows at: small enough to fit the form, large enough to read.
 const SAMPLE_PT: std::ops::RangeInclusive<f32> = 12.0..=28.0;
 
@@ -30,7 +39,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
         fields.set(key, params[key].as_str().unwrap_or("none"));
     }
     let color = params.get("color").cloned().unwrap_or(Value::Null);
-    fields.set("color", super::color_label(&color));
+    fields.set("color", color_label(&color));
     fields.set("colorWas", FieldValue::Json(color));
     let theme_rows = Arc::new(crate::ribbon::fonts::theme_font_rows(app));
     HostedParamDialog::new(ctx, "font", fields, move |fields| {
@@ -149,7 +158,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
         Some(FieldValue::Json(value)) => value,
         _ => &Value::Null,
     };
-    if color == super::color_label(original) {
+    if color == color_label(original) {
         if !original.is_null() {
             params["color"] = original.clone();
         }

@@ -6,6 +6,7 @@ use craft::ui::patterns::form_dialogs::{
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerItem, IconPickerSearch};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::tile_grid::GlyphLayout;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -30,8 +31,8 @@ fn styles(
         cells
             .iter()
             .map(|(key, glyph)| {
-                // PLAN: assumed IconPickerItem::wide_glyph(self, wide: bool) -> Self (dialogs-w2)
-                IconPickerItem::new((*key).to_owned(), *glyph).glyph((*glyph).to_owned()).wide_glyph(wide)
+                let item = IconPickerItem::new((*key).to_owned(), *glyph).glyph((*glyph).to_owned());
+                if wide { item.glyph_layout(GlyphLayout::Wide) } else { item }
             })
             .collect(),
     )];

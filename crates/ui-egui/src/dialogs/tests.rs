@@ -166,11 +166,11 @@ fn a_text_span_reports_the_link_it_covers() {
     let unlinked = Shape::default();
     let linked = Shape { click: Some(url(address, tip)), ..Default::default() };
     let other = Shape { click: Some(url(address, "other")), ..Default::default() };
-    // PLAN: assumed common_click<'a>(impl IntoIterator<Item = &'a Shape>, &[SlideId]) -> CurrentLink (dialogs-w9)
-    assert_eq!(common_click([&unlinked, &unlinked], &slides), CurrentLink::None);
-    assert_eq!(common_click([&linked], &slides), CurrentLink::One(UiHyperlink::new(LinkTarget::Url(address.into())).tooltip(tip)));
-    assert_eq!(common_click([&linked, &other], &slides), CurrentLink::Mixed);
-    assert_eq!(common_click(std::iter::empty::<&Shape>(), &slides), CurrentLink::None);
+    let clicks = |shapes: &[&Shape]| shapes.iter().map(|shape| shape.click.clone()).collect::<Vec<_>>();
+    assert_eq!(common_click(clicks(&[&unlinked, &unlinked]), &slides), CurrentLink::None);
+    assert_eq!(common_click(clicks(&[&linked]), &slides), CurrentLink::One(UiHyperlink::new(LinkTarget::Url(address.into())).tooltip(tip)));
+    assert_eq!(common_click(clicks(&[&linked, &other]), &slides), CurrentLink::Mixed);
+    assert_eq!(common_click(clicks(&[]), &slides), CurrentLink::None);
 }
 
 #[test]
