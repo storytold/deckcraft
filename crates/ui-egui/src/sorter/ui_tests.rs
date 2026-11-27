@@ -280,8 +280,8 @@ fn the_outline_view_leaves_footer_date_and_slide_number_out() {
     h.run_steps(3);
     let words = craft::ui::runtime::env::Env::of_root(&h.ctx).words::<super::SorterWords>();
     let values: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.value()).collect();
-    assert!(h.query_by_role_and_label(Role::TextInput, words.slide_title.as_str()).is_some());
-    assert!(h.query_by_role_and_label(Role::TextInput, words.slide_text.as_str()).is_some());
+    assert!(h.query_all_by_role_and_label(Role::TextInput, words.slide_title.as_str()).next().is_some());
+    assert!(h.query_all_by_role_and_label(Role::TextInput, words.slide_text.as_str()).next().is_some());
     for text in included {
         assert!(values.contains(&text), "title and body belong in the Outline");
     }

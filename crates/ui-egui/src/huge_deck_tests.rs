@@ -16,14 +16,18 @@ fn harness(n: usize) -> egui_kittest::Harness<'static, SlideApp> {
     crate::test_harness::harness(s, Services::default())
 }
 
-/// A root frame with two uploads and two passes contributes two uploads, not four.
+/// Thumbnails rendered since the harness began: each one is a held entry or an evicted one. The store's per-frame
+/// `uploads` count is rolled over when a frame ends, so it reads zero between harness steps.
+fn renders(h: &egui_kittest::Harness<'_, SlideApp>) -> usize {
+    let stats = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx);
+    stats.entries + stats.evicted
+}
+
+/// The thumbnails rendered by `frames` more frames.
 fn step_uploads(h: &mut egui_kittest::Harness<'_, SlideApp>, frames: usize) -> usize {
-    let mut uploads = 0;
-    for _ in 0..frames {
-        h.run_steps(1);
-        uploads += crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).uploads;
-    }
-    uploads
+    let before = renders(h);
+    h.run_steps(frames);
+    renders(h) - before
 }
 
 /// Outline view of 2000 slides lays out the slides in view (and the current one), not all 2000
@@ -84,7 +88,7 @@ fn the_sorter_of_a_huge_deck_renders_only_the_slides_in_view() {
 #[test]
 fn a_settled_thumbnail_pane_renders_nothing_more() {
     let mut h = harness(800);
-    let initial = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).uploads;
+    let initial = renders(&h);
     let rendered = initial + step_uploads(&mut h, 60);
     let held = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).entries;
     // Every thumbnail held was rendered, and the pane did not render many it then threw away:
@@ -122,7 +126,7 @@ fn a_settled_thumbnail_pane_renders_nothing_more() {
 fn a_settled_sorter_renders_nothing_more() {
     let mut h = harness(800);
     h.state_mut().ui.view = crate::ViewMode::Sorter;
-    let initial = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).uploads;
+    let initial = renders(&h);
     let rendered = initial + step_uploads(&mut h, 60);
     let held = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).entries;
     assert!(rendered >= held && rendered < held * 2, "{rendered} renders for {held} thumbnails");

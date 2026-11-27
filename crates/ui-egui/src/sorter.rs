@@ -92,7 +92,6 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let Some(st) = app.session.active() else { return };
     let (uid, doc, cur) = (st.uid, st.doc.clone(), st.selection.slide);
     let lead = doc.slides.get(cur).map(|slide| Key::Slide(slide.id));
-    // PLAN: plan error: slide.selectSlides clears range_anchor; shell-w4 must preserve the grid anchor and a deselected lead in its command interface.
     let anchor = st.selection.range_anchor.map(|(first, _)| Key::Slide(first)).or(lead);
     let mut selection = Selection::new(st.selection.slides.iter().copied().map(Key::Slide).collect(), lead, anchor);
     let mut keys = Vec::with_capacity(doc.slides.len());
@@ -253,7 +252,11 @@ fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<K
         ids.remove(at);
         ids.push(lead.0);
     }
-    let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false}));
+    let anchor = match selection.anchor {
+        Some(Key::Slide(anchor)) => Some(anchor.0),
+        _ => None,
+    };
+    let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false, "anchor": anchor}));
 }
 
 fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Response, words: &SorterWords) {

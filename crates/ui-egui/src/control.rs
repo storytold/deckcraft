@@ -989,11 +989,12 @@ mod tests {
             |_| {},
         );
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        let (receiver, listening) = server::serve(listener, "token".into(), WindowHost::of(&harness.ctx))?;
+        let token = craft::automation::security::generate_token()?;
+        let (receiver, listening) = server::serve(listener, token.clone(), WindowHost::of(&harness.ctx))?;
         harness.state_mut().control = Some(ControlChannel::new(receiver));
         let addr = listening.addr;
         let notice = "A notice sent over the socket";
-        let client = std::thread::spawn(move || ControlClient::connect(addr, "token").map_err(|e| format!("{e:?}"))?.call("ui.notify", json!({"text": notice})));
+        let client = std::thread::spawn(move || ControlClient::connect(addr, &token).map_err(|e| format!("{e:?}"))?.call("ui.notify", json!({"text": notice})));
         let mut frames = 0;
         while !client.is_finished() && frames < 600 {
             harness.run_steps(1);

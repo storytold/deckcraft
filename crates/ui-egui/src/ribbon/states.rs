@@ -122,6 +122,9 @@ mod tests {
         );
         h.get_by_role_and_label(Role::Tab, "View").click();
         h.run_steps(3);
+        for node in h.query_all_by_role(Role::Button).chain(h.query_all_by_role(Role::CheckBox)) {
+            eprintln!("DIAG a_toggle_shows_checked_while_the_state_it_changes_holds: {:?} {:?}", node.accesskit_node().role(), node.accesskit_node().label());
+        }
         let off = h.get_by_role_and_label(Role::Button, "Slide Master").accesskit_node().toggled();
         assert_eq!(off, Some(Toggled::False));
         h.get_by_role_and_label(Role::Button, "Slide Master").click();

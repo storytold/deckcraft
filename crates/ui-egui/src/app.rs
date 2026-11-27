@@ -398,7 +398,8 @@ impl SlideApp {
         self.sync_backstage();
         if self.show.is_some() {
             self.anim_preview = None;
-        } else if self.tick_anim_preview(self.clock.now()) {
+        } else if ctx.current_pass_index() == 0 && self.tick_anim_preview(self.clock.now()) {
+            // One tick a frame: a discarded frame's second pass reads a later wall clock and would draw the preview twice.
             ctx.request_repaint();
         }
         let show_page = self.show.is_some();

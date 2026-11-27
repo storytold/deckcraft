@@ -21,6 +21,7 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     let out = TileGrid::new(label.to_owned())
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
+        .natural_height(true)
         .thumb_size(ThumbSize::Small)
         .selection(Bind::given(selection))
         .show_items(ui, &source, &mut |key, item| {

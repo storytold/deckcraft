@@ -175,12 +175,14 @@ pub(super) fn tf(c: P2, ang: f32, pts: &[P2]) -> Vec<P2> {
 pub(super) fn text_face() -> Option<&'static ttf_parser::Face<'static>> {
     static FACE: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
     FACE.get_or_init(|| {
-        let face = deckcraft_fonts::CRAFT_FONTS
-            .iter()
-            .find(|font| font.family == "Inter" && font.style == "Regular")
-            .and_then(|font| ttf_parser::Face::parse(font.bytes, 0).ok());
+        // The suite's interface face ships with the framework's default faces; its bytes live for the process.
+        let face = craft::ui::fonts::deflated_default_definitions()
+            .font_data
+            .get("Inter-Regular")
+            .map(|data| &*Box::leak(data.font.to_vec().into_boxed_slice()))
+            .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok());
         if face.is_none() {
-            log::warn!("DeckCraft icon text omitted: embedded Inter Regular is missing or invalid; supply CRAFT_FONTS_DIR");
+            log::warn!("DeckCraft icon text omitted: the framework's Inter Regular is missing or invalid");
         }
         face
     })
