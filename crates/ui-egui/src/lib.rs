@@ -174,9 +174,8 @@ pub struct SlideApp {
     pub ruler_tab_kind: craft::text::ui::ruler::TabAlign,
     /// The open canvas context menu.
     pub canvas_menu: Option<canvas::context_menu::CanvasMenu>,
-    /// Motion requested for the editor; absence inherits the window policy.
-    // PLAN: assumed SlideApp::editor_motion: Option<craft::behavior::MotionMode> (canvas-w8)
-    pub(crate) editor_motion: Option<craft::behavior::MotionMode>,
+    /// Optional motion-mode request for the text editor host: `Some(false)` turns the caret blink off.
+    pub(crate) caret_blink: Option<bool>,
     /// Shape Fill's last command colour, initially Accent 1.
     pub last_fill: Value,
     /// Shape Outline's last command colour, initially Text 1.

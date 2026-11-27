@@ -12,6 +12,46 @@ pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Har
     )
 }
 
+/// The production window with the trial's own frame body, for trials that wrap the window's pass
+/// (inspection records, a discarded first pass). Derefs to the window.
+pub(crate) struct Framed {
+    app: SlideApp,
+    frame: Box<dyn FnMut(&mut SlideApp, &mut egui::Ui)>,
+}
+
+impl std::ops::Deref for Framed {
+    type Target = SlideApp;
+    fn deref(&self) -> &SlideApp {
+        &self.app
+    }
+}
+
+impl std::ops::DerefMut for Framed {
+    fn deref_mut(&mut self) -> &mut SlideApp {
+        &mut self.app
+    }
+}
+
+impl eframe::App for Framed {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        SlideApp::raw_input_hook(&mut self.app, ctx, raw);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        (self.frame)(&mut self.app, ui);
+    }
+}
+
+/// Builds the production window on the harness's own context, running `frame` as each pass.
+pub(crate) fn harness_framed(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<Framed>,
+    frame: impl FnMut(&mut SlideApp, &mut egui::Ui) + 'static,
+) -> egui_kittest::Harness<'static, Framed> {
+    builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
+}
+
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
 pub(crate) fn harness_with(
     session: Session,
@@ -19,7 +59,11 @@ pub(crate) fn harness_with(
     builder: egui_kittest::HarnessBuilder<SlideApp>,
     adjust: impl FnOnce(&mut Platform),
 ) -> egui_kittest::Harness<'static, SlideApp> {
-    builder.build_eframe(move |cc| {
+    builder.build_eframe(move |cc| window(cc, session, services, adjust))
+}
+
+fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
+    {
         let host = craft::host::Host::builder(craft::host::AppInfo {
             id: "deckcraft",
             name: crate::flavor::app_name().into(),
@@ -49,7 +93,7 @@ pub(crate) fn harness_with(
         app.catalog = catalog;
         app.catalog_generation = generation;
         app
-    })
+    }
 }
 
 impl eframe::App for SlideApp {

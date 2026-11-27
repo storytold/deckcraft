@@ -662,7 +662,7 @@ fn set_pane_state(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Re
                 .map(|index| {
                     index
                         .map(|index| {
-                            sections.get(index).map(|section| (uid, index, section.name.clone())).ok_or_else(|| format!("no section {index}"))
+                            sections.get(index).map(|_| index).ok_or_else(|| format!("no section {index}"))
                         })
                         .transpose()
                 })

@@ -323,6 +323,7 @@ mod tests {
 
     use super::*;
     use crate::Services;
+    use crate::test_harness::Framed;
 
     fn slides(count: usize) -> Result<Session, String> {
         let mut session = Session::with_new();
@@ -333,30 +334,32 @@ mod tests {
         Ok(session)
     }
 
-    fn editor(session: Session, height: f32) -> Harness<'static, SlideApp> {
-        let mut h = Harness::builder().with_size(vec2(1200.0, height)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut SlideApp| {
+    fn editor(session: Session, height: f32) -> Harness<'static, Framed> {
+        let mut h = crate::test_harness::harness_framed(
+            session,
+            Services::default(),
+            Harness::builder().with_size(vec2(1200.0, height)).with_step_dt(1.0 / 60.0),
+            |app, ui| {
                 app.logic(ui.ctx());
                 app.ui(ui);
                 if ui.ctx().current_pass_index() == 0 {
                     ui.ctx().request_discard("exercise the editor with two passes in a frame");
                 }
             },
-            SlideApp::new_base(session, Services::default()),
         );
         h.run_steps(3);
         h
     }
 
-    fn deck<'a>(h: &'a Harness<'_, SlideApp>) -> Result<&'a DocState, String> {
+    fn deck<'a>(h: &'a Harness<'_, Framed>) -> Result<&'a DocState, String> {
         h.state().session.active().ok_or_else(|| "the editor has no presentation".into())
     }
 
-    fn tile(h: &Harness<'_, SlideApp>, number: usize) -> Rect {
+    fn tile(h: &Harness<'_, Framed>, number: usize) -> Rect {
         h.get_by_role_and_label(Role::ListItem, &number.to_string()).rect()
     }
 
-    fn view(h: &Harness<'_, SlideApp>) -> Rect {
+    fn view(h: &Harness<'_, Framed>) -> Rect {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
     }
 

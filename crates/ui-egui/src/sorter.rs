@@ -50,6 +50,8 @@ craft::ui::words! {
 pub struct State {
     /// Fold keys follow a section's first slide across section moves; empty sections stay open.
     pub collapsed: HashSet<(u64, u32)>,
+    /// A section whose title the next pass opens for editing, set by the automation interface.
+    pub renaming: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -171,6 +173,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 });
             app.ui.sorter_zoom = zoom as f32;
             let opener = &out.response.response;
+            if let Some(index) = app.sorter.renaming.take() {
+                craft::ui::contract::request_rename(ui.ctx(), opener.id, &Key::Section(index));
+            }
             // PLAN: plan error: panels-w2 must retain pointer GroupMenu requests in CollectionResponse::menu; grid.rs emits them outside the collection menu lifecycle.
             if let Some(request) = &out.response.menu {
                 match request.key {
