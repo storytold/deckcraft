@@ -34,6 +34,7 @@ pub enum Target {
 /// Arms one pick-mode tool over a snapshot of the active slide.
 pub fn arm(app: &mut SlideApp, target: Target) {
     let Some(d) = app.session.active() else { return };
+    eprintln!("DIAG set_transparent_color_takes_the_colour_clicked_in_the_picture: arm target {:?}", d.selection.target);
     if d.selection.target != deckcraft_engine::Target::Slides {
         app.set_status("The Eyedropper takes colours from a slide");
         return;
@@ -68,6 +69,12 @@ pub fn after_pass(app: &mut SlideApp, ctx: &Context, mut tool: DropperTool<'stat
     // A press outside the canvas disarms, as production did.
     let outside =
         !armed.fresh && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|pos| !canvas_rect.contains(pos)));
+    eprintln!(
+        "DIAG set_transparent_color_takes_the_colour_clicked_in_the_picture: after_pass pass {} fresh {} outside {outside} ended {}",
+        ctx.current_pass_index(),
+        armed.fresh,
+        tool.ended()
+    );
     armed.fresh = false;
     if outside {
         ctx.request_repaint();

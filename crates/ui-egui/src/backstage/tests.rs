@@ -312,6 +312,8 @@ fn host_save_as_under_the_same_name_returns_to_the_slide() {
         h.state_mut().start_for_host().unwrap();
         let deck = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
         h.state_mut().open_from_host(Some("deck.pptx"), &deck);
+        // The page's file arrives between frames: the start screen gives way before File opens again.
+        h.run_steps(1);
         h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
         h.run_steps(3);
         let original = h.state().backstage.as_ref().unwrap().instance.clone();

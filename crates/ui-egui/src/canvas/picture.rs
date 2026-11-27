@@ -180,6 +180,13 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             };
             let (mut image, mut drawn) = render(region);
             picture.canvas_renders += 1;
+            eprintln!(
+                "DIAG the_picture_renders_again_only_when_its_revision_changes: render {} pass {} size {size:?} scale {scale} region {region:?} anim {} edit {editing_text:?} gifs {}",
+                picture.canvas_renders,
+                ui.ctx().current_pass_index(),
+                anim_key(anim),
+                crate::media::gif_key(&gifs)
+            );
             // Text can spill beyond its box. Store the expanded region's revision so the next
             // pass reuses it, rather than repeating the first, too-small render.
             let expanded = region_for(source.estimate.union(source.drawn).union(drawn));

@@ -18,14 +18,19 @@ fn drag_with_modifiers(h: &mut Harness<'_, SlideApp>, a: Pos2, b: Pos2, modifier
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.hover_at(a);
     h.run_steps(1);
+    let editing = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().selection.text.is_some();
+    eprintln!("DIAG drag_indents_add_move_and_remove_tabs_on_the_ruler: before press at {a:?} editing {}", editing(h));
     h.event(egui::Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
+    eprintln!("DIAG drag_indents_add_move_and_remove_tabs_on_the_ruler: after press editing {} status {:?}", editing(h), h.state().status);
     for i in 1..=8 {
         h.event(egui::Event::PointerMoved(a + (b - a) * (i as f32 / 8.0)));
         h.run_steps(1);
     }
+    eprintln!("DIAG drag_indents_add_move_and_remove_tabs_on_the_ruler: after moves editing {}", editing(h));
     h.event(egui::Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(2);
+    eprintln!("DIAG drag_indents_add_move_and_remove_tabs_on_the_ruler: after release editing {} status {:?}", editing(h), h.state().status);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
 }
 

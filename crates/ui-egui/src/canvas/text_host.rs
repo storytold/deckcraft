@@ -310,12 +310,12 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
     }))
 }
 
-/// Hosts the edited shape or cell while no dialog, palette, File view or other text field owns input.
+/// Hosts the edited shape or cell while no dialog, palette, File view, opening overlay or other text field owns input.
 /// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it.
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
     let shown = egui::Id::new("slide-text-editor-shown");
     let hosted = ui.data(|data| data.get_temp::<egui::Id>(shown));
-    let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open();
+    let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() || app.opening.is_some();
     let target = app.session.active().and_then(|state| {
         let target = state.selection.text.as_ref().filter(|target| !target.notes)?;
         Some((state.uid, target.clone()))
