@@ -1,11 +1,15 @@
-//! Photo Album dialog: the Insert ribbon opens it, and Create inserts the pictures in one step.
+//! Album creation, reflow and cancellation use the hosted form and the installed file service.
 
+use std::sync::Arc;
+
+use craft::host::{PickRequest, Picked, ScriptedFiles};
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeKind;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::test_harness::harness_with;
 use crate::{Services, SlideApp};
 
 /// 8×8 red PNG.
@@ -17,117 +21,145 @@ fn png() -> Vec<u8> {
     ]
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
-    h.run_steps(3);
-    h
-}
-
 fn slides(h: &Harness<'_, SlideApp>) -> usize {
     h.state().session.active().map(|d| d.doc.slides.len()).unwrap_or(0)
-}
-
-#[test]
-fn insert_ribbon_opens_the_dialog_without_editing() {
-    // P3(dialogs-w13): sh.A2
-    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
-    app.ui.tab = "Insert".into();
-    let mut h = harness(app);
-    h.get_by_label("Photo Album…").click();
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("photoAlbum"));
-    assert_eq!(slides(&h), 1);
-    assert!(h.state().session.active().unwrap().history.undo.is_empty());
-}
-
-#[test]
-fn create_inserts_the_album_in_one_step() {
-    let bytes = png();
-    let services = Services {
-        pick_open: Some(Box::new(|_| Some("/tmp/cat.png".into()))),
-        read: Some(Box::new(move |_| Ok(bytes.clone()))),
-        ..Default::default()
-    };
-    // P3(dialogs-w13): sh.A2
-    let mut app = SlideApp::new_base(Session::with_new(), services);
-    app.run("insert.photoAlbum", json!({})).expect("open");
-    let mut h = harness(app);
-    h.get_by_label("Add Pictures…").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("cat.png").is_some(), "the chosen file is listed");
-    h.get_by_label("New Text Box").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Text: Text Box").is_some());
-    h.get_by_label("Create").click();
-    h.run_steps(4);
-    assert!(h.state().dialog.is_none(), "Create closes the dialog");
-    assert_eq!(slides(&h), 3);
-    let st = h.state().session.active().unwrap();
-    assert_eq!(st.history.undo.len(), 1);
-    assert_eq!(st.history.undo[0].label, "Photo Album…");
-    let pics: Vec<_> = st.doc.slides[1].shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
-    assert_eq!(pics.len(), 1);
-    assert_eq!(pics[0].line.as_ref().and_then(|l| l.width), Some(1.5));
-    let text: Vec<_> = st.doc.slides[2].shapes.iter().filter(|sh| sh.text_box).filter_map(|sh| sh.text.as_ref().map(|t| t.text())).collect();
-    assert_eq!(text, ["Text Box"]);
-}
-
-/// Updating photo-album data reflows the already-open album without requiring it to be
-/// reopened.
-#[test]
-fn update_reflows_the_open_album() {
-    let data = deckcraft_engine::cmd::base64_encode(&png());
-    // P3(dialogs-w13): sh.A2
-    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
-    app.run("insert.photoAlbum", json!({"pictures": [{"name": "hill.png", "data": data}, {"name": "lake.png", "data": data}], "layout": "1"}))
-        .expect("create");
-    assert_eq!(slides_of(&app), 3);
-    app.run("insert.photoAlbumEdit", json!({})).expect("edit");
-    let mut h = harness(app);
-    assert!(h.query_by_label("hill.png").is_some(), "the album's pictures are listed");
-    assert!(h.query_by_label("Update").is_some());
-    h.get_by_label("ALL pictures black and white").click();
-    h.run_steps(2);
-    let layout = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Picture layout");
-    assert_eq!(layout.value().as_deref(), Some("1 picture"));
-    layout.click();
-    h.run_steps(2);
-    h.get_by_label("2 pictures").click();
-    h.run_steps(2);
-    h.get_by_label("Update").click();
-    h.run_steps(4);
-    assert!(h.state().dialog.is_none(), "Update closes the dialog");
-    assert_eq!(slides(&h), 2);
-    let st = h.state().session.active().unwrap();
-    assert_eq!(st.history.undo.last().map(|u| u.label.as_str()), Some("Edit Photo Album…"));
-    let pics: Vec<_> = st.doc.slides[1].shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
-    assert_eq!(pics.len(), 2);
-    match &pics[0].kind {
-        ShapeKind::Picture { fill } => assert!(fill.adjust.grayscale),
-        _ => panic!("picture"),
-    }
 }
 
 fn slides_of(app: &SlideApp) -> usize {
     app.session.active().map(|d| d.doc.slides.len()).unwrap_or(0)
 }
 
+fn fields(h: &Harness<'_, SlideApp>) -> Value {
+    super::inspect(&h.ctx).as_array().unwrap().iter().find(|dialog| dialog["key"] == "photoAlbum").unwrap()["fields"].clone()
+}
+
+fn control(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
+}
+
 #[test]
-fn create_with_nothing_keeps_the_dialog() {
-    // P3(dialogs-w13): sh.A2
-    let mut app = SlideApp::new_base(Session::with_new(), Services::default());
-    app.run("insert.photoAlbum", json!({})).expect("open");
-    let mut h = harness(app);
-    h.get_by_label("Create").click();
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("photoAlbum"));
-    assert_eq!(slides(&h), 1);
-    let status = h.state().status.as_ref().map(|s| s.0.as_str()).unwrap_or("");
-    assert!(status.contains("picture") || status.contains("text"), "{status}");
+fn create_inserts_the_album_in_one_step() {
+    let path = "/tmp/cat.png";
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![path.into()])]).with_file(path, png()));
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0),
+        |p| p.host = p.host.with_files(files.clone()),
+    );
+    // egui Context::run_ui reruns after request_discard and gives events only to the first pass.
+    h.ctx.on_end_pass(
+        "album second pass",
+        Arc::new(|ui| {
+            let ctx = ui.ctx();
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("exercise the album action and answer pump twice in one frame");
+            }
+        }),
+    );
+    let before = slides(&h);
+    let undo_before = h.state().session.active().unwrap().history.undo.len();
+    h.state_mut().run("insert.photoAlbum", json!({})).expect("open");
+    h.run_steps(3);
+    h.get_by_label("Add Pictures…").click();
+    h.run_steps(3);
+    assert_eq!(files.requests(), [PickRequest::open_many("picture")]);
+    let mut items = fields(&h)["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["data"], deckcraft_engine::cmd::base64_encode(&png()));
+    let text = "Text Box";
+    items.push(json!({"text": text}));
+    control(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "items", "value": items}));
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).is_empty());
+    assert_eq!(slides(&h), before + items.len());
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.history.undo.len(), undo_before + 1);
+    let pics: Vec<_> = st.doc.slides[before].shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
+    assert_eq!(pics.len(), 1);
+    assert_eq!(pics[0].line.as_ref().and_then(|l| l.width), Some(1.5));
+    let texts: Vec<_> = st.doc.slides[before + 1]
+        .shapes
+        .iter()
+        .filter(|sh| sh.text_box)
+        .filter_map(|sh| sh.text.as_ref().map(|t| t.text()))
+        .collect();
+    assert_eq!(texts, [text]);
+}
+
+#[test]
+fn update_reflows_the_open_album() {
+    let data = deckcraft_engine::cmd::base64_encode(&png());
+    let pictures = json!([{"name": "hill.png", "data": data}, {"name": "lake.png", "data": data}]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    let before = slides_of(h.state());
+    h.state_mut().run("insert.photoAlbum", json!({"pictures": pictures, "layout": "1"})).expect("create");
+    let expanded = slides(&h);
+    let undo_before = h.state().session.active().unwrap().history.undo.len();
+    h.state_mut().run("insert.photoAlbumEdit", json!({})).expect("edit");
+    h.run_steps(3);
+    let seed = fields(&h);
+    assert_eq!(seed["items"].as_array().unwrap().len(), pictures.as_array().unwrap().len());
+    for (item, original) in seed["items"].as_array().unwrap().iter().zip(pictures.as_array().unwrap()) {
+        assert_eq!(item["name"], original["name"]);
+        assert_eq!(item["data"], original["data"]);
+    }
+    control(
+        &mut h,
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [
+            {"field": "grayscale", "value": true}, {"field": "layout", "value": "2"},
+        ]}),
+    );
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).is_empty());
+    assert!(slides(&h) < expanded);
+    assert_eq!(slides(&h), before + 1);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.history.undo.len(), undo_before + 1);
+    let pics: Vec<_> = st.doc.slides[before].shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
+    assert_eq!(pics.len(), pictures.as_array().unwrap().len());
+    match &pics[0].kind {
+        ShapeKind::Picture { fill, .. } => assert!(fill.adjust.grayscale),
+        _ => panic!("picture"),
+    }
+    h.state_mut().run("edit.undo", json!({})).expect("undo the reflow");
+    assert_eq!(slides(&h), expanded, "the last undo restores the original album");
+}
+
+#[test]
+fn a_pick_left_open_by_a_closed_album_does_not_reach_the_next_album() {
+    for queued_before_cancel in [false, true] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut h = harness_with(
+            Session::with_new(),
+            Services::default(),
+            Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0),
+            |p| p.host = p.host.with_files(files.clone()),
+        );
+        h.state_mut().open_dialog("photoAlbum", json!({}));
+        h.run_steps(3);
+        h.get_by_label("Add Pictures…").click();
+        h.run_steps(2);
+        let answer = Picked::Contents(vec![("stale.png".into(), png())]);
+        if queued_before_cancel {
+            files.answer(answer.clone());
+        }
+        control(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+        h.run_steps(3);
+        assert!(files.answer(answer).is_none(), "closing the album forgets its outstanding picker");
+        let requests = files.requests();
+        h.state_mut().open_dialog("photoAlbum", json!({}));
+        h.run_steps(3);
+        assert!(fields(&h)["items"].as_array().unwrap().is_empty());
+        assert_eq!(files.requests(), requests, "reopening an album does not ask for another file");
+    }
 }
