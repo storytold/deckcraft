@@ -1,3 +1,5 @@
+//! Entry-point choices are handed to the window together so construction installs a single host and runtime.
+
 /// Everything an entry point chooses for its platform, handed to the app in one value.
 pub struct Platform {
     /// The runtime installation specification.

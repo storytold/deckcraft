@@ -1,557 +1,40 @@
-use super::clock::{monotonic_secs, now_ms};
 pub(crate) mod catalog;
 pub(crate) mod scheme;
-use super::ime_hooks::ime_in_ui_pass_key;
-use super::services::{InboxEvent, Services};
-use super::state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, ImeTerminalStamp, LocatedPlace, RECENT_MAX, UiState, ViewMode};
+
+use super::services::Services;
+use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview,
-    ControlRequest,
-    FileTarget,
-    HashMap,
-    ImeCancelled,
-    ImeComposition,
-    ImeResetPhase,
-    ImeTerminalPending,
-    InputTarget,
-    Mods,
-    // P3(shell-w11): sh.A8
-    PendingFileBase,
-    Perf,
-    Receiver,
-    Session,
-    SlideApp,
-    Target,
-    UI_COMMANDS,
-    UiRequest,
-    Value,
-    backstage,
-    canvas,
-    capture,
-    dialogs,
-    doc_window,
-    eyedropper,
-    json,
-    media,
-    menus,
-    notes,
-    panes,
-    preview,
-    qat,
-    ribbon,
-    selpane,
-    show,
-    sorter,
-    status,
-    textures,
-    theme,
-    thumbs,
-    toast,
-    uifonts,
+    AnimPreview, FileTarget, HashMap, InputTarget, Mods, PendingFile, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage,
+    dialogs, doc_window, json, media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
+use craft::ui::contract::{Bind, CommandSet as _, Tracked};
+use craft::ui::runtime::commands::{CommandGate, CommandInput};
+use craft::ui::runtime::env::{RootEnv, Scale, WindowKey};
+use craft::ui::runtime::frame::FrameInput;
+use craft::ui::runtime::windows::WindowHost;
+use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 
 mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod files;
 mod frame;
-mod ime;
 mod input;
 mod keys;
 mod playback;
 
-#[cfg(test)]
-pub(crate) use clipboard::{OBJECTS_MARKER, system_clipboard_text};
+pub(crate) use commands::GRID_SPACING_RANGE;
+pub(crate) use files::FileOperation;
 #[cfg(test)]
 pub(crate) use files::web_image_files;
+pub(crate) use keys::QAT_CLAIMS;
 pub use keys::key_name;
+pub(crate) use playback::second_display;
 
 /// How long a transient status message stays visible.
 const STATUS_LINGER_MS: f64 = 6000.0;
-
-impl SlideApp {
-    /// Remove temporary PDFs created for printing.
-    pub fn cleanup_print_previews(&mut self) {
-        self.print_previews.cleanup();
-        // P3(shell-w11): sh.A8
-        self.print_previews_base.cleanup();
-    }
-
-    /// Build application UI state, taking ownership of audio output and initialising media, dialogs,
-    /// synthetic input, and timing fields.
-    // P3(shell-w11): sh.A2
-    pub fn new_base(session: Session, mut services: Services) -> Self {
-        let audio_out = services.audio_out.take();
-        // P3(shell-w11): sh.A8
-        let catalog = match craft::ui::runtime::commands::AppCatalog::new(Vec::new(), 0) {
-            Ok(catalog) => catalog,
-            Err(_) => todo!("sh.A8"),
-        };
-        SlideApp {
-            // P3(shell-w11): sh.A8
-            host: craft::host::Host::builder(craft::host::AppInfo {
-                id: "deckcraft",
-                name: "DeckCraft".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-            })
-            .build(),
-            // P3(shell-w11): sh.A8
-            control: Default::default(),
-            // P3(shell-w11): sh.A8
-            autosave: Default::default(),
-            // P3(shell-w11): sh.A8
-            notices: Default::default(),
-            // P3(shell-w11): sh.A8
-            palette_open: Default::default(),
-            // P3(shell-w11): sh.A8
-            palette_recents: Default::default(),
-            // P3(shell-w11): sh.A8
-            palette_state: Default::default(),
-            // P3(shell-w11): cv.A14
-            guide_selection: Default::default(),
-            // P3(shell-w11): sh.A8
-            catalog: catalog,
-            // P3(shell-w11): sh.A8
-            catalog_generation: Default::default(),
-            // P3(shell-w11): sh.A8
-            injected_target: Default::default(),
-            // P3(shell-w11): sh.A8
-            clock: Default::default(),
-            // P3(shell-w11): sh.A8
-            #[cfg(not(target_arch = "wasm32"))]
-            opening_jobs: Default::default(),
-            // P3(shell-w11): dl.A1
-            dialogs: Default::default(),
-            // P3(shell-w11): pn.A12
-            format_pane: Default::default(),
-            // P3(shell-w11): pn.A12
-            anim_pane: Default::default(),
-            // P3(shell-w11): pn.A12
-            fill_editor: Default::default(),
-            // P3(shell-w11): pn.A12
-            comments_pane: Default::default(),
-            // P3(shell-w11): pn.A12
-            pane_menu: Default::default(),
-            // P3(shell-w11): pn.A12
-            smartart_focus: Default::default(),
-            // P3(shell-w11): pn.A12
-            slide_reveal: Default::default(),
-            // P3(shell-w11): rb.A15
-            insert_zoom: Default::default(),
-            // P3(shell-w11): rb.A15
-            smooth_corners: Default::default(),
-            // P3(shell-w11): wg.A3
-            host_answers: Default::default(),
-            // P3(shell-w11): wg.A4
-            icon_sheet: Default::default(),
-            // P3(shell-w11): cv.A1
-            canvas_view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
-            // P3(shell-w11): cv.A1
-            picture: Default::default(),
-            // P3(shell-w11): cv.A1
-            ruler_tab_kind: Default::default(),
-            // P3(shell-w11): cv.A1
-            canvas_menu: Default::default(),
-
-            last_fill: serde_json::json!("accent1"),
-            last_outline: serde_json::json!("tx1"),
-            table_pen: serde_json::json!({"width": 1.0}),
-            session,
-            services,
-            ui: UiState::default(),
-            textures: textures::Textures::default(),
-            control_rx: None,
-            squiggles: Default::default(),
-            dialog: None,
-            thesaurus_query: String::new(),
-            show: None,
-            anim_preview: None,
-            reuse_target: None,
-            media: media::MediaHost::new(audio_out),
-            status: None,
-            opening: None,
-            toast: None,
-            fonts_noted: Default::default(),
-            perf: Perf { frame_ms: 0.0, render_ms: 0.0, fps: 0.0 },
-            synthetic: vec![],
-            synthetic_pending: false,
-            synthetic_next: vec![],
-            synthetic_next_target: None,
-            synthetic_injected: vec![],
-            synthetic_injected_at: None,
-            synthetic_generation: 0,
-            synthetic_target: None,
-            synthetic_focus: None,
-            synthetic_injected_time: None,
-            ribbon_scroll: HashMap::new(),
-            show_instance: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            opening_generation: 0,
-            canvas_rect: None,
-            eyedropper: None,
-            // P3(shell-w11): cv.A1
-            eyedropper_base: None,
-            canvas_scale: 1.0,
-            slide_rect: None,
-            canvas_region: None,
-            palette: None,
-            integrated_titlebar: false,
-            backstage: None,
-            pending_urls: vec![],
-            print_previews: Default::default(),
-            // P3(shell-w11): sh.A8
-            print_previews_base: files::PrintPreviews::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            updates_rt: updates_ui::Runtime::default(),
-            pending_copy: None,
-            capture: capture::Capture::default(),
-            styled: false,
-            restyle: true,
-            fonts_ready: false,
-            last_time: 0.0,
-            last_recovery: 0.0,
-            quit_confirmed: false,
-            notes_buf: (0, usize::MAX, notes::Draft::default()),
-            ui_fonts: uifonts::UiFonts::default(),
-            thumb_drag: None,
-            selpane: selpane::State::default(),
-            align_to: None,
-            doc_window: None,
-            sorter: sorter::State::default(),
-            slides_focused: false,
-            v_seen: false,
-            recent_checked: HashMap::new(),
-            twisting: false,
-            next_file_id: 1,
-            pending_files: Vec::new(),
-            // P3(shell-w11): sh.A8
-            pending_files_base: Vec::new(),
-            host_start: None,
-            ime_tracker: egui::ime_context::ImeContextTracker::new(),
-            ime_pending: None,
-            ime_frame_viewport: None,
-            ime_viewport: None,
-            ime_composition: None,
-            ime_terminal_pending: None,
-            ime_cancelled: None,
-            ime_generation: 0,
-            ime_settles_seen: 0,
-            ime_interrupt_pending: false,
-            ime_reset: HashMap::new(),
-        }
-    }
-
-    pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
-        self.control_rx = Some(rx);
-        self
-    }
-
-    pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), now_ms()));
-    }
-
-    /// Turn on the automatic check for a newer release at start-up (desktop shell only; tests and
-    /// the web build never touch the network on their own).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn enable_update_checks(&mut self) {
-        updates_ui::enable(self);
-    }
-
-    /// Start the helper of an update that is ready, so that it installs once the process has
-    /// exited. The desktop shell calls it in `on_exit`, which ends the process on macOS before the
-    /// app is dropped. Later calls do nothing, and a Nightly launch never starts a stable update.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_pending_update(&mut self) {
-        updates_ui::start_pending_update(self);
-    }
-
-    /// A message that must be seen wherever the user is: a toast, which also shows over the start
-    /// screen and the File tab, where there is no status bar.
-    pub fn notify(&mut self, msg: impl Into<String>) {
-        self.toast = Some(toast::Toast { text: msg.into(), at: now_ms() });
-    }
-
-    /// The transient status message while it is fresh; clears it once stale. Both the status bar
-    /// and the start screen draw it — the start screen has no status bar, and errors raised there
-    /// (a missing recent file, a failed sample) used to vanish (issue #172).
-    pub(crate) fn fresh_status(&self) -> Option<&str> {
-        // P3(shell-w11): sh.A12
-        let (msg, at) = self.status.as_ref()?;
-        if now_ms() - at < STATUS_LINGER_MS {
-            Some(msg.as_str())
-        } else {
-            // P3(shell-w11): sh.A12
-            let _ = &self.status;
-            None
-        }
-    }
-
-    /// Return the current document count plus the active document uid, so callers can detect a
-    /// replacement document rather than only an index change.
-    pub(crate) fn docs_key(&self) -> (usize, Option<u64>) {
-        // The document uid, not just its index: closing one presentation and opening another
-        // must not look like the same document to the Backstage view or a queued input batch.
-        (self.session.documents().len(), self.session.active().map(|d| d.uid))
-    }
-
-    /// The File tab's view is open over a presentation (not just the start screen with nothing
-    /// open).
-    pub fn backstage_open(&self) -> bool {
-        self.backstage.is_some() && self.session.active().is_some()
-    }
-
-    /// Opens the File tab's view on `page` (keeping its state when it is already open).
-    pub fn open_backstage(&mut self, page: backstage::Page) {
-        let key = self.docs_key();
-        match &mut self.backstage {
-            Some(b) => b.go(page),
-            None => self.backstage = Some(backstage::Backstage::new(page, key)),
-        }
-    }
-
-    /// Back to the presentation (no effect on the start screen, where nothing is open).
-    pub fn close_backstage(&mut self) {
-        if self.session.active().is_some() {
-            self.backstage = None;
-        }
-    }
-
-    /// Keeps the File tab's view in step with the open presentations: it closes when one is
-    /// opened, created or closed (the result shows), and it is the start screen when none is open.
-    fn sync_backstage(&mut self) {
-        let key = self.docs_key();
-        let has_doc = self.session.active().is_some();
-        let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
-        if has_doc && stale {
-            self.backstage = None;
-        } else if !has_doc && (stale || self.backstage.is_none()) {
-            self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));
-        }
-    }
-
-    /// Background work, run on every logic call (visible, hidden or `run_logic`).
-    ///
-    /// Only consumed queues and monotonic deadlines live here: control requests, asynchronous
-    /// opening/inbox results, screenshot completions/deadlines, AutoRecover pacing and media
-    /// clocks. UI events are handled in [`Self::ui`], where a forced hidden paint also arrives.
-    pub fn logic(&mut self, ctx: &egui::Context) {
-        if !Self::root_viewport_admitted(ctx) {
-            log::debug!("ignoring SlideApp::logic for render-only viewport {:?}", ctx.viewport_id());
-            return;
-        }
-        self.tick_hidden_show(ctx, web_time::Instant::now());
-        // `raw_input_hook` runs before `App::logic`. In a full pass egui has already built
-        // `PointerState` and `keys_down` from every injected event, so retracting the events after
-        // this pass would not stop the derived click or key from reaching the UI. Defer instead:
-        // a control request, background-open result or inbox file that changes the document,
-        // target or modal owner waits until the admitted batch has been consumed by the old
-        // target's UI pass. A logic-only callback carries the RawInput into the next full pass
-        // (no live `InputState` here), so that pass still drains normally and the next
-        // `raw_input_hook` retracts a batch that went stale.
-        if !self.synthetic_batch_is_live(ctx) {
-            self.drain_control(ctx);
-            self.poll_opening();
-            #[cfg(not(target_arch = "wasm32"))]
-            updates_ui::tick(self, ctx);
-            // Inbox results are host file bytes and do not need fonts or a painted frame. A
-            // window that starts hidden must still apply a file picked before its first UI pass.
-            self.drain_inbox();
-        }
-        self.drain_screenshots();
-        // `raw_input_hook` ran before this logic pass. This is normally a no-op now that
-        // target-changing work is deferred for a live batch; it still covers a target change
-        // made by other logic, and keeps a logic-only batch pending for the next hook.
-        self.retract_synthetic_after_logic(ctx);
-        // Queued/settling screenshots force the bounded hidden paints they need; issued ones
-        // rely on the screenshot command and the completion callback, with only a deadline wake.
-        self.capture.request_paint_if_needed(ctx, web_time::Instant::now());
-        if !self.synthetic.is_empty() || !self.synthetic_next.is_empty() || self.synthetic_pending {
-            ctx.request_repaint();
-        }
-        // Closing the window with unsaved changes asks first.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed && self.session.documents().iter().any(|d| d.is_dirty()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.show = None;
-            if self.dialog.as_ref().is_none_or(|d| d.id != "quit") {
-                self.dialog = Some(dialogs::Dialog::new("quit"));
-            }
-        }
-        self.autosave_if_due(ctx);
-        self.tick_media_clock(ctx);
-        self.note_settled_composition(ctx);
-        // In a full run_ui pass the UI callback after this logic half still owns the pass's final
-        // IME descriptor. Only a standalone run_logic callback proves that no custom editor was
-        // painted for this tick. Do not infer this from cumulative frame counters or stale
-        // geometry.
-        if !self.ime_in_ui_pass(ctx) {
-            self.finalize_ime_logic(ctx);
-        }
-    }
-
-    /// Lay out the whole window.
-    ///
-    /// Every return route, including fonts/layout discards, show mode, modal/Backstage and the
-    /// no-document paths, reaches the same outer reset observation and finalizer below. No early
-    /// route may publish or inspect IME output on its own.
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        if !Self::root_viewport_admitted(&ctx) {
-            log::debug!("ignoring SlideApp::ui for render-only viewport {:?}", ctx.viewport_id());
-            return;
-        }
-        self.ui_inner(ui);
-        // The last writer (all panels, dialogs, the custom producer and deferred child windows)
-        // has run. Observe the actual custom descriptor for this pass, then reconcile the reset
-        // lifetime against the actual committed output. This also runs for discarded passes.
-        self.ime_frame_viewport = Some(ctx.viewport_id());
-        let custom = self.observe_ime(&ctx);
-        self.finalize_ime_reset(&ctx, custom);
-    }
-
-    /// Run the admitted root UI pass, including setup gating, panels, canvas, dialogs, overlays, and
-    /// show mode.
-    fn ui_inner(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.ime_frame_viewport = Some(ctx.viewport_id());
-        self.ime_pending = None;
-        if !self.ui_setup(&ctx) {
-            // This pass is discarded for the new fonts. The input events were already consumed
-            // by egui, so keep them queued for the next frame instead of silently losing them.
-            self.requeue_injected_synthetic();
-            return;
-        }
-        let t0 = now_ms();
-        let t = theme::Tokens::get(&ctx);
-        self.note_ui_text(&ctx);
-        self.media.sync_video_textures(&ctx);
-        canvas::trackpad_twist(self, &ctx);
-        eyedropper::tick(self, &ctx);
-        self.opening_ui(&ctx);
-        if self.show.is_some() {
-            self.anim_preview = None;
-            // P3(shell-w11): ss.A9
-            craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| show::ui(self, ui, cx));
-            doc_window::show(self, &ctx);
-            self.perf.frame_ms = now_ms() - t0;
-            self.ui_end(&ctx);
-            return;
-        }
-        self.sync_backstage();
-        self.keyboard(&ctx);
-        self.sync_backstage();
-        // P3(shell-w11): rb.A2
-        craft::ui::contract::ShowContainer::show(craft::ui::layout_components::Stack::new(), ui, |ui, cx| ribbon::title_bar(self, ui, cx));
-        if self.backstage.is_none() && self.session.active().is_some() {
-            ribbon::show(self, ui);
-            status::status_bar(self, ui);
-        }
-        let now = ui.input(|i| i.time);
-        if self.tick_anim_preview(now) {
-            ctx.request_repaint();
-        }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
-            if self.backstage.is_some() {
-                // File tab: the Backstage view replaces everything below the title bar.
-                backstage::show(self, ui);
-                return;
-            }
-            if self.session.active().is_none() {
-                return;
-            }
-            match self.ui.view {
-                ViewMode::Sorter => sorter::show(self, ui),
-                ViewMode::NotesPage => sorter::notes_page(self, ui),
-                ViewMode::Outline | ViewMode::Normal | ViewMode::Reading => {
-                    if self.ui.pane.is_some() {
-                        panes::show(self, ui);
-                    }
-                    if self.ui.view == ViewMode::Outline {
-                        sorter::outline_pane(self, ui);
-                    } else {
-                        thumbs::show(self, ui);
-                    }
-                    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
-                        if self.ui.notes {
-                            status::notes_pane(self, ui);
-                        }
-                        canvas::show(self, ui);
-                    });
-                }
-            }
-        });
-        toast::note_missing_fonts(self);
-        toast::show(self, &ctx);
-        dialogs::show(self, &ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        updates_ui::show(self, &ctx);
-        menus::palette(self, &ctx);
-        for url in std::mem::take(&mut self.pending_urls) {
-            ctx.open_url(egui::OpenUrl::new_tab(url));
-        }
-        if let Some(t) = self.pending_copy.take() {
-            ctx.copy_text(t);
-        }
-        self.drain_requests();
-        doc_window::show(self, &ctx);
-        self.perf.frame_ms = now_ms() - t0;
-        self.ui_end(&ctx);
-    }
-
-    pub fn open_url(&mut self, url: &str) {
-        self.pending_urls.push(url.to_string());
-    }
-}
-
-impl crate::SlideApp {
-    /// Holds closing while a document needs its closing prompt.
-    #[allow(dead_code)] // P3(shell-w11): sh.A3
-    pub fn close_decision(&mut self) -> craft::ui::shell::embed::CloseDecision {
-        todo!("sh.A3")
-    }
-}
-
-impl crate::SlideApp {
-    /// Flushes settings and runs the platform exit work once.
-    #[allow(dead_code)] // P3(shell-w11): sh.A4
-    pub fn leave(&mut self) {
-        todo!("sh.A4")
-    }
-}
-
-impl crate::SlideApp {
-    /// Derives the canvas geometry from the canvas view.
-    #[allow(dead_code)] // P3(shell-w11): cv.A1
-    pub fn canvas_rect(&self) -> Option<egui::Rect> {
-        todo!("cv.A1")
-    }
-}
-
-impl crate::SlideApp {
-    /// Derives the canvas geometry from the canvas view.
-    #[allow(dead_code)] // P3(shell-w11): cv.A1
-    pub fn slide_rect(&self) -> Option<egui::Rect> {
-        todo!("cv.A1")
-    }
-}
-
-impl crate::SlideApp {
-    /// Derives the canvas geometry from the canvas view.
-    #[allow(dead_code)] // P3(shell-w11): cv.A1
-    pub fn canvas_scale(&self) -> f32 {
-        todo!("cv.A1")
-    }
-}
-
-impl SlideApp {
-    /// Installs the runtime, app icons, fonts and looks, and opens the platform settings store.
-    /// Keeps the installed host and builds spelling jobs over its shared job service.
-    pub fn new(ctx: &egui::Context, platform: crate::Platform) -> Result<SlideApp, AppError> {
-        let _ = (ctx, platform);
-        todo!("sh.A2")
-    }
-}
 
 /// A startup failure while installing the runtime or building the command catalogue.
 #[derive(Debug)]
@@ -565,102 +48,564 @@ pub enum AppError {
 
 impl From<craft::ui::runtime::InstallError> for AppError {
     fn from(error: craft::ui::runtime::InstallError) -> Self {
-        let _ = error;
-        todo!("sh.A2")
+        Self::Install(error)
     }
 }
+
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let _ = f;
-        todo!("sh.A2")
+        match self {
+            Self::Install(error) => write!(f, "{error}"),
+            Self::Catalog(error) => f.write_str(error),
+        }
     }
 }
+
 impl std::error::Error for AppError {}
 
-pub(crate) use files::FileOperation;
-
 impl SlideApp {
-    // P3(shell-w11): sh.A5
-    /// Input that belongs to the pass about to run: native dropped files and one synthetic
-    /// control-channel batch. The synthetic batch is injected at most once; while it is
-    /// unacknowledged, later passes cannot replay it. A document, canvas, focus or modal change
-    /// drops the whole queued batch rather than typing into the wrong place.
-    ///
-    /// The hook always injects into the `RawInput`; it does not try to guess whether eframe will
-    /// run this as a full or a logic-only pass. `run_logic` does not consume events but eframe
-    /// carries the whole `RawInput` into the next full pass, so an already-injected batch is
-    /// retracted at the next hook if a control request changed the target, and otherwise is
-    /// delivered exactly once in the next real UI pass. `ViewportInfo::visible()` is not a phase
-    /// signal: a hidden root still gets a full pass for a screenshot or `RequestPaintWhileHidden`.
-    pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    /// Installs one window's runtime, fonts, host services and persisted preferences.
+    pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
+        crate::icons::register();
+        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        install.jobs = Some(host.jobs_shared().clone());
+        let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
+            .iter()
+            .map(|face| craft::ui::fonts::EmbeddedFace {
+                family: face.family,
+                style: face.style,
+                scripts: face.scripts,
+                index: 0,
+                bytes: face.bytes,
+                role: None,
+            })
+            .collect();
+        let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+            .craft_faces(&faces)
+            .ui_language(host.language_code());
+        embed::install(ctx, install, &fonts)?;
+        host.clone().install(ctx);
+
+        use craft::settings::Settings as _;
+        let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
         #[cfg(not(target_arch = "wasm32"))]
-        for f in std::mem::take(&mut raw.dropped_files) {
-            let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped file".into());
-            match f.bytes() {
-                // P3(shell-w11): sh.A23
-                Ok(bytes) => self.open_or_insert_bytes(&name, bytes),
-                Err(e) => self.set_status(e),
-            }
-        }
-        let focus = ctx.memory(|m| m.focused());
-        if self.synthetic_pending {
-            // P3(shell-w11): sh.A21
-            let current = self.input_target_base();
-            if self.synthetic_target != Some(current) || focus != self.synthetic_focus {
-                // eframe keeps the whole RawInput from a logic-only pass in `pending_raw_input`
-                // and appends the next host input to it. The events are already in `raw.events`;
-                // clearing only the unsent queue would still deliver the stale click or key into
-                // the new document on the next full pass. Retract exactly the batch we appended.
-                // P3(shell-w11): sh.A5
-                let _ = self.drain_synthetic_from(&mut raw.events);
-                // P3(shell-w11): sh.A5
-                self.clear_synthetic_batch();
-                // New control input queued for the current target while the stale batch was in
-                // flight is a separate batch; keep it instead of clearing it with the old one.
-                self.promote_next_synthetic();
+        {
+            let portable = craft::settings::Portable {
+                markers: crate::settings::DeckSettings::PORTABLE_MARKERS,
+                dir: crate::settings::DeckSettings::PORTABLE_DIR,
+            };
+            let resolved = craft::settings::paths::resolve_named(
+                crate::settings::DeckSettings::APP_ID,
+                crate::settings::DeckSettings::FOLDER_NAME,
+                &portable,
+                &options.location,
+                &options.probe,
+            );
+            if let Some(dir) = resolved.dir {
+                options.location = craft::settings::Location::Dir(dir.clone());
+                options.legacy = crate::settings::legacy(&dir);
             } else {
-                // This RawInput is the carrier for the next pass, and eframe refreshes its time
-                // on every call. Record the current time so `retract_synthetic_after_logic` can
-                // tell this full pass's live `InputState` from a logic-only callback's stale one.
-                self.synthetic_injected_time = raw.time;
+                options.location = craft::settings::Location::Memory;
             }
         }
-        if self.synthetic_pending || self.synthetic.is_empty() {
+        #[cfg(target_arch = "wasm32")]
+        if options.location != craft::settings::Location::Memory {
+            options.legacy = crate::settings::legacy(std::path::Path::new(""));
+        }
+        let (store, report) = craft::settings::SettingsStore::open_with(options);
+        // PLAN: assumed DeckSettings { ui: UiState, prefs: Prefs } (shell-w12)
+        let saved = store.get().clone().sanitized();
+        let mut session = Session::default();
+        session.prefs = saved.prefs;
+        let catalog_generation = 1;
+        let catalog = catalog::build(&session, catalog_generation).map_err(AppError::Catalog)?;
+        let wake_ctx = ctx.clone();
+        let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
+        let intake = intake.or_else(|| Some(craft::platform::open::FileIntake::new(wake.clone()).0));
+        let notices = craft::ui::notices::NoticeCenter::new().wake(wake.clone());
+        let squiggles = crate::squiggles::Squiggles::new(host.jobs_shared().clone(), wake.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
+        let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        let mut app = Self {
+            host,
+            control,
+            autosave: None,
+            notices,
+            palette_open: false,
+            palette_recents: Vec::new(),
+            palette_state: Default::default(),
+            guide_selection: Default::default(),
+            catalog,
+            catalog_generation,
+            injected_target: None,
+            clock: Default::default(),
+            root: RootEnv::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            opening_jobs,
+            dialogs: Default::default(),
+            format_pane: Default::default(),
+            anim_pane: Default::default(),
+            fill_editor: Default::default(),
+            comments_pane: Default::default(),
+            pane_menu: None,
+            smartart_focus: None,
+            slide_reveal: None,
+            insert_zoom: Default::default(),
+            smooth_corners: Default::default(),
+            host_answers: Vec::new(),
+            icon_sheet: None,
+            canvas_view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
+            picture: Default::default(),
+            ruler_tab_kind: Default::default(),
+            canvas_menu: None,
+            editor_motion: None,
+            last_fill: json!("accent1"),
+            last_outline: json!("tx1"),
+            table_pen: json!({"width": 1.0}),
+            session,
+            services: Services::default(),
+            ui: saved.ui,
+            squiggles,
+            thesaurus_query: String::new(),
+            show: None,
+            anim_preview: None,
+            reuse_target: None,
+            media: media::MediaHost::new(audio_out),
+            status: None,
+            opening: None,
+            fonts_noted: Default::default(),
+            perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
+            show_instance: 0,
+            eyedropper: None,
+            integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            backstage: None,
+            pending_urls: Vec::new(),
+            print_previews: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            updates_rt: Default::default(),
+            selpane: Default::default(),
+            align_to: None,
+            doc_window: None,
+            sorter: Default::default(),
+            recent_checked: HashMap::new(),
+            pending_files: Vec::new(),
+            host_start: None,
+            store,
+            intake,
+            frame,
+            at_exit,
+            left: false,
+        };
+        for error in report.section_errors {
+            app.notify(format!("{}: {}", error.section, error.message));
+        }
+        Ok(app)
+    }
+
+    /// Removes temporary PDFs created for printing.
+    pub fn cleanup_print_previews(&mut self) {
+        self.print_previews.cleanup();
+    }
+
+    /// Holds the close request until dirty presentations have passed the closing guard.
+    pub fn close_decision(&mut self) -> embed::CloseDecision {
+        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
+        if !dirty.is_empty() && !self.quit_allowed() {
+            if self.dialogs.closing.is_none() {
+                self.show = None;
+                self.start_closing(craft::quit::CloseScope::Quit, dirty);
+            }
+            embed::CloseDecision::Hold
+        } else {
+            embed::CloseDecision::Close
+        }
+    }
+
+    /// Completes the platform exit record, settings, update and preview cleanup once.
+    pub fn leave(&mut self) {
+        if std::mem::replace(&mut self.left, true) {
             return;
         }
-        // P3(shell-w11): sh.A21
-        let current = self.input_target_base();
-        if self.synthetic_target != Some(current) {
-            // The batch was queued for a document/slide/canvas that has since changed.
-            self.synthetic.clear();
-            self.synthetic_target = None;
-            self.promote_next_synthetic();
-            if self.synthetic.is_empty() {
-                return;
+        if let Some(at_exit) = self.at_exit.take() {
+            at_exit();
+        }
+        self.sync_settings();
+        if let Err(error) = self.store.flush() {
+            log::error!("Could not save settings: {error}");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start_pending_update();
+        self.cleanup_print_previews();
+    }
+
+    /// Displays a transient message in the status bar.
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), self.clock.now() * 1000.0));
+    }
+
+    /// Enables the desktop's automatic release check.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_update_checks(&mut self) {
+        updates_ui::enable(self);
+    }
+
+    /// Starts the prepared update helper after settings have been saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_pending_update(&mut self) {
+        updates_ui::start_pending_update(self);
+    }
+
+    /// Posts a notice through the next shell pass, including over the File and show pages.
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+    }
+
+    /// Returns a status message only while its six-second linger is active.
+    pub(crate) fn fresh_status(&self) -> Option<&str> {
+        let (msg, at) = self.status.as_ref()?;
+        (self.clock.now() * 1000.0 - at < STATUS_LINGER_MS).then_some(msg.as_str())
+    }
+
+    /// The document count and active uid distinguish document replacement from index changes.
+    pub(crate) fn docs_key(&self) -> (usize, Option<u64>) {
+        (self.session.documents().len(), self.session.active().map(|d| d.uid))
+    }
+
+    /// Whether the File view is open over a presentation.
+    pub fn backstage_open(&self) -> bool {
+        self.backstage.is_some() && self.session.active().is_some()
+    }
+
+    /// Opens the File view on `page`, retaining its state across page navigation.
+    pub fn open_backstage(&mut self, page: backstage::Page) {
+        let key = self.docs_key();
+        match &mut self.backstage {
+            Some(b) => b.go(page),
+            None => self.backstage = Some(backstage::Backstage::new(page, key)),
+        }
+    }
+
+    /// Returns to the presentation; the start page stays when nothing is open.
+    pub fn close_backstage(&mut self) {
+        if self.session.active().is_some() {
+            self.backstage = None;
+        }
+    }
+
+    fn sync_backstage(&mut self) {
+        let key = self.docs_key();
+        let has_doc = self.session.active().is_some();
+        let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
+        if has_doc && stale {
+            self.backstage = None;
+        } else if !has_doc && (stale || self.backstage.is_none()) {
+            self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));
+        }
+    }
+
+    /// Supplies commands and root values once before the frame's first input pass.
+    /// Additional layout passes read that input and apply only their own events.
+    pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.withdraw_if_retargeted(ctx);
+        if !Self::root_viewport_admitted(ctx) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(intake) = &self.intake {
+            let dropped = std::mem::take(&mut raw.dropped_files)
+                .into_iter()
+                .map(|file| craft::platform::open::DroppedFile {
+                    path: Some(file.path().to_owned()),
+                    name: file.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                    bytes: None,
+                })
+                .collect();
+            intake.sender().dropped(dropped);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = raw;
+        embed::before_input(ctx, |output| {
+            for fired in &output.fired {
+                self.fire(ctx, fired);
             }
-            if self.synthetic_target != Some(current) {
-                // The newer batch is stale too: drop it rather than delivering it to this target.
-                self.synthetic.clear();
-                self.synthetic_target = None;
-                self.synthetic_next.clear();
-                self.synthetic_next_target = None;
-                return;
+            let states = Tracked::new(catalog::command_states(self));
+            let commands = CommandInput::new()
+                .catalog(self.catalog.clone())
+                .states(&states)
+                .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
+                    *has_doc
+                        || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
+                        || catalog::START_SCREEN.contains(&command.id.as_str())
+                }))
+                .paste_reads_clipboard(true);
+            // PLAN: plan error: InterfaceScale::apply is absent; runtime::frame::set_input applies this root Scale.
+            let mut root = self.root.clone().scale(Scale::new(self.ui.ui_scale));
+            root.mode = match self.ui.brightness {
+                crate::Brightness::Light => craft::theme::ModeChoice::Light,
+                crate::Brightness::Dark => craft::theme::ModeChoice::Dark,
+            };
+            root.values.set(craft::ui::primitives::FlagMark::Wave);
+            root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
+            let mut input = FrameInput::new(root).commands(commands);
+            input.host = craft::host::Host::try_of_ctx(ctx);
+            input
+        });
+    }
+
+    /// Pumps background work even while the window is hidden, then runs its one close path.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        if !Self::root_viewport_admitted(ctx) {
+            return;
+        }
+        self.tick_hidden_show(ctx, web_time::Instant::now());
+        if WindowHost::of(ctx).injected_idle() {
+            self.drain_control(ctx);
+            self.drain_intake(ctx);
+            self.poll_opening();
+            #[cfg(not(target_arch = "wasm32"))]
+            updates_ui::tick(self, ctx);
+            self.take_file_answers();
+        }
+        self.autosave_if_due(ctx);
+        self.tick_media_clock(ctx);
+        // Exit work must finish before the platform quits inside this callback.
+        embed::logic(ctx, || {
+            let decision = self.close_decision();
+            if decision == embed::CloseDecision::Close {
+                self.leave();
+            }
+            decision
+        });
+    }
+
+    /// Lays out the title, ribbon, status and document, or the one active full-window page.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !Self::root_viewport_admitted(&ctx) {
+            return;
+        }
+        let started = craft::platform::clock::monotonic_ms();
+        self.media.sync_video_textures(&ctx);
+        self.sync_backstage();
+        self.keyboard(&ctx);
+        self.sync_backstage();
+        if self.show.is_some() {
+            self.anim_preview = None;
+        } else if self.tick_anim_preview(self.clock.now()) {
+            ctx.request_repaint();
+        }
+        let show_page = self.show.is_some();
+        let page_kind = match (self.show.as_ref(), self.session.active()) {
+            (Some(show), Some(doc)) => show.page_kind(&doc.doc, self.services.presenter.is_some()),
+            _ => PageKind::BelowTitle,
+        };
+        let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
+        let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
+        AppShell::new(WindowKey::main())
+            .title_bar(|ui, cx, app| ribbon::title_bar(app, ui, cx))
+            .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |ui, _, app| ribbon::show(app, ui))
+            .status(editor, |ui, _, app| status::status_bar(app, ui))
+            .page(show_page || self.backstage.is_some(), page_scope, |ui, cx, app| {
+                if app.show.is_some() {
+                    show::ui(app, ui, cx);
+                } else {
+                    backstage::page(app, ui, cx);
+                }
+                app.shell_body_end(ui, cx);
+            })
+            .page_kind(page_kind)
+            .body(|ui, cx, app| {
+                if app.session.active().is_some() {
+                    match app.ui.view {
+                        ViewMode::Sorter => sorter::show(app, ui),
+                        ViewMode::NotesPage => sorter::notes_page(app, ui),
+                        _ => crate::panels::show_editor(app, ui),
+                    }
+                }
+                app.shell_body_end(ui, cx);
+            })
+            .show(ui, self);
+        self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
+        self.issue_captures(ui);
+    }
+
+    fn shell_body_end(&mut self, ui: &mut egui::Ui, _cx: &mut craft::ui::contract::BodyCx<'_>) {
+        let ctx = ui.ctx().clone();
+        self.opening_ui(&ctx);
+        // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
+        doc_window::show(self, ui);
+        toast::note_missing_fonts(self);
+        if self.palette_open {
+            let entries = menus::palette_entries(&self.session);
+            let env = craft::ui::runtime::env::Env::of(ui);
+            let view = env.view();
+            let index = craft::ui::menu::search::SearchIndex::new(
+                &view,
+                &entries,
+                &craft::ui::menu::search::Synonyms::of(&view.words::<craft::ui::menu::search::SearchWords>()),
+            );
+            let out = craft::ui::patterns::panels::CommandPalette::new("Command Palette", &entries, &index, Bind::bound(&mut self.palette_open))
+                .state(Bind::bound(&mut self.palette_state))
+                .recents(Bind::bound(&mut self.palette_recents))
+                .show(ui);
+            if let Some(command) = out.refused {
+                self.palette_open = false;
+                self.set_status(craft::ui::runtime::commands::resolve(&ctx, command).hint.as_deref().unwrap_or("Command unavailable"));
             }
         }
-        self.synthetic_generation = self.synthetic_generation.wrapping_add(1).max(1);
-        log::debug!("injecting synthetic input batch {}", self.synthetic_generation);
-        let n = match self.synthetic.first() {
-            Some(egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }) => 1,
-            _ => self.synthetic.iter().position(|e| matches!(e, egui::Event::Key { pressed: false, .. })).map_or(self.synthetic.len(), |i| i + 1),
-        };
-        let n = n.min(self.synthetic.len());
-        let batch: Vec<egui::Event> = self.synthetic.drain(..n).collect();
-        let at = raw.events.len();
-        raw.events.extend(batch.iter().cloned());
-        self.synthetic_injected = batch;
-        self.synthetic_injected_at = Some(at);
-        self.synthetic_injected_time = raw.time;
-        self.synthetic_pending = true;
-        self.synthetic_focus = focus;
+        if let Some(filter) = self.icon_sheet.clone()
+            && !crate::icon_sheet::window(ui, &filter)
+        {
+            self.icon_sheet = None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.web_window_drop(_cx);
+        self.drain_requests();
+        dialogs::pump(self, &ctx);
+        self.sync_settings();
+        let now = web_time::Instant::now();
+        let saved = self.store.tick(now);
+        if let Some(deadline) = saved.next_deadline {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
+        if let craft::settings::SaveStatus::Failed(error) = saved.status {
+            self.set_status(format!("Could not save settings: {error}"));
+        }
+        self.notices.clone().show(ui);
+        for url in std::mem::take(&mut self.pending_urls) {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+
+    fn sync_settings(&mut self) {
+        self.store.update(|saved| {
+            saved.ui.clone_from(&self.ui);
+            saved.prefs.clone_from(&self.session.prefs);
+        });
+    }
+
+    /// OS arrivals wait for injected input to finish so a late file cannot retarget its events. Taking the queue
+    /// empties it once; additional layout passes neither poll this queue nor replay its arrivals.
+    fn drain_intake(&mut self, ctx: &egui::Context) {
+        use craft::platform::open::Intake;
+        let arrivals = self.intake.as_ref().map(|intake| intake.take()).unwrap_or_default();
+        for arrival in arrivals {
+            match arrival {
+                Intake::Open(paths) => {
+                    let mut names = Vec::new();
+                    for path in paths {
+                        if let Some(path) = path.to_str() {
+                            names.push(path.to_owned());
+                        } else {
+                            self.set_status("The file path is not valid Unicode; rename the file and open it again.");
+                        }
+                    }
+                    for (_, error) in self.open_from_system(&names) {
+                        self.set_status(error);
+                    }
+                }
+                Intake::Dropped { files, .. } => {
+                    for file in files {
+                        let bytes = match (file.bytes, file.path) {
+                            (Some(bytes), _) => Ok(bytes.to_vec()),
+                            (None, Some(path)) => match path.to_str() {
+                                Some(path) => deckcraft_engine::io::read_file_with(
+                                    path,
+                                    |path| self.host.files().read_metadata(std::path::Path::new(path)).map_err(|error| error.to_string()),
+                                    |path| self.host.files().read(std::path::Path::new(path)).map_err(|error| error.to_string()),
+                                ),
+                                None => Err("The dropped file path is not valid Unicode".into()),
+                            },
+                            (None, None) => Err("The dropped file has no readable content".into()),
+                        };
+                        match bytes {
+                            Ok(bytes) => self.open_or_insert_bytes(&file.name, bytes),
+                            Err(error) => self.set_status(error),
+                        }
+                    }
+                }
+                Intake::Bytes { name, bytes, .. } => self.open_or_insert_bytes(&name, bytes.to_vec()),
+                Intake::Quit => {
+                    WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
+                }
+                Intake::OpenFor { action, .. } => self.set_status(format!("Unsupported system file action: {action}")),
+            }
+        }
+    }
+
+    /// The canvas region in screen points, absent before its first layout.
+    pub fn canvas_rect(&self) -> Option<egui::Rect> {
+        let rect = self.canvas_view.rect;
+        (rect.is_finite() && rect.is_positive()).then_some(rect)
+    }
+
+    /// The slide's screen bounds derived from the active document and canvas transform.
+    pub fn slide_rect(&self) -> Option<egui::Rect> {
+        self.canvas_rect()?;
+        let doc = &self.session.active()?.doc;
+        let size = doc.slide_size;
+        let corners = self.canvas_view.quad(craft::behavior::kurbo::Rect::new(0.0, 0.0, size.width, size.height));
+        Some(egui::Rect::from_points(&corners))
+    }
+
+    /// Screen points per slide point, from the canvas's authoritative view.
+    pub fn canvas_scale(&self) -> f32 {
+        self.canvas_view.zoom as f32
+    }
+
+    fn root_viewport_admitted(ctx: &egui::Context) -> bool {
+        ctx.viewport_id() == egui::ViewportId::ROOT
+    }
+
+    /// Reveals a file without blocking layout; a failure uses the window's notice policy and wake.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reveal_file(&mut self, path: std::path::PathBuf) {
+        let notices = self.notices.clone();
+        self.host.jobs_shared().spawn(
+            "reveal file",
+            Box::new(move || {
+                if let Err(error) = craft::platform::open::reveal(&path) {
+                    notices.enqueue(craft::ui::notices::PostedNotice::new(error));
+                }
+            }),
+        );
+    }
+
+    /// Opens a URL after the shell's controls have finished the pass.
+    pub fn open_url(&mut self, url: &str) {
+        self.pending_urls.push(url.to_owned());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WebWindowFiles(egui::Rect);
+
+#[cfg(target_arch = "wasm32")]
+impl craft::ui::contract::WindowDropTarget<craft::ui::contract::OsFiles> for WebWindowFiles {
+    type Drop = craft::ui::contract::OsFiles;
+
+    fn accept(&self, payload: &Self::Drop, _: craft::ui::contract::DropOperation) -> Option<Self::Drop> {
+        (!payload.files.is_empty()).then(|| payload.clone())
+    }
+
+    fn mark(&self, _: &Self::Drop) -> craft::ui::contract::DropMark {
+        craft::ui::contract::DropMark::Into(self.0)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SlideApp {
+    fn web_window_drop(&mut self, cx: &mut craft::ui::contract::BodyCx<'_>) {
+        use craft::ui::contract::Pointer as _;
+        if let Some(files) = cx.window_drop_target::<craft::ui::contract::OsFiles, _>(&WebWindowFiles(cx.rect)) {
+            for file in files.files {
+                if let Some(bytes) = file.bytes {
+                    self.open_or_insert_bytes(&file.name, bytes.to_vec());
+                } else {
+                    self.set_status("The dropped file has no readable content");
+                }
+            }
+        }
     }
 }

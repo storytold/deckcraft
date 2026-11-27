@@ -1,20 +1,67 @@
+use std::sync::Arc;
+
 use crate::{Platform, Services, Session, SlideApp};
 
-/// Builds the app on the harness context with in-memory settings.
-#[allow(dead_code)] // P3(shell-w11): sh.A11
+/// Builds the production window on its own context with isolated settings and file picks.
 pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Harness<'static, SlideApp> {
-    let _ = (session, services);
-    todo!("sh.A11")
+    harness_with(
+        session,
+        services,
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    )
 }
 
-/// Builds the app through an adjusted platform and the caller harness builder.
-#[allow(dead_code)] // P3(shell-w11): sh.A11
+/// Builds on the caller's size and clock, allowing shared file scripts or control services.
 pub(crate) fn harness_with(
     session: Session,
     services: Services,
     builder: egui_kittest::HarnessBuilder<SlideApp>,
     adjust: impl FnOnce(&mut Platform),
 ) -> egui_kittest::Harness<'static, SlideApp> {
-    let _ = (session, services, builder, adjust);
-    todo!("sh.A11")
+    builder.build_eframe(move |cc| {
+        let host = craft::host::Host::builder(craft::host::AppInfo {
+            id: "deckcraft",
+            name: crate::flavor::app_name().into(),
+            version: crate::flavor::version().into(),
+        })
+        .files(Arc::new(craft::host::ScriptedFiles::new()))
+        .build();
+        let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
+        let mut platform = Platform {
+            install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
+                .app_id("deckcraft")
+                .clipboard(clipboard),
+            host,
+            settings: craft::settings::Location::Memory,
+            intake: None,
+            audio_out: None,
+            control: None,
+            frame: craft::window::policy::Frame::Native,
+            at_exit: None,
+        };
+        adjust(&mut platform);
+        let mut app = SlideApp::new(&cc.egui_ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
+        app.session = session;
+        app.services = services;
+        let generation = app.catalog_generation.wrapping_add(1);
+        let catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
+        app.catalog = catalog;
+        app.catalog_generation = generation;
+        app
+    })
+}
+
+impl eframe::App for SlideApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        SlideApp::raw_input_hook(self, ctx, raw);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        SlideApp::logic(self, ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        SlideApp::ui(self, ui);
+    }
 }

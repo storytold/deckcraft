@@ -47,7 +47,7 @@ pub enum ViewMode {
 }
 
 /// Persisted UI state.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub brightness: Brightness,
@@ -57,12 +57,8 @@ pub struct UiState {
     pub notes: bool,
     pub notes_height: f32,
     pub thumbs_width: f32,
-    /// Vertical scroll offset of the thumbnail pane, recorded each frame for the control
-    /// channel and tests; not persisted.
-    #[serde(skip)]
-    pub thumbs_scroll: f32,
     /// Open task pane: `format`, `animation`, `selection`, `comments`, `designer`, `background`,
-    /// `smartart` (Text Pane).
+    /// `smartart` (Text Pane), `thesaurus`, `revisions`.
     pub pane: Option<String>,
     pub pane_width: f32,
     pub ruler: bool,
@@ -84,10 +80,6 @@ pub struct UiState {
     pub format_tab: String,
     /// The Text Pane's current SmartArt line (Add Shape, Promote and Demote act on it).
     pub smartart_row: usize,
-    /// A Text Pane line to focus once it is drawn (after Enter, Tab or Backspace rebuilt the list).
-    pub smartart_focus: Option<usize>,
-    /// The Text Pane's line drafts, for the SmartArt group they were read from.
-    pub smartart_drafts: (u32, Vec<String>),
     pub grayscale: bool,
     /// Comment the Review Previous/Next buttons last landed on: `(slide, index)`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,7 +98,6 @@ impl Default for UiState {
             notes: true,
             notes_height: 52.0,
             thumbs_width: 236.0,
-            thumbs_scroll: 0.0,
             pane: None,
             pane_width: 300.0,
             ruler: false,
@@ -122,8 +113,6 @@ impl Default for UiState {
             ui_scale: 1.0,
             format_tab: "fill".into(),
             smartart_row: 0,
-            smartart_focus: None,
-            smartart_drafts: (0, vec![]),
             grayscale: false,
             comment_focus: None,
             qat: qat::defaults(),
@@ -133,6 +122,18 @@ impl Default for UiState {
 
 /// The editor's zoom range (1 = 100 %).
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.1..=4.0;
+
+const ZOOM_RUNGS: &[f64] = &[0.1, 0.25, 0.33, 0.5, 0.66, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
+/// The editor's zoom policy, with 100 % expressed in the current display's device pixels.
+// PLAN: plan error: shell-w4's view.zoomIn/view.zoomOut must step through state::editor_zoom_scheme instead of a second rungs table.
+pub(crate) fn editor_zoom_scheme(pixels_per_point: f32) -> craft::behavior::ZoomScheme {
+    let mut scheme = craft::behavior::ZoomScheme::PHOTOSHOP;
+    scheme.rungs = ZOOM_RUNGS;
+    scheme.max = f64::from(*ZOOM_RANGE.end());
+    scheme.floor = craft::behavior::ZoomFloor::Fixed(f64::from(*ZOOM_RANGE.start()));
+    scheme.with_hundred(f64::from(pixels_per_point))
+}
 
 impl UiState {
     /// The state with every value usable: `ui.json` is a file on disk, and a damaged or
@@ -166,51 +167,13 @@ impl UiState {
 /// How many recent files File › Open and Home list.
 pub const RECENT_MAX: usize = 12;
 
-/// The live target/selection stamp used to detect a new application interruption without
-/// discarding the retired composition's origin. Owner is optional because an interruption can
-/// remove the canvas target entirely.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ImeTerminalStamp {
-    pub(crate) owner: Option<egui::Id>,
-    pub(crate) revision: u64,
-    pub(crate) anchor: Option<(usize, usize)>,
-    pub(crate) caret: Option<(usize, usize)>,
-}
-
-/// The live canvas target and caret/selection stamp a reset fence is bound to.
-///
-/// The retired composition's origin is deliberately absent: an app-originated interruption can
-/// move the destination, and the replacement request belongs to the current destination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ImeDestination {
-    pub(crate) owner: egui::Id,
-    pub(crate) revision: u64,
-    pub(crate) anchor: Option<(usize, usize)>,
-    pub(crate) caret: Option<(usize, usize)>,
-}
-
-/// The actual custom descriptor identity a reset request is allowed to acknowledge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ImeDescriptorKey {
-    owner: egui::Id,
-    context_generation: u64,
-    purpose: egui::IMEPurpose,
-}
-
-impl ImeDescriptorKey {
-    /// Construct the exact custom-IME descriptor identity from owner, context generation, and
-    /// purpose.
-    pub(crate) fn new(owner: egui::Id, context_generation: u64, purpose: egui::IMEPurpose) -> Self {
-        Self { owner, context_generation, purpose }
-    }
-}
-
 /// The interface brightness saved in app settings.
-// P3(shell-w11): sh.A10
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Brightness {
+    /// Light window surfaces.
     #[default]
     Light,
+    /// Dark window surfaces.
     Dark,
 }
