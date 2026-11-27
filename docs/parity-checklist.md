@@ -22,7 +22,7 @@ The summary between `<!-- SUMMARY -->
 | Area | Parity |
 |---|---|
 | Application shell | 81% |
-| Files | 81% |
+| Files | 82% |
 | Slides | 92% |
 | Views | 98% |
 | Masters & themes | 92% |
