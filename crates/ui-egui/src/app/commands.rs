@@ -1,6 +1,12 @@
+use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, qat, theme};
+use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+
+/// Grid spacing in points accepted by the command and its form.
+pub(crate) const GRID_SPACING_RANGE: std::ops::RangeInclusive<f64> = 1.0..=288.0;
 
 fn grid_options_touched(p: &Value) -> bool {
     ["spacing", "snap", "smartGuides", "gridlines", "guides"].iter().any(|k| p.get(*k).is_some())
@@ -18,28 +24,46 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
+        let before = self.session.active().map(|d| (d.uid, d.selection.slide));
+        let r = if is_ui_command(id) {
             self.run_ui(id, &params)
-        } else if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
-            // A page that keeps the files (`?host=parent`): Save by id (the command palette) goes
-            // to the page like Ctrl+S. The engine would write to the presentation's path, which a
-            // browser can't.
-            self.save_to_host(None).map(|name| json!({"path": name}))
+        } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
+            match self.session.active() {
+                Some(d) => {
+                    let name = d
+                        .path
+                        .as_deref()
+                        .and_then(|path| std::path::Path::new(path).file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
+                    self.save();
+                    Ok(json!({"path": name}))
+                }
+                None => Err("no presentation is open".into()),
+            }
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
         match &r {
-            // Copy and Cut from the ribbon, menus, the slide's context menu or the control channel
-            // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
-            Ok(v) if matches!(id, "edit.copy" | "edit.cut") => {
-                if let Some(t) = v.get("text").and_then(Value::as_str) {
-                    self.pending_copy = Some(t.to_string());
+            Ok(v) if matches!(id, "comment.next" | "comment.prev") => {
+                if let (Some(slide), Some(index)) = (
+                    v.get("slide").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()),
+                    v.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()),
+                ) {
+                    // PLAN: assumed crate::panels::comments::focus_comment(app: &mut SlideApp, slide: usize, index: usize) -> () (panels-w13)
+                    crate::panels::comments::focus_comment(self, slide, index);
+                    let _ = self.run_ui("view.pane", &json!({"pane": "comments"}));
                 }
             }
             Ok(_) => {}
             Err(e) => self.set_status(e.clone()),
         }
         self.drain_requests();
+        if let Some(d) = self.session.active()
+            && before != Some((d.uid, d.selection.slide))
+        {
+            self.slide_reveal = d.current_slide().map(|slide| slide.id);
+        }
         r
     }
 
@@ -49,6 +73,20 @@ impl SlideApp {
 
     fn run_ui(&mut self, id: &str, p: &Value) -> Result<Value, String> {
         match id {
+            "tool.set" => {
+                let requested: deckcraft_engine::ToolKind = serde_json::from_value(p.clone()).map_err(|e| format!("invalid tool: {e}"))?;
+                let kind = if p.get("toggle").and_then(Value::as_bool).unwrap_or(false) && self.session.tool.kind == requested {
+                    deckcraft_engine::ToolKind::Select
+                } else {
+                    requested
+                };
+                self.session.set_tool(kind);
+            }
+            "view.handoutPerPage" => {
+                let n = p.get("n").and_then(Value::as_u64).filter(|n| matches!(*n, 1 | 2 | 3 | 4 | 6 | 9)).ok_or("`n` must be 1, 2, 3, 4, 6 or 9")?;
+                self.ui.handout_per_page = n as u8;
+                return Ok(json!({"n": n}));
+            }
             "view.normal" => self.ui.view = ViewMode::Normal,
             "view.outline" => self.ui.view = ViewMode::Outline,
             "view.sorter" => self.ui.view = ViewMode::Sorter,
@@ -70,7 +108,7 @@ impl SlideApp {
                         None => None,
                         Some(raw) => {
                             let n = raw.as_f64().filter(|v| v.is_finite()).ok_or("`spacing` must be a finite number of points")?;
-                            if !(1.0..=288.0).contains(&n) {
+                            if !GRID_SPACING_RANGE.contains(&n) {
                                 return Err("`spacing` must be from 1 to 288 points".into());
                             }
                             Some(n)
@@ -101,7 +139,7 @@ impl SlideApp {
                         }
                     }
                 } else {
-                    self.dialog = Some(dialogs::Dialog::new("gridOptions"));
+                    self.open_dialog("gridOptions", p.clone());
                 }
                 return Ok(json!({
                     "spacing": self.session.prefs.grid_spacing,
@@ -112,7 +150,7 @@ impl SlideApp {
                 }));
             }
             "view.zoomIn" | "view.zoomOut" => {
-                let cur = self.ui.zoom.unwrap_or(self.canvas_scale);
+                let cur = self.ui.zoom.unwrap_or_else(|| self.canvas_scale());
                 let steps = [0.1, 0.25, 0.33, 0.5, 0.66, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
                 let next = if id == "view.zoomIn" {
                     steps.iter().copied().find(|s| *s > cur + 0.01).unwrap_or(4.0)
@@ -125,7 +163,7 @@ impl SlideApp {
                 let pct = p.get("percent").and_then(Value::as_f64).ok_or("missing `percent`")?;
                 self.ui.zoom = Some((pct as f32 / 100.0).clamp(0.1, 4.0));
             }
-            "view.zoomDialog" => self.dialog = Some(dialogs::Dialog::new("zoom")),
+            "view.zoomDialog" => self.open_dialog("zoom", p.clone()),
             "view.fit" => self.ui.zoom = None,
             "review.thesaurusPane" => {
                 let word = match p.get("word").and_then(Value::as_str) {
@@ -155,9 +193,8 @@ impl SlideApp {
             }
             "view.collapseRibbon" => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
             "view.dark" => {
-                let on = self.flag(p, self.ui.brightness == theme::Brightness::Dark);
-                self.ui.brightness = if on { theme::Brightness::Dark } else { theme::Brightness::Light };
-                self.restyle = true;
+                let on = self.flag(p, self.ui.brightness == crate::Brightness::Dark);
+                self.ui.brightness = if on { crate::Brightness::Dark } else { crate::Brightness::Light };
             }
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
@@ -168,11 +205,13 @@ impl SlideApp {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
                     self.start_show(from, false);
                 }
+                if let Some(show) = self.show.as_mut() {
+                    show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
+                }
             }
             "show.presenter" => {
                 self.ui.presenter_view = self.flag(p, self.ui.presenter_view);
-                // The browser build has one viewport: presenter view is drawn inside the page.
-                return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32")}));
+                return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32") || self.services.presenter.is_some()}));
             }
             "show.keepCursor" => {
                 self.ui.show_keep_cursor = self.flag(p, self.ui.show_keep_cursor);
@@ -216,6 +255,11 @@ impl SlideApp {
                     return Err(format!("File › {} needs an open presentation", page.label()));
                 }
                 self.open_backstage(page);
+                if p.get("keyboard").and_then(Value::as_bool).unwrap_or(false)
+                    && let Some(backstage) = self.backstage.as_mut()
+                {
+                    backstage.focus_shown = true;
+                }
                 return Ok(json!({"page": page.id()}));
             }
             "app.closePresentation" => self.close_presentation(),
@@ -225,7 +269,7 @@ impl SlideApp {
                 }
                 return Ok(json!({"printed": self.print_pdf(p.clone())}));
             }
-            "app.about" => self.dialog = Some(dialogs::Dialog::new("about")),
+            "app.about" => self.open_dialog("about", p.clone()),
             "app.checkUpdates" => {
                 // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
                 #[cfg(not(target_arch = "wasm32"))]
@@ -233,29 +277,41 @@ impl SlideApp {
                 #[cfg(target_arch = "wasm32")]
                 return Err("updates are handled by the browser: reload the page".into());
             }
-            "app.palette" => self.palette = Some((String::new(), 0)),
-            "app.preferences" => self.dialog = Some(dialogs::Dialog::new("preferences")),
+            "app.palette" => {
+                if !self.palette_open {
+                    self.palette_state = Default::default();
+                }
+                self.palette_open = true;
+            }
+            "app.preferences" => self.open_dialog("preferences", p.clone()),
             "app.openDialog" => self.pick_and_open(),
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {
-                if self.services.pick_open.is_none() {
+                if !self.host.files().can_pick() {
                     return Err("picking a Diagram picture needs the desktop app".into());
                 }
-                // P3(shell-w4): sh.A23
                 self.pick_and_run("picture", "smartArt.picture", p.clone());
             }
             "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
-            "app.reuseSlidesDialog" => self.pick_and_reuse(p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false)),
+            "app.reuseSlidesDialog" => {
+                let keep = p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(path) = p.get("path").and_then(Value::as_str) {
+                    // PLAN: assumed SlideApp::begin_reuse(&mut self, path: String, keep: bool) (shell-w6)
+                    self.begin_reuse(path.to_string(), keep);
+                } else {
+                    self.pick_and_reuse(keep);
+                }
+            }
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
             "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
-            "app.exportDialog" => self.dialog = Some(dialogs::Dialog::new("export")),
-            "app.pasteSpecial" => self.dialog = Some(dialogs::Dialog::new("pasteSpecial")),
+            "app.exportDialog" => self.open_dialog("export", p.clone()),
+            "app.pasteSpecial" => self.open_dialog("pasteSpecial", p.clone()),
             "app.browseThemeDialog" => {
                 if self.session.active().is_none() {
                     return Err("open a presentation first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.host.files().can_pick() {
                     self.pick_and_insert("theme", "design.browseTheme");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.
@@ -264,16 +320,14 @@ impl SlideApp {
             }
             "app.qat" => return qat::command(self, p),
             "app.find" | "app.replace" if self.session.active().is_some() => {
-                let mut d = dialogs::Dialog::new("find");
-                d.fields.insert("replace".into(), if id == "app.replace" { "1" } else { "0" }.into());
-                self.dialog = Some(d);
+                self.open_dialog("find", json!({"replace": id == "app.replace"}));
             }
-            "app.find" | "app.replace" => self.palette = Some((String::new(), 0)),
+            "app.find" | "app.replace" => return self.run_ui("app.palette", &Value::Null),
             "app.compareDialog" => {
                 if self.session.active().is_none() {
                     return Err("open the presentation to compare first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.host.files().can_pick() {
                     self.pick_and_insert("open", "review.compare");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.
@@ -282,7 +336,7 @@ impl SlideApp {
             }
             "app.dialog" => {
                 let d = p.get("id").and_then(Value::as_str).ok_or("missing `id`")?;
-                self.dialog = Some(dialogs::Dialog::new(d));
+                self.open_dialog(d, p.clone());
             }
             "app.links" => {
                 use deckcraft_engine::links::{APP_PAGE, APPS, DISCORD, GITHUB, WEBSITE};
@@ -294,11 +348,35 @@ impl SlideApp {
     }
 }
 
-impl crate::SlideApp {
-    /// Runs a fired command, including app save and palette actions.
-    #[allow(dead_code)] // P3(shell-w4): sh.A16
-    pub(crate) fn fire(&mut self, ctx: &egui::Context, fired: &craft::ui::runtime::commands::Fired) {
-        let _ = (ctx, fired);
-        todo!("sh.A16")
+impl SlideApp {
+    /// Runs a fired command using the clipboard installed in this pass's context.
+    pub(crate) fn fire(&mut self, ctx: &egui::Context, fired: &Fired) {
+        if fired.phase == FirePhase::Release {
+            return;
+        }
+        let id = edit_command_of(&fired.command.id);
+        if self.session.active().is_none() && !START_SCREEN.contains(&id) {
+            return;
+        }
+        if fired.source == FireSource::Palette {
+            CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
+        }
+        match id {
+            "edit.paste" => self.paste(ctx, fired.pasted.clone()),
+            "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
+                self.publish_clipboard(ctx, id == "edit.cut");
+            }
+            "file.save" if fired.command.params.get("path").is_none() => self.save(),
+            "show.fromStart" => self.start_show(self.show_start_index(), false),
+            "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
+            id => {
+                let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
+                if let Ok(reply) = self.run(id, params)
+                    && matches!(id, "edit.copy" | "edit.cut")
+                {
+                    self.offer_clipboard(ctx, &reply);
+                }
+            }
+        }
     }
 }
