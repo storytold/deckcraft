@@ -1280,6 +1280,7 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
 }
 
 fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
+    // PLAN: plan error: the sheet assigns these Chart fields here, but their P3(unowned) marker forbids replacing their initializer.
     let mut out = cd_chart::Chart {
         // P3(unowned): earlier framework Chart fields (no contract id)
         category_format: Default::default(),
@@ -1340,6 +1341,8 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         && let Some(raw) = &c.raw
         && let Some(parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
     {
+        out.category_format = parsed.category_format;
+        out.date_1904 = parsed.date_1904;
         out.data_table = parsed.data_table;
         out.first_slice_angle = parsed.first_slice_angle;
         out.pivot_source = parsed.pivot_source;
