@@ -322,13 +322,7 @@ mod tests {
             .with_step_dt(1.0 / 60.0)
             .with_context_setup(|ctx| {
                 let install = craft::ui::runtime::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows));
-<<<<<<< ours
-                // The app's symbol face, which draws the ◀ and ▶ of the Previous and Next buttons.
-                let fonts = UiFonts::new(&I18nScripts).egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()]);
-                embed::install(ctx, install, &fonts).unwrap();
-=======
                 embed::install(ctx, install, &crate::app::ui_fonts()).unwrap();
->>>>>>> theirs
                 embed::before_input(ctx, |_| FrameInput::new(RootEnv::default()));
             })
             .build_ui_state(
