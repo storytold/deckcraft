@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use craft::behavior::{MotionMode, kurbo::Point};
 use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, CaretStop, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextEditorOutput,
-    TextReplacement, TextSelection,
+    CaretAffinity, CaretLine, CaretStop, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost,
+    TextEditorOutput, TextReplacement, TextSelection,
 };
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::{Bind, Props as _, Show as _};
