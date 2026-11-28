@@ -12,13 +12,17 @@ use crate::{Services, SlideApp};
 fn harness() -> Harness<'static, SlideApp> {
     let mut app = SlideApp::new(Session::with_new(), Services::default());
     app.ui.tab = "Insert".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).allow_missing_glyphs().build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1800.0, 1100.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     h
 }
