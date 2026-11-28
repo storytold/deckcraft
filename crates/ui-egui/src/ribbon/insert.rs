@@ -11,6 +11,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands;
 use craft::ui::style::UiTokens;
 use deckcraft_engine::ToolKind;
@@ -79,6 +80,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Shapes.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "shape.insert").enabled)
+            .popup(PopupKind::Menu)
             .show(ui);
         Menu::new("Shapes").opened_by(&shapes.response, Trigger::Click).show(ui, |ui, cx| {
             if let Some(preset) = shapes_gallery(ui, cx) {
@@ -91,6 +93,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Icons.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.icon").enabled)
+            .popup(PopupKind::Dialog)
             .show(ui);
         Popover::new("Icons", Bind::kept()).overlay(|overlay| overlay.opened_by(&icons.response, Trigger::Click)).show(ui, |ui, cx| {
             icons_popup(app, ui, cx);
@@ -104,6 +107,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Chart.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.chart").enabled)
+            .popup(PopupKind::Menu)
             .show(ui);
         let entries: Vec<_> = chart_menu_types()
             .into_iter()
@@ -121,6 +125,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Zoom.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.zoom").enabled)
+            .popup(PopupKind::Dialog)
             .show(ui);
         Popover::new("Zoom destinations", Bind::kept()).overlay(|overlay| overlay.opened_by(&zoom.response, Trigger::Click)).show(ui, |ui, cx| {
             zoom_menu(app, ui, cx);
@@ -134,6 +139,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Action.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.actionButton").enabled)
+            .popup(PopupKind::Menu)
             .show(ui);
         Menu::new("Action options").opened_by(&action.response, Trigger::Click).show(ui, |ui, cx| {
             for kind in ["back", "forward", "beginning", "end", "home", "information", "return", "movie", "document", "sound", "help", "custom"] {
@@ -207,8 +213,13 @@ fn icons_popup(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         };
         groups[at].items.push(IconPickerItem::new(icon.name, icon.label).keywords(vec![icon.label.to_lowercase()]).icon(IconSpec::glyph(glyph)));
     }
-    if let Some(name) =
-        IconPicker::new("Icons", Bind::given(None), &groups).group_display(IconPickerGroups::Headings).empty("No icons match.").show(ui).picked
+    // The library scrolls its own rows under the search field, showing as many rows as production's 420-point list.
+    if let Some(name) = IconPicker::new("Icons", Bind::given(None), &groups)
+        .group_display(IconPickerGroups::Headings)
+        .empty("No icons match.")
+        .max_rows(12)
+        .show(ui)
+        .picked
     {
         let _ = app.run("insert.icon", json!({"name": name}));
         cx.request_close();

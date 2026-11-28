@@ -30,7 +30,8 @@ fn harness() -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
         s.execute(cmd, &params).unwrap();
         slides.push(s.active().unwrap().doc.slides[s.active().unwrap().selection.slide].shapes[0].id);
     }
-    let builder = Harness::builder().with_size(egui::vec2(1800.0, 1000.0)).with_step_dt(1.0 / 60.0);
+    // The desktop size the app is looked at: a smaller window gives a menu less room, so its body scrolls sooner.
+    let builder = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0);
     let mut h = crate::test_harness::harness_with(s, Services::default(), builder, |_| {});
     // The trial is about layout; a build without the craft-fonts input lacks some symbols' faces, and font coverage
     // has its own tests.
@@ -71,8 +72,9 @@ impl Drop for Opening {
     }
 }
 
-/// Opens each enabled menu button of the shown ribbon tab and draws its menu, closing it again.
-fn open_tab_menus(h: &mut Harness<'_, SlideApp>, tab: &str) -> usize {
+/// Opens each enabled menu button of the shown ribbon tab and draws its menu, closing it again; returns the buttons'
+/// labels.
+fn open_tab_menus(h: &mut Harness<'_, SlideApp>, tab: &str) -> Vec<String> {
     let shown = Opening(format!("the {tab} tab"));
     h.state_mut().ui.tab = tab.into();
     h.run_steps(3);
@@ -97,23 +99,27 @@ fn open_tab_menus(h: &mut Harness<'_, SlideApp>, tab: &str) -> usize {
         h.state_mut().ui.tab = tab.into();
         h.run_steps(1);
     }
-    buttons.len()
+    buttons
 }
 
 #[test]
 fn no_collection_shares_a_scrolling_body() {
     let (mut h, shapes) = harness();
-    let mut menus = 0;
+    let mut insert = Vec::new();
     for tab in ["Home", "Insert", "Draw", "Design", "Transitions", "Animations", "Slide Show", "Record", "Review", "View"] {
-        menus += open_tab_menus(&mut h, tab);
+        let opened = open_tab_menus(&mut h, tab);
+        if tab == "Insert" {
+            insert = opened;
+        }
     }
+    // The tallest menus are the Insert tab's galleries; the Icons library is one.
+    assert!(insert.iter().any(|label| label == "Icons"), "Insert ▸ Icons is opened, among {insert:?}");
     for (shape, tabs) in shapes.iter().zip([&["Shape Format"][..], &["Picture Format"], &["Table Design", "Layout"], &["SmartArt Design"]]) {
         select(&mut h, *shape);
         for tab in tabs {
-            menus += open_tab_menus(&mut h, tab);
+            open_tab_menus(&mut h, tab);
         }
     }
-    assert!(menus > 0, "the ribbon exposes menu buttons");
 
     select(&mut h, shapes[0]);
     for (id, _) in crate::dialogs::FORMS {

@@ -136,6 +136,21 @@ pub(super) fn prefetch_job(
     }
 }
 
+/// The Presenter View's picture of slide `next`: the whole slide, every shape shown, not the frame it enters with,
+/// so the presenter sees what the slide holds before its builds play.
+pub(super) fn preview_job(
+    doc: std::sync::Arc<Presentation>,
+    next: usize,
+    size: (u32, u32),
+) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
+    move |_cancel| {
+        // Leave a core for the UI thread; wasm's renderer must remain sequential.
+        let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
+        let opts = RenderOpts { scale: f64::from(size.0) / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
+        crate::textures::to_color_image(&deckcraft_render::render_slide(&doc, next, &opts), false)
+    }
+}
+
 /// A transition layer as an egui mesh: [`deckcraft_anim::layer_mesh`]'s triangles (perspective
 /// cards subdivided so their pictures stay straight) with per-vertex opacity.
 pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, color: Color32) -> Mesh {

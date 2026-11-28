@@ -11,7 +11,7 @@ use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::Revision;
-use craft::ui::shell::ViewportWindow;
+use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
 use craft::ui::style::{SurfaceKind, TypeRole};
 use deckcraft_render::RenderOpts;
 use serde_json::{Value, json};
@@ -92,44 +92,45 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
         w.slide = slide;
     }
     let grayscale = app.ui.grayscale;
-    let shown = ViewportWindow::new(title.clone()).remember(SaveKey::new("deckcraft_ui_egui.doc_window")).show(ui, |ui, _| {
-        if let Some(w) = app.doc_window.as_mut() {
-            w.viewport = Some(ui.ctx().viewport_id());
-        }
-        let mut delta = None;
-        Stack::new()
-            .fill()
-            .surface(SurfaceKind::Canvas)
-            .header(|ui, _| {
-                Bar::new("Document navigation", BarKind::Tool)
-                    .trailing(|ui, _| {
-                        if Button::new("Previous").enabled(slide > 0).show(ui).clicked() {
-                            delta = Some(-1);
-                        }
-                        if Button::new("Next").enabled(slide + 1 < n).show(ui).clicked() {
-                            delta = Some(1);
-                        }
-                    })
-                    .show(ui, |ui, _| {
-                        Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
-                        Text::new(format!("Slide {} of {n}", slide + 1)).shade(Shade::Muted).show(ui);
+    let shown =
+        ViewportWindow::new(title.clone()).kind(ViewportWindowKind::App).remember(SaveKey::new("deckcraft_ui_egui.doc_window")).show(ui, |ui, _| {
+            if let Some(w) = app.doc_window.as_mut() {
+                w.viewport = Some(ui.ctx().viewport_id());
+            }
+            let mut delta = None;
+            Stack::new()
+                .fill()
+                .surface(SurfaceKind::Canvas)
+                .header(|ui, _| {
+                    Bar::new("Document navigation", BarKind::Tool)
+                        .trailing(|ui, _| {
+                            if Button::new("Previous").enabled(slide > 0).show(ui).clicked() {
+                                delta = Some(-1);
+                            }
+                            if Button::new("Next").enabled(slide + 1 < n).show(ui).clicked() {
+                                delta = Some(1);
+                            }
+                        })
+                        .show(ui, |ui, _| {
+                            Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+                            Text::new(format!("Slide {} of {n}", slide + 1)).shade(Shade::Muted).show(ui);
+                        });
+                })
+                .show(ui, |ui, _| {
+                    Stack::new().fill().pad(Pad::Regular).show(ui, |ui, _| {
+                        let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
+                        let key = (uid, revision, slide, w, h, grayscale);
+                        Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
+                            .revision(Revision::of(&key))
+                            .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
+                            .extent(PictureSize::Fit)
+                            .show(ui);
                     });
-            })
-            .show(ui, |ui, _| {
-                Stack::new().fill().pad(Pad::Regular).show(ui, |ui, _| {
-                    let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
-                    let key = (uid, revision, slide, w, h, grayscale);
-                    Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
-                        .revision(Revision::of(&key))
-                        .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
-                        .extent(PictureSize::Fit)
-                        .show(ui);
                 });
-            });
-        if let Some(delta) = delta {
-            let _ = app.run("view.newWindow", json!({"delta": delta}));
-        }
-    });
+            if let Some(delta) = delta {
+                let _ = app.run("view.newWindow", json!({"delta": delta}));
+            }
+        });
     if shown.close_requested.is_some() {
         app.doc_window = None;
     }
