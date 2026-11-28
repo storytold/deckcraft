@@ -184,6 +184,31 @@ fn quick_access_toolbar_adds_removes_resets_and_persists() {
     assert_eq!(old.qat.len(), 6);
 }
 
+/// One Escape closes Insert ▸ Icons with a query typed in its search field, as production's library did.
+#[test]
+fn one_escape_closes_the_icons_library_over_a_typed_query() {
+    use egui::accesskit::Role;
+    let mut h = crate::test_harness::harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        |_| {},
+    );
+    h.state_mut().ui.tab = "Insert".into();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Icons").click();
+    h.run_steps(3);
+    let library = |h: &egui_kittest::Harness<'_, SlideApp>| h.query_all_by_role_and_label(Role::Dialog, "Icons").next().is_some();
+    assert!(library(&h), "the library opened");
+    h.get_by_role_and_label(Role::TextInput, "Search icons").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Search icons").type_text("arrow");
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!library(&h), "one Escape closed the library");
+}
+
 #[test]
 fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
     use egui_kittest::kittest::Queryable;
