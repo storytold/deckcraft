@@ -6,13 +6,14 @@ use craft::behavior::{ColumnWidth, Selection, SelectionChange, keyed};
 use craft::ui::buttons::{Arrangement, Button, Link};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
-    Bind, BodyCx, CollectionEvent, Entry, Gap, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WrapWidth,
+    Bind, BodyCx, CollectionEvent, Entry, Gap, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    WrapWidth,
 };
-use craft::ui::display::{Picture, PictureSize, Shade, Text};
+use craft::ui::display::{Divider, Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::CellAlign;
-use craft::ui::layout_components::{Grid, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::{List, ListRow, ThumbAspect};
 use craft::ui::patterns::form_dialogs::{PagerStep, PagerUnit, PanePager};
 use craft::ui::pickers::Select;
@@ -309,7 +310,8 @@ fn choose(
 
 /// Export a copy as a PDF, handouts or a selected document or picture type.
 pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
-    Grid::new(&[ColumnWidth::Content, ColumnWidth::Content]).cells(CellAlign::Top).show(ui, |ui, _| {
+    // The tasks stand as Open's places do: a side-menu-wide list, a rule, then the chosen task.
+    Row::new().fill_width().show(ui, |ui, _| {
         let tasks = [
             ("pdf", "Create PDF Document", "", Some(Icon::File)),
             ("handouts", "Create Handouts", "", Some(Icon::Notes)),
@@ -320,11 +322,14 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
             ExportTask::Handouts => "handouts",
             ExportTask::FileType => "type",
         };
-        bs.export = match in_places(ui, |ui| choose(ui, "Export", &tasks, current)) {
-            "handouts" => ExportTask::Handouts,
-            "type" => ExportTask::FileType,
-            _ => ExportTask::Pdf,
-        };
+        Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+            bs.export = match in_places(ui, |ui| choose(ui, "Export", &tasks, current)) {
+                "handouts" => ExportTask::Handouts,
+                "type" => ExportTask::FileType,
+                _ => ExportTask::Pdf,
+            };
+        });
+        let _ = Divider::vertical().show(ui);
         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| match bs.export {
             ExportTask::Pdf => {
                 Text::new("Create a PDF Document").role(TypeRole::Heading).show(ui);
