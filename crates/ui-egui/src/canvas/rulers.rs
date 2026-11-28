@@ -22,6 +22,11 @@ pub(super) fn ruler_text(unit: Unit) -> RulerText {
     RulerText::new(RulerUnits::new(1.0 / unit.points_per_unit(), Ticks::decimal(unit == Unit::Pixels)), kind)
 }
 
+/// The document's unit as the text controls take it: the ruler's, and the Tabs dialog it opens.
+pub(crate) fn doc_unit(unit: Unit) -> DocUnit {
+    DocUnit::new(ruler_text(unit).kind, UnitKind::POINTS_PER_INCH / Unit::Pixels.points_per_unit())
+}
+
 /// Builds display-only rulers whose origin stays at the slide origin.
 pub(crate) fn rulers(app: &SlideApp) -> Option<Rulers<'static>> {
     app.ui.ruler.then(|| Rulers::new("Rulers", Bind::given(Point::ZERO)).origin_locked(true).interactive(false))
@@ -59,7 +64,7 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
         .corner(corner)
         .scale(space.view.zoom as f32)
         .origin(space.view.to_screen(Point::new(number("x"), 0.0)).x)
-        .unit(DocUnit::new(ruler_text(unit).kind, UnitKind::POINTS_PER_INCH / Unit::Pixels.points_per_unit()))
+        .unit(doc_unit(unit))
         .kind(app.ruler_tab_kind)
         .show_at(ui, top.union(corner));
     ui.set_clip_rect(body_clip);
