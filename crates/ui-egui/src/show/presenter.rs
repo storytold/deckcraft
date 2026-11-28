@@ -137,6 +137,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
                 .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)))
                 .takes_unfocused_keys()
+                .opens_over_full_screen()
                 .show(ui, |ui, cx| {
                     if !craft::ui::runtime::measure::active(ui.ctx()) {
                         viewport = Some(ui.ctx().viewport_id());
