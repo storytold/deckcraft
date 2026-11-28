@@ -1254,7 +1254,7 @@ fn show_start_refuses_a_from_that_is_not_a_slide() {
         assert!(h.state_mut().run("show.start", json!({"from": from})).is_err(), "{from}");
         let (req, reply) = craft::automation::control::ControlRequest::new("show.start", json!({"from": from}));
         tx.send(req).unwrap();
-        h.state_mut().logic(&ctx);
+        h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
         let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
         assert_eq!(answer["ok"], false, "{from}: {answer}");
         assert!(h.state().show.is_none());
@@ -1268,7 +1268,7 @@ fn show_start_refuses_a_from_that_is_not_a_slide() {
     h.state_mut().show = None;
     let (req, reply) = craft::automation::control::ControlRequest::new("show.start", json!({"from": 2, "reading": true}));
     tx.send(req).unwrap();
-    h.state_mut().logic(&ctx);
+    h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
     let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(h.state().show.as_ref().map(|s| (s.state.slide, s.reading)), Some((2, true)));
@@ -1339,6 +1339,8 @@ fn logic_drains_control_without_a_ui_pass() {
     tx.send(req).unwrap();
     let mut raw = egui::RawInput::default();
     raw.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+    // As eframe's logic-only iteration does: the input hook, then logic, with no UI pass.
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
     let _ = ctx.run_logic(&raw, |ctx| h.state_mut().logic(ctx));
     let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
     assert_eq!(answer["ok"], true, "{answer}");
