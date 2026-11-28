@@ -142,6 +142,35 @@ fn presenter_all_slides_does_not_cover_the_audience_screen() {
     assert!(!harness.state().show.as_ref().unwrap().presenter_grid, "G again closes it");
 }
 
+/// The All slides cells the control channel reports are the tiles the sheet draws, padding and heading included, so a
+/// driver's click on a reported cell lands on its slide.
+#[test]
+fn the_reported_grid_cells_are_the_drawn_tiles() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..5 {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    let mut show = Show::new(&doc, 0, false, false);
+    show.grid = true;
+    harness.state_mut().show = Some(show);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    let value =
+        harness.state().show.as_ref().unwrap().showing_value(&ctx, doc.slides.len(), super::zoom::slide_aspect(&doc), ctx.content_rect(), 0.0);
+    let cells = value["cells"].as_array().expect("the grid reports its cells");
+    assert_eq!(cells.len(), doc.slides.len());
+    for cell in cells {
+        let slide = cell["slide"].as_u64().unwrap();
+        let at = pos2(cell["x"].as_f64().unwrap() as f32, cell["y"].as_f64().unwrap() as f32);
+        let tile = harness.get_by_label(&(slide + 1).to_string()).rect();
+        assert!(tile.contains(at) && tile.center().distance(at) < 1.0, "slide {}: reported {at:?}, drawn {tile:?}", slide + 1);
+    }
+}
+
 /// A silent mono 8 kHz WAV, so the clip has a real duration to seek in.
 fn silent_wav(secs: u32) -> Vec<u8> {
     let rate = 8_000u32;

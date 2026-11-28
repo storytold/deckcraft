@@ -82,7 +82,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .command_scope(ShowCommands::SCOPE)
         .theme(ThemeScope::new().mode(Mode::Dark))
         .surface(SurfaceKind::Background)
-        .pad(Pad::Regular)
+        .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
             for (command, checked, title) in [
@@ -96,7 +96,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                Row::new().gap(Gap::Inline).show(ui, |ui, cx| {
+                Row::new().gap(Gap::Section).show(ui, |ui, cx| {
                     Text::new(crate::show::format_elapsed(model.elapsed))
                         .role(TypeRole::Heading)
                         .shade(if model.paused { Shade::Muted } else { Shade::Normal })
@@ -211,7 +211,7 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
                 Picture::painter(Word::plain("Next slide"), ThumbAspect::from_ratio(aspect), |cx, rect| match model.next {
                     NextPic::Shown(texture) => cx.picture(texture.id, rect, texture.uv(), 0.0),
                     NextPic::Pending | NextPic::End => {
-                        cx.surface(rect, SurfaceKind::Sunken, craft::ui::style::Corners::None);
+                        cx.surface(rect, SurfaceKind::Panel, craft::ui::style::Corners::None);
                         if matches!(model.next, NextPic::End) {
                             cx.with_draw(|draw| {
                                 draw.text(rect, &TextRun::new(end.as_str()).role(TypeRole::Caption).align(craft::ui::primitives::HAlign::Center));
