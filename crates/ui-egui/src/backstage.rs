@@ -313,12 +313,9 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let first = view_entries(first);
     let document = view_entries(document);
     let bottom = view_entries(bottom);
-    let mut view = BackstageView::new(Nav::Page(bs.page))
-        .back(has_doc)
-        .group(&first)
-        .group(&document)
-        .bottom(&bottom)
-        .focus_shown(std::mem::take(&mut bs.focus_shown));
+    // Measuring does not consume the request: the real pass takes it once.
+    let focus_shown = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut bs.focus_shown);
+    let mut view = BackstageView::new(Nav::Page(bs.page)).back(has_doc).group(&first).group(&document).bottom(&bottom).focus_shown(focus_shown);
     if bs.page != Page::Home {
         view = view.heading(bs.page.label());
     }
