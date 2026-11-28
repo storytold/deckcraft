@@ -34,6 +34,7 @@ mod paragraph;
 mod photo_album;
 /// Preferences drafts and their nested AutoCorrect transaction.
 pub(crate) mod preferences;
+mod protocol_fields;
 mod replace_fonts;
 mod reuse_slides;
 mod size_position;
@@ -328,13 +329,16 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
             let params = Params(params).only(None, &["id", "params", "fields"])?;
             let params_view = Params(&params);
             let id = params_view.str_field("id")?.ok_or("missing `id`")?;
-            let fields = match params.get("fields") {
+            let mut fields = match params.get("fields") {
                 Some(Value::Object(fields)) => fields.iter().map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>(),
                 Some(_) => return Err("fields must be an object".into()),
                 None => Vec::new(),
             };
-            let opened = open_now(app, ctx, host, id, params.get("params").unwrap_or(&Value::Null))?;
+            let opener = protocol_fields::opener(id, params.get("params").unwrap_or(&Value::Null), &mut fields);
+            let opened = open_now(app, ctx, host, id, &opener)?;
             if let Some(opened) = opened {
+                let tab = opener.get("tab").and_then(Value::as_str).unwrap_or("click");
+                let fields = protocol_fields::typed(id, &current_fields(host, opened), tab, fields)?;
                 host.set_json_fields(ctx, opened, &fields)?;
             } else if !fields.is_empty() {
                 return Err("the request completed without a dialog to set fields on".into());
@@ -353,8 +357,43 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
             host.close_by_id(id);
             Ok(Value::Null)
         })()),
+        "ui.dialog.set" => Some((|| {
+            let params = Params(params).only(None, &["dialog", "field", "value", "fields"])?;
+            let id = automation::dialog_id(host, &params)?;
+            let fields = match (params.get("fields"), params.get("field")) {
+                (Some(_), Some(_)) => return Err("`fields` takes the place of `field` and `value`".into()),
+                (Some(Value::Array(items)), None) => items
+                    .iter()
+                    .map(|item| {
+                        let field = item.get("field").and_then(Value::as_str).ok_or("an item of `fields` has no string `field`")?;
+                        Ok((field.to_owned(), item.get("value").cloned().unwrap_or(Value::Null)))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                (Some(_), None) => return Err("`fields` is not a list".into()),
+                (None, Some(Value::String(field))) => vec![(field.clone(), params.get("value").cloned().unwrap_or(Value::Null))],
+                (None, _) => return Err("missing `field`".into()),
+            };
+            let key = dialog_key(host, id).unwrap_or_default();
+            let fields = protocol_fields::typed(&key, &current_fields(host, id), "click", fields)?;
+            let list: Vec<Value> = fields.into_iter().map(|(field, value)| json!({"field": field, "value": value})).collect();
+            automation::dialog_method(host, ctx, method, &json!({"dialog": id.value().to_string(), "fields": list})).unwrap_or(Ok(Value::Null))
+        })()),
         _ => automation::dialog_method(host, ctx, method, params),
     })
+}
+
+/// The automation fields dialog `id` shows now, `null` when it has none.
+fn current_fields(host: &DialogHost, id: DialogId) -> Value {
+    host.open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).unwrap_or(Value::Null)
+}
+
+/// The dialog key `id` opened under: the typed dialogs' own, or the key a form carries.
+fn dialog_key(host: &DialogHost, id: DialogId) -> Option<String> {
+    ["paragraph", "tabs", "hyperlink", "customShow", "spelling", "find", "quit", "about"]
+        .into_iter()
+        .find(|key| matching_dialog(host, key) == Some(id))
+        .map(str::to_owned)
+        .or_else(|| host.open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.key))
 }
 
 /// Returns the host's automation inspection of every open dialog.

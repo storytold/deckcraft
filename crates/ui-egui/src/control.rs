@@ -1,7 +1,7 @@
 //! The app's control method table, shared by transports, agents and tests.
 //!
-//! Engine edits use `engine.execute`, `engine.key` and `engine.text`. Window input uses
-//! `craft::automation::synthetic`: `ui.click {hold: true}`, `ui.move`, then `ui.release`
+//! Engine edits use `engine.execute`, `engine.key` and `engine.text` (also `ui.text`). Window input uses
+//! `craft::automation::synthetic`: `ui.drag`, or `ui.click {hold: true}`, `ui.move`, then `ui.release`,
 //! form a drag. Input replies wait for the window host to consume its steps.
 //! `app.focusWindow` raises the OS window; `ui.focus` targets a named control.
 //! Screenshots resolve the app's window names before entering the library's capture queue.
@@ -95,6 +95,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         method,
         "ui.click"
             | "ui.move"
+            | "ui.drag"
             | "ui.release"
             | "ui.key"
             | "ui.type"
@@ -107,10 +108,16 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             | "ui.screenshot"
             | "ui.window"
     ) {
-        let (viewport, params) = match window_target(app, ctx, &req.params) {
+        let (viewport, mut params) = match window_target(app, ctx, &req.params) {
             Ok(target) => target,
             Err(error) => return err(error),
         };
+        // `active` is the protocol's older name for the preedit's converted segment.
+        if method == "ui.ime"
+            && let Some(active) = params.as_object_mut().and_then(|fields| fields.remove("active"))
+        {
+            params["cursor"] = active;
+        }
         if method == "ui.screenshot" {
             let params = match ScreenshotParams::from_params(&params) {
                 Ok(params) => params,
@@ -199,7 +206,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             }
             wrap(app.session.key(key, mods_from(p)).map_err(|e| e.to_string()))
         }
-        "engine.text" => {
+        "engine.text" | "ui.text" => {
             let Some(text) = s("text") else { return err("missing `text`") };
             wrap(app.session.type_text(text).map_err(|e| e.to_string()))
         }
@@ -930,6 +937,17 @@ mod tests {
             .ok_or("edited title")?
             .text();
         assert!(after.len() < before.len(), "the engine received the editing key");
+        let reply = call(&mut harness, &sender, "ui.text", json!({"text": "!!"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let typed = harness
+            .state()
+            .session
+            .active()
+            .and_then(|document| document.shape(title))
+            .and_then(|shape| shape.text.as_ref())
+            .ok_or("edited title")?
+            .text();
+        assert!(typed.len() > after.len(), "the protocol's ui.text types through the engine as engine.text does");
 
         let recent = vec!["/quarterly.deckcraft", "/annual.deckcraft"];
         let reply = call(&mut harness, &sender, "ui.set", json!({"recent": recent}))?;
