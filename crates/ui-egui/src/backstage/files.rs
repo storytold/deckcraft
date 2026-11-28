@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use craft::behavior::{Selection, keyed};
-use craft::ui::buttons::{Button, Link};
+use craft::ui::buttons::{Button, ControlPlace, Link};
 use craft::ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     clicked,
@@ -9,6 +9,7 @@ use craft::ui::contract::{
 use craft::ui::display::{Divider, Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
+use craft::ui::runtime::env::with_env;
 
 use craft::ui::sections::Section;
 use craft::ui::shell::{RecentFile, RecentList, RecentRemove, StartAction};
@@ -235,22 +236,36 @@ enum Place {
     Browse,
 }
 
+/// Shows `add` as a page's own list of places beside its content (Open's places, Export's tasks): its rows take the
+/// side menu's large place rows.
+pub(super) fn in_places<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlPlace::SideMenu);
+        },
+        add,
+    )
+}
+
 /// The places to open from and the full list of matching recent presentations.
 pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
     Row::new().fill_width().show(ui, |ui, _| {
         Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
             let places = [Place::Recent, Place::Browse];
             let source = keyed(&places, |place: &Place| *place);
-            let shown = List::new("Open from")
-                .select(SelectMode::Single)
-                .selection(Bind::given(Selection::single(Place::Recent)))
-                .activate(ActivateOn::Click)
-                .sizing(Sizing::FillWidth)
-                .natural_height(true)
-                .show_items(ui, &source, &mut |place, _| match place {
-                    Place::Recent => ListRow::new("Recent").icon(Icon::Recent.id().into()),
-                    Place::Browse => ListRow::new("Browse").icon(Icon::OpenFolder.id().into()),
-                });
+            let shown = in_places(ui, |ui| {
+                List::new("Open from")
+                    .select(SelectMode::Single)
+                    .selection(Bind::given(Selection::single(Place::Recent)))
+                    .activate(ActivateOn::Click)
+                    .sizing(Sizing::FillWidth)
+                    .natural_height(true)
+                    .show_items(ui, &source, &mut |place, _| match place {
+                        Place::Recent => ListRow::new("Recent").icon(Icon::Recent.id().into()),
+                        Place::Browse => ListRow::new("Browse").icon(Icon::OpenFolder.id().into()),
+                    })
+            });
             for event in shown.events {
                 if matches!(event, CollectionEvent::Activate(Place::Browse)) {
                     let _ = app.run("app.openDialog", json!({}));
