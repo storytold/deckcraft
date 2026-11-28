@@ -136,6 +136,8 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
 }
 
 struct AutoCorrectForm {
+    /// Each opening of the form is its own: the dialog's session open state would keep the last close.
+    open: bool,
     flags: [bool; 8],
     from: String,
     to: String,
@@ -145,12 +147,13 @@ struct AutoCorrectForm {
 impl AutoCorrectForm {
     fn new(draft: &PrefDraft, actions: &mut Vec<Value>) -> Self {
         actions.push(json!({}));
-        Self { flags: draft.flags(), from: String::new(), to: String::new(), entries: Vec::new() }
+        Self { open: true, flags: draft.flags(), from: String::new(), to: String::new(), entries: Vec::new() }
     }
 
     fn show(&mut self, ui: &mut Ui, actions: &mut Vec<Value>) -> Option<Option<[bool; 8]>> {
-        let Self { flags, from, to, entries } = self;
-        let shown = FormDialog::new(Word::plain("AutoCorrect"), Bind::bound(flags)).buttons(FormButtons::OkCancel).show(ui, |ui, _, flags| {
+        let Self { open, flags, from, to, entries } = self;
+        let form = FormDialog::new(Word::plain("AutoCorrect"), Bind::bound(flags)).opened(Bind::bound(open)).buttons(FormButtons::OkCancel);
+        let shown = form.show(ui, |ui, _, flags| {
             for ((_, label), flag) in FLAG_FIELDS.iter().zip(flags.iter_mut()) {
                 Checkbox::new(Bind::bound(flag)).label(Word::plain(label)).show(ui);
             }

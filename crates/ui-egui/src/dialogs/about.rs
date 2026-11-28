@@ -1,5 +1,5 @@
 use craft::ui::dialog::{DialogHost, DialogId};
-use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLink, AboutTab, HostedAbout};
+use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLayout, AboutLink, AboutTab, HostedAbout};
 use deckcraft_engine::links;
 use serde_json::Value;
 
@@ -13,7 +13,7 @@ fn about_info() -> AboutInfo {
             "Presentations and slide shows, rebuilt from scratch in pure Rust.\n",
             "An open-source, clean-room project. Not affiliated with Microsoft."
         ),
-        version_line(),
+        build_version(),
     )
     .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
     .community(AboutLink::new("Join our community on Discord", links::DISCORD))
@@ -21,11 +21,16 @@ fn about_info() -> AboutInfo {
     .built_with("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors")
 }
 
-/// "Version X.Y.Z" plus, for release builds, the short commit and build date. The version comes
-/// from `[workspace.package] version` (the single source of truth, `cargo xtask version`); the
-/// release workflow sets `DECKCRAFT_BUILD_SHA` / `DECKCRAFT_BUILD_DATE` at build time.
+/// "Version X.Y.Z", with the build of [`build_version`].
 pub fn version_line() -> String {
-    let mut s = format!("Version {}", crate::flavor::version());
+    format!("Version {}", build_version())
+}
+
+/// "X.Y.Z" plus, for release builds, the short commit and build date. The version comes from
+/// `[workspace.package] version` (the single source of truth, `cargo xtask version`); the release
+/// workflow sets `DECKCRAFT_BUILD_SHA` / `DECKCRAFT_BUILD_DATE` at build time.
+fn build_version() -> String {
+    let mut s = crate::flavor::version().to_string();
     let sha = option_env!("DECKCRAFT_BUILD_SHA").map(|s| s.get(..9).unwrap_or(s)).filter(|s| !s.is_empty());
     let date = option_env!("DECKCRAFT_BUILD_DATE").filter(|s| !s.is_empty());
     match (sha, date) {
@@ -43,7 +48,7 @@ pub(crate) fn open(_app: &mut SlideApp, _ctx: &egui::Context, host: &mut DialogH
         Some("models") => AboutTab::Models,
         _ => AboutTab::About,
     };
-    Ok(Some(host.open(HostedAbout::new(about_info(), super::credits::credits()).tab(tab))))
+    Ok(Some(host.open(HostedAbout::new(about_info(), super::credits::credits()).layout(AboutLayout::Column).tab(tab))))
 }
 
 /// Opens each activated product or contributor link once, including across passes of a frame.
