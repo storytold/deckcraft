@@ -33,6 +33,39 @@ fn click(h: &mut Harness<'_, SlideApp>, label: &str) {
 }
 
 #[test]
+fn preset_tiles_set_shadow_glow_and_soft_edges() {
+    let mut h = harness();
+    let sizes = h.query_all_by_label("Size").count();
+    click(&mut h, "Bottom shadow");
+    let shadow = effects(&h).outer_shadow.expect("the bottom tile adds an outer shadow");
+    assert!(shadow.dist > 0.0 && (shadow.dir - 90.0).abs() < 45.0, "the shadow falls below the shape: {shadow:?}");
+    assert!(h.query_all_by_label("Size").count() > sizes, "the shadow's Size slider appears once there is a shadow");
+
+    click(&mut h, "Inner shadow");
+    let fx = effects(&h);
+    assert!(fx.outer_shadow.is_none() && fx.inner_shadow.is_some(), "{fx:?}");
+    click(&mut h, "No shadow");
+    let fx = effects(&h);
+    assert!(fx.outer_shadow.is_none() && fx.inner_shadow.is_none(), "{fx:?}");
+
+    // A radius tile keeps the glow's colour and transparency.
+    h.state_mut().session.execute("shape.effects", &json!({"glowProps": {"color": "accent2", "transparency": 0.35, "radius": 8.0}})).unwrap();
+    h.run_steps(3);
+    let before = effects(&h).glow.unwrap();
+    click(&mut h, "18 pt glow");
+    let glow = effects(&h).glow.unwrap();
+    assert!(glow.radius > before.radius, "the 18 pt tile widens the 8 pt glow");
+    assert_eq!(glow.color, before.color, "a radius tile keeps the glow colour");
+    click(&mut h, "No glow");
+    assert!(effects(&h).glow.is_none());
+
+    click(&mut h, "10 pt soft edges");
+    assert!(effects(&h).soft_edge.is_some_and(|radius| radius > 0.0));
+    click(&mut h, "No soft edges");
+    assert_eq!(effects(&h).soft_edge, None);
+}
+
+#[test]
 fn the_current_preset_tile_is_marked_selected() {
     let mut h = harness();
     let shadows = super::effect_presets::SHADOWS;

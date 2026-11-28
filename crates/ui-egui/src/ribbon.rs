@@ -261,6 +261,9 @@ mod drawtable_tests;
 mod inktoshape_tests;
 
 #[cfg(test)]
+mod picture_styles_tests;
+
+#[cfg(test)]
 mod height_tests {
     use deckcraft_engine::Session;
     use egui_kittest::kittest::Queryable;
