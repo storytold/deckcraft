@@ -434,3 +434,44 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     }
     Some(output)
 }
+
+/// Publishes the input method for the one selected shape while the slide has the keyboard and no editor focus owns it:
+/// the canvas is then the app's own IME editor, so the platform composes and the first preedit starts editing the shape
+/// (`Session::compose_text`, from the key stage). It also covers the frame that edit starts in, until the framework
+/// editor takes the focus and adopts the composition. Keys and typed text stay with the key stage.
+pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &CanvasSpace) {
+    let ctx = ui.ctx();
+    let viewport = ctx.viewport_id();
+    let blocked = crate::dialogs::modal_open(ctx) || app.palette_open || app.backstage_open() || app.opening.is_some() || focus::has_any(ctx);
+    let target = app.session.active().filter(|_| !blocked).and_then(|st| {
+        let id = match &st.selection.text {
+            Some(edited) if !edited.notes => edited.shape,
+            Some(_) => return None,
+            None if st.selection.shapes.len() == 1 => st.selection.shapes[0],
+            None => return None,
+        };
+        let shape = st.shape(id)?;
+        let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape);
+        let a = x.affine();
+        let rect = screen_bounds(quad(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h)).map(|p| space.view.to_screen(a * p)));
+        Some((egui::Id::unique(("slide-selection-ime", st.uid, id.0)), st.revision, rect))
+    });
+    let Some((owner, revision, rect)) = target else {
+        app.selection_ime.observe(viewport, None);
+        return;
+    };
+    let observation = egui::ime_context::ImeObservation::new(
+        ctx.cumulative_frame_nr_for(viewport),
+        ctx.cumulative_pass_nr_for(viewport),
+        egui::ime_context::ImeTarget::new(owner, 0),
+    )
+    .purpose(egui::IMEPurpose::Normal)
+    .unavailable_revision(revision);
+    let Some(update) = app.selection_ime.observe(viewport, Some(observation)) else { return };
+    ctx.output_mut(|output| {
+        let mut ime = egui::output::IMEOutput::new(update.owner, update.context_generation, update.purpose, rect, rect);
+        ime.surrounding_text = update.surrounding_text;
+        ime.change_cause = update.change_cause;
+        output.ime = Some(ime);
+    });
+}
