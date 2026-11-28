@@ -60,7 +60,7 @@ fn the_format_pane_shows_and_takes_centimetres() {
     let width = h.get_by_role_and_label(Role::SpinButton, "Width").value().unwrap();
     assert!(width.ends_with("cm"), "{width}");
     assert!((shown_number(&h, "Width") - 5.08).abs() < 1e-6);
-    assert!(shown.iter().all(|s| !s.ends_with('"') && !s.ends_with("in")), "{shown:?}");
+    assert!(shown.iter().all(|s| !s.ends_with('"') && !s.ends_with('″') && !s.ends_with("in")), "{shown:?}");
     let before = selected_xfrm(h.state());
     type_into(&mut h, "Width", "2.54");
     let x = selected_xfrm(h.state());
@@ -77,7 +77,7 @@ fn the_format_pane_keeps_inches_by_default() {
     h.run_steps(3);
     let shown = text_values(&h);
     let width = h.get_by_role_and_label(Role::SpinButton, "Width").value().unwrap();
-    assert!(width.ends_with('"') || width.ends_with("in"), "{width}");
+    assert!(width.ends_with('"') || width.ends_with('″') || width.ends_with("in"), "{width}");
     assert_eq!(shown_number(&h, "Width"), 2.0);
     assert!(shown.iter().all(|s| !s.ends_with("cm")), "{shown:?}");
 }
@@ -112,7 +112,7 @@ fn the_slide_size_dialog_shows_and_takes_centimetres() {
     let shown = h.get_by_role_and_label(Role::SpinButton, "Width (cm):").value().unwrap();
     assert!(shown.ends_with("cm"), "{shown}");
     assert!((shown_number(&h, "Width (cm):") - size.width * 2.54 / 72.0).abs() < 1e-6);
-    assert!(!shown.ends_with('"') && !shown.ends_with("in"));
+    assert!(!shown.ends_with('"') && !shown.ends_with('″') && !shown.ends_with("in"));
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "w", "value": 720.0}));
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     h.run_steps(3);

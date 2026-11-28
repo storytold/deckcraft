@@ -202,7 +202,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animation>, starts: &[Entry<String>], start: &str) {
     let mut field = Field::new("Start:")
         .id_salt("start")
-        .show(ui, |ui, _| Select::new("Start:", Bind::given(start.to_owned()), starts).enabled(cur.is_some()).show(ui).events.committed().cloned());
+        .show(ui, |ui, _| Select::new("Start", Bind::given(start.to_owned()), starts).enabled(cur.is_some()).show(ui).events.committed().cloned());
     if let Some(start) = field.settle(|_, value| value.take()).flatten() {
         let _ = app.run("animation.timing", json!({"start": start}));
     }
@@ -211,7 +211,7 @@ fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animati
         ("Delay:", "delay", cur.map(|c| c.delay_ms as f64 / 1000.0).unwrap_or(0.0)),
     ] {
         let mut field = Field::new(label).id_salt(key).show(ui, |ui, _| {
-            NumberField::new(label, Bind::given(Some(seconds)))
+            NumberField::new(label.trim_end_matches(':'), Bind::given(Some(seconds)))
                 .range(0.0..=f64::MAX)
                 .step(0.25)
                 .unit("s")

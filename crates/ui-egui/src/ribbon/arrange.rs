@@ -176,7 +176,7 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Stack::new().show(ui, |ui, _| {
             for (label, param, initial) in [("Height:", "h", bx.map(|x| x.h)), ("Width:", "w", bx.map(|x| x.w))] {
                 let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {
-                    NumberField::length(label, Bind::given(initial), lengths)
+                    NumberField::length(label.trim_end_matches(':'), Bind::given(initial), lengths)
                         .step_arrows(StepArrows::Trailing)
                         .enabled(bx.is_some())
                         .show(ui)
