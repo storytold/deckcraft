@@ -26,6 +26,8 @@ mod rulers;
 pub(crate) mod text_host;
 pub(crate) mod tool;
 
+pub(crate) use rulers::doc_unit;
+
 fn navigation() -> NavigationOptions {
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;

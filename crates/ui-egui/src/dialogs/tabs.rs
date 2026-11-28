@@ -32,7 +32,15 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, pa
         })
         .collect();
     let default_tab = params["defaultTab"].as_f64().unwrap_or(72.0) as f32;
-    Ok(Some(host.open(TabStopsDialog::new(stops, default_tab).key("tabs".to_owned()).parts(TabStopsParts::Basic).held_ok())))
+    Ok(Some(
+        host.open(
+            TabStopsDialog::new(stops, default_tab)
+                .unit(crate::canvas::doc_unit(app.session.prefs.units))
+                .key("tabs".to_owned())
+                .parts(TabStopsParts::Basic)
+                .held_ok(),
+        ),
+    ))
 }
 
 /// Keeps Paragraph's unapplied format while the engine supplies the Tabs seed.

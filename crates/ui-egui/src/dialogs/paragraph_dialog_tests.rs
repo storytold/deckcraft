@@ -103,6 +103,21 @@ fn tabs_from_paragraph_applies_a_stop_and_returns() {
     assert_eq!(align_of(&h), before, "cancelling Paragraph leaves the document's alignment");
 }
 
+/// The Tabs dialog shows its lengths in the document's unit, as the ruler that opens it does.
+#[test]
+fn tabs_shows_lengths_in_the_document_unit() {
+    use deckcraft_geom::Unit;
+    for unit in [Unit::Inches, Unit::Centimeters] {
+        let mut h = harness();
+        h.state_mut().session.prefs.units = unit;
+        h.state_mut().open_dialog("tabs", json!({"tabs": [], "defaultTab": 72.0}));
+        h.run_steps(4);
+        let shown = h.get_by_label("Default tab stops:").value().unwrap_or_default();
+        let number: f64 = shown.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').parse().unwrap_or(f64::NAN);
+        assert!((number * unit.points_per_unit() - 72.0).abs() < 0.5, "{unit:?}: the default spacing {shown:?} is 72 pt in the unit");
+    }
+}
+
 fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value) {
     let ctx = h.ctx.clone();
     super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
