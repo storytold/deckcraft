@@ -324,6 +324,9 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        if WindowHost::of(ctx).injected_idle() {
+            self.drain_control(ctx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(intake) = &self.intake {
             let dropped = std::mem::take(&mut raw.dropped_files)
@@ -373,7 +376,6 @@ impl SlideApp {
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
-            self.drain_control(ctx);
             self.drain_intake(ctx);
             self.poll_opening();
             #[cfg(not(target_arch = "wasm32"))]

@@ -5,8 +5,8 @@ use super::SlideApp;
 use crate::control;
 
 impl SlideApp {
-    /// Drains requests between injected gestures; each pass takes only its own available work.
-    /// A rerun sees the requests still in the channel, never a replay of the first pass's drain.
+    /// Drains requests between injected gestures, once a frame before its input: a request is input, which enters a
+    /// frame's first pass only, and the command states the frame's passes show are taken after it ran.
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);

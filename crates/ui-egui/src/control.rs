@@ -1094,6 +1094,48 @@ mod tests {
         Ok(())
     }
 
+    /// A pass shows the command states of every request taken before it: a diagram inserted in the same frame as the
+    /// switch to its tab leaves Change Colors enabled there, and a labelled click opens its colour menu.
+    #[test]
+    fn requests_run_before_the_frame_takes_its_command_states() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut session = deckcraft_engine::Session::with_new();
+        deckcraft_engine::sample::open_sample(&mut session)?;
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.run_steps(3);
+        let input = |harness: &mut egui_kittest::Harness<'static, SlideApp>, method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+            let (request, reply) = ControlRequest::new(method, params);
+            sender.send(request).map_err(|_| "control channel closed")?;
+            for _ in 0..30 {
+                harness.run_steps(1);
+                if let Ok(answer) = reply.try_recv() {
+                    return Ok(answer);
+                }
+            }
+            Err(format!("{method} was not answered").into())
+        };
+        // Both requests are in the channel when the frame starts, so both are taken before its passes.
+        let smartart = json!({"command": "insert.smartArt", "params": {"kind": "process", "items": ["Plan", "Shoot", "Edit"]}});
+        let (insert, inserted) = ControlRequest::new("engine.execute", smartart);
+        let (tab, shown) = ControlRequest::new("ui.set", json!({"tab": "SmartArt Design"}));
+        sender.send(insert).map_err(|_| "control channel closed")?;
+        sender.send(tab).map_err(|_| "control channel closed")?;
+        harness.run_steps(1);
+        for reply in [inserted.try_recv()?, shown.try_recv()?] {
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        let reply = input(&mut harness, "ui.click", json!({"label": "Change Colors"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Colorful").is_some(), "the colour menu is open");
+        Ok(())
+    }
+
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
     /// forwards it and asks for a repaint, so it never touches a running pass's state.
     #[cfg(not(target_arch = "wasm32"))]
