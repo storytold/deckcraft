@@ -674,8 +674,19 @@ fn section_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let sec = doc.sections.remove(i);
         if with_slides {
+            let current = doc.slides.get(sel.slide).map(|x| x.id);
+            let first = sec.slides.iter().filter_map(|id| doc.slide_index(*id)).min().unwrap_or(0);
             doc.slides.retain(|x| !sec.slides.contains(&x.id));
-            sel.slide = sel.slide.min(doc.slides.len().saturating_sub(1));
+            // The current slide keeps its place by id. When it was deleted, the slide that takes its
+            // place becomes current and the selection, as after slide.delete.
+            if let Some(at) = current.and_then(|id| doc.slide_index(id)) {
+                sel.slide = at;
+            } else {
+                sel.slide = first.min(doc.slides.len().saturating_sub(1));
+                sel.slides = doc.slides.get(sel.slide).map(|x| vec![x.id]).unwrap_or_default();
+                sel.shapes.clear();
+                sel.text = None;
+            }
         } else if let Some(prev) = i.checked_sub(1).and_then(|k| doc.sections.get_mut(k)) {
             prev.slides.extend(sec.slides);
         } else if let Some(next) = doc.sections.get_mut(0) {
@@ -908,6 +919,33 @@ mod tests {
         s.execute("slide.move", &json!({"ids": repeated, "to": 0})).expect("repeats");
         assert_eq!(order(&s), [ids[2], ids[0], ids[1]]);
         assert_eq!(selected(&s), (0, vec![ids[2]]));
+    }
+
+    #[test]
+    fn removing_an_earlier_section_with_its_slides_keeps_the_current_slide() {
+        let (mut s, ids) = deck(5);
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        s.execute("slide.selectSlides", &json!({"ids": [ids[2]]})).expect("select C");
+
+        s.execute("section.remove", &json!({"index": 0, "slides": true})).expect("remove First and its slides");
+        let (cur, sel) = selected(&s);
+        assert_eq!(order(&s).get(cur), Some(&ids[2]), "C stays the current slide after the slides before it go");
+        assert_eq!(sel, [ids[2]], "the selection still names C");
+    }
+
+    #[test]
+    fn removing_the_current_slides_section_moves_the_selection_to_the_new_current_slide() {
+        let (mut s, ids) = deck(5);
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        s.execute("slide.selectSlides", &json!({"ids": [ids[3]]})).expect("select D");
+
+        s.execute("section.remove", &json!({"index": 1, "slides": true})).expect("remove Second and its slides");
+        assert_eq!(order(&s), [ids[0], ids[1]]);
+        let (cur, sel) = selected(&s);
+        let current = *order(&s).get(cur).expect("a current slide");
+        assert_eq!(sel, [current], "as after slide.delete, the selection names the new current slide");
     }
 
     #[test]
