@@ -176,7 +176,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         // PLAN: plan error: panels-w2 must retain pointer GroupMenu requests in CollectionResponse::menu; grid.rs emits them outside the collection menu lifecycle.
         if let Some(request) = &out.response.menu {
             match request.key {
-                Key::Slide(id) => crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener),
+                Key::Slide(id) => crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener, None),
                 Key::Section(index) => section_menu(app, ui, index, opener, &words),
             }
         }
