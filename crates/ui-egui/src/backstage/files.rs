@@ -11,7 +11,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 
 use craft::ui::sections::Section;
-use craft::ui::shell::{RecentFile, RecentList, StartAction};
+use craft::ui::shell::{RecentFile, RecentList, RecentRemove, StartAction};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CardText, Tile, TileGrid};
@@ -161,7 +161,9 @@ fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) {
     for action in actions {
         match action {
             StartAction::OpenRecent(path) => app.open_path_in_background(&path.to_string_lossy()),
-            StartAction::RemoveRecent(path) => app.forget_recent(&path.to_string_lossy()),
+            StartAction::RemoveRecent(path) => {
+                let _ = app.run("app.forgetRecent", json!({"path": path.to_string_lossy()}));
+            }
             StartAction::ClearRecent => app.ui.recent.clear(),
             #[cfg(not(target_arch = "wasm32"))]
             StartAction::RevealRecent(path) if craft::platform::open::CAN_REVEAL => {
@@ -197,10 +199,11 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
     let files = recent_files(app, &bs.query);
     let empty = recent_empty(&bs.query);
     let shown = RecentList::new(&files)
+        .remove(RecentRemove::Always)
         .max_recent(8)
         .empty(empty)
         .controls(|ui, _| {
-            let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query)).show(ui);
+            let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query)).placeholder("Search for a file").show(ui);
         })
         .show(ui);
     recent_actions(app, shown.actions);
@@ -214,7 +217,7 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
 pub(super) fn new_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
     show_tiles(app, ui, "Blank presentation", &[NewTile::blank()], true);
     let _ = Divider::horizontal().show(ui);
-    let _ = TextField::search("Search for themes and templates", Bind::bound(&mut bs.query)).show(ui);
+    let _ = TextField::search("Search for themes and templates", Bind::bound(&mut bs.query)).placeholder("Search for themes and templates").show(ui);
     let themes = theme_tiles(&bs.query, usize::MAX, false);
     let templates = template_tiles(&bs.query, usize::MAX);
     show_tiles(app, ui, "Themes", &themes, false);
@@ -264,9 +267,9 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
         });
         let _ = Divider::vertical().show(ui);
         Stack::new().fill_width().show(ui, |ui, _| {
-            let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query)).show(ui);
+            let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query)).placeholder("Search for a file").show(ui);
             let files = recent_files(app, &bs.query);
-            let shown = RecentList::new(&files).heading("Presentations").empty(recent_empty(&bs.query)).show(ui);
+            let shown = RecentList::new(&files).remove(RecentRemove::Always).heading("Presentations").empty(recent_empty(&bs.query)).show(ui);
             recent_actions(app, shown.actions);
         });
     });

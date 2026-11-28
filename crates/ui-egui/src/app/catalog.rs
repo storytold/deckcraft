@@ -65,6 +65,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
+    UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },
     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
     UiCommand { id: "app.smartArtPictureDialog", label: "Insert Picture in Diagram…", params: "{id?, index}" },
     UiCommand { id: "app.changePictureDialog", label: "Change Picture…", params: "{}" },

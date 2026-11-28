@@ -285,6 +285,14 @@ impl SlideApp {
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
             "app.openDialog" => self.pick_and_open(),
+            "app.forgetRecent" => {
+                let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
+                if !self.ui.recent.iter().any(|recent| recent == path) {
+                    return Err(format!("`{path}` is not in the Recent list"));
+                }
+                self.forget_recent(path);
+                return Ok(json!({"recent": self.ui.recent}));
+            }
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {
                 if !self.host.files().can_pick() {

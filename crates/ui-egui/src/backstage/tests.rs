@@ -139,12 +139,13 @@ fn open_lists_recent_files_and_opens_one() {
     h.state_mut().ui.recent = vec![path.clone(), dir.join("Other.pptx").to_string_lossy().to_string()];
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Other.pptx").is_some());
+    // The row and its remove button both name the file.
+    assert!(h.query_all_by_label_contains("Other.pptx").next().is_some());
     h.get_by_role_and_label(Role::TextInput, "Search for a file").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::TextInput, "Search for a file").type_text("quarter");
     h.run_steps(2);
-    assert!(h.query_by_label_contains("Other.pptx").is_none(), "the search filters by file name");
+    assert!(h.query_all_by_label_contains("Other.pptx").next().is_none(), "the search filters by file name");
     page_choice(&h, "Quarterly review.pptx").click();
     wait_for_open(&mut h);
     assert_eq!(h.state().session.documents().len(), 2);
@@ -152,6 +153,24 @@ fn open_lists_recent_files_and_opens_one() {
     assert!(h.state().backstage.is_none());
     assert_eq!(h.state().ui.recent.first(), Some(&path));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recent row's remove button and the automation command drop only that file, and the command refuses a path that
+/// is not in the list instead of reporting success.
+#[test]
+fn a_recent_row_removes_its_file_through_the_command() {
+    let mut h = new_app();
+    let (kept, removed) = ("/decks/kept.pptx".to_string(), "/decks/removed.pptx".to_string());
+    h.state_mut().ui.recent = vec![kept.clone(), removed.clone()];
+    h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Remove removed.pptx from Recent").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.recent, vec![kept.clone()], "the clicked row's file left the list");
+    assert!(h.query_all_by_label_contains("removed.pptx").next().is_none(), "its row is gone");
+    assert!(h.state_mut().run("app.forgetRecent", json!({"path": removed})).is_err(), "a path not in the list is an error");
+    let reply = h.state_mut().run("app.forgetRecent", json!({"path": kept})).unwrap();
+    assert_eq!(reply["recent"], json!([]));
 }
 
 #[test]

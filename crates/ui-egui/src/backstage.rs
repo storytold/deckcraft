@@ -7,7 +7,7 @@
 //! [`SlideApp::print_pdf`], [`SlideApp::save_as_dialog`]); the state here is UI-only and never
 //! saved. Recent presentations are listed by path: nothing on disk is read until one is picked.
 
-use craft::menu::ribbon::{BackstageEntry, BackstageEvent, BackstageView};
+use craft::menu::ribbon::{BackLook, BackstageEntry, BackstageEvent, BackstageView};
 use craft::ui::contract::{BodyCx, Show as _};
 use craft::ui::display::Text;
 use egui::Ui;
@@ -315,7 +315,13 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let bottom = view_entries(bottom);
     // Measuring does not consume the request: the real pass takes it once.
     let focus_shown = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut bs.focus_shown);
-    let mut view = BackstageView::new(Nav::Page(bs.page)).back(has_doc).group(&first).group(&document).bottom(&bottom).focus_shown(focus_shown);
+    let mut view = BackstageView::new(Nav::Page(bs.page))
+        .back(has_doc)
+        .back_look(BackLook::Glyph)
+        .group(&first)
+        .group(&document)
+        .bottom(&bottom)
+        .focus_shown(focus_shown);
     if bs.page != Page::Home {
         view = view.heading(bs.page.label());
     }
