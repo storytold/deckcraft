@@ -4,8 +4,8 @@ use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
 use craft::ui::canvas::{
-    Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ShownBars, ToolHost, ViewCommands, ViewRequest, ViewTarget,
-    WheelScheme, canvas_space, tool_pass,
+    Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ShownBars, ToolHost, ViewTarget, WheelScheme, canvas_space,
+    tool_pass,
 };
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
@@ -52,17 +52,17 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let ppp = ui.ctx().pixels_per_point();
     let mut view = app.canvas_view;
     let mut jumped = false;
-    let fit = [ViewRequest::Place(ViewCommands::FitOnScreen)];
-    let queued = if let Some(zoom) = app.ui.zoom {
+    if let Some(zoom) = app.ui.zoom {
         let device = f64::from(zoom) * scheme.hundred;
         if (zoom::device(&view, ppp) / scheme.hundred) as f32 != zoom {
             view = zoom::with_device(&view, device, size, ppp, &scheme);
             jumped = true;
         }
-        &[][..]
     } else {
-        &fit[..]
-    };
+        // Fit to Window: a view without a rect opens fitted on this pass's rect before the pass's input, so a pinch or
+        // wheel zoom made at the fit still applies (a queued Fit on Screen would run after it and undo it).
+        view.rect = Rect::NOTHING;
+    }
     let strips = (app.ui.ruler && !app.anim_preview_active()).then(|| rulers::rulers(app)).flatten();
     let canvas_id = ui.scope_id().with("slide_canvas");
     let strips_clip = ui.clip_rect().intersect(room);
@@ -71,7 +71,6 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()))
         .view(Bind::given(view))
         .navigation(navigation())
-        .queued(queued)
         .keys_to_body(true)
         .with_rulers(strips)
         .rulers(rulers::ruler_text(app.session.prefs.units), rulers::ruler_text(app.session.prefs.units));
