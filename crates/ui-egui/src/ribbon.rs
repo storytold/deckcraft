@@ -1,6 +1,6 @@
 //! Title bar, ribbon tabs and the ribbon card with every tab's groups.
 
-use craft::menu::ribbon::{RibbonBody, RibbonLook};
+use craft::menu::ribbon::{RibbonBody, RibbonFit, RibbonLook};
 use craft::menu::{Ribbon, RibbonMenuRequest, RibbonTab};
 use craft::ui::contract::{Bind, BodyCx, Show as _};
 use craft::ui::menu::MenuItem;
@@ -198,7 +198,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let mut menu = |ui: &mut Ui, request: &RibbonMenuRequest, cx: &mut BodyCx<'_>| qat_menu(ui, request, cx, &qat_items, &mut pick);
     let output = Ribbon::new("Ribbon", &tabs, Bind::given(current))
         .id(ribbon_id())
-        .look(RibbonLook::new(30, 17).tabs(3).row(22).arrow(10).one_line(8).body(RibbonBody::Card).untitled())
+        .look(RibbonLook::new(30, 17).tabs(3).row(22).arrow(10).one_line(8).body(RibbonBody::Card).untitled().fit(RibbonFit::Scroll))
         .minimised(Bind::bound(&mut collapsed))
         .context_menu(&mut menu)
         .show(ui, |row, key| match key {

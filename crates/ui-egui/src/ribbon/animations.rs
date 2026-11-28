@@ -4,11 +4,13 @@ use craft::keymap::CommandRef;
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::form::Field;
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, IconSpec};
-use craft::ui::text::NumberField;
+use craft::ui::layout_components::Stack;
+use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use deckcraft_model::AnimClass;
 use egui::{Rect, Ui, pos2, vec2};
@@ -83,7 +85,9 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             };
             let output = Gallery::new("Animations", &items, selected.as_ref())
-                .tiles(8, 4)
+                .tiles(13, 4)
+                // Tiles as wide as the old ribbon's (50 by 56 points), so the effect names under them read whole.
+                .aspect(ThumbAspect::new(7, 5))
                 .caption(CaptionPlace::Below)
                 .enabled(has_sel)
                 .more(GalleryMore::Body(&mut more))
@@ -166,7 +170,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             super::home::painter_toggle(
                 app,
                 ui,
-                Icon::AnimationPainter,
+                (Icon::AnimationPainter, Arrangement::Stacked),
                 "Animation\nPainter",
                 "animation.painter",
                 armed,
@@ -189,20 +193,40 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             })
             .unwrap_or("")
             .to_string();
-        let out = Select::new("Start:", Bind::given(start), &starts).enabled(cur.is_some()).show(ui);
-        if let Some(start) = out.events.committed() {
-            let _ = app.run("animation.timing", json!({"start": start}));
-        }
-        for (label, key, seconds) in [
-            ("Duration:", "duration", cur.as_ref().map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5)),
-            ("Delay:", "delay", cur.as_ref().map(|c| c.delay_ms as f64 / 1000.0).unwrap_or(0.0)),
-        ] {
-            let out = NumberField::new(label, Bind::given(Some(seconds))).range(0.0..=f64::MAX).step(0.25).unit("s").enabled(cur.is_some()).show(ui);
-            if let Some(seconds) = out.events.committed().and_then(|value| *value) {
-                let _ = app.run("animation.timing", json!({(key): (seconds * 1000.0).round() as u64}));
-            }
-        }
+        // Start, Duration and Delay stand in three rows, as the old ribbon stacked them.
+        Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref(), &starts, &start));
     });
+}
+
+/// The Timing group's labelled Start, Duration and Delay fields over the current animation `cur`.
+fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animation>, starts: &[Entry<String>], start: &str) {
+    let mut field = Field::new("Start:")
+        .id_salt("start")
+        .show(ui, |ui, _| Select::new("Start:", Bind::given(start.to_owned()), starts).enabled(cur.is_some()).show(ui).events.committed().cloned());
+    if let Some(start) = field.settle(|_, value| value.take()).flatten() {
+        let _ = app.run("animation.timing", json!({"start": start}));
+    }
+    for (label, key, seconds) in [
+        ("Duration:", "duration", cur.map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5)),
+        ("Delay:", "delay", cur.map(|c| c.delay_ms as f64 / 1000.0).unwrap_or(0.0)),
+    ] {
+        let mut field = Field::new(label).id_salt(key).show(ui, |ui, _| {
+            NumberField::new(label, Bind::given(Some(seconds)))
+                .range(0.0..=f64::MAX)
+                .step(0.25)
+                .unit("s")
+                .step_arrows(StepArrows::Trailing)
+                .enabled(cur.is_some())
+                .show(ui)
+                .events
+                .committed()
+                .copied()
+                .flatten()
+        });
+        if let Some(seconds) = field.settle(|_, value| value.take()).flatten() {
+            let _ = app.run("animation.timing", json!({(key): (seconds * 1000.0).round() as u64}));
+        }
+    }
 }
 
 fn paint_anim_tile(cx: &ContentPainterCx<'_>, r: Rect, class: AnimClass) {

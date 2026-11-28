@@ -29,9 +29,10 @@ const SHAPE_FILL_KEY: &str = "ribbon.home.shapeFill";
 const SHAPE_OUTLINE_KEY: &str = "ribbon.home.shapeOutline";
 
 /// Shows a painter whose single click toggles and whose double click keeps it armed.
-pub(super) fn painter_toggle(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, cmd: &str, armed: bool, tooltip: &str) {
+pub(super) fn painter_toggle(app: &mut SlideApp, ui: &mut Ui, (icon, arrangement): (Icon, Arrangement), label: &str, cmd: &str, armed: bool, tooltip: &str) {
     let output = ToggleButton::new(label.to_owned(), Bind::given(armed))
         .icon(icon.id())
+        .arrangement(arrangement)
         .enabled(commands::resolve(ui.ctx(), cmd).enabled)
         .tooltip(TooltipSpec::new(tooltip.to_owned()))
         .show(ui);
@@ -65,7 +66,7 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
         Button::command("edit.copy").label(Word::plain("Copy")).icon(Icon::Copy.id()).show(ui);
         let armed = app.session.painter.is_some();
         let tooltip = Env::of(ui).view().resolve(&Word::plain("Format Painter (double-click to keep it on)").into());
-        painter_toggle(app, ui, Icon::FormatPainter, "Format", "format.painter", armed, tooltip.as_str());
+        painter_toggle(app, ui, (Icon::FormatPainter, Arrangement::Inline), "Format","format.painter", armed, tooltip.as_str());
     });
 }
 
