@@ -109,4 +109,23 @@ mod tests {
         assert_eq!(b[1], None);
         assert_eq!(b[2], Some(Bar { anim: 2, step: Some(1), start: 0.0, span: 0.0 }));
     }
+
+    #[test]
+    fn drags_snap_and_clamp() {
+        let anim = deckcraft_model::Animation { delay_ms: 500, duration_ms: 500, ..Default::default() };
+        let bar = Bar { anim: 0, step: Some(0), start: 0.5, span: 0.5 };
+        let end = bar.start + bar.span;
+        assert_eq!(timing_of(&bar, &anim, (-1.0, -0.5)), Some(Retime::Delay(0)), "a span moved before the step starts with no delay");
+        let Some(Retime::Delay(late)) = timing_of(&bar, &anim, (1.0e9, 1.0e9 + bar.span)) else { panic!("a moved span changes the delay") };
+        assert!(late > anim.delay_ms && late <= MAX_MS, "{late}");
+        let Some(Retime::Duration(short)) = timing_of(&bar, &anim, (bar.start, bar.start + 0.001)) else {
+            panic!("a moved end changes the duration")
+        };
+        assert!(short < anim.duration_ms && short >= MIN_DURATION_MS, "{short}");
+        let Some(Retime::Duration(long)) = timing_of(&bar, &anim, (bar.start, 1.0e9)) else { panic!("a moved end changes the duration") };
+        assert!(long > anim.duration_ms && long <= MAX_MS, "{long}");
+        assert_eq!(timing_of(&bar, &anim, (bar.start, end)), None, "an unchanged span is no edit");
+        assert_eq!(timing_of(&bar, &anim, (f64::NAN, end)), None);
+        assert_eq!(timing_of(&bar, &anim, (bar.start, f64::INFINITY)), None);
+    }
 }
