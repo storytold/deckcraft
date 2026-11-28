@@ -172,6 +172,7 @@ impl SlideApp {
             ruler_tab_kind: Default::default(),
             canvas_menu: None,
             caret_blink: None,
+            selection_ime: Default::default(),
             last_fill: json!("accent1"),
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),

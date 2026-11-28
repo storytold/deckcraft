@@ -181,6 +181,8 @@ pub struct SlideApp {
     pub canvas_menu: Option<canvas::context_menu::CanvasMenu>,
     /// Optional motion-mode request for the text editor host: `Some(false)` turns the caret blink off.
     pub(crate) caret_blink: Option<bool>,
+    /// The input method context of the selected shape the canvas composes for (`text_host::show_selection_ime`).
+    pub(crate) selection_ime: egui::ime_context::ImeContextTracker,
     /// Shape Fill's last command colour, initially Accent 1.
     pub last_fill: Value,
     /// Shape Outline's last command colour, initially Text 1.

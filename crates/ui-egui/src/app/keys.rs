@@ -62,6 +62,16 @@ impl SlideApp {
                         self.set_status(error.to_string());
                     }
                 }
+                // The canvas composes for a selected shape (`text_host::show_selection_ime`): the first preedit starts
+                // editing it, and the framework editor takes the composition from there. A commit or deletion with
+                // nothing edited is a stale one and must not replace the shape's text.
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, active_range_chars }) if !focus::has_any(ctx) => {
+                    if self.session.active().is_some_and(|d| d.selection.text.is_none() && d.selection.shapes.len() == 1)
+                        && let Err(error) = self.session.compose_text(&text, active_range_chars.map(|range| (range.start, range.end)))
+                    {
+                        self.set_status(error.to_string());
+                    }
+                }
                 _ => {}
             }
         }
