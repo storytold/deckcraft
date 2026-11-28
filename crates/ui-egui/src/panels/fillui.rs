@@ -3,11 +3,13 @@
 //! the pattern editor: a gallery of the preset patterns with foreground and background colors.
 
 use craft::color_ui::gradient::{ColorStop, GradientStops, StopRows, StopRules};
-use craft::color_ui::ui::gradient::GradientEditor;
+use craft::color_ui::ui::gradient::{GradientEditor, StopFields};
 use craft::i18n::Word;
 use craft::theme::Srgba;
-use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::layout_components::Row;
+use craft::ui::runtime::env::Label;
 use craft::ui::form::Field;
 use craft::ui::list::ThumbAspect;
 use craft::ui::pickers::Select;
@@ -144,6 +146,25 @@ impl Glyph for DirectionGlyph {
     }
 }
 
+/// The Direction row: a button per direction, the chosen one on, wrapping onto a second line where the pane is narrow;
+/// returns the index of a direction picked that is not the chosen one.
+fn directions(ui: &mut Ui, glyphs: &'static [DirectionGlyph], names: &[Label], selected: Option<usize>) -> Option<usize> {
+    let mut field = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
+        let mut row = Row::new().wrap(true).show(ui, |ui, _| {
+            let mut picked = None;
+            for (i, (glyph, name)) in glyphs.iter().zip(names).enumerate() {
+                let button = IconButton::new(IconSpec::glyph(glyph)).label(name.clone()).selected(selected == Some(i)).id_salt(i).show(ui);
+                if clicked(&button) && selected != Some(i) {
+                    picked = Some(i);
+                }
+            }
+            picked
+        });
+        row.settle(|_, picked| picked.take()).flatten()
+    });
+    field.settle(|_, picked| picked.take()).flatten()
+}
+
 /// The editor for `g`; returns the new gradient when the user changed something.
 pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient) -> Option<Gradient> {
     let scheme = app.color_scheme();
@@ -190,11 +211,14 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
     let preset_names =
         ["Color to dark", "Light to color", "Color to shade", "Light through color to shade", "Radial light to shade", "Color to transparent"];
     let presets: Vec<_> = preset_names.into_iter().enumerate().map(|(i, name)| (i, Word::plain(name).into())).collect();
-    if let Some(i) = preset_grid(ui, "Preset gradients", &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
-        let stops: Vec<_> = variants[*i].stops.iter().map(|s| (s.pos as f32, c32(&s.color, sc).into())).collect();
-        cx.checker(rect);
-        cx.ramp(rect, CornerRadius::ZERO, &stops, craft::behavior::Axis::X);
-    }) {
+    let mut grid = Field::new(Word::plain("Preset gradients")).layout(FieldLayout::Above).show(ui, |ui, _| {
+        preset_grid(ui, "Preset gradients", &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
+            let stops: Vec<_> = variants[*i].stops.iter().map(|s| (s.pos as f32, c32(&s.color, sc).into())).collect();
+            cx.checker(rect);
+            cx.ramp(rect, CornerRadius::ZERO, &stops, craft::behavior::Axis::X);
+        })
+    });
+    if let Some(i) = grid.settle(|_, picked| picked.take()).flatten() {
         let mut preset = variants[i].clone();
         preset.rotate_with_shape = g.rotate_with_shape;
         out = Some(preset);
@@ -224,16 +248,9 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
     }
     match &g.shape {
         GradientShape::Linear { angle, scaled } => {
-            let entries: Vec<_> = DIRECTIONS_LINEAR
-                .iter()
-                .enumerate()
-                .map(|(i, (_, a))| Entry::new(i, format!("{a}°")).icon(IconSpec::glyph(&LINEAR_ICONS[i])))
-                .collect();
+            let names: Vec<_> = DIRECTIONS_LINEAR.iter().map(|(_, a)| Label::from(format!("{a}°"))).collect();
             let selected = DIRECTIONS_LINEAR.iter().position(|(_, a)| (angle - a).abs() < 0.5);
-            let mut direction = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
-                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries).show(ui).events.committed().copied()
-            });
-            if let Some(i) = direction.settle(|_, value| value.take()).flatten() {
+            if let Some(i) = directions(ui, &LINEAR_ICONS, &names, selected) {
                 out = Some(Gradient { shape: GradientShape::Linear { angle: DIRECTIONS_LINEAR[i].1, scaled: *scaled }, ..g.clone() });
             }
             let mut field = Field::new(Word::plain("Angle")).show(ui, |ui, _| {
@@ -252,16 +269,9 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
             }
         }
         GradientShape::Path { path, focus } => {
-            let entries: Vec<_> = DIRECTIONS_PATH
-                .iter()
-                .enumerate()
-                .map(|(i, (name, _))| Entry::new(i, Word::plain(name)).icon(IconSpec::glyph(&PATH_ICONS[i])))
-                .collect();
+            let names: Vec<_> = DIRECTIONS_PATH.iter().map(|(name, _)| Label::from(Word::plain(name))).collect();
             let selected = DIRECTIONS_PATH.iter().position(|(_, f)| focus.iter().zip(f).all(|(a, b)| (a - b).abs() < 1e-3));
-            let mut direction = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
-                Segmented::new(Word::plain("Direction"), Bind::given(selected.unwrap_or(usize::MAX)), &entries).show(ui).events.committed().copied()
-            });
-            if let Some(i) = direction.settle(|_, value| value.take()).flatten() {
+            if let Some(i) = directions(ui, &PATH_ICONS, &names, selected) {
                 out = Some(Gradient { shape: GradientShape::Path { path: path.clone(), focus: DIRECTIONS_PATH[i].1 }, ..g.clone() });
             }
         }
@@ -272,6 +282,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         .rules(StopRules::new(StopRows::Combined).stops(2, 10))
         .midpoints(false)
         .fields(true)
+        .stop_fields(StopFields::Transparency)
         .show(ui);
     if let Some(edited) = editor.edit.events.committed() {
         out = Some(from_stops(edited, g));
@@ -436,11 +447,12 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
     let mut out: Option<PatternFill> = None;
     let (fg, bg) = (c32(&pt.fg, sc), c32(&pt.bg, sc));
     let presets: Vec<_> = pattern_gallery().map(|name| (name.to_owned(), Word::plain(pattern_label(name)).into())).collect();
-    if let Some(preset) = preset_grid(ui, "Pattern", &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
-        paint_pattern(&cx.painter, rect, name, fg, bg);
-    })
-    .filter(|preset| preset != &pt.preset)
-    {
+    let mut grid = Field::new(Word::plain("Pattern")).layout(FieldLayout::Above).show(ui, |ui, _| {
+        preset_grid(ui, "Pattern", &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
+            paint_pattern(&cx.painter, rect, name, fg, bg);
+        })
+    });
+    if let Some(preset) = grid.settle(|_, picked| picked.take()).flatten().filter(|preset| preset != &pt.preset) {
         out = Some(PatternFill { preset, ..pt.clone() });
     }
     for (label, foreground) in [("Foreground", true), ("Background", false)] {

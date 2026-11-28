@@ -5,7 +5,7 @@ mod size;
 
 use std::collections::HashMap;
 
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Shade, Text};
@@ -128,6 +128,68 @@ fn choice_buttons(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'s
             for (name, value) in items {
                 if Button::new(Word::plain(name)).id_salt(value).show(ui).clicked() {
                     picked = Some((*value).to_owned());
+                }
+            }
+            picked
+        });
+        row.settle(|_, picked| picked.take()).flatten()
+    });
+    field.settle(|_, picked| picked.take()).flatten().filter(|picked| picked != current)
+}
+
+/// The dash presets the Line section offers: name, preset, and the sample's dash and gap lengths as fractions of the
+/// sample's width, so each reads at icon size (an empty pattern draws solid).
+const DASHES: [(&str, &str, &[f32]); 5] = [
+    ("Solid", "solid", &[]),
+    ("Round dot", "sysDot", &[0.08, 0.13]),
+    ("Dash", "dash", &[0.25, 0.12]),
+    ("Dash dot", "dashDot", &[0.3, 0.12, 0.08, 0.12]),
+    ("Long dash", "lgDash", &[0.44, 0.12]),
+];
+
+/// A dash preset's sample: a line across the icon box in the preset's dashes.
+struct DashSample(usize);
+
+impl craft::ui::contract::MemoProps for DashSample {
+    fn key(&self, key: &mut craft::ui::contract::MemoKey) {
+        key.feed_hash(&self.0);
+    }
+}
+
+impl craft::ui::primitives::Glyph for DashSample {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft::ui::style::UiTokens, rect: egui::Rect, color: egui::Color32, _: bool) {
+        let width = tokens.stroke.medium;
+        let stroke = egui::Stroke::new(width, color);
+        let (left, right, y) = (rect.left(), rect.right(), rect.center().y);
+        let pattern = DASHES[self.0].2;
+        if pattern.is_empty() {
+            painter.line_segment([egui::pos2(left, y), egui::pos2(right, y)], stroke);
+            return;
+        }
+        let mut x = left;
+        for (i, length) in pattern.iter().cycle().enumerate() {
+            if x >= right {
+                break;
+            }
+            let end = (x + length * rect.width()).min(right);
+            if i % 2 == 0 {
+                painter.line_segment([egui::pos2(x, y), egui::pos2(end, y)], stroke);
+            }
+            x = end;
+        }
+    }
+}
+
+static DASH_ICONS: [DashSample; 5] = [DashSample(0), DashSample(1), DashSample(2), DashSample(3), DashSample(4)];
+
+/// The Dash row: one line sample per preset, in one row; returns the picked preset when it differs from `current`.
+fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
+    let mut field = Field::new(Word::plain("Dash")).layout(FieldLayout::Beside).id_salt("Dash").show(ui, |ui, _| {
+        let mut row = Row::new().show(ui, |ui, _| {
+            let mut picked = None;
+            for (sample, (name, preset, _)) in DASH_ICONS.iter().zip(DASHES) {
+                if craft::ui::contract::clicked(&IconButton::new(IconSpec::glyph(sample)).label(Word::plain(name)).id_salt(preset).show(ui)) {
+                    picked = Some(preset.to_owned());
                 }
             }
             picked
@@ -283,9 +345,7 @@ fn line_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         Some(deckcraft_model::style::Dash::Custom { .. }) => "custom",
         None => "solid",
     };
-    if let Some(value) =
-        choice_buttons(ui, "Dash", dash, &[("—", "solid"), ("···", "sysDot"), ("- -", "dash"), ("-·-", "dashDot"), ("— —", "lgDash")])
-    {
+    if let Some(value) = dash_samples(ui, dash) {
         run(app, "shape.line", json!({"dash": value}));
     }
     line_details(app, ui, sh);
