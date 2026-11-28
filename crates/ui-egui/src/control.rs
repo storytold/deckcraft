@@ -1053,7 +1053,7 @@ mod tests {
             |platform| platform.control = Some(ControlChannel::new(receiver)),
         );
         harness.run_steps(3);
-        let mut input = |harness: &mut egui_kittest::Harness<'static, SlideApp>, params: Value| -> Result<Value, Box<dyn Error>> {
+        let input = |harness: &mut egui_kittest::Harness<'static, SlideApp>, params: Value| -> Result<Value, Box<dyn Error>> {
             let (request, reply) = ControlRequest::new("ui.key", params);
             sender.send(request).map_err(|_| "control channel closed")?;
             for _ in 0..30 {
