@@ -1059,6 +1059,41 @@ mod tests {
         Ok(())
     }
 
+    /// Alt+F opens the File view on Home and Down walks the side menu from there, as a user's keys do: the next page
+    /// shows and has the focus.
+    #[test]
+    fn file_view_keys_walk_on_from_the_shown_page() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.run_steps(3);
+        let input = |harness: &mut egui_kittest::Harness<'static, SlideApp>, params: Value| -> Result<Value, Box<dyn Error>> {
+            let (request, reply) = ControlRequest::new("ui.key", params);
+            sender.send(request).map_err(|_| "control channel closed")?;
+            for _ in 0..30 {
+                harness.run_steps(1);
+                if let Ok(answer) = reply.try_recv() {
+                    return Ok(answer);
+                }
+            }
+            Err("ui.key was not answered".into())
+        };
+        let reply = input(&mut harness, json!({"key": "F", "alt": true}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let reply = input(&mut harness, json!({"key": "Down"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.run_steps(3);
+        let page = harness.state().backstage.as_ref().map(|backstage| backstage.page);
+        assert_eq!(page, Some(crate::backstage::Page::New), "Down moves on from Home");
+        let new = harness.get_by_role_and_label(egui::accesskit::Role::Button, crate::backstage::Page::New.label());
+        assert!(new.is_focused(), "the page Down reached has the focus");
+        Ok(())
+    }
+
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
     /// forwards it and asks for a repaint, so it never touches a running pass's state.
     #[cfg(not(target_arch = "wasm32"))]

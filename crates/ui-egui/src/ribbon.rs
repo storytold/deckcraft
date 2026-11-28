@@ -261,6 +261,42 @@ mod drawtable_tests;
 mod inktoshape_tests;
 
 #[cfg(test)]
+mod height_tests {
+    use deckcraft_engine::Session;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    use super::{TabKey, tab_entries};
+
+    /// Every tab, contextual ones included, keeps the ribbon one height, so the canvas below never moves on a tab switch.
+    #[test]
+    fn every_tab_keeps_the_ribbon_one_height() {
+        for insert in [("shape.insert", json!({"preset": "rect", "rect": [100, 100, 200, 100]})), ("insert.table", json!({"rows": 3, "cols": 3}))] {
+            let mut session = Session::with_new();
+            session.execute(insert.0, &insert.1).unwrap();
+            let mut h = crate::test_harness::harness_with(
+                session,
+                crate::Services::default(),
+                egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+                |_| {},
+            );
+            h.run_steps(3);
+            let ribbon = |h: &egui_kittest::Harness<'_, crate::SlideApp>| h.get_by_role_and_label(egui::accesskit::Role::Group, "Ribbon").rect();
+            let home = ribbon(&h);
+            let tabs: Vec<_> =
+                tab_entries(h.state()).into_iter().filter_map(|entry| if let TabKey::Tab(id) = entry.key { Some(id) } else { None }).collect();
+            assert!(tabs.len() > 10, "the standard tabs and the selection's contextual tabs");
+            for id in tabs {
+                h.state_mut().ui.tab = id.into();
+                h.run_steps(3);
+                let shown = ribbon(&h);
+                assert_eq!((shown.top(), shown.bottom()), (home.top(), home.bottom()), "{id} keeps Home's ribbon height");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod feature_name_tests {
     use deckcraft_engine::Session;
     use egui_kittest::kittest::{NodeT, Queryable};
