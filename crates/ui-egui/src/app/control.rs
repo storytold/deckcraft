@@ -41,6 +41,10 @@ impl SlideApp {
         channel.captures.note_pass();
         let finished = channel.captures.issue(&host, craft::ui::runtime::motion::now(), document);
         control::finish_captures(self, &mut channel, finished);
+        // A capture settles over passes and waits out its delay; an idle window would draw no more of them.
+        if channel.captures.any_unissued() {
+            ui.ctx().request_repaint();
+        }
         self.control = Some(channel);
     }
 }

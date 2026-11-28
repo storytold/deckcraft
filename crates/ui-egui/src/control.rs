@@ -967,6 +967,41 @@ mod tests {
         Ok(())
     }
 
+    /// A screenshot needs passes to settle before it is issued: an idle window keeps asking for them until it is.
+    #[test]
+    fn a_screenshot_keeps_an_idle_window_painting_until_it_is_issued() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        let idle = |harness: &mut egui_kittest::Harness<'static, SlideApp>| {
+            (0..600).any(|_| {
+                harness.run_steps(1);
+                !harness.ctx.has_requested_repaint()
+            })
+        };
+        assert!(idle(&mut harness), "the window goes idle before the request");
+        let (request, _reply) = ControlRequest::new("ui.screenshot", json!({}));
+        sender.send(request).map_err(|_| "control channel closed")?;
+        let unissued =
+            |harness: &egui_kittest::Harness<'static, SlideApp>| harness.state().control.as_ref().is_some_and(|c| c.captures.any_unissued());
+        harness.run_steps(1);
+        assert!(unissued(&harness), "the request is admitted and settling");
+        for _ in 0..600 {
+            if !unissued(&harness) {
+                break;
+            }
+            assert!(harness.ctx.has_requested_repaint(), "a settling screenshot asks for the next pass");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            harness.run_steps(1);
+        }
+        assert!(!unissued(&harness), "the capture was issued");
+        Ok(())
+    }
+
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
     /// forwards it and asks for a repaint, so it never touches a running pass's state.
     #[cfg(not(target_arch = "wasm32"))]
