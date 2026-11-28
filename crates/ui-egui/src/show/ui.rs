@@ -5,15 +5,15 @@ use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
 use craft::behavior::canvas::zoom;
-use craft::behavior::kurbo::{Point, Size};
+use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
 use craft::theme::ControlSize;
 use craft::timeline::ui::transport::MediaControls;
 use craft::ui::bars::BarBackgroundPress;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{
-    AppPaint, Canvas, NavigationOptions, PasteboardColor, RasterDisplay, ToolHost, ViewCommands, ViewFit, ViewTarget, WheelScheme, tool_pass,
-    with_canvas_space,
+    AppPaint, Canvas, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ToolHost, ViewCommands, ViewFit,
+    ViewTarget, WheelScheme, tool_pass, with_canvas_space,
 };
 use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::primitives::texture_side;
@@ -155,6 +155,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                 .show(&mut child, |ui, body| {
                     let Some(mut pass) = tool_pass(&body.env) else { return };
                     let Some(mut space) = pass.space else { return };
+                    // The letterbox around the slide is the canvas's black pasteboard, under everything the show draws.
+                    let page = [PageFrame::new(DocRect::from_origin_size((0.0, 0.0), p.zoom.size))];
+                    Pasteboard::new(Word::plain("Slide show pasteboard"), &page).border(PageBorder::None).show_at(ui, body.rect);
                     let given = show.view.zoom;
                     show.view = pass.view.unwrap_or_else(|| space.target());
                     // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
