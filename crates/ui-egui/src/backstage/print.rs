@@ -1,3 +1,4 @@
+use super::files::in_places;
 use super::info::{SAVE_TYPES, task_row};
 use super::{Backstage, ExportTask, Icon, PrintScope, SlideApp, Ui, Value, json};
 use crate::thumb_source::{DeckThumbs, ThumbKey, paint, thumbnails};
@@ -319,7 +320,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
             ExportTask::Handouts => "handouts",
             ExportTask::FileType => "type",
         };
-        bs.export = match choose(ui, "Export", &tasks, current) {
+        bs.export = match in_places(ui, |ui| choose(ui, "Export", &tasks, current)) {
             "handouts" => ExportTask::Handouts,
             "type" => ExportTask::FileType,
             _ => ExportTask::Pdf,
