@@ -1,7 +1,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, RulerUnits, Ticks};
 use craft::text::ui::DocUnit;
-use craft::text::ui::ruler::{ParagraphModel, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
+use craft::text::ui::ruler::{ParagraphModel, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
 use craft::ui::canvas::{CanvasSpace, RulerText, Rulers};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
@@ -64,6 +64,7 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
         .corner(corner)
         .scale(space.view.zoom as f32)
         .origin(space.view.to_screen(Point::new(number("x"), 0.0)).x)
+        .numbers(RulerNumbers::document(number("x") as f32))
         .unit(doc_unit(unit))
         .kind(app.ruler_tab_kind)
         .show_at(ui, top.union(corner));

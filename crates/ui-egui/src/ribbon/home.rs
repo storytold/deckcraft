@@ -1,6 +1,6 @@
 //! Home ribbon controls over the registered command surface.
 
-use craft::font_manager::picker::{FontPicker, FontPickerKind, HostFontGroup};
+use craft::font_manager::picker::{FontPicker, FontPickerKind, HostFontGroup, NameClick};
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, IconButton, PopupMark, SplitButton, SplitMenu, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, PopupKind, Props, Show, ShowContainer, TooltipSpec, Trigger};
@@ -126,6 +126,7 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
             let actions = [Word::plain("Rescan Installed Fonts").into()];
             let picked = FontPicker::new(Word::plain("Font"), Bind::given(family), fonts::catalog())
                 .kind(FontPickerKind::Plain)
+                .name_click(NameClick::OpensList)
                 .host(&groups)
                 .actions(&actions)
                 .enabled(commands::resolve(ui.ctx(), "format.font").enabled)
