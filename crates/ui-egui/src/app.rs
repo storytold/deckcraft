@@ -11,7 +11,7 @@ use super::{
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
-use craft::ui::runtime::env::{RootEnv, Scale, WindowKey};
+use craft::ui::runtime::env::{Scale, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
@@ -152,7 +152,7 @@ impl SlideApp {
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
-            root: RootEnv::new(),
+            root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
             dialogs: Default::default(),

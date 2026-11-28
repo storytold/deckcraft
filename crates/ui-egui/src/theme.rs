@@ -265,6 +265,21 @@ pub fn to_color32(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
+/// DeckCraft's overrides of the suite's size sets (`sizes.json`): its interface type scale and surface rounding. One
+/// shared value, so every root that carries it keeps one identity for the token cache.
+pub fn app_sizes() -> std::sync::Arc<craft::theme::AppSizes> {
+    static SIZES: std::sync::LazyLock<std::sync::Arc<craft::theme::AppSizes>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(craft::theme::AppSizes::parse_or_default(include_bytes!("sizes.json"))));
+    SIZES.clone()
+}
+
+/// The app's root values before the frame's own: [`RootEnv`](craft::ui::runtime::env::RootEnv) with DeckCraft's sizes.
+pub fn root_env() -> craft::ui::runtime::env::RootEnv {
+    let mut root = craft::ui::runtime::env::RootEnv::new();
+    root.sizes = app_sizes();
+    root
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +496,12 @@ mod tests {
         for (c, size, ink) in drawn("\u{2013}\u{2014}-_\u{2026}\u{2022}\u{00b7}\u{2018}\u{2019}\u{201c}\u{201d}=~") {
             assert!(ink, "{c:?} ({:04X}) draws nothing at {size} px", c as u32);
         }
+    }
+
+    /// A path or value the size sets reject would make the app fall back to the suite's sizes with only a log line.
+    #[test]
+    fn the_apps_sizes_file_is_accepted() {
+        let sizes = craft::theme::AppSizes::parse(include_bytes!("sizes.json")).expect("sizes.json is valid");
+        assert!(!sizes.is_empty());
     }
 }

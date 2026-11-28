@@ -5,7 +5,7 @@ use craft::ui::contract::{Politeness, Props as _, Show as _};
 use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::{CachedTexture, Revision, TextureStore, TextureStoreOptions};
-use craft::ui::runtime::env::{RootEnv, WindowKey};
+use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::{AppShell, embed};
 use craft::web_host::link::{LinkLimits, LinkState, WindowLink};
@@ -167,7 +167,7 @@ impl PopupApp {
 
 impl eframe::App for PopupApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, _input: &mut egui::RawInput) {
-        embed::before_input(ctx, |_| FrameInput::new(RootEnv::default()));
+        embed::before_input(ctx, |_| FrameInput::new(deckcraft_ui_egui::theme::root_env()));
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
