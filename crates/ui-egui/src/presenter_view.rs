@@ -64,6 +64,8 @@ pub struct PresenterModel<'a> {
     pub grid: bool,
     /// Whether a click on the current picture requests a zoom.
     pub zoom_armed: bool,
+    /// Whether the audience sees a zoomed part of the slide.
+    pub zoomed: bool,
     /// Audience zoom bounds in unit coordinates over the current picture.
     pub zoom_frame: Option<craft::behavior::kurbo::Rect>,
     /// The frame shown to the audience.
@@ -89,7 +91,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
                 (ShowCommands::White, model.blank == Some(Blank::White), "White"),
                 (ShowCommands::Grid, model.grid, "All slides"),
-                (ShowCommands::Zoom, model.zoom_armed, "Zoom"),
+                (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
             ] {
                 let title = cx.env.resolve(&Word::plain(title).into());

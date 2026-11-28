@@ -127,7 +127,7 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                         Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
                             .revision(Revision::of(&key))
                             .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
-                            .extent(PictureSize::Fit)
+                            .extent(PictureSize::FitCentred)
                             .show(ui);
                     });
                 });

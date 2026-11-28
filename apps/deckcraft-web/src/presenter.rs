@@ -146,6 +146,7 @@ impl PopupApp {
             },
             grid: snapshot.grid,
             zoom_armed: snapshot.zoom_armed,
+            zoomed: snapshot.zoomed,
             zoom_frame: None,
             current: current.as_ref().map_or(PreviewPic::Pending, PreviewPic::Shown),
             next: if let Some(next) = &next {
