@@ -132,7 +132,8 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     deckcraft_color::SchemeSlot::Dk2,
                     deckcraft_color::SchemeSlot::Dk1,
                 ];
-                if let Some(index) = grid_pick(ui, TileGrid::new("Background Styles").card_columns(4).caption(CaptionPlace::None), 12, None, |i| {
+                let grid = TileGrid::new("Background Styles").natural_height(true).card_columns(4).caption(CaptionPlace::None);
+                if let Some(index) = grid_pick(ui, grid, 12, None, |i| {
                     let base = theme::to_color32(scheme.get(slots[i % 4]));
                     let shade = match i / 4 {
                         0 => base,

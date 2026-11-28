@@ -135,7 +135,7 @@ impl FormSpec {
     }
 }
 
-const FORMS: &[(&str, FormSpec)] = &[
+pub(crate) const FORMS: &[(&str, FormSpec)] = &[
     ("table", FormSpec::new(insert_forms::table::open, insert_forms::table::finish, false)),
     ("comment", FormSpec::new(insert_forms::comment::open, insert_forms::comment::finish, false)),
     ("outline", FormSpec::new(insert_forms::outline::open, insert_forms::outline::finish, false)),

@@ -412,6 +412,7 @@ pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
     let indices: Vec<usize> = (0..6 * slots.len()).collect();
     let source = craft::behavior::keyed(&indices, |index| *index);
     let out = TileGrid::new("Quick Styles")
+        .natural_height(true)
         .card_columns(slots.len())
         .aspect(QUICK_STYLE_ASPECT)
         .caption(CaptionPlace::None)
@@ -469,6 +470,7 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| layout.name.as_str().into());
     let out = TileGrid::new("Slide layouts")
         .id_salt(cmd)
+        .natural_height(true)
         .card_columns(4)
         .aspect(LAYOUT_TILE_ASPECT)
         .caption(CaptionPlace::Below)
