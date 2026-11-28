@@ -2,7 +2,7 @@
 
 use craft::color_ui::ui::{ColorPick, ThemeColorMenu};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, BodyCx, FieldLayout, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, BodyCx, FieldLayout, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::form::Field;
 use craft::ui::popover::Popover;
@@ -80,8 +80,8 @@ pub(crate) fn color_row_named(
     });
     field.settle(|_, output| {
         let mut popup = Popover::new(Word::plain("Color"), Bind::kept().reset(false))
-            .id_salt(&key)
-            .opened_by(&output.response)
+            .id_salt(&format!("{key}:menu"))
+            .overlay(|overlay| overlay.opened_by(&output.response, Trigger::Click))
             .show(ui, |ui, cx| color_menu(app, ui, cx, &key, none));
         let picked = popup.settle(|_, pick| pick.take()).flatten();
         let answer = take_color_answer(app, &key);
