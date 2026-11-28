@@ -34,7 +34,8 @@ craft::ui::words! {
         section_menu: plain = "Section";
         rename_section: plain = "Rename Section…";
         remove_section: plain = "Remove Section";
-        remove_slides: plain = "Remove Section & Slides";
+        // A menu label's `&` marks its mnemonic letter; `&&` is a literal ampersand.
+        remove_slides: plain = "Remove Section && Slides";
         move_up: plain = "Move Section Up";
         move_down: plain = "Move Section Down";
         slide: template "deckcraft.sorterSlide" = "Slide {number}";

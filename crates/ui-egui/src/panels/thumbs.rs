@@ -12,7 +12,7 @@ use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
 use craft::ui::runtime::env::Env;
-use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, PictureEdge, TailRow, Tile, TileGrid, TileGroup, TileMark};
+use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup, TileMark};
 use deckcraft_engine::Target;
 use egui::{Response, Ui};
 use serde_json::json;
@@ -35,9 +35,12 @@ craft::ui::words! {
         layout: plain = "Layout";
         rename_section: plain = "Rename Section…";
         remove_section: plain = "Remove Section";
-        remove_section_slides: plain = "Remove Section & Slides";
+        // A menu label's `&` marks its mnemonic letter; `&&` is a literal ampersand.
+        remove_section_slides: plain = "Remove Section && Slides";
         move_section_up: plain = "Move Section Up";
         move_section_down: plain = "Move Section Down";
+        reset_slide: plain = "Reset Slide";
+        format_background: plain = "Format Background…";
         show_slide: plain = "Show Slide";
         hide_slide: plain = "Hide Slide";
         master: template "panels.slideMaster" = "{name} Slide Master";
@@ -96,6 +99,7 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .picture_edge(PictureEdge::Framed)
         .groups(&groups)
         .collapsible()
+        .header_scroll(HeaderScroll::WithTiles)
         .tail(&tail)
         .selection(Bind::given(selection.clone()))
         .reorder(ReorderRule::new());
@@ -244,8 +248,10 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
                 let _ = MenuItem::command(CommandRef::with_params("slide.layout", json!({"layout": id}))).label(name.clone()).show(ui);
             }
         });
-        let _ = MenuItem::command(CommandRef::new("slide.reset")).show(ui);
-        let _ = MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "background"}))).show(ui);
+        // The registry's labels are the ribbon's ("Reset", the pane toggle); the slide menu names what they do to the slide.
+        let _ = MenuItem::command(CommandRef::new("slide.reset")).label(words.reset_slide.clone()).show(ui);
+        let pane = CommandRef::with_params("view.pane", json!({"pane": "background"}));
+        let _ = MenuItem::command(pane).label(words.format_background.clone()).show(ui);
         let label = if hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
         let _ = MenuItem::command(CommandRef::with_params("slide.hide", json!({"index": at}))).label(label).show(ui);
     });
@@ -488,6 +494,29 @@ mod tests {
         let menu = h.get_by_role_and_label(Role::Menu, ThumbWords::english().section_menu.as_str()).rect();
         let (above, below) = (tile(&h, 2), tile(&h, 3));
         assert!(menu.top() >= above.bottom() && menu.top() < below.bottom(), "the menu {menu:?} opens at the header between {above:?} and {below:?}");
+        Ok(())
+    }
+
+    /// The slide menu names its rows for the slide, not by the ribbon labels of their commands, and a section menu row
+    /// shows its ampersand instead of taking it as a mnemonic marker.
+    #[test]
+    fn the_pane_menus_name_their_rows_as_written() -> Result<(), String> {
+        let words = ThumbWords::english();
+        let item = |h: &Harness<'_, Framed>, wanted: &dyn Fn(&str) -> bool| {
+            h.query_all_by_role(Role::MenuItem).any(|node| node.accesskit_node().label().is_some_and(|label| wanted(&label)))
+        };
+        let mut h = editor(slides(2)?, 900.0);
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        for row in [&words.reset_slide, &words.format_background] {
+            assert!(item(&h, &|label| label == row.as_str()), "the slide menu has a row named {row:?}");
+        }
+        let mut session = slides(2)?;
+        session.execute("section.add", &json!({"at": 0, "name": "Opening"})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 900.0);
+        h.state_mut().pane_menu = Some(("thumbs-section".into(), 0));
+        h.run_steps(4);
+        assert!(item(&h, &|label| label.contains(" & ")), "the section menu shows its ampersand");
         Ok(())
     }
 
