@@ -2,12 +2,13 @@ use super::zoom::{GRID_CAP, grid_indices};
 use crate::thumb_source::{self, ThumbKey};
 use craft::behavior::{Flow, ItemLayout as _, Proposal, ScrollPos, Selection};
 use craft::i18n::{Direction, Word};
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, Pad, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Elide, Picture, Shade, Text};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::runtime::env::Env;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tile_grid::{ColumnRule, Tile, TileGrid};
 use egui::{Rect, Ui};
 
@@ -45,11 +46,16 @@ fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
 }
 
 fn heading(ui: &mut Ui, note: bool) {
-    Text::new(Word::plain("All slides")).role(TypeRole::Heading).elide(Elide::End).show(ui);
+    let centred = || Row::new().fill_width().align(RowAlign::Center);
+    centred().show(ui, |ui, _| {
+        Text::new(Word::plain("All slides")).role(TypeRole::Heading).elide(Elide::End).show(ui);
+    });
     if note {
         let env = Env::of(ui);
         let text = env.words.get(Word::plain("First {n} slides")).replace("{n}", &GRID_CAP.to_string());
-        Text::new(text).shade(Shade::Muted).elide(Elide::End).show(ui);
+        centred().show(ui, |ui, _| {
+            Text::new(text.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
+        });
     }
 }
 
@@ -58,6 +64,8 @@ fn header() -> Stack<'static> {
 }
 
 fn rooms(ctx: &egui::Context, env: &Env, room: Rect, note: bool) -> (Rect, Rect) {
+    // The sheet's `Pad::Roomy`.
+    let room = room.shrink(env.tokens.space.pad.roomy);
     let height = header().measure_with_env(ctx, env, Proposal::Ideal, |ui, _| heading(ui, note)).y.min(room.height().max(0.0));
     let head = Rect::from_min_size(room.min, egui::vec2(room.width(), height));
     let body = Rect::from_min_max(head.left_bottom(), room.max);
@@ -91,6 +99,8 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
     let mut result = GridPick { picked: None, cells: vec![] };
     Stack::new()
         .fill()
+        .surface(SurfaceKind::Canvas)
+        .pad(Pad::Roomy)
         .gap(Gap::None)
         .header(|ui, _| {
             header().show(ui, |ui, _| heading(ui, note));

@@ -4,6 +4,7 @@
 //! selection. It does not edit, and Arrange All is not here. Closing the window leaves the
 //! presentation open.
 
+use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
@@ -92,8 +93,11 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
         w.slide = slide;
     }
     let grayscale = app.ui.grayscale;
-    let shown =
-        ViewportWindow::new(title.clone()).kind(ViewportWindowKind::App).remember(SaveKey::new("deckcraft_ui_egui.doc_window")).show(ui, |ui, _| {
+    let shown = ViewportWindow::new(title.clone())
+        .kind(ViewportWindowKind::App)
+        .overlay(|overlay| overlay.size(egui::vec2(960.0, 640.0)).min_size(egui::vec2(480.0, 360.0)))
+        .remember(SaveKey::new("deckcraft_ui_egui.doc_window"))
+        .show(ui, |ui, _| {
             if let Some(w) = app.doc_window.as_mut() {
                 w.viewport = Some(ui.ctx().viewport_id());
             }
@@ -104,10 +108,10 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 .header(|ui, _| {
                     Bar::new("Document navigation", BarKind::Tool)
                         .trailing(|ui, _| {
-                            if Button::new("Previous").enabled(slide > 0).show(ui).clicked() {
+                            if Button::new("Previous").variant(Variant::GHOST).enabled(slide > 0).show(ui).clicked() {
                                 delta = Some(-1);
                             }
-                            if Button::new("Next").enabled(slide + 1 < n).show(ui).clicked() {
+                            if Button::new("Next").variant(Variant::GHOST).enabled(slide + 1 < n).show(ui).clicked() {
                                 delta = Some(1);
                             }
                         })
@@ -117,7 +121,7 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                         });
                 })
                 .show(ui, |ui, _| {
-                    Stack::new().fill().pad(Pad::Regular).show(ui, |ui, _| {
+                    Stack::new().fill().pad(Pad::Roomy).show(ui, |ui, _| {
                         let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
                         let key = (uid, revision, slide, w, h, grayscale);
                         Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
