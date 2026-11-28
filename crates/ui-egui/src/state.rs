@@ -96,7 +96,8 @@ impl Default for UiState {
             ribbon_collapsed: false,
             view: ViewMode::Normal,
             notes: true,
-            notes_height: 52.0,
+            // Two lines of notes with the pane's padding: the height the pane stood at, and saved, in 0.19.
+            notes_height: 78.0,
             thumbs_width: 236.0,
             pane: None,
             pane_width: 300.0,
