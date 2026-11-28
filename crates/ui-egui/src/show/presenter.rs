@@ -8,7 +8,7 @@ use craft::ui::contract::{Politeness, Show as _};
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
 use craft::ui::runtime::env::Env;
-use craft::ui::shell::ViewportWindow;
+use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
 use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_render::RenderOpts;
 use std::sync::Arc;
@@ -135,6 +135,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
             };
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
+                .kind(ViewportWindowKind::App)
                 // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
                 // notes and the grid scroll themselves.
                 .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)).body_scroll(false))
