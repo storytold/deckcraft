@@ -82,7 +82,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let sc = app.color_scheme();
             let presets = deckcraft_engine::cmd::recolor::presets();
             if let Some(preset) =
-                style_grid(ui, TileGrid::new("Recolor").natural_height(true), &presets, None, ThumbAspect::new(40, 30), |cx, rect, id| {
+                style_grid(ui, TileGrid::new("Recolor").natural_height(true).card_columns(7), &presets, None, ThumbAspect::new(40, 30), |cx, rect, id| {
                     paint_recolor(cx, rect, id, &sc)
                 })
             {
