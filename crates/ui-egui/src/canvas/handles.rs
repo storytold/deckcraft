@@ -1,11 +1,10 @@
 //! Selection decoration; engine pointer gestures own every document edit.
 
 use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState};
-use craft::behavior::kurbo::{BezPath, Point, Rect};
+use craft::behavior::kurbo::{Point, Rect};
 use craft::draw::ui::transform::TransformReach;
-use craft::draw::ui::{AdjustHandles, RotateZone, TransformBox};
+use craft::draw::ui::{AdjustHandles, BoxLook, RotateZone, TransformBox};
 use craft::ui::canvas::CanvasSpace;
-use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::{Draw, HandleShape, PaintShape, StrokeWidth};
 use craft::ui::style::{Flags, State, StateSet, StyleCx};
@@ -23,8 +22,6 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         let Some(sh) = st.shape(*id) else { continue };
         let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
         let a = x.affine();
-        let start = Rect::new(0.0, 0.0, x.w, x.h);
-        let quad = BoxState::from_rect(start).quad.map(|q| a * q);
         if sh.is_line() {
             let glued = match &sh.kind {
                 deckcraft_model::ShapeKind::Connector { start, end, .. } => [start.is_some(), end.is_some()],
@@ -57,16 +54,6 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                 }
             });
             continue;
-        }
-        let editing_this = editing_shape(st, sh);
-        if editing_this {
-            let mut path = BezPath::new();
-            path.move_to(quad[0]);
-            for point in &quad[1..] {
-                path.line_to(*point);
-            }
-            path.close_path();
-            SelectionOutline::dashed("Text frame", &[path]).id(ui.id().with(("text_frame", *id))).show_at(ui, space.view.rect);
         }
         let Some((_, control)) = selection_box(st, sh) else { continue };
         control.id(ui.id().with(("selection", *id))).show_at(ui, space.view.rect);
@@ -121,7 +108,7 @@ pub(super) fn selection_box(st: &deckcraft_engine::DocState, sh: &deckcraft_mode
     let control = TransformBox::new("Selection", Bind::given(state), start, 0.0)
         .reach(TransformReach::Shown)
         .rotate_zone(if editing { RotateZone::Band } else { RotateZone::Handle })
-        .round_handles(true)
+        .look(if editing { BoxLook::DocumentEditing } else { BoxLook::Document })
         .reference_point(false)
         .rules(rules)
         .enabled(!sh.locked);
