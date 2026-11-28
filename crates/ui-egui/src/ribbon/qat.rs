@@ -7,6 +7,7 @@ use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::access::PopupKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -149,7 +150,7 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         });
     }
 
-    let button = IconButton::new(Icon::ChevronDown.id()).label("Customize Quick Access Toolbar").show(ui);
+    let button = IconButton::new(Icon::ChevronDown.id()).label("Customize Quick Access Toolbar").popup(PopupKind::Menu).show(ui);
     Menu::new("Customize Quick Access Toolbar").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         MenuItem::heading("Customize Quick Access Toolbar").show(ui);
         let common = common();

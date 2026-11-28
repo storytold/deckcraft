@@ -8,7 +8,7 @@ use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{Bind, BodyCx, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
+use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::runtime::access::PopupKind;
@@ -216,6 +216,7 @@ fn icons_popup(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // The library scrolls its own rows under the search field, showing as many rows as production's 420-point list.
     if let Some(name) = IconPicker::new("Icons", Bind::given(None), &groups)
         .group_display(IconPickerGroups::Headings)
+        .search(IconPickerSearch::KeepsQuery)
         .empty("No icons match.")
         .max_rows(12)
         .show(ui)
