@@ -231,7 +231,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             }
         }
     }
-    if (resp.hovered() || on_bar) && !zooming {
+    let pan_delta = input::middle_pan(app, ui, &resp, scroll_id.with("middle_pan"), doc_uid, overflow);
+    offset -= pan_delta.unwrap_or_default();
+    if (resp.hovered() || on_bar) && !zooming && pan_delta.is_none() {
         if overflow != egui::Vec2::ZERO {
             offset -= wheel;
         } else {
@@ -342,7 +344,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         ruler(&painter, avail, slide_rect, scale, app.session.prefs.units, &t);
         ruler_markers(app, ui, &painter, avail, xf, &t);
     }
-    pointer(app, ui, &resp, xf);
+    pointer(app, ui, &resp, xf, pan_delta.is_some());
     if !app.anim_preview_active() {
         overlays(app, ui, &painter, xf, &t);
         ime_output(app, ui, xf);

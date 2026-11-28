@@ -298,6 +298,44 @@ fn only_the_primary_button_drags_a_thumb() {
     }
 }
 
+#[test]
+fn middle_drag_pans_the_zoomed_slide_without_editing() {
+    let mut h = harness();
+    h.state_mut().ui.zoom = Some(h.state().canvas_scale * 3.0);
+    h.run_steps(3);
+
+    let start = h.state().canvas_rect.unwrap().center();
+    let before = h.state().slide_rect.unwrap();
+    let selection = h.state().session.doc().unwrap().selection.shapes.clone();
+    let can_undo = deckcraft_engine::cmd::can_undo(&h.state().session).is_ok();
+    let button = egui::PointerButton::Middle;
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: start, button, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+
+    for step in 1..=5 {
+        h.event(Event::PointerMoved(start - vec2(2.0, 2.0) * step as f32));
+        h.run_steps(1);
+    }
+
+    let moved = h.state().slide_rect.unwrap().min - before.min;
+    assert!((moved - vec2(-10.0, -10.0)).length() < 2.0, "{moved:?}");
+    let destination = start - vec2(80.0, 60.0);
+    h.event(Event::PointerMoved(destination));
+    h.run_steps(1);
+
+    let reverse = destination + vec2(30.0, 20.0);
+    h.event(Event::PointerMoved(reverse));
+    h.event(Event::PointerButton { pos: reverse, button, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+
+    let moved = h.state().slide_rect.unwrap().min - before.min;
+    assert!((moved - vec2(-50.0, -40.0)).length() < 2.0, "{moved:?}");
+    assert_eq!(h.state().session.doc().unwrap().selection.shapes, selection);
+    assert_eq!(deckcraft_engine::cmd::can_undo(&h.state().session).is_ok(), can_undo);
+}
+
 /// A slide that fits has no scroll bars: a drag along the canvas edge is a marquee.
 #[test]
 fn a_fitted_slide_has_no_scroll_bars() {

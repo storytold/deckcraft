@@ -86,7 +86,43 @@ pub(super) fn trackpad_scroll(events: &[egui::Event]) -> egui::Vec2 {
     })
 }
 
-pub(super) fn pointer(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf) {
+/// The canvas owns the gesture from the middle press through the release frame.
+pub(super) fn middle_pan(app: &SlideApp, ui: &Ui, response: &egui::Response, id: egui::Id, doc_uid: u64, overflow: egui::Vec2) -> Option<egui::Vec2> {
+    let button = egui::PointerButton::Middle;
+    let (pressed, down, released, primary_down, origin, position) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.button_pressed(button), p.button_down(button), p.button_released(button), p.primary_down(), p.press_origin(), p.latest_pos())
+    });
+    let can_pan = overflow != egui::Vec2::ZERO
+        && !primary_down
+        && !app.session.tool.dragging()
+        && app.session.tool.marquee.is_none()
+        && app.eyedropper.is_none();
+    ui.data_mut(|d| {
+        let active = d.get_temp::<(u64, egui::Pos2)>(id).filter(|(uid, _)| *uid == doc_uid).map(|(_, p)| p);
+        let previous = if pressed && response.is_pointer_button_down_on() { origin } else { active };
+        d.remove::<(u64, egui::Pos2)>(id);
+        if !can_pan || !(down || released) {
+            return None;
+        }
+
+        let (previous, position) = (previous?, position?);
+        if down {
+            d.insert_temp(id, (doc_uid, position));
+        }
+        Some(position - previous)
+    })
+}
+
+pub(super) fn pointer(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf, panning: bool) {
+    if panning {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else {
+        tool_pointer(app, ui, resp, xf);
+    }
+}
+
+fn tool_pointer(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf) {
     if crate::eyedropper::canvas(app, ui, resp, xf) {
         return;
     }
