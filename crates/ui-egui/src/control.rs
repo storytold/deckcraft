@@ -1002,6 +1002,45 @@ mod tests {
         Ok(())
     }
 
+    /// A key whose press changes the show (blanks it, ends it) still gets its own release and answers ok, as a user's
+    /// key does; only input queued behind it for the earlier state is withdrawn.
+    #[test]
+    fn a_key_that_changes_the_show_completes_and_the_next_one_applies() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().start_show(0, false);
+        harness.run_steps(3);
+        let input = |harness: &mut egui_kittest::Harness<'static, SlideApp>, method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+            let (request, reply) = ControlRequest::new(method, params);
+            sender.send(request).map_err(|_| "control channel closed")?;
+            for _ in 0..30 {
+                harness.run_steps(1);
+                if let Ok(answer) = reply.try_recv() {
+                    return Ok(answer);
+                }
+            }
+            Err(format!("{method} was not answered").into())
+        };
+        let show = |harness: &egui_kittest::Harness<'static, SlideApp>| harness.state().show.as_ref().map(crate::show::Show::input_state);
+        let before = show(&harness).ok_or("the show runs")?;
+        let reply = input(&mut harness, "ui.key", json!({"key": "B"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let blanked = show(&harness).ok_or("the show still runs")?;
+        assert!(blanked.blank.is_some() && before.blank.is_none(), "the key blanked the show");
+        let reply = input(&mut harness, "ui.key", json!({"key": "B"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(show(&harness).is_some_and(|state| state.blank.is_none()), "the next key applied to the blanked show");
+        let reply = input(&mut harness, "show.end", json!({}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(show(&harness).is_none_or(|state| state.ended), "Escape ended the show");
+        Ok(())
+    }
+
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
     /// forwards it and asks for a repaint, so it never touches a running pass's state.
     #[cfg(not(target_arch = "wasm32"))]
