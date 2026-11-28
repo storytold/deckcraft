@@ -38,6 +38,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             Param::custom("symbol", "Symbols", move |ui, _, cx| {
                 let out = IconPicker::new("Symbols", Bind::given(None::<String>), &groups)
                     .group_display(IconPickerGroups::Headings)
+                    .natural_height(true)
                     .search(IconPickerSearch::None)
                     .show(ui);
                 if let Some(symbol) = out.picked {

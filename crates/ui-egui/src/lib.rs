@@ -243,6 +243,8 @@ mod animpane_tests;
 #[cfg(test)]
 mod browsetheme_tests;
 #[cfg(test)]
+mod collection_scroll_tests;
+#[cfg(test)]
 mod compare_tests;
 #[cfg(test)]
 #[path = "datetime_tests.rs"]
