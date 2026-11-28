@@ -62,6 +62,36 @@ fn a_still_cursor_hides_over_a_clickable_shape() {
     assert_eq!(craft::ui::runtime::cursor::current(&harness.ctx), Some(Cursor::Painted(PaintedCursor::Hidden)), "still for 3 s: hidden");
 }
 
+/// The bands a window of another shape leaves around the slide are black, as a projector shows them, not the editor's
+/// canvas surface.
+#[test]
+fn the_show_letterboxes_the_slide_in_black() {
+    fn fills(shapes: &[egui::Shape], at: Pos2, out: &mut Vec<egui::Color32>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(nested) => fills(nested, at, out),
+                egui::Shape::Rect(r) if r.rect.contains(at) => out.push(r.fill),
+                egui::Shape::Path(p) if p.closed && egui::Rect::from_points(&p.points).contains(at) => out.push(p.fill),
+                egui::Shape::Mesh(m) if m.calc_bounds().contains(at) => out.extend(m.vertices.first().map(|v| v.color)),
+                _ => {}
+            }
+        }
+    }
+    let session = deckcraft_engine::Session::with_new();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(3);
+    // A 16:9 slide in a 10:7 window leaves a band above it.
+    let band = pos2(500.0, 8.0);
+    let shapes: Vec<egui::Shape> = harness.output().shapes.iter().map(|clipped| clipped.shape.clone()).collect();
+    let mut painted = Vec::new();
+    fills(&shapes, band, &mut painted);
+    let top = painted.into_iter().rev().find(|fill| fill.a() == 255).expect("something opaque is painted over the band");
+    assert!(top.r().max(top.g()).max(top.b()) < 16, "the band above the slide is {top:?}");
+}
+
 /// #1445: Keep mouse cursor visible leaves a still pointer showing over a link, so a branching
 /// deck's choices stay targetable; the setting outlives the show and the link still follows.
 #[test]
