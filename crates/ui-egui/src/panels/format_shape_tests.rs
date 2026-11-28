@@ -145,8 +145,10 @@ fn fill_color_and_transparency_show_only_where_they_change_the_fill() -> TestRes
             h.run_steps(2);
         }
         assert_eq!(color_rows(&h) > line_colors, color, "{kind}: fill colour row");
-        assert_eq!(h.query_by_role_and_label(Role::Slider, "Transparency").is_some(), slider, "{kind}: fill transparency");
-        assert_eq!(h.query_by_role_and_label(Role::SpinButton, "Opacity").is_some(), gradient, "{kind}: stop opacity");
+        // A gradient's selected stop has a Transparency slider of its own, beside its Position.
+        let sliders = h.query_all_by_role_and_label(Role::Slider, "Transparency").count();
+        assert_eq!(sliders, usize::from(slider) + usize::from(gradient), "{kind}: fill and stop transparency");
+        assert_eq!(h.query_by_role_and_label(Role::SpinButton, "Position").is_some(), gradient, "{kind}: stop position");
         assert_eq!(h.query_by_role_and_label(Role::Group, "Gradient").is_some(), gradient, "{kind}: gradient editor");
         assert_eq!(h.query_by_role_and_label(Role::Button, "Foreground color").is_some(), pattern, "{kind}: pattern colour row");
         let tile_name = crate::fillui::pattern_label("zigZag");
@@ -253,5 +255,27 @@ fn slide_background_fill_is_a_fill_option() -> TestResult {
         .count();
     assert_eq!(chosen_automatic, line_automatic, "only the line's Automatic is selected");
     assert_eq!(color_rows(&h), color_rows(&line_only));
+    Ok(())
+}
+
+/// A dash sample sets its preset on the line, and a gradient direction button sets the angle it names; the chosen
+/// direction reads as pressed.
+#[test]
+fn dash_samples_and_direction_buttons_set_what_they_show() -> TestResult {
+    let mut h = fill_pane(Some(json!({"gradient": {"stops": [[0, "accent1"], [1, "accent2"]], "angle": 90}})))?;
+    h.get_by_role_and_label(Role::Button, "Round dot").click();
+    h.run_steps(2);
+    let shape = h.state().session.active().ok_or("no active document")?.selected_shapes().first().map(|s| (*s).clone()).ok_or("no selected shape")?;
+    let dash = shape.line.and_then(|line| line.dash);
+    assert_eq!(dash, Some(deckcraft_model::style::Dash::Preset { name: "sysDot".into() }), "the Round dot sample sets sysDot");
+    assert_eq!(h.get_by_label("90°").accesskit_node().toggled(), Some(Toggled::True), "the chosen direction is pressed");
+    h.get_by_label("180°").click();
+    h.run_steps(2);
+    let Some(Fill::Gradient(gradient)) = selected_fill(&h)? else { return Err("the fill is no longer a gradient".into()) };
+    let angle = match gradient.shape {
+        deckcraft_model::style::GradientShape::Linear { angle, .. } => angle,
+        deckcraft_model::style::GradientShape::Path { .. } => return Err("the gradient is no longer linear".into()),
+    };
+    assert!((angle - 180.0).abs() < 0.5, "the 180° button turns the gradient to 180°: {angle}");
     Ok(())
 }
