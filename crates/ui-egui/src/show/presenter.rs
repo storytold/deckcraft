@@ -135,7 +135,9 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
             };
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
-                .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)))
+                // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
+                // notes and the grid scroll themselves.
+                .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)).body_scroll(false))
                 .takes_unfocused_keys()
                 .opens_over_full_screen()
                 .show(ui, |ui, cx| {

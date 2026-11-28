@@ -1234,6 +1234,39 @@ fn a_preview_of_an_edited_presentation_is_rendered_again() {
     assert!(harness.state().show.as_ref().unwrap().frames.next_texture().is_some());
 }
 
+/// The presenter's Next picture shows the whole next slide, with the shapes that build in on a click, not the frame
+/// the slide enters with.
+#[test]
+fn the_next_preview_shows_the_shapes_that_build_in() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 300.0, 200.0]})).unwrap();
+    session.execute("animation.set", &json!({"effect": "fade", "duration": 500})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    let ctx = harness.ctx.clone();
+    let host = harness.state().host.clone();
+    let mut show = Show::new(&doc, 0, false, true);
+    initialize_inline_frames(&mut show, &ctx, &host);
+    harness.state_mut().show = Some(show);
+    for _ in 0..60 {
+        harness.state_mut().show.as_mut().unwrap().frames.run_inline(16);
+        harness.step();
+        if harness.state().show.as_ref().unwrap().frames.next_texture().is_some() {
+            break;
+        }
+    }
+    let preview = harness.state().show.as_ref().unwrap().frames.next_source(&ctx).expect("the preview lands").image.clone();
+    let [w, h] = preview.size;
+    let inside = |image: &egui::ColorImage| {
+        let (x, y) = ((200.0 / doc.slide_size.width * w as f64) as usize, (150.0 / doc.slide_size.height * h as f64) as usize);
+        image.pixels[y * image.size[0] + x]
+    };
+    let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32))(&craft::host::queue::Cancel::default());
+    assert_eq!(inside(&entry), entry.pixels[0], "the slide enters without its shape");
+    assert_ne!(inside(&preview), preview.pixels[0], "the preview shows the shape that builds in");
+}
+
 /// #1654: Preview on the Transitions ribbon plays the current slide's transition from the
 /// previous slide into the current slide, and exits when finished.
 #[test]

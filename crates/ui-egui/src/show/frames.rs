@@ -1,5 +1,6 @@
 use super::render::{
-    below_playing_video, hidden_on_entry, part_textures, prefetch_job, quad_mesh, render_backdrop, render_frame, render_overlay, render_threads,
+    below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
+    render_threads,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -65,7 +66,7 @@ pub(crate) struct PreviewFrame {
     pub doc: Arc<Presentation>,
     /// The slide rendered.
     pub slide: usize,
-    /// The rendered first frame.
+    /// The rendered slide, every shape shown.
     pub image: ColorImage,
 }
 
@@ -182,7 +183,7 @@ impl ShowFrames {
         if self.next.is_none() && !queues.previews.contains(&NextPreview) && queues.previews.counts().finished == 0 {
             let (doc, slide, size) = (wanted.doc.clone(), wanted.slide, wanted.size);
             queues.previews.submit(NextPreview, Priority::NEAR, move |cancel| {
-                let image = prefetch_job(doc.clone(), slide, size)(cancel);
+                let image = preview_job(doc.clone(), slide, size)(cancel);
                 PreviewFrame { doc, slide, image }
             });
         }

@@ -68,7 +68,7 @@ pub struct PresenterModel<'a> {
     pub zoom_frame: Option<craft::behavior::kurbo::Rect>,
     /// The frame shown to the audience.
     pub current: PreviewPic<'a>,
-    /// The next slide's first frame, its pending state, or the end of the show.
+    /// The whole next slide, its pending state, or the end of the show.
     pub next: NextPic<'a>,
     /// Pictures for this presenter's All slides grid.
     pub slides: GridSource<'a>,
