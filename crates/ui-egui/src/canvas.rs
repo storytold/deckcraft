@@ -4,8 +4,8 @@ use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
 use craft::ui::canvas::{
-    Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ShownBars, ToolHost, ViewTarget, WheelScheme, canvas_space,
-    tool_pass,
+    Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ScrollBounds, ShownBars, ToolHost, ViewTarget, WheelScheme,
+    canvas_space, tool_pass,
 };
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
@@ -68,7 +68,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let strips_clip = ui.clip_rect().intersect(room);
     let mut canvas = Canvas::new(Word::plain("Slide canvas"))
         .id(canvas_id)
-        .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()))
+        .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()).scroll(ScrollBounds::FitMargin))
         .view(Bind::given(view))
         .navigation(navigation())
         .keys_to_body(true)
