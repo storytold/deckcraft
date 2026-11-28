@@ -123,6 +123,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 blank: show.blank,
                 grid: show.presenter_grid,
                 zoom_armed: show.zoom_arm,
+                zoomed: show.zoomed,
                 zoom_frame: show.zoom_window().and_then(|rect| {
                     (size.width.is_finite() && size.width > 0.0 && size.height.is_finite() && size.height > 0.0)
                         .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
@@ -247,6 +248,7 @@ fn remote_pass(
             blank: show.blank_name().map(str::to_owned),
             grid: show.presenter_grid,
             zoom_armed: show.zoom_arm,
+            zoomed: show.zoomed,
             current,
             next: next_preview,
             slides: show.presenter_grid.then(|| show.remote_grid.clone()),

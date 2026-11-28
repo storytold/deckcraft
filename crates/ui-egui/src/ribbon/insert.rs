@@ -215,7 +215,7 @@ fn icons_popup(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     // The library scrolls its own rows under the search field, showing as many rows as production's 420-point list.
     if let Some(name) = IconPicker::new("Icons", Bind::given(None), &groups)
-        .group_display(IconPickerGroups::Headings)
+        .group_display(IconPickerGroups::FlatWhileSearching)
         .search(IconPickerSearch::KeepsQuery)
         .empty("No icons match.")
         .max_rows(12)

@@ -56,6 +56,9 @@ pub struct Snapshot {
     /// All slides is open in the presenter window (#1866); the audience keeps the current slide.
     pub grid: bool,
     pub zoom_armed: bool,
+    /// The audience sees a zoomed part of the slide.
+    #[serde(default)]
+    pub zoomed: bool,
     pub current: Option<Preview>,
     pub next: Option<Preview>,
     /// The All slides thumbnails, in slide order, while `grid` is on. `None` in a sent delta
@@ -199,6 +202,7 @@ mod tests {
             blank: None,
             grid: false,
             zoom_armed: false,
+            zoomed: false,
             current: Some(Preview { width: 1, height: 1, rgba: vec![255; 4] }),
             next: Some(Preview { width: 1, height: 1, rgba: vec![0; 4] }),
             slides: None,
@@ -352,6 +356,7 @@ mod tests {
                                 blank: None,
                                 grid: snapshot.grid,
                                 zoom_armed: snapshot.zoom_armed,
+                                zoomed: snapshot.zoomed,
                                 zoom_frame: None,
                                 current: PreviewPic::Pending,
                                 next: NextPic::Pending,
@@ -390,6 +395,20 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().sent, vec![next.clone(), next], "Space and the focused button must emit one action per press");
         assert_eq!(h.state().snapshot.slide, original_slide, "only an audience snapshot changes the displayed position");
+    }
+
+    #[test]
+    fn zoom_reads_on_while_the_audience_is_zoomed() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for zoomed in [false, true] {
+            let mut snapshot = snapshot();
+            snapshot.zoomed = zoomed;
+            let mut h = popup_harness(snapshot);
+            h.run_steps(2);
+            let on = h.get_by_label("Zoom").accesskit_node().toggled() == Some(Toggled::True);
+            assert_eq!(on, zoomed, "Zoom stays on after the zoom click has zoomed the audience, as the audience window shows it");
+        }
     }
 
     #[test]
