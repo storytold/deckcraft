@@ -9,7 +9,7 @@ use craft::ui::contract::{
 use craft::ui::display::Divider;
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::runtime::commands::{CommandAccess as _, CommandRef, CommandState, Commands as _, EditCommands};
+use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
 use craft::ui::runtime::env::Env;
 use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, TailRow, Tile, TileGrid, TileGroup, TileMark};
 use deckcraft_engine::Target;
@@ -142,10 +142,10 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             _ => {}
         }
     }
-    // The board drains commands once. Only the command targeted at this pane changes its selection scope;
-    // app commands fall through to the same run path the editor root uses.
+    // The board drains commands once. A Select All with the focus in the pane is delivered to the pane, which
+    // declares it, and selects slides; app commands fall through to the same run path the editor root uses.
     while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-        if command == EditCommands::SelectAll && fired.target.is_some() && fired.target == cx.command_chain().innermost("pane") {
+        if command == EditCommands::SelectAll && fired.target.is_some() {
             let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
         } else {
             app.fire(ui.ctx(), &fired);
