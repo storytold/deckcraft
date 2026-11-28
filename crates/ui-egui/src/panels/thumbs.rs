@@ -155,19 +155,21 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         match event {
             GridEvent::GroupMenu { group, .. } => {
                 if let Some((_, si)) = sections.get(group) {
-                    app.pane_menu = Some(("sections".into(), *si as u64));
+                    app.pane_menu = Some(("thumbs-section".into(), *si as u64));
                 }
             }
             _ => {}
         }
     }
+    // Requests use the control protocol's parts (`ui.contextMenu`): a slide by its index, a section by its index.
     let request = app.pane_menu.clone();
-    if let Some((_, key)) = request.as_ref().filter(|(kind, _)| kind == "sections") {
+    if let Some((_, key)) = request.as_ref().filter(|(kind, _)| kind == "thumbs-section") {
         section_menu(ui, app, *key as usize, &out.response.response);
     } else if let Some(key) = request
         .as_ref()
-        .filter(|(kind, _)| kind == "slides")
-        .map(|(_, key)| *key)
+        .filter(|(kind, _)| kind == "thumbs")
+        .and_then(|(_, at)| usize::try_from(*at).ok().and_then(|at| doc.slides.get(at)))
+        .map(|slide| u64::from(slide.id.0))
         .or_else(|| out.response.menu.as_ref().map(|request| request.key).filter(|key| *key < SECTION_KEYS))
     {
         slide_menu(ui, app, key, &out.response.response);
@@ -186,7 +188,7 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
     let layouts: Vec<_> =
         state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
-    let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "slides" && *held == key);
+    let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "thumbs" && usize::try_from(*held).is_ok_and(|held| held == at));
     let mut menu = Menu::context(words.slide_menu.clone(), opener);
     if requested {
         menu = menu.open(Bind::given(true));

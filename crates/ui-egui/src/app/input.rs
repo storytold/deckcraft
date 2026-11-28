@@ -34,6 +34,9 @@ impl SlideApp {
 
     /// Withdraws stale steps through the host; no input is copied or replayed on a rerun.
     /// Each pass compares its current owners, including a modal opened by the preceding pass.
+    /// The host keeps the rest of the request whose step already ran, so a key whose press
+    /// ended the show still gets its release; the control channel fails a waiter only for a
+    /// step the host withdrew before it ran.
     pub(crate) fn withdraw_if_retargeted(&mut self, ctx: &egui::Context) {
         let host = WindowHost::of(ctx);
         if host.injected_idle() {
@@ -42,9 +45,6 @@ impl SlideApp {
         }
         if self.injected_target.is_some_and(|target| target != self.input_target(ctx)) {
             host.withdraw_injected(host.current());
-            if let Some(channel) = self.control.as_mut() {
-                channel.cancel_input(&host, craft::automation::synthetic::TARGET_CHANGED);
-            }
             self.injected_target = None;
         }
     }
