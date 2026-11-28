@@ -74,7 +74,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
                 |scope| {
                     scope.values.set(LinkLook::Plain);
                 },
-                |ui| Link::new(language.clone()).tooltip(words.language.clone()).show(ui),
+                |ui| Link::new(language.clone()).shade(Shade::Muted).tooltip(words.language.clone()).show(ui),
             );
             open_language |= link.clicked();
             if let Some(message) = &message {

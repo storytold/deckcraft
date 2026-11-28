@@ -4,12 +4,13 @@ use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuE
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::display::Divider;
+use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{self, CommandRef};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, StepArrows};
 use deckcraft_model::ShapeId;
 
 const GROUP: [(&str, &str, Icon); 3] =
@@ -173,9 +174,18 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
     row.group(RibbonGroup::new("size", "Size", IconSpec::from(Icon::SlideSize.id())), |ui| {
         Stack::new().show(ui, |ui, _| {
-            for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
-                let out = NumberField::length(label, Bind::given(initial), lengths).enabled(bx.is_some()).show(ui);
-                if let Some(value) = out.events.committed().and_then(|value| *value) {
+            for (label, param, initial) in [("Height:", "h", bx.map(|x| x.h)), ("Width:", "w", bx.map(|x| x.w))] {
+                let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {
+                    NumberField::length(label, Bind::given(initial), lengths)
+                        .step_arrows(StepArrows::Trailing)
+                        .enabled(bx.is_some())
+                        .show(ui)
+                        .events
+                        .committed()
+                        .copied()
+                        .flatten()
+                });
+                if let Some(value) = field.settle(|_, value| value.take()).flatten() {
                     let _ = app.run("shape.resize", json!({(param): value.max(0.0)}));
                 }
             }
