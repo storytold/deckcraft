@@ -99,7 +99,8 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 let mut model = ChartGrid::new(cells, &Env::of(ui));
                 let mut changed = false;
                 let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let out = CellGrid::new(Word::plain("Chart data"), &model, &mut state).headings(false).show_sheet(ui);
+                // Every row shows, as the dialog's other rows do; the dialog's body scrolls a long sheet.
+                let out = CellGrid::new(Word::plain("Chart data"), &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
                 if let Some(edit) = out.committed
                     && let Some(cell) = model.cells.get_mut(edit.cell.row as usize).and_then(|row| row.get_mut(edit.cell.column as usize))
                 {

@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-/// Opens both action tabs over the first selected shape's settings.
-pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
+/// Opens both action tabs over the first selected shape's settings, on Mouse Over when `params.tab` is `hover`.
+pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+    let tab = usize::from(params.get("tab").and_then(Value::as_str) == Some("hover"));
     let state = app.session.active();
     let shape = state.and_then(|s| s.selected_shapes().first().copied());
     let slides: Vec<_> = state
@@ -38,6 +39,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             .layout(ParamLayout::Document)
             .caption_column(true)
     })
+    .tab(tab)
 }
 
 fn seed(fields: &mut DialogFields, on: &str, link: Option<&Hyperlink>, slides: &[(deckcraft_model::SlideId, String)], shows: &[String]) {

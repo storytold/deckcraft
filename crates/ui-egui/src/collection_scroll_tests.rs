@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{Services, SlideApp};
 
-/// The sample deck with a shape, a picture, a table and a diagram added, each alone on a new slide, in that order;
+/// The sample deck with a shape, a picture, a table, a diagram and a chart added, each alone on a new slide, in that order;
 /// returns their ids.
 fn harness() -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
     let mut s = Session::new();
@@ -24,6 +24,7 @@ fn harness() -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
         ("insert.picture", json!({"data": deckcraft_engine::cmd::base64_encode(&png), "name": "a.png", "rect": [100, 100, 400, 200]})),
         ("insert.table", json!({"rows": 2, "cols": 2, "rect": [80, 80, 600, 160]})),
         ("insert.smartArt", json!({"kind": "process", "items": ["Plan", "Build", "Ship"]})),
+        ("insert.chart", json!({})),
     ] {
         s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         s.execute(cmd, &params).unwrap();
@@ -121,6 +122,15 @@ fn no_collection_shares_a_scrolling_body() {
         h.run_steps(3);
         close_dialogs(&mut h);
     }
+    // Chart Data shows its sheet only over a selected chart.
+    select(&mut h, shapes[4]);
+    let opening = Opening("the chartData dialog over a chart".into());
+    dialog(&mut h, "ui.dialog.open", json!({"id": "chartData"})).unwrap_or_else(|error| panic!("chartData: {error}"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Chart data").is_some(), "the sheet is shown");
+    close_dialogs(&mut h);
+    drop(opening);
+    select(&mut h, shapes[0]);
     for id in ["paragraph", "tabs", "hyperlink", "customShow", "spelling", "accessibility", "find", "about", "preferences", "autocorrect"] {
         let _opening = Opening(format!("the {id} dialog"));
         dialog(&mut h, "ui.dialog.open", json!({"id": id})).unwrap_or_else(|error| panic!("{id}: {error}"));
