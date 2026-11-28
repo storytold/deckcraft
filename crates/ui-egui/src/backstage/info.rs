@@ -1,6 +1,6 @@
 use super::{Backstage, Icon, Outcome, Page, SlideApp, Ui, Value, json};
 use crate::app::files::SaveOutcome;
-use craft::behavior::{ColumnWidth, IconId};
+use craft::behavior::ColumnWidth;
 use craft::ui::buttons::{Arrangement, Button, Link};
 use craft::ui::contract::{Bind, BodyCx, Entry, FieldLayout, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth};
 use craft::ui::display::{Picture, Shade, Text};
@@ -42,7 +42,7 @@ pub(super) const PROPERTIES: [(&str, &str, &str); 7] = [
 pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'static str, detail: &'static str, enabled: bool) -> bool {
     Row::new()
         .show(ui, |ui, _| {
-            let pressed = Button::new(label).icon(IconId::new(icon.name())).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
+            let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
                 Text::new(title).role(TypeRole::Heading).show(ui);
                 Text::new(detail).shade(Shade::Muted).show(ui);
