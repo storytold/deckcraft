@@ -9,10 +9,14 @@ use serde_json::{Value, json};
 use crate::SlideApp;
 use crate::app::files::SaveOutcome;
 
-/// Opens the quit guard's current document question, if one is needed.
-pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _params: &Value) -> Result<Option<DialogId>, String> {
-    let uids = app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
-    app.start_closing(CloseScope::Quit, uids);
+/// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
+/// about the active one.
+pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    let uids = match scope {
+        CloseScope::Close => app.session.active().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).into_iter().collect(),
+        _ => app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect(),
+    };
+    app.start_closing(scope, uids);
     pump(app, ctx, host);
     Ok(host.get::<UnsavedChangesDialog>().map(StackDialog::id))
 }
@@ -257,5 +261,32 @@ mod tests {
         assert!(h.state().quit_allowed());
         assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
         assert_eq!(h.state_mut().close_decision(), CloseDecision::Close);
+    }
+
+    /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.
+    #[test]
+    fn the_close_key_asks_about_the_active_unsaved_presentation() {
+        let mut session = Session::new();
+        for title in ["First", "Second"] {
+            session.execute("file.new", &json!({})).unwrap();
+            session.execute("file.properties", &json!({"title": title})).unwrap();
+        }
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "close"})).expect("a dialog method").unwrap();
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "an unsaved presentation is asked about");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert_eq!(h.state().session.documents().len(), 1, "Don't Save closes the active presentation and keeps the other");
+        assert!(!h.state().quit_allowed(), "the other presentation still has its changes");
+
+        let mut h = harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "close"})).expect("a dialog method").unwrap();
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_none(), "a presentation without changes needs no question");
     }
 }

@@ -66,7 +66,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
     });
     row.group(RibbonGroup::new("pictures", "Images", Icon::Picture.id().into()), |ui| {
-        Button::command("app.insertPictureDialog").icon(Icon::Picture.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("app.insertPictureDialog").label("Pictures").icon(Icon::Picture.id()).arrangement(Arrangement::Stacked).show(ui);
         photo_album_button(app, ui);
         Button::new("Screenshot")
             .icon(Icon::Screenshot.id())

@@ -1388,10 +1388,7 @@ fn synthetic_click_is_consumed_on_its_old_target_before_logic_changes_the_docume
 /// Every target-changing app state withdraws a click captured for the earlier state.
 #[test]
 fn input_target_changes_retract_a_queued_click() {
-    // The ribbon row's own arrow, not the canvas scroll bars' of the same name.
-    let ribbon_arrow = |h: &egui_kittest::Harness<'_, SlideApp>| {
-        h.get_by_role_and_label(egui::accesskit::Role::Group, "Ribbon").get_by_label("Scroll right").rect().center()
-    };
+    let ribbon_arrow = |h: &egui_kittest::Harness<'_, SlideApp>| h.get_by_label("Scroll ribbon right").rect().center();
     for case in [
         "show",
         "show step",
