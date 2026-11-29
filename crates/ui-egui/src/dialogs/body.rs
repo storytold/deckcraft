@@ -1359,7 +1359,7 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     // the slider's own text and kept only its accessible name, which left a bare "1.00".
     let r = ui
         .horizontal(|ui| {
-            ui.label("Interface size:");
+            ui.label(format!("{}:", tl!("Interface size")));
             ui.add(egui::Slider::new(&mut scale, 0.75..=1.75))
         })
         .inner;

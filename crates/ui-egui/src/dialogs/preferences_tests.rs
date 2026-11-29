@@ -145,6 +145,15 @@ fn options_close_button_restores_the_settings() {
     assert!(h.state().dialog.is_none(), "and the dialog closes");
 }
 
+#[test]
+fn options_translate_the_interface_size_label() {
+    crate::i18n::use_fixture("ru", "@id\tlanguage.name\tРусский\n\tInterface size\tМасштаб интерфейса\n");
+    let mut h = harness();
+    h.state_mut().run("app.language", json!({"language": "ru"})).expect("Russian is offered");
+    open_options(&mut h);
+    assert!(h.query_by_label("Масштаб интерфейса:").is_some());
+}
+
 /// Cancel puts back a saved language this build doesn't offer (a code a build with more catalogs
 /// wrote, which `UiState::sanitized` keeps), rather than leaving the one picked in the dialog.
 #[test]
