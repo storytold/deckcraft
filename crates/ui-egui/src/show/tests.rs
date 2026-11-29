@@ -549,7 +549,7 @@ fn animations_start_after_the_slides_transition() {
     assert!(show.state.playing, "the With Previous step is under way");
     assert!((show.clock_snapshot().step_start - 10.4).abs() < 1e-9, "its clock starts when the 0.4 s fade ends");
     let tl = ShowState::timeline(&doc, 1);
-    let at = |now: f64| state_for(&tl, id, show.state.step, now - show.clock_snapshot().step_start, &[], &[]);
+    let at = |now: f64| ShapeState::from(deckcraft_anim::state_for(&tl, id, show.state.step, now - show.clock_snapshot().step_start, &[], &[]));
     assert!(!at(10.3).visible, "hidden while the transition plays");
     assert!(at(10.6).visible && at(10.6).opacity < 1.0, "fading in after it");
     // The step is not cut short by the time the transition took.
