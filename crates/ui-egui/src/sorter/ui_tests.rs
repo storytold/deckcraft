@@ -292,6 +292,22 @@ fn the_outline_view_leaves_footer_date_and_slide_number_out() {
     }
 }
 
+/// A command that puts another slide in the current place (a delete, its undo) reveals that slide in the thumbnails
+/// pane and the sorter, as a move to another place does, so the pane never keeps an offset with the current slide out
+/// of view.
+#[test]
+fn a_new_current_slide_at_the_same_place_is_revealed() {
+    let mut h = harness(false);
+    let current = |h: &Harness<'static, Framed>| h.state().session.active().and_then(|d| d.current_slide().map(|slide| slide.id));
+    h.state_mut().run("slide.go", json!({"index": 0})).unwrap();
+    h.state_mut().slide_reveal = None;
+    h.state_mut().run("slide.delete", json!({})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().selection.slide, 0, "the next slide takes the deleted one's place");
+    assert_eq!(h.state_mut().slide_reveal.take(), current(&h), "the slide now at the place is revealed");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().slide_reveal.take(), current(&h), "the slide the undo puts back is revealed");
+}
+
 /// Every Outline slide has a title field, also a slide whose layout has no title placeholder, and a long body
 /// paragraph wraps over several lines of the pane instead of being cut on one.
 #[test]
