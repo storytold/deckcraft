@@ -14,6 +14,11 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
+        // On macOS the empty status bar moves the window, as the title bar does. Drag only: it
+        // takes no clicks or keyboard focus.
+        if app.integrated_titlebar {
+            crate::ribbon::window_drag_area(ui, rect, "statusdrag", Sense::DRAG, "Window status bar");
+        }
         let Some(st) = app.session.active() else { return };
         let n = st.doc.slides.len();
         let left = match st.selection.target {
@@ -420,5 +425,45 @@ mod tests {
         h.state_mut().set_status("Saved a copy");
         h.run_steps(3);
         assert_eq!(h.get_by_value("Saved a copy").accesskit_node().role(), Role::Label);
+    }
+
+    /// On macOS a drag on the status bar's plain text moves the window, as the title bar does; a
+    /// drag that starts on one of its buttons does not. Other platforms keep the bar inert.
+    #[test]
+    fn dragging_the_empty_status_bar_moves_the_window_on_macos() {
+        let drags = |integrated: bool, on: &str| {
+            let mut app = SlideApp::new(Session::with_new(), Services::default());
+            app.integrated_titlebar = integrated;
+            let mut h =
+                Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+                    |ui, app: &mut SlideApp| {
+                        app.logic(ui.ctx());
+                        app.ui(ui);
+                    },
+                    app,
+                );
+            h.run_steps(3);
+            let status_y = h.get_by_role_and_label(Role::Button, "Fit slide to current window").rect().center().y;
+            let from = h.get_all_by_label(on).find(|n| n.rect().y_range().contains(status_y)).expect("in the status bar").rect().center();
+            let mut started = false;
+            let mut step = |h: &mut Harness<'_, SlideApp>| {
+                h.step();
+                started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+            };
+            h.hover_at(from);
+            step(&mut h);
+            h.drag_at(from);
+            step(&mut h);
+            for i in 1..=4 {
+                h.hover_at(from + egui::vec2(0.0, -10.0 * i as f32));
+                step(&mut h);
+            }
+            h.drop_at(from + egui::vec2(0.0, -40.0));
+            step(&mut h);
+            started
+        };
+        assert!(drags(true, "Slide 1 of 1"), "a drag on the slide counter moves the window");
+        assert!(!drags(true, "Zoom In"), "a drag from the Zoom In button leaves the window where it is");
+        assert!(!drags(false, "Slide 1 of 1"), "without the integrated title bar the status bar does not move the window");
     }
 }

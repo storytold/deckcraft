@@ -28,6 +28,24 @@ pub(super) fn title_geometry(integrated: bool) -> (f32, f32, f32) {
     if integrated { (MAC_TITLE_BAR, MAC_CONTENT_LEFT, 22.0) } else { (TITLE_H, 10.0, 26.0) }
 }
 
+/// A surface over `rect` whose drag moves the window it is in (the current viewport). Call it
+/// before the bar's controls so they, laid on top, keep their clicks.
+pub(crate) fn window_drag_area(ui: &Ui, rect: Rect, id: &str, sense: Sense, label: &str) -> egui::Response {
+    let drag = ui.interact(rect, ui.scope_id().with(id), sense);
+    // The drag surface is not a button: a full-width Button would be announced as one.
+    drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, label));
+    // egui hands a drag that starts on a click-only control to the surface under it; remember at
+    // the press whether it landed on a control, so dragging from a button leaves the window alone.
+    if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed()) {
+        let on_control = ui.ctx().viewport(|v| v.hits.click.is_some_and(|w| w.id != drag.id));
+        ui.ctx().data_mut(|d| d.insert_temp(drag.id, on_control));
+    }
+    if drag.drag_started() && !ui.ctx().data(|d| d.get_temp::<bool>(drag.id)).unwrap_or(false) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    drag
+}
+
 /// The window's title row: traffic-light space, quick access, centred title, actions.
 pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -35,12 +53,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
     egui::Panel::top("title_bar").exact_size(height).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
         // Dragging the empty title bar moves the window.
-        let drag = ui.interact(rect, ui.scope_id().with("titledrag"), Sense::click_and_drag());
-        // The drag surface is not a button: a full-width Button would be announced as one.
-        drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, "Window title bar"));
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
+        let drag = window_drag_area(ui, rect, "titledrag", Sense::click_and_drag(), "Window title bar");
         if drag.double_clicked() {
             let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
