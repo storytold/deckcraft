@@ -4,7 +4,7 @@ use craft::i18n::Word;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
-use craft::ui::form::{Field, SliderField};
+use craft::ui::form::{Field, FieldDecimals, SliderField};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
@@ -103,8 +103,15 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
     }
 }
 
+/// An effect amount reads in whole units, so a preset's half-point blur reads "0 pt".
 fn slider(ui: &mut Ui, label: &'static str, value: f64, range: std::ops::RangeInclusive<f64>, unit: UnitKind) -> Option<f64> {
-    SliderField::new(Word::plain(label), Bind::given(value), range).unit_kind(unit).show(ui).events.committed().copied()
+    SliderField::new(Word::plain(label), Bind::given(value), range)
+        .unit_kind(unit)
+        .field_decimals(FieldDecimals::Fixed(0))
+        .show(ui)
+        .events
+        .committed()
+        .copied()
 }
 
 /// Camel-case preset ids are file-format names; the field presents readable words.

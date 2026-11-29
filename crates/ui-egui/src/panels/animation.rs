@@ -113,10 +113,11 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let seconds = animtimeline::ruler_seconds(&bars);
     let range = 0.0..=f64::from(seconds);
     let every = (seconds / 6).max(1);
+    // The name and the timeline share the row, so a long name elides and the timeline keeps its column.
     let columns = vec![
         craft::ui::contract::ColumnSpec::new(CLICK, Label::Empty, ColumnWidth::Content),
-        craft::ui::contract::ColumnSpec::new(NAME, Label::Empty, ColumnWidth::Content),
-        craft::ui::contract::ColumnSpec::new(TIMING, Label::Empty, ColumnWidth::fill(1.0)).at_least(Env::of(ui).tokens.size.length.track),
+        craft::ui::contract::ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(2.0)),
+        craft::ui::contract::ColumnSpec::new(TIMING, Label::Empty, ColumnWidth::fill(3.0)).at_least(Env::of(ui).tokens.size.length.track),
         craft::ui::contract::ColumnSpec::new(REPEAT, Label::Empty, ColumnWidth::Controls(1.0)),
     ];
     let commits = RefCell::new(Vec::new());

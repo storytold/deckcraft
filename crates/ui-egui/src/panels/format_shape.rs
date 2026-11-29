@@ -9,7 +9,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Shade, Text};
-use craft::ui::form::{Field, SliderField, SliderFieldLayout};
+use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -23,6 +23,9 @@ use serde_json::json;
 use super::color_row::color_row;
 use super::{SlideApp, cref_param, run};
 use crate::icons::Icon;
+
+/// A transparency reads to a tenth of a percent ("0.0%").
+pub(crate) const TRANSPARENCY_DECIMALS: FieldDecimals = FieldDecimals::Fixed(1);
 
 /// The formatting pane scale bases and reference options.
 #[derive(Default)]
@@ -98,9 +101,20 @@ fn selection_takes_background_fill(app: &SlideApp) -> bool {
     ok
 }
 
-fn slider(ui: &mut Ui, label: &'static str, value: f64, range: std::ops::RangeInclusive<f64>, unit: UnitKind) -> Option<f64> {
+fn slider(
+    ui: &mut Ui,
+    label: &'static str,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+    unit: UnitKind,
+    decimals: FieldDecimals,
+) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        SliderField::new(Word::plain(label), Bind::given(value), range.clone()).layout(SliderFieldLayout::Inline).unit_kind(unit).show(ui)
+        SliderField::new(Word::plain(label), Bind::given(value), range.clone())
+            .layout(SliderFieldLayout::Inline)
+            .unit_kind(unit)
+            .field_decimals(decimals)
+            .show(ui)
     });
     field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
 }
@@ -288,7 +302,7 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
             fill => solid_fill_transparency_percent(fill.as_ref()),
         };
-        if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent)
+        if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
             && let Some(value) = fill_transparency_to_apply(shown as f32, seed)
         {
             run(app, "shape.fill", json!({"transparency": value}));
@@ -511,7 +525,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             }
         });
         let mut columns = Field::new(Word::plain("Columns")).layout(FieldLayout::Beside).show(ui, |ui, _| {
-            let mut row = Row::new().show(ui, |ui, _| {
+            let mut row = Row::new().wrap(true).show(ui, |ui, _| {
                 let mut picked = None;
                 for count in 1..=3 {
                     if Button::new(count.to_string()).show(ui).clicked() {
@@ -535,15 +549,22 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
 
 fn picture_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     let ShapeKind::Picture { fill } = &sh.kind else { return };
-    for (label, key, value, range) in [
-        ("Brightness", "brightness", fill.adjust.brightness * 100.0, -100.0..=100.0),
-        ("Contrast", "contrast", fill.adjust.contrast * 100.0, -100.0..=100.0),
-        ("Saturation", "saturation", fill.adjust.saturation.unwrap_or(1.0) * 100.0, 0.0..=400.0),
-        ("Transparency", "transparency", (1.0 - fill.alpha.unwrap_or(1.0)) * 100.0, 0.0..=100.0),
-    ] {
-        if let Some(value) = slider(ui, label, value, range, UnitKind::Percent) {
-            run(app, "picture.adjust", json!({key: value / 100.0}));
+    // One label column for the four sliders, so their tracks line up.
+    let mut adjusts = Vec::new();
+    FieldGroup::new(Word::plain("Picture Corrections")).show(ui, |ui, _| {
+        for (label, key, value, range) in [
+            ("Brightness", "brightness", fill.adjust.brightness * 100.0, -100.0..=100.0),
+            ("Contrast", "contrast", fill.adjust.contrast * 100.0, -100.0..=100.0),
+            ("Saturation", "saturation", fill.adjust.saturation.unwrap_or(1.0) * 100.0, 0.0..=400.0),
+            ("Transparency", "transparency", (1.0 - fill.alpha.unwrap_or(1.0)) * 100.0, 0.0..=100.0),
+        ] {
+            if let Some(value) = slider(ui, label, value, range, UnitKind::Percent, FieldDecimals::Look) {
+                adjusts.push(json!({key: value / 100.0}));
+            }
         }
+    });
+    for params in adjusts {
+        run(app, "picture.adjust", params);
     }
     if Button::new(Word::plain("Reset Picture")).show(ui).clicked() {
         run(app, "picture.reset", json!({}));
@@ -562,7 +583,7 @@ pub(crate) fn text_transparency_of(sh: &deckcraft_model::Shape) -> f64 {
 
 /// Edits the selected text's transparency without a draft shared across shapes.
 pub(crate) fn text_transparency_slider(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
-    if let Some(value) = slider(ui, "Transparency", text_transparency_of(sh) * 100.0, 0.0..=100.0, UnitKind::Percent) {
+    if let Some(value) = slider(ui, "Transparency", text_transparency_of(sh) * 100.0, 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS) {
         run(app, "format.textTransparency", json!({"value": value / 100.0}));
     }
 }

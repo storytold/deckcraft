@@ -5,7 +5,7 @@
 use craft::color_ui::gradient::{ColorStop, GradientStops, StopRows, StopRules};
 use craft::color_ui::ui::gradient::{GradientEditor, StopFields};
 use craft::i18n::Word;
-use craft::theme::Srgba;
+use craft::theme::{Rgba, Srgba};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, clicked};
@@ -25,7 +25,7 @@ use deckcraft_model::style::{Gradient, GradientFlip, GradientShape, GradientStop
 use egui::{Color32, CornerRadius, Rect, Ui, vec2};
 use serde_json::{Value, json};
 
-use super::color_row::{color_menu, color_row, take_color_answer};
+use super::color_row::{color_menu, color_row_showing, take_color_answer};
 use super::preset_grid::preset_grid;
 use crate::ribbon::cref_param;
 use crate::theme;
@@ -456,8 +456,9 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
     if let Some(preset) = grid.settle(|_, picked| picked.take()).flatten().filter(|preset| preset != &pt.preset) {
         out = Some(PatternFill { preset, ..pt.clone() });
     }
-    for (label, foreground) in [("Foreground", true), ("Background", false)] {
-        color_row(app, ui, if foreground { "pattern-foreground" } else { "pattern-background" }, label, None, |_, picked| {
+    for (label, foreground, current) in [("Foreground", true, fg), ("Background", false, bg)] {
+        let chip = Srgba::from(Rgba(current.to_srgba_unmultiplied()));
+        color_row_showing(app, ui, if foreground { "pattern-foreground" } else { "pattern-background" }, label, chip, |_, picked| {
             if let Some(color) = picked {
                 let pattern = out.get_or_insert_with(|| pt.clone());
                 if foreground {

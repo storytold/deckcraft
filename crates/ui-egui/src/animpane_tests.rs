@@ -59,6 +59,17 @@ fn after_previous_bar_starts_where_the_first_ends() {
 }
 
 #[test]
+fn a_long_name_keeps_the_timeline_column() {
+    let mut h = harness();
+    let before = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().run("shape.rename", json!({"id": id, "name": "Aurora borealis over the northern lakes at midnight in winter"})).unwrap();
+    h.run_steps(3);
+    let after = h.query_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").map(|node| node.rect());
+    assert!(after.is_some_and(|after| after.width() >= before.width() - 0.5), "{before:?} {after:?}");
+}
+
+#[test]
 fn dragging_a_bar_sets_the_delay_and_undoes() {
     let mut h = harness();
     let before = timing(&h, 0);

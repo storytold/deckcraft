@@ -110,7 +110,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         _ => None,
     };
     let picture = matches!(fill, Some(Fill::Picture(_)));
-    let mut buttons = Row::new().show(ui, |ui, _| {
+    let mut buttons = Row::new().wrap(true).show(ui, |ui, _| {
         let apply = Button::new(Word::plain("Apply to All")).enabled(current.is_some() || picture).show(ui).clicked();
         let reset = Button::new(Word::plain("Reset Background")).show(ui).clicked();
         (apply, reset)
@@ -130,7 +130,10 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 fn transparency(ui: &mut Ui, alpha: f64) -> Option<Value> {
-    let result = SliderField::new(Word::plain("Transparency"), Bind::given((1.0 - alpha) * 100.0), 0.0..=100.0).unit_kind(UnitKind::Percent).show(ui);
+    let result = SliderField::new(Word::plain("Transparency"), Bind::given((1.0 - alpha) * 100.0), 0.0..=100.0)
+        .unit_kind(UnitKind::Percent)
+        .field_decimals(super::format_shape::TRANSPARENCY_DECIMALS)
+        .show(ui);
     result.events.committed().map(|value| json!({"transparency": value / 100.0}))
 }
 

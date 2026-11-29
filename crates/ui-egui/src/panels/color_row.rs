@@ -1,11 +1,13 @@
 //! Colour rows share the same conversion and delayed eyedropper route as ribbon menus.
 
 use craft::color_ui::ui::{ColorPick, ThemeColorMenu};
+use craft::theme::Srgba;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, BodyCx, FieldLayout, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::form::Field;
 use craft::ui::popover::Popover;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label, Word};
 use deckcraft_model::ColorRef;
 use egui::Ui;
@@ -61,6 +63,19 @@ pub(crate) fn color_row(
     color_row_named(app, ui, key, label, label == "Color", none, on_pick);
 }
 
+/// Like [`color_row`], with the opener showing `current` as a chip in place of its word: a colour that is always set
+/// (a pattern's foreground and background).
+pub(crate) fn color_row_showing(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    key: &str,
+    label: &str,
+    current: Srgba,
+    on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>),
+) {
+    color_opener(app, ui, key, label, Face::Chip(current), on_pick);
+}
+
 /// Like [`color_row`], with the opener named by its label alone (`plain`) or as "{label} color".
 pub(crate) fn color_row_named(
     app: &mut SlideApp,
@@ -71,12 +86,34 @@ pub(crate) fn color_row_named(
     none: Option<&str>,
     on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>),
 ) {
+    color_opener(app, ui, key, label, Face::Word { plain, none }, on_pick);
+}
+
+/// What a colour opener shows.
+#[derive(Clone, Copy)]
+enum Face<'a> {
+    /// The word "Color", the opener named by its label alone (`plain`) or as "{label} color"; the menu offers `none`.
+    Word { plain: bool, none: Option<&'a str> },
+    /// The current colour as a chip, the opener named "{label} color".
+    Chip(Srgba),
+}
+
+fn color_opener(app: &mut SlideApp, ui: &mut Ui, key: &str, label: &str, face: Face<'_>, on_pick: impl FnOnce(&mut SlideApp, Option<ColorRef>)) {
     let Some(uid) = app.session.active().map(|st| st.uid) else { return };
     let key = format!("fmt-color:{uid}:{key}");
+    let (plain, none) = match face {
+        Face::Word { plain, none } => (plain, none),
+        Face::Chip(_) => (false, None),
+    };
     let name =
         if plain { Label::from(Word::plain("Color")) } else { Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)])) };
     let mut field = Field::new(label.to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
-        Button::new(name.clone()).painted(Word::plain("Color")).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown()).show(ui)
+        let button = Button::new(name.clone()).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown());
+        match face {
+            Face::Chip(color) => button.icon(IconSpec::swatch(color)).painted(Label::Empty),
+            Face::Word { .. } => button.painted(Word::plain("Color")),
+        }
+        .show(ui)
     });
     field.settle(|_, output| {
         let mut popup = Popover::new(Word::plain("Color"), Bind::kept().reset(false))
