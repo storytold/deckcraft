@@ -90,6 +90,7 @@ fn load_prefs(app: &mut SlideApp) {
         return;
     }
     let Some(dir) = app_dirs::config_dir() else { return };
+    deckcraft_ui_egui::set_wingman_config_dir(dir.clone());
     let (ui, prefs) = deckcraft_ui_egui::settings::load(&dir);
     if let Some(ui) = ui {
         app.ui = ui;

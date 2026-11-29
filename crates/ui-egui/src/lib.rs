@@ -19,6 +19,10 @@ pub mod backstage;
 pub mod canvas;
 pub mod capture;
 pub mod control;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
+#[cfg(not(target_arch = "wasm32"))]
+pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
@@ -218,6 +222,10 @@ struct InputTarget {
 }
 
 pub struct SlideApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: craft_wingman::Wingman,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_open: bool,
     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
     pub last_fill: serde_json::Value,
     /// Shape Outline's last colour, likewise. Text 1 until one is picked.

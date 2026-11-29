@@ -42,6 +42,10 @@ impl SlideApp {
     pub fn new(session: Session, mut services: Services) -> Self {
         let audio_out = services.audio_out.take();
         SlideApp {
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_open: false,
             last_fill: serde_json::json!("accent1"),
             last_outline: serde_json::json!("tx1"),
             table_pen: serde_json::json!({"width": 1.0}),
@@ -319,6 +323,10 @@ impl SlideApp {
         if self.backstage.is_none() && self.session.active().is_some() {
             ribbon::show(self, ui);
             status::status_bar(self, ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backstage.is_none() && self.session.active().is_some() {
+            self.wingman_pane(ui);
         }
         let now = ui.input(|i| i.time);
         if self.tick_anim_preview(now) {
