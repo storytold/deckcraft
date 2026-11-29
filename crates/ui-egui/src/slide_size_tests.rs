@@ -18,21 +18,12 @@ fn open_with_size(w: f64, h: f64) -> egui_kittest::Harness<'static, SlideApp> {
     let mut s = Session::new();
     s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
     let _ = std::fs::remove_file(&path);
-<<<<<<< HEAD
 
     crate::test_harness::harness_with(
         s,
         Services::default(),
         egui_kittest::Harness::<SlideApp>::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0),
         |_| {},
-=======
-    egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SlideApp::new(s, Services::default()),
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     )
 }
 

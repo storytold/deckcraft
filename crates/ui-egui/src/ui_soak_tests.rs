@@ -71,20 +71,8 @@ const KEYS: &[Key] = &[
 fn harness() -> Harness<'static, SlideApp> {
     let mut s = Session::new();
     deckcraft_engine::sample::open_sample(&mut s).unwrap();
-<<<<<<< HEAD
     let mut h =
         crate::test_harness::harness_with(s, crate::Services::default(), Harness::builder().with_size(vec2(W, H)).with_step_dt(1.0 / 60.0), |_| {});
-=======
-    let app = SlideApp::new(s, Services::default());
-    let mut h =
-        Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(W, H)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }

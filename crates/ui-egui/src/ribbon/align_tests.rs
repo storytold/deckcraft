@@ -24,20 +24,8 @@ fn harness(select: &[usize]) -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
         .collect();
     let picked: Vec<u32> = select.iter().map(|&i| ids[i].0).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
     h.state_mut().ui.tab = "Shape Format".into();
-=======
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Shape Format".into();
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     (h, ids)
 }

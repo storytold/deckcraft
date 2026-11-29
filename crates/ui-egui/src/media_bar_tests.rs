@@ -46,23 +46,8 @@ fn play_on_the_editor_media_bar_plays_the_selected_clip() {
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let r = s.execute("insert.audio", &json!({"name": "tone.wav", "data": deckcraft_engine::cmd::base64_encode(&wav(2.0))})).unwrap();
     let id = ShapeId(r["id"].as_u64().unwrap() as u32);
-<<<<<<< HEAD
     let mut h =
         test_harness::harness_with(s, Services::default(), Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
-=======
-    let app = SlideApp::new(s, Services::default());
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     let d = h.state().session.active().unwrap();
     assert_eq!(d.selection.shapes, vec![id], "the inserted clip is selected");
@@ -117,27 +102,10 @@ fn the_media_bar_never_paints_or_clicks_into_the_notes_pane() {
     // Dragged across the bottom edge of the slide, onto the pasteboard.
     let h_slide = s.doc().unwrap().doc.slide_size.height;
     s.execute("shape.setBounds", &json!({"ids": [id.0], "x": 300.0, "y": h_slide - 10.0, "w": 120.0, "h": 60.0})).unwrap();
-<<<<<<< HEAD
     let mut h =
         test_harness::harness_with(s, Services::default(), Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
     h.state_mut().ui.notes = true;
     h.state_mut().ui.notes_height = 140.0;
-=======
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.notes = true;
-    app.ui.notes_height = 140.0;
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     let notes = h.query_all_by_role(Role::MultilineTextInput).next().map(|n| n.rect()).expect("the notes field");
     let canvas = h.state().canvas_rect().unwrap();
