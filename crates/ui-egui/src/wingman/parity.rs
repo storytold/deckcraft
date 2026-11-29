@@ -32,6 +32,7 @@ fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
     h.get_by_label("Close Wingman").click();
     h.run_steps(2);
     assert!(h.query_by_label("Wingman message").is_none());
+    assert!(h.get_by_label("Wingman").is_focused(), "closing returns the keyboard to the ribbon");
 }
 
 #[test]
