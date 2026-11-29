@@ -8,29 +8,19 @@
 //!    `%APPDATA%\DeckCraft`, Linux `$XDG_CONFIG_HOME/deckcraft` or `~/.config/deckcraft`.
 //!
 //! DeckCraft has no portable mode and no `DECKCRAFT_CONFIG_DIR` override, so the stable resolution
-//! is exactly the one `main.rs` used before the Nightly channel; the fence module
-//! ([`crate::profile_root`]) still refuses a `DeckCraftData` folder or a `portable.txt` beside a
-//! DeckCraft executable, which a hand-made portable copy could carry.
+//! is exactly the one `main.rs` used before the Nightly channel; the `craft-nightly` fence
+//! ([`crate::profile_root`]) still refuses a `portable.txt` marker beside a nightly executable.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
-
-/// The portable data folder name a hand-made portable copy could use. No DeckCraft package
-/// writes it, but the fence refuses a profile inside one (see [`crate::profile_root`]).
-pub const PORTABLE_DATA_DIR: &str = "DeckCraftData";
 
 /// The marker file of a portable copy, beside its executable.
 pub const PORTABLE_MARKERS: [&str; 1] = ["portable.txt"];
 
-/// The portable marker in `dir`, when it is a regular file.
-pub fn portable_marker(dir: &Path) -> Option<PathBuf> {
-    PORTABLE_MARKERS.iter().map(|name| dir.join(name)).find(|path| path.is_file())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// The profile root chosen by the Launcher (`--launch-profile nightly-v1`).
+    /// The isolated Nightly profile root (from `--launch-profile nightly-v1` or direct self-isolation).
     Override,
     /// The platform convention (stable).
     Platform,
@@ -95,26 +85,6 @@ pub fn user_dictionary() -> Option<PathBuf> {
     user_dictionary_for(current())
 }
 
-/// The app's exclusive write probe: a new file created in `dir` and removed again. It never falls
-/// back to another directory, so the Nightly validator can refuse a root it cannot write.
-pub fn ensure_writable(dir: &Path) -> std::io::Result<()> {
-    // A probe left behind by an interrupted launch must not make a writable profile look
-    // unwritable, so each attempt uses a fresh name and a collision tries the next one.
-    // `create_new` still guarantees a create rather than a truncation.
-    for attempt in 0..8u32 {
-        let probe = dir.join(format!(".deckcraft-write-probe-{}-{attempt}", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-            Ok(file) => {
-                drop(file);
-                return std::fs::remove_file(probe);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free write-probe name in the profile"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,33 +127,5 @@ mod tests {
         let resolved = current();
         assert!(std::ptr::eq(resolved, current()));
         assert_eq!(resolved.dir, config_dir());
-    }
-
-    #[test]
-    fn permanent_probe_does_not_replace_an_existing_entry() {
-        let dir = std::env::temp_dir().join(format!("deckcraft-writable-{}-{}", std::process::id(), line!()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let probe = |attempt: u32| dir.join(format!(".deckcraft-write-probe-{}-{attempt}", std::process::id()));
-        // An entry already at the probe's name must never be truncated: the probe takes the next
-        // free name, and it removes only the file it created.
-        std::fs::write(probe(0), b"someone else's file").unwrap();
-        ensure_writable(&dir).unwrap();
-        assert_eq!(std::fs::read(probe(0)).unwrap(), b"someone else's file");
-        assert!(!probe(1).exists());
-        // Every name taken is an error, not a truncation of any of them.
-        for attempt in 0..8 {
-            std::fs::write(probe(attempt), b"someone else's file").unwrap();
-        }
-        assert!(ensure_writable(&dir).is_err(), "no free probe name is reported, not truncated");
-        for attempt in 0..8 {
-            assert_eq!(std::fs::read(probe(attempt)).unwrap(), b"someone else's file", "{attempt}");
-        }
-        for attempt in 0..8 {
-            std::fs::remove_file(probe(attempt)).unwrap();
-        }
-        // A folder whose stale probes were cleared is writable, and the probe leaves nothing behind.
-        ensure_writable(&dir).unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
