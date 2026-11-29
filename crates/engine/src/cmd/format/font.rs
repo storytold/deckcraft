@@ -45,18 +45,39 @@ pub(super) fn subscript(s: &mut Session, p: &Value) -> Result<Value> {
     format_run(s, &move |r| r.baseline = Some(if v { -0.25 } else { 0.0 }))
 }
 
+/// A typeface name from `key`: trimmed, and the length `format.fontDialog` allows.
+///
+/// Absent, as `opt_usize_param` and `id_param` read an absent key, so a call that leaves a script
+/// out keeps that typeface. Present but not a string is refused: `str_param` answers `None` to
+/// both, so `{"family": "Lato", "eastAsia": 42}` used to set the Latin typeface, leave the East
+/// Asian one alone and report success -- the one thing the caller asked for silently not done.
+fn typeface_param(p: &Value, key: &str) -> Result<Option<String>> {
+    let v = match p.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_str().ok_or_else(|| bad("format.font", format!("`{key}` is not a typeface name: {v}")))?,
+    };
+    let t = v.trim();
+    if t.is_empty() || t.chars().count() > 200 {
+        return Err(bad("format.font", format!("`{key}` must be 1-200 characters")));
+    }
+    Ok(Some(t.to_string()))
+}
+
 pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
-    let f = str_param(p, "family").ok_or_else(|| bad("format.font", "missing `family`"))?.to_string();
-    // The East Asian and complex-script faces too (#786); a Latin-only call leaves them alone.
-    let ea = str_param(p, "eastAsia").map(str::to_string);
-    let cs = str_param(p, "complexScript").map(str::to_string);
+    let f = typeface_param(p, "family")?.ok_or_else(|| bad("format.font", "missing `family`"))?;
+    // A run carries a typeface per script (ECMA-376 §21.1.2.3): `a:latin`, `a:ea` and `a:cs`.
+    // Setting only the Latin one leaves a CJK run drawing -- and saving -- in whatever `a:ea`
+    // named before, so the two are settable (#786). Left out, they keep their value, which is
+    // what `format.font` has always done.
+    let ea = typeface_param(p, "eastAsia")?;
+    let cs = typeface_param(p, "complexScript")?;
     format_run(s, &move |r| {
         r.font = Some(f.clone());
-        if let Some(ea) = &ea {
-            r.font_ea = Some(ea.clone());
+        if let Some(v) = &ea {
+            r.font_ea = Some(v.clone());
         }
-        if let Some(cs) = &cs {
-            r.font_cs = Some(cs.clone());
+        if let Some(v) = &cs {
+            r.font_cs = Some(v.clone());
         }
     })
 }

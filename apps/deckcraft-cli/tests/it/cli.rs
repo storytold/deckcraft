@@ -344,3 +344,22 @@ fn a_failing_cmd_is_numbered() {
     let err = stderr(&cli(&["run", "--sample", "--cmd", "slide.new", "--cmd", r#"slide.go={"index":99}"#]));
     assert!(err.starts_with("deckcraft-cli: --cmd 2 of 2, `slide.go`: invalid parameters for `slide.go`: no slide"), "{err}");
 }
+
+/// The desktop-only Nightly launcher protocol never falls through to the CLI's stable directory
+/// discovery: every spelling leaves with exit 2 and says so.
+#[test]
+fn the_desktop_launcher_protocol_is_refused() {
+    for args in [
+        &["--launch-profile", "nightly-v1", "--profile-root", "/nightly-data/profiles/deckcraft", "--", "deck.pptx"][..],
+        &["--launch-profile", "nightly-v1", "info"][..],
+        &["--profile-root=/nightly-data/profiles/deckcraft", "info"][..],
+    ] {
+        let o = cli(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("desktop launcher protocol"), "{args:?}: {err}");
+    }
+    // Everything after the delimiter is a file name, so the flags there are not the protocol.
+    let o = cli(&["--", "--launch-profile"]);
+    assert_eq!(o.status.code(), Some(1), "`--` is an unknown subcommand, not a profile");
+}

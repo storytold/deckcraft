@@ -164,7 +164,7 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
         doc.slides.insert(at, Arc::new(slide));
         // The presentation's footer, date and slide number, as design.headerFooter set them.
         let hf = doc.header_footer.clone();
-        super::design::apply_header_footer(doc, at, &hf, false)?;
+        super::design::apply_header_footer(doc, at, &hf, false, false)?;
         // After the footer, date and slide number are added, so their ids are in the answer too.
         let placeholders = doc.slides.get_mut(at).map(|sl| placeholders_json(&mut Arc::make_mut(sl).shapes)).unwrap_or_default();
         if let Some(si) = section
@@ -667,10 +667,14 @@ fn notes(s: &mut Session, p: &Value) -> Result<Value> {
     let text = str_param(p, "text").unwrap_or("").to_string();
     s.edit(|doc, _| {
         if let Some(sl) = doc.slides.get_mut(i) {
-            let notes = &mut Arc::make_mut(sl).notes;
+            let sl = Arc::make_mut(sl);
+            let notes = &mut sl.notes;
             match body {
                 Some(b) => *notes = b,
                 None => deckcraft_model::edit::replace_text(notes, &text),
+            }
+            if !notes.is_empty() {
+                sl.has_notes_slide = true;
             }
         }
         Ok(())
@@ -828,7 +832,7 @@ fn from_outline(s: &mut Session, p: &Value) -> Result<Value> {
         let indices: Vec<usize> = (0..ids.len()).map(|k| at + k).collect();
         let hf = doc.header_footer.clone();
         for i in &indices {
-            super::design::apply_header_footer(doc, *i, &hf, false)?;
+            super::design::apply_header_footer(doc, *i, &hf, false, false)?;
         }
         // The last new slide becomes current, as after slide.new, so the next slide.new follows it.
         if let (Some(last), Some(id)) = (indices.last(), ids.last()) {
