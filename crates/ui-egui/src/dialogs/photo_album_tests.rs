@@ -21,25 +21,6 @@ fn png() -> Vec<u8> {
     ]
 }
 
-<<<<<<< HEAD
-=======
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1600.0, 1200.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-    h.run_steps(3);
-    h
-}
-
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 fn slides(h: &Harness<'_, SlideApp>) -> usize {
     h.state().session.active().map(|d| d.doc.slides.len()).unwrap_or(0)
 }

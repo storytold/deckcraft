@@ -7,20 +7,11 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
-<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(
         deckcraft_engine::Session::with_new(),
         Services::default(),
         Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0),
         |_| {},
-=======
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1600.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SlideApp::new(deckcraft_engine::Session::with_new(), Services::default()),
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     );
     h.run_steps(2);
     h

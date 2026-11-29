@@ -8,20 +8,8 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
-<<<<<<< HEAD
     let builder = Harness::builder().with_size(egui::vec2(1800.0, 1100.0));
     let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), builder, |_| {});
-=======
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.ui.tab = "Design".into();
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }
