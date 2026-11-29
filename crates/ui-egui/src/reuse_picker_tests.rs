@@ -24,33 +24,12 @@ fn deck_bytes(titles: &[&str]) -> Vec<u8> {
 fn harness(files: &Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-<<<<<<< HEAD
     let builder = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0);
     let files = Arc::clone(files);
     // PLAN: assumed sh.A11 harness_with(session, services, builder, adjust) -> Harness<'static, SlideApp> (shell-w11)
     let mut h = crate::test_harness::harness_with(s, Services::default(), builder, move |platform| {
         platform.host = platform.host.with_files(files);
     });
-=======
-    let f = Rc::clone(file);
-    let services = Services {
-        pick_open: Some(Box::new(|_| Some("/tmp/src.deckcraft".to_string()))),
-        read: Some(Box::new(move |_| Ok(f.borrow().clone()))),
-        ..Services::default()
-    };
-    let app = SlideApp::new(s, services);
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }
