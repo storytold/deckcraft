@@ -162,30 +162,12 @@ fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> 
             commands.push(json!({"pictureProps": {key: value * scale}}));
         }
     }
-<<<<<<< HEAD
     for (label, key, current, choices) in [
         (
             "Alignment",
             "align",
             align.as_str(),
             &[
-=======
-    let align_name = match align.as_str() {
-        "t" => "Top",
-        "tr" => "Top Right",
-        "l" => "Left",
-        "ctr" => "Center",
-        "r" => "Right",
-        "bl" => "Bottom Left",
-        "b" => "Bottom",
-        "br" => "Bottom Right",
-        _ => "Top Left",
-    };
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(72.0, 20.0), egui::Label::new("Alignment"));
-        let combo = egui::ComboBox::from_id_salt("bg-align").selected_text(align_name).width(140.0).show_ui(ui, |ui| {
-            for (k, l) in [
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 ("tl", "Top Left"),
                 ("t", "Top"),
                 ("tr", "Top Right"),
@@ -195,7 +177,6 @@ fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> 
                 ("bl", "Bottom Left"),
                 ("b", "Bottom"),
                 ("br", "Bottom Right"),
-<<<<<<< HEAD
             ][..],
         ),
         ("Mirror", "mirror", flip.as_str(), &[("none", "None"), ("x", "Horizontal"), ("y", "Vertical"), ("xy", "Both")][..]),
@@ -209,31 +190,4 @@ fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> 
         }
     }
     commands
-=======
-            ] {
-                if ui.selectable_label(align == k, l).clicked() {
-                    run(app, "design.background", json!({"pictureProps": {"align": k}}));
-                }
-            }
-        });
-        let _ = combo.response.labelled_by(field.id);
-    });
-    let mirror_name = match flip.as_str() {
-        "x" => "Horizontal",
-        "y" => "Vertical",
-        "xy" => "Both",
-        _ => "None",
-    };
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(72.0, 20.0), egui::Label::new("Mirror"));
-        let combo = egui::ComboBox::from_id_salt("bg-mirror").selected_text(mirror_name).width(140.0).show_ui(ui, |ui| {
-            for (k, l) in [("none", "None"), ("x", "Horizontal"), ("y", "Vertical"), ("xy", "Both")] {
-                if ui.selectable_label(flip == k, l).clicked() {
-                    run(app, "design.background", json!({"pictureProps": {"mirror": k}}));
-                }
-            }
-        });
-        let _ = combo.response.labelled_by(field.id);
-    });
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 }

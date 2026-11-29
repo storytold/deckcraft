@@ -21,7 +21,6 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
         Text::new("Select a Diagram graphic to edit its text.").show(ui);
         return;
     };
-<<<<<<< HEAD
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
     let requested_focus = app.smartart_focus;
     let active_row = app.ui.smartart_row;
@@ -93,54 +92,6 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             };
             if structure.is_some() {
                 actions.push(LineAction { index: *i, text: text.clone(), structure });
-=======
-    let texts: Vec<String> = d.nodes.iter().map(|n| n.text.clone()).collect();
-    let focused_any = crate::framework::widget_has_keyboard(ui.ctx()) || app.ui.smartart_focus.is_some();
-    if app.ui.smartart_drafts.0 != gid.0 || app.ui.smartart_drafts.1.len() != texts.len() || !focused_any {
-        app.ui.smartart_drafts = (gid.0, texts.clone());
-    }
-    let mut drafts = std::mem::take(&mut app.ui.smartart_drafts.1);
-    let mut action: Option<(&str, Value)> = None;
-    let mut commit: Option<usize> = None;
-    let mut focus_row: Option<usize> = None;
-    ui.label(egui::RichText::new("Type your text here").color(Tokens::get(ui.ctx()).text_dim));
-    ui.add_space(4.0);
-    for (i, node) in d.nodes.iter().enumerate() {
-        let Some(draft) = drafts.get_mut(i) else { break };
-        let id = egui::Id::unique(("smartart_line", gid.0, i));
-        ui.horizontal(|ui| {
-            ui.add_space(16.0 * node.level as f32);
-            ui.label("•");
-            // The line keeps Tab for its own command; Escape leaves it.
-            let te = egui::TextEdit::singleline(draft).id(id).hint_text("Diagram text").desired_width(f32::INFINITY).lock_focus(true);
-            let r = ui.add(te);
-            if app.ui.smartart_focus == Some(i) {
-                r.request_focus();
-                app.ui.smartart_focus = None;
-            }
-            if r.gained_focus() || r.has_focus() {
-                app.ui.smartart_row = i;
-            }
-            if r.has_focus() {
-                let back = ui.input(|inp| inp.key_pressed(egui::Key::Backspace));
-                if back && draft.is_empty() && texts.get(i).is_some_and(String::is_empty) && d.nodes.len() > 1 {
-                    action = Some(("smartArt.removeNode", json!({"index": i})));
-                    focus_row = Some(i.saturating_sub(1));
-                }
-                let (tab, shift) = ui.input(|inp| (inp.key_pressed(egui::Key::Tab), inp.modifiers.shift));
-                if tab {
-                    action = Some((if shift { "smartArt.promote" } else { "smartArt.demote" }, json!({"index": i})));
-                    focus_row = Some(i);
-                    commit = Some(i);
-                }
-            }
-            if r.lost_focus() {
-                if ui.input(|inp| inp.key_pressed(egui::Key::Enter)) {
-                    action = Some(("smartArt.addNode", json!({"index": i, "position": "after"})));
-                    focus_row = Some(i + 1);
-                }
-                commit = Some(i);
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
         }
         if buttons.is_some() {

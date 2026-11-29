@@ -35,7 +35,6 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     for key in ["bold", "italic"] {
         fields.set(key, params[key].as_bool().unwrap_or(false));
     }
-<<<<<<< HEAD
     for key in ["underline", "strike", "baseline", "caps"] {
         fields.set(key, params[key].as_str().unwrap_or("none"));
     }
@@ -52,74 +51,6 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 let output = FontPicker::new("Font", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
                 if let Some(picked) = output.host_picked {
                     family = picked;
-=======
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Font"));
-        let combo = egui::ComboBox::from_id_salt("font_dialog_family")
-            .selected_text(if family.is_empty() { " " } else { family.as_str() })
-            .width(300.0)
-            .show_ui(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for f in &fams {
-                        if ui.selectable_label(family == *f, f).clicked() {
-                            d.fields.insert("family".into(), f.clone());
-                        }
-                    }
-                });
-            });
-        let _ = combo.response.labelled_by(field.id);
-    });
-    ui.horizontal(|ui| {
-        let _ = labeled_text(ui, d, "Size", "size", 64.0);
-        ui.add_space(16.0);
-        check(ui, d, "Bold", "bold", false);
-        check(ui, d, "Italic", "italic", false);
-    });
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Underline"));
-        choice(
-            ui,
-            d,
-            "font_dialog_underline",
-            "Underline",
-            "underline",
-            &[("none", "None"), ("sng", "Single"), ("dbl", "Double"), ("heavy", "Heavy"), ("dotted", "Dotted"), ("dash", "Dash"), ("wavy", "Wavy")],
-        );
-        ui.add_space(8.0);
-        let _ = labeled_text(ui, d, "Color", "color", 110.0);
-    });
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Strikethrough"));
-        choice(ui, d, "font_dialog_strike", "Strikethrough", "strike", &[("none", "None"), ("sng", "Single"), ("dbl", "Double")]);
-    });
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Baseline"));
-        choice(ui, d, "font_dialog_baseline", "Baseline", "baseline", &[("none", "None"), ("super", "Superscript"), ("sub", "Subscript")]);
-        ui.add_space(8.0);
-        ui.label("Caps");
-        choice(ui, d, "font_dialog_caps", "Caps", "caps", &[("none", "None"), ("small", "Small caps"), ("all", "All caps")]);
-    });
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(88.0, 20.0), egui::Label::new("Spacing"));
-        let mut spacing = d.get("spacing", "0");
-        let edited = ui.add(egui::TextEdit::singleline(&mut spacing).desired_width(64.0).hint_text("pt"));
-        let mut picked = None;
-        let combo = egui::ComboBox::from_id_salt("font_dialog_spacing")
-            .selected_text(match spacing.as_str() {
-                "-3" => "Very tight",
-                "-1.5" => "Tight",
-                "0" => "Normal",
-                "3" => "Loose",
-                "6" => "Very loose",
-                other => other,
-            })
-            .width(120.0)
-            .show_ui(ui, |ui| {
-                for (v, l) in [("-3", "Very tight"), ("-1.5", "Tight"), ("0", "Normal"), ("3", "Loose"), ("6", "Very loose")] {
-                    if ui.selectable_label(spacing == v, l).clicked() {
-                        picked = Some(v.to_string());
-                    }
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 }
                 custom.gesture(&output.edit.events);
                 custom.unparsed(output.edit.unparsed);

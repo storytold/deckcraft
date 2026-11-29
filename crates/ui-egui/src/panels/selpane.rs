@@ -201,21 +201,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             if row.group {
                 line = line.group(icx.row.open);
             }
-<<<<<<< HEAD
             if row.dimmed {
                 line = line.ink(RowInk::Dimmed);
-=======
-            let (enter, esc) = (ui.input(|i| i.key_pressed(egui::Key::Enter)), crate::framework::escape_pressed(ui.ctx()));
-            if out.lost_focus() || enter || esc {
-                app.selpane.renaming = None;
-                app.selpane.rename_started = false;
-                if !esc && buf.trim() != row.name && !buf.trim().is_empty() {
-                    run(app, "shape.rename", json!({"id": row.id, "name": buf.trim()}));
-                }
-                ui.memory_mut(|m| m.request_focus(row_id(row.id)));
-            } else if let Some((_, s)) = app.selpane.renaming.as_mut() {
-                *s = buf;
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
             line
         });
@@ -285,122 +272,10 @@ fn click(state: &mut State, rows: &[Row], change: &SelectionChange<u32>, shift: 
                 commands.push(("selection.select", json!({"ids": ids, "add": cmd})));
             }
         }
-<<<<<<< HEAD
         SelectionChange::Set(ids) => {
             if let Some(id) = ids.last() {
                 commands.push(("selection.select", json!({"id": id})));
                 state.anchor = Some(*id);
-=======
-    }
-
-    // Keys while the list has focus.
-    if let Some(f) = focused_row
-        && app.selpane.renaming.is_none()
-    {
-        keys(app, ui, &rows, &selected, f);
-    }
-    // Clicking the empty part of the list doesn't change anything; keep the pane's height.
-    let rest = ui.available_size();
-    if rest.y > 0.0 {
-        ui.allocate_exact_size(vec2(width, rest.y.min(400.0)), Sense::hover());
-    }
-}
-
-/// Each sibling of `parent`'s block (its row plus its shown children), top to bottom.
-fn sibling_blocks(rows: &[Row], rects: &[Rect], parent: Option<u32>) -> Vec<(u32, Rect)> {
-    let mut out: Vec<(u32, Rect)> = vec![];
-    let depth_of = |id: Option<u32>| id.and_then(|p| rows.iter().find(|r| r.id == p)).map(|r| r.depth + 1).unwrap_or(0);
-    let depth = depth_of(parent);
-    let mut current: Option<(u32, Rect)> = None;
-    for (row, rect) in rows.iter().zip(rects) {
-        if row.parent == parent {
-            if let Some(c) = current.take() {
-                out.push(c);
-            }
-            current = Some((row.id, *rect));
-        } else if row.depth > depth
-            && let Some((_, r)) = current.as_mut()
-        {
-            *r = r.union(*rect);
-        } else if let Some(c) = current.take() {
-            out.push(c);
-        }
-    }
-    if let Some(c) = current {
-        out.push(c);
-    }
-    out
-}
-
-fn click(app: &mut SlideApp, rows: &[Row], k: usize, ctrl: bool, shift: bool) {
-    let Some(row) = rows.get(k) else { return };
-    if shift && let Some(a) = app.selpane.anchor.and_then(|a| rows.iter().position(|r| r.id == a)) {
-        // A run of rows of the same kind (top level, or inside groups) between the anchor and here.
-        let (lo, hi) = if a <= k { (a, k) } else { (k, a) };
-        let top = row.parent.is_none();
-        let ids: Vec<u32> = rows.get(lo..=hi).unwrap_or(&[]).iter().filter(|r| r.parent.is_none() == top).map(|r| r.id).collect();
-        run(app, "selection.select", json!({"ids": ids, "add": ctrl}));
-        return;
-    }
-    run(app, "selection.select", json!({"id": row.id, "toggle": ctrl}));
-    app.selpane.anchor = Some(row.id);
-}
-
-fn keys(app: &mut SlideApp, ui: &Ui, rows: &[Row], selected: &[u32], focused: u32) {
-    let (up, down, home, end, f2) = ui.input(|i| {
-        (
-            i.key_pressed(egui::Key::ArrowUp),
-            i.key_pressed(egui::Key::ArrowDown),
-            i.key_pressed(egui::Key::Home),
-            i.key_pressed(egui::Key::End),
-            i.key_pressed(egui::Key::F2),
-        )
-    });
-    let esc = crate::framework::escape_pressed(ui.ctx());
-    let cur = selected.last().and_then(|id| rows.iter().position(|r| r.id == *id));
-    let to = if up {
-        Some(cur.map(|c| c.saturating_sub(1)).unwrap_or(0))
-    } else if down {
-        Some(cur.map(|c| (c + 1).min(rows.len().saturating_sub(1))).unwrap_or(0))
-    } else if home {
-        Some(0)
-    } else if end {
-        Some(rows.len().saturating_sub(1))
-    } else {
-        None
-    };
-    if let Some(k) = to
-        && let Some(r) = rows.get(k)
-        && Some(k) != cur
-    {
-        run(app, "selection.select", json!({"id": r.id}));
-        app.selpane.anchor = Some(r.id);
-        ui.memory_mut(|m| m.request_focus(row_id(r.id)));
-    }
-    if f2
-        && let [one] = selected
-        && let Some(r) = rows.iter().find(|r| r.id == *one)
-    {
-        app.selpane.renaming = Some((r.id, r.name.clone()));
-        app.selpane.rename_started = false;
-    }
-    if esc {
-        ui.memory_mut(|m| m.surrender_focus(row_id(focused)));
-    }
-}
-
-fn context_menu(app: &mut SlideApp, resp: &egui::Response, row: &Row) {
-    resp.context_menu(|ui| {
-        for (label, cmd) in [
-            ("Bring to Front", "arrange.bringToFront"),
-            ("Bring Forward", "arrange.bringForward"),
-            ("Send Backward", "arrange.sendBackward"),
-            ("Send to Back", "arrange.sendToBack"),
-        ] {
-            if ui.button(label).clicked() {
-                run(app, cmd, json!({"ids": [row.id]}));
-                ui.close();
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
         }
         SelectionChange::Toggle(id) => {
