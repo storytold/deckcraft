@@ -112,9 +112,6 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let escape = crate::framework::escape_pressed(ctx);
     if open && !close && !escape {
         app.dialog = Some(d);
-    } else if !close && d.id == "preferences" {
-        // Esc or the window's close button: the same as Cancel.
-        restore_preferences(app, &d);
     } else if app.dialog.is_none()
         && let Some(ret) = d.params.get("returnParams").filter(|v| v.is_object()).cloned()
     {
@@ -123,6 +120,46 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         let mut back = Dialog::new(id);
         back.params = ret;
         app.dialog = Some(back);
+    }
+}
+
+/// Preferences in an OS window of its own: a normal title bar, movable, and modeless. The
+/// close button and Esc are Cancel, as they were for the in-window dialog.
+pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context) {
+    let Some(mut d) = app.prefs.take() else { return };
+    let mut close = false;
+    let mut cancel = false;
+    if ctx.embed_viewports() {
+        // No OS windows here (the web build, tests): an in-app window stands in.
+        let mut open = true;
+        egui::Window::new(title(&d.id))
+            .id(egui::Id::unique("deckcraft_preferences"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
+            .open(&mut open)
+            .show(ctx, |ui| close = body(app, ui, &mut d));
+        cancel = !open || crate::framework::escape_pressed(ctx);
+    } else {
+        let focus = d.fields.remove("focus").is_some();
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of(("deckcraft_preferences", ctx.viewport_id())),
+            crate::os_window::builder().with_title(title(&d.id)).with_inner_size([440.0, 330.0]).with_resizable(false),
+            |ui, _| {
+                if focus {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                cancel = ui.input(|i| i.viewport().close_requested()) || crate::framework::escape_pressed(ui.ctx());
+                // The dialog card colour, as the in-app window had.
+                let frame = egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill);
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| close = body(app, ui, &mut d));
+            },
+        );
+    }
+    if cancel && !close {
+        restore_preferences(app, &d);
+    } else if !close {
+        app.prefs = Some(d);
     }
 }
 
@@ -137,7 +174,8 @@ fn buttons(ui: &mut Ui, ok_label: &str) -> (bool, bool) {
         {
             ok = true;
         }
-        if ui.add(egui::Button::new("Cancel").min_size(vec2(72.0, 24.0))).clicked() {
+        // The theme's buttons are flat for the ribbon; a dialog's Cancel needs an outline to read as one.
+        if ui.add(egui::Button::new("Cancel").stroke(egui::Stroke::new(1.0, t.border)).min_size(vec2(72.0, 24.0))).clicked() {
             cancel = true;
         }
     });

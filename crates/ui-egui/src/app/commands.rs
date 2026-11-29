@@ -234,7 +234,10 @@ impl SlideApp {
                 return Err("updates are handled by the browser: reload the page".into());
             }
             "app.palette" => self.palette = Some((String::new(), 0)),
-            "app.preferences" => self.dialog = Some(dialogs::Dialog::new("preferences")),
+            "app.preferences" => {
+                // A second Cmd+, brings the open window forward instead of starting over.
+                self.prefs.get_or_insert_with(|| dialogs::Dialog::new("preferences")).fields.insert("focus".into(), String::new());
+            }
             "app.openDialog" => self.pick_and_open(),
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {

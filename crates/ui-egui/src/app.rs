@@ -52,6 +52,7 @@ impl SlideApp {
             control_rx: None,
             squiggles: Default::default(),
             dialog: None,
+            prefs: None,
             thesaurus_query: String::new(),
             show: None,
             anim_preview: None,
@@ -358,6 +359,7 @@ impl SlideApp {
         toast::note_missing_fonts(self);
         toast::show(self, &ctx);
         dialogs::show(self, &ctx);
+        dialogs::show_preferences(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, &ctx);
         self.framework_dialogs.run(ui);

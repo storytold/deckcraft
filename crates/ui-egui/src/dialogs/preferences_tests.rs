@@ -65,7 +65,7 @@ fn options_cancel_undoes_the_changes() {
     h.query_by_label("Cancel").expect("the Cancel button is there").click();
     h.run_steps(2);
     assert_eq!(h.state().session.prefs.smart_guides, was, "Cancel restores the setting");
-    assert!(h.state().dialog.is_none(), "and the dialog closes");
+    assert!(h.state().prefs.is_none(), "and the dialog closes");
 }
 
 /// Every Editing setting and the name field go back on Cancel, not only the first checkbox: a
@@ -125,7 +125,7 @@ fn options_cancel_puts_the_appearance_and_scale_back() {
     h.run_steps(2);
     assert_eq!(dark(h.state()), dark_before, "Esc restores the appearance");
     assert!((h.state().ui.ui_scale - scale_before).abs() < 1e-3, "Esc restores the size");
-    assert!(h.state().dialog.is_none(), "and the dialog closes");
+    assert!(h.state().prefs.is_none(), "and the dialog closes");
 }
 
 /// The window's close button is the same as Cancel: the settings go back.
@@ -142,5 +142,5 @@ fn options_close_button_restores_the_settings() {
     h.get_all_by_label("Close window").next().expect("the window's close button is there").click();
     h.run_steps(2);
     assert_eq!(h.state().session.prefs.smart_guides, was, "the close button restores the setting");
-    assert!(h.state().dialog.is_none(), "and the dialog closes");
+    assert!(h.state().prefs.is_none(), "and the dialog closes");
 }

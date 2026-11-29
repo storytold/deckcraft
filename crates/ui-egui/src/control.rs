@@ -288,6 +288,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "ui.dialog.close" => {
             app.dialog = None;
+            app.prefs = None;
             ok(Value::Null)
         }
         "ui.dialog.open" => {
@@ -299,7 +300,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     d.fields.insert(k.clone(), v);
                 }
             }
-            app.dialog = Some(d);
+            if d.id == "preferences" {
+                app.prefs = Some(d);
+            } else {
+                app.dialog = Some(d);
+            }
             ok(Value::Null)
         }
         "ui.screenshot" => Outcome::Screenshot { path: s("path").map(String::from) },

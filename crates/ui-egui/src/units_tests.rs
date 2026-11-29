@@ -190,7 +190,7 @@ fn portrait_swaps_the_exact_slide_size() {
 #[test]
 fn preferences_choose_the_units_and_cancel_puts_them_back() {
     let mut app = app_with_shape(Unit::Inches);
-    app.dialog = Some(crate::dialogs::Dialog::new("preferences"));
+    app.prefs = Some(crate::dialogs::Dialog::new("preferences"));
     let mut h = harness(app);
     h.run_steps(3);
     h.get_by_label("Inches").click();

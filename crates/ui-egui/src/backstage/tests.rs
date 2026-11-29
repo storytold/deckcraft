@@ -615,7 +615,7 @@ fn start_screen_ignores_text_paste_and_ime_while_file_keys_navigate() {
 }
 
 /// The start screen keeps the shortcuts that open something in the app: the command palette and
-/// Preferences. Both are in-app windows, so no native dialog is involved.
+/// Preferences. Neither needs a native file dialog.
 #[test]
 fn start_screen_opens_the_palette_and_preferences() {
     let mut h = harness(SlideApp::new(Session::new(), Services::default()));
@@ -627,8 +627,11 @@ fn start_screen_opens_the_palette_and_preferences() {
     let mut h = harness(SlideApp::new(Session::new(), Services::default()));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     h.run_steps(3);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Ctrl+, opens Preferences");
+    assert!(h.state().prefs.is_some(), "Ctrl+, opens Preferences");
     assert!(h.state().session.active().is_none(), "without creating a presentation");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    h.run_steps(3);
+    assert!(h.state().palette.is_some() && h.state().prefs.is_some(), "Preferences is modeless: the palette opens beside it");
 }
 
 /// Ctrl+O still asks the app's open dialog on the start screen, and Alt+F opens the File tab with
@@ -815,11 +818,10 @@ fn options_in_backstage_opens_preferences_and_cancel_closes_it() {
     assert!(h.state().backstage_open());
     h.get_by_label("Options").click();
     h.run_steps(3);
-    assert!(h.state().dialog.is_some(), "Options opens Preferences dialog");
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"));
+    assert!(h.state().prefs.is_some(), "Options opens Preferences");
     h.query_all_by_role_and_label(Role::Button, "Cancel").next().expect("Cancel button").click_accesskit();
     h.run_steps(3);
-    assert!(h.state().dialog.is_none(), "Cancel closes Preferences dialog");
+    assert!(h.state().prefs.is_none(), "Cancel closes Preferences");
     assert!(h.state().backstage_open(), "Backstage remains open");
 }
 

@@ -720,7 +720,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     };
     let unchanged = |harness: &egui_kittest::Harness<'static, SlideApp>, how: &str| {
         let s = harness.state();
-        assert!(s.dialog.is_none(), "{how} closes Preferences");
+        assert!(s.prefs.is_none(), "{how} closes Preferences");
         assert_eq!(s.ui.brightness, dark_before, "{how} restores the appearance");
         assert_eq!(s.session.prefs.smart_guides, before.smart_guides, "{how} restores smart guides");
         assert_eq!(s.session.prefs.snap_to_grid, before.snap_to_grid, "{how} restores snap to grid");
@@ -1818,7 +1818,7 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     harness.run_steps(2);
     let after = harness.state().ui.ui_scale;
     assert!(after > before + 0.3, "letting go applies the size dragged to: {before} -> {after}");
-    assert!(harness.state().dialog.is_some(), "Preferences stays open");
+    assert!(harness.state().prefs.is_some(), "Preferences stays open");
 }
 /// The status bar's zoom slider has no room for a visible label; it still needs an accessible
 /// name, and adding that name must not change the slider's shared control geometry at either
@@ -1868,7 +1868,7 @@ fn preferences_and_format_pane_name_every_input() {
     harness.check_accessibility();
     harness.key_press(egui::Key::Escape);
     harness.run_steps(2);
-    assert!(harness.state().dialog.is_none(), "Preferences closed before the pane check");
+    assert!(harness.state().prefs.is_none(), "Preferences closed before the pane check");
 
     harness.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [100, 100, 200, 100]})).unwrap();
     harness.state_mut().ui.pane = Some("format".into());

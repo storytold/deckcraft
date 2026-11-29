@@ -1389,7 +1389,12 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     ui.horizontal(|ui| {
         ui.checkbox(&mut app.session.prefs.autocorrect, "AutoCorrect as you type");
         if ui.button("AutoCorrect Options…").clicked() {
-            *d = Dialog::new("autocorrect");
+            // Preferences has its own window now, so AutoCorrect opens beside it.
+            if d.id == "preferences" {
+                app.dialog = Some(Dialog::new("autocorrect"));
+            } else {
+                *d = Dialog::new("autocorrect");
+            }
         }
     });
     if d.id != "preferences" {
