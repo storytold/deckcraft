@@ -59,7 +59,13 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let (doc, uid) = (state.doc.clone(), state.uid);
     let current = doc.slides.get(state.selection.slide).map(|slide| u64::from(slide.id.0));
     // PLAN: plan error: slide.selectSlides cannot round-trip the collection's range anchor.
-    let mut selection = Selection::new(state.selection.slides.iter().map(|id| u64::from(id.0)).collect(), current, current);
+    // No selected slides (a new document) selects the current one.
+    let selected = if state.selection.slides.is_empty() {
+        current.into_iter().collect()
+    } else {
+        state.selection.slides.iter().map(|id| u64::from(id.0)).collect()
+    };
+    let mut selection = Selection::new(selected, current, current);
     let words = cx.words::<ThumbWords>();
     let store = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);

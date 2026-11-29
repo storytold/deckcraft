@@ -24,7 +24,9 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        let before = self.session.active().map(|d| (d.uid, d.selection.slide));
+        // The current slide by place and by id: a delete or an undo can put another slide at the same place.
+        let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
+        let before = self.session.active().map(current);
         let r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
@@ -60,7 +62,7 @@ impl SlideApp {
         }
         self.drain_requests();
         if let Some(d) = self.session.active()
-            && before != Some((d.uid, d.selection.slide))
+            && before != Some(current(d))
         {
             self.slide_reveal = d.current_slide().map(|slide| slide.id);
         }
