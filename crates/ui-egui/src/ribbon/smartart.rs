@@ -5,7 +5,7 @@ use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::contract::{Entry, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{self, CommandRef};
 
@@ -34,11 +34,22 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .tooltip("Type and organise the diagram's text")
             .show(ui);
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            let opener = Button::new("Add Shape")
-                .icon(Icon::Plus.id())
-                .trailing_icon(DisclosureGlyph::menu_button())
-                .enabled(menu_enabled(ui, "smartArt.addNode"))
-                .show(ui);
+            // Insert Picture stands on Add Shape's row, after it.
+            let opener = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                let opener = Button::new("Add Shape")
+                    .icon(Icon::Plus.id())
+                    .trailing_icon(DisclosureGlyph::menu_button())
+                    .enabled(menu_enabled(ui, "smartArt.addNode"))
+                    .show(ui);
+                Button::command(CommandRef::with_params("app.smartArtPictureDialog", json!({"id": gid, "index": at})))
+                    .icon(Icon::Picture.id())
+                    .label("Insert Picture")
+                    .enabled(kind.starts_with("picture") && n > 0)
+                    .tooltip("Put a picture in the selected node's picture placeholder")
+                    .show(ui);
+                opener
+            });
+            let Some(opener) = opener.inner else { return };
             Menu::new("Add Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
                 for (label, position) in [
                     ("Add Shape After", "after"),
@@ -61,12 +72,6 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 Button::command(CommandRef::with_params(command, json!({"id": gid, "index": at}))).icon(icon.id()).label(label).show(ui);
             }
         });
-        Button::command(CommandRef::with_params("app.smartArtPictureDialog", json!({"id": gid, "index": at})))
-            .icon(Icon::Picture.id())
-            .label("Insert Picture")
-            .enabled(kind.starts_with("picture") && n > 0)
-            .tooltip("Put a picture in the selected node's picture placeholder")
-            .show(ui);
     });
     row.group(RibbonGroup::new("diagram.layouts", "Layouts", Icon::Layout.id().into()), |ui| {
         let opener = Button::new("Layouts")

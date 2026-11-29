@@ -95,18 +95,21 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
-        SplitButton::<()>::command(
-            CommandRef::with_params("table.cellFill", json!({"color": "accent1"})),
-            SplitMenu::Body(Box::new(|ui, cx| {
-                if let Some(pick) = color_menu(app, ui, cx, shading_key, Some("No Fill")) {
-                    apply_shading(app, pick);
-                }
-            })),
-        )
-        .label("Shading")
-        .arrangement(Arrangement::Stacked)
-        .icon(IconSpec::svg(Icon::Shading.id()).with_mark(IconMark::weighted_bar(DataColor::from(accent), 3.5)))
-        .show(ui);
+        // A small swatch split on the group's top row, as the font colour's.
+        Stack::new().show(ui, |ui, _| {
+            SplitButton::<()>::command(
+                CommandRef::with_params("table.cellFill", json!({"color": "accent1"})),
+                SplitMenu::Body(Box::new(|ui, cx| {
+                    if let Some(pick) = color_menu(app, ui, cx, shading_key, Some("No Fill")) {
+                        apply_shading(app, pick);
+                    }
+                })),
+            )
+            .label("Shading")
+            .icon(IconSpec::svg(Icon::Shading.id()).with_mark(IconMark::bar(DataColor::from(accent))))
+            .icon_only()
+            .show(ui);
+        });
     });
     let pen_key = "ribbon.tableDesign.penColor";
     if let Some(Some(color)) = take_color_answer(app, pen_key) {
@@ -278,7 +281,7 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     (Icon::AlignCenter, "Center", "format.alignCenter"),
                     (Icon::AlignRight, "Align Right", "format.alignRight"),
                 ] {
-                    ToggleButton::command(id).icon(icon.id()).label(label).show(ui);
+                    ToggleButton::command(id).icon(icon.id()).label(label).icon_only().show(ui);
                 }
             });
             Row::new().show(ui, |ui, _| {

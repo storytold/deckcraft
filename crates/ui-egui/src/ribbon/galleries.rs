@@ -121,13 +121,15 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
         .max_rows(20)
         .show_items(ui, &source, &mut |kind, item| {
             let label = layouts.iter().find(|(name, _)| name == kind).map_or(*kind, |(_, label)| *label);
+            // Layout pictures are opaque drawings on the tile: no transparency grid behind them.
             let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, &pictures)
                 .aspect(ThumbAspect::new(96, 60))
-                .extent(PictureSize::Thumb(craft::ui::list::ThumbSize::Large));
+                .extent(PictureSize::Thumb(craft::ui::list::ThumbSize::Large))
+                .checker(false);
             item.tip(move |ui| {
                 preview.show(ui);
             });
-            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, &pictures))
+            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, &pictures).checker(false))
         });
     if let Some(kind) = activated(&out.response.events) {
         let mut args = extra;

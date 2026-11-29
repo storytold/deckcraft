@@ -12,7 +12,7 @@ use craft::ui::primitives::{IconMark, IconSpec};
 use craft::ui::runtime::commands::{self, CommandRef};
 use craft::ui::runtime::env::{Env, Word};
 use craft::ui::style::DataColor;
-use craft::ui::text::{NumberField, NumberPick};
+use craft::ui::text::{NumberField, NumberPick, PresetClick};
 use egui::{Color32, Ui};
 use serde_json::{Value, json};
 
@@ -151,6 +151,7 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 deckcraft_engine::cmd::format::SIZES.iter().map(|size| Entry::new(NumberPick::Number(*size), size.to_string())).collect();
             let size = NumberField::new(Word::plain("Font size"), Bind::given(state["size"].as_f64()))
                 .presets(&presets)
+                .preset_click(PresetClick::OpensList)
                 .enabled(commands::resolve(ui.ctx(), "format.size").enabled)
                 .show(ui);
             if let Some(Some(size)) = size.events.committed() {
