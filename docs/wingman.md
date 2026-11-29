@@ -7,4 +7,3 @@ Use `@presentation`, `@slide`, or `@selection` to include the live deck, slide, 
 For example: “On @slide, turn the quarterly figures into a column chart and put the source in the speaker notes.”
 
 Configure an endpoint using the pane’s configuration button. The app stores `wingman.json` in its own settings directory; a Nightly profile uses its own copy. Use read-only access for inspection, and switch to edit access to change the document. A visual request captures the document page or slide, never the desktop.
-
