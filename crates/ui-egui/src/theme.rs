@@ -265,7 +265,7 @@ pub fn to_color32(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-/// DeckCraft's overrides of the suite's size sets (`sizes.json`): its interface type scale, surface rounding, File page column and the slide's fit margin (0.19's 28 points). One
+/// DeckCraft's overrides of the suite's size sets (`sizes.json`): its interface type scale, title and status bar heights, surface rounding, File page column and the slide's fit margin (0.19's 28 points). One
 /// shared value, so every root that carries it keeps one identity for the token cache.
 pub fn app_sizes() -> std::sync::Arc<craft::theme::AppSizes> {
     static SIZES: std::sync::LazyLock<std::sync::Arc<craft::theme::AppSizes>> =

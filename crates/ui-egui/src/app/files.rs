@@ -327,14 +327,17 @@ impl SlideApp {
     /// association), opened in order. When the last one is a PowerPoint Show (`.ppsx`, or the
     /// 97-2003 `.pps`), its slide show starts at once from where Play from Start begins, as
     /// PowerPoint does; anything else opens for editing, and File › Open opens a `.ppsx` for
-    /// editing too. Returns the files that couldn't be opened, with the reason.
+    /// editing too. Each file that couldn't be opened posts its reason to the status line; they are returned with it.
     pub fn open_from_system(&mut self, paths: &[String]) -> Vec<(String, String)> {
         let mut failed = Vec::new();
         let mut last = None;
         for p in paths {
             match self.open_path(p) {
                 Ok(()) => last = Some(p),
-                Err(e) => failed.push((p.clone(), e)),
+                Err(e) => {
+                    self.set_status(e.clone());
+                    failed.push((p.clone(), e));
+                }
             }
         }
         if last.is_some_and(|p| {

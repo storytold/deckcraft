@@ -580,3 +580,25 @@ fn canvas_menu_rows_follow_the_selection() {
         }
     }
 }
+
+/// The panes of a deck with no slides each show their egui panel once per pass: egui drew "First/Second use of Panel ID"
+/// over the canvas and the notes pane.
+#[test]
+fn a_deck_with_no_slides_shows_each_pane_once() {
+    let mut h = harness();
+    h.ctx.options_mut(|options| options.warn_on_id_clash = true);
+    h.state_mut().ui.notes = true;
+    h.state_mut().run("slide.delete", json!({})).unwrap();
+    assert!(h.state().session.active().unwrap().doc.slides.is_empty());
+    h.run_steps(4);
+    let clashes: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text.contains(" use of ") => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(clashes.is_empty(), "egui reported id clashes: {clashes:?}");
+}

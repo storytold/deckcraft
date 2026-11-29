@@ -1,6 +1,7 @@
 //! Slide position, proofing language, view commands and zoom in the shared status bar.
 
 use craft::behavior::{ZoomScheme, kurbo::Size};
+use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusMessage};
 use craft::ui::buttons::{IconButton, Link, LinkLook, ToggleButton};
 use craft::ui::choice::Segmented;
@@ -78,7 +79,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
             );
             open_language |= link.clicked();
             if let Some(message) = &message {
-                StatusMessage::new(message.clone()).show(ui);
+                StatusMessage::new(message.clone()).tone(Tone::Accent).show(ui);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             }
         });

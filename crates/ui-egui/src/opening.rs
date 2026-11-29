@@ -296,6 +296,15 @@ mod tests {
         assert!(h.state().show.is_none(), "the last file is a .pptx");
     }
 
+    /// A file the system hands over that cannot be opened says why on the status line, whichever way it arrived.
+    #[test]
+    fn a_failed_open_from_the_system_posts_its_error() {
+        let mut h = scripted(Session::new(), Arc::new(ScriptedFiles::new()));
+        let failed = h.state_mut().open_from_system(&["/nonexistent/missing.pptx".to_owned()]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(h.state().fresh_status(), Some(failed[0].1.as_str()));
+    }
+
     /// #862: File › Open opens a `.ppsx` for editing, as PowerPoint does.
     #[test]
     fn file_open_opens_a_ppsx_for_editing() {

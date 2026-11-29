@@ -522,9 +522,7 @@ impl SlideApp {
                             self.set_status("The file path is not valid Unicode; rename the file and open it again.");
                         }
                     }
-                    for (_, error) in self.open_from_system(&names) {
-                        self.set_status(error);
-                    }
+                    self.open_from_system(&names);
                 }
                 Intake::Dropped { files, .. } => {
                     for file in files {
