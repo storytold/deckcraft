@@ -308,6 +308,11 @@ impl SlideApp {
         canvas::trackpad_twist(self, &ctx);
         eyedropper::tick(self, &ctx);
         self.opening_ui(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wingman_open && (!self.ui.show_wingman || self.show.is_some() || self.session.active().is_none()) {
+            self.wingman.close();
+            self.wingman_open = false;
+        }
         if self.show.is_some() {
             self.anim_preview = None;
             show::ui(self, ui);
