@@ -1,5 +1,5 @@
 use super::arrange::arrange_group;
-use super::galleries::smartart_gallery;
+use super::galleries::{LayoutPick, smartart_gallery};
 use super::{Icon, SlideApp, Value, json};
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
@@ -75,7 +75,15 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enabled(menu_enabled(ui, "smartArt.layout"))
             .show(ui);
         Menu::new("Layouts").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            smartart_gallery(app, ui, cx, "smartArt.layout", json!({"id": gid}), &kind, (&style, &colors), outline.as_deref());
+            let pick = LayoutPick {
+                cmd: "smartArt.layout",
+                extra: json!({"id": gid}),
+                current: &kind,
+                style: &style,
+                colors: &colors,
+                nodes: outline.as_deref(),
+            };
+            smartart_gallery(app, ui, cx, pick);
         });
         let opener = Button::new("Convert")
             .icon(Icon::Layout.id())

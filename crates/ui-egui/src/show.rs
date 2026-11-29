@@ -8,33 +8,20 @@ use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, So
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
-use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SlideApp;
-use crate::theme;
 
 mod media;
 mod presenter;
 mod render;
 mod ui;
 mod zoom;
-pub(crate) use zoom::GRID_CAP;
 
-#[cfg(test)]
-// PLAN: assumed fn transition_layers(kind: &str, option: &str, reverse: bool, p: f64, aspect: f64) -> Vec<Layer> (show-w6)
-use frames::transition_layers;
-#[cfg(test)]
-use media::slide_media_bars;
 pub(crate) use presenter::format_elapsed;
 use presenter::{NOTES_DEFAULT, PresenterTimer};
-#[cfg(test)]
-use presenter::{NOTES_MAX, NOTES_MIN, NOTES_STEP, presenter_pass};
-#[cfg(test)]
-use render::{below_playing_video, render_frame};
 pub(crate) use ui::ui;
-#[cfg(test)]
-use zoom::{GOTO_DIGITS, toggle_blank};
 
 /// Playback state shared by the audience and presenter windows.
 pub struct Show {
@@ -298,18 +285,6 @@ impl Show {
         self.started
     }
 
-    /// Whether hidden logic still has time-driven work, so it must keep requesting wake-ups.
-    pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
-        self.hold.is_none()
-            && self.started
-            && !self.ended
-            && (self.state.playing
-                || self.state.trigger_playing()
-                || self.trans.is_some()
-                || self.autoplay
-                || self.state.advance_after(doc).is_some())
-    }
-
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
@@ -411,16 +386,6 @@ impl Show {
     fn arrow(&mut self) {
         self.pen = false;
         self.laser = false;
-    }
-
-    /// Obtain the backdrop through the frame store's retained source.
-    fn backdrop(&mut self, ctx: &egui::Context, doc: &std::sync::Arc<Presentation>, key: BackKey) -> std::sync::Arc<deckcraft_render::Image> {
-        self.frames.backdrop(ctx, doc, key)
-    }
-
-    /// Queue a backdrop through the frame resource owner.
-    fn prefetch_backdrop(&mut self, ctx: &egui::Context, doc: &std::sync::Arc<Presentation>, key: BackKey) {
-        self.frames.prefetch_backdrop(ctx, doc, key);
     }
 
     fn timeline(&mut self, doc: &Presentation) -> &Timeline {

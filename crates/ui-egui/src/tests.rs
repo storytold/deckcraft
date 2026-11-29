@@ -2,9 +2,11 @@
 
 use super::*;
 use craft::host::{Picked, ScriptedFiles};
+use craft::platform::clipboard::Written;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::windows::WindowHost;
+use deckcraft_engine::Mods;
 use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 
@@ -421,7 +423,7 @@ fn ctrl_v_pastes_the_picture_a_browser_copied_not_its_link() {
                 image.as_raw(),
             ))));
         }
-        ClipboardHandle::of(&harness.ctx).offer(&offer).unwrap();
+        assert_eq!(ClipboardHandle::of(&harness.ctx).offer(&offer).unwrap(), Written::Written);
         harness.run_steps(2);
         let shapes_before = harness.state().session.active().unwrap().doc.slides[0].shapes.len();
         harness.event(egui::Event::Paste(text.clone()));
@@ -447,7 +449,8 @@ fn ctrl_v_pastes_an_image_when_no_paste_event_arrives() {
         app.session.active().unwrap().doc.slides[0].shapes.iter().filter(|s| matches!(s.kind, deckcraft_model::ShapeKind::Picture { .. })).count()
     };
     let before = pictures(h.state());
-    ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap();
+    let image = ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[image]).unwrap(), Written::Written);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
     h.run_steps(2);
     assert_eq!(pictures(h.state()), before + 1);
@@ -758,7 +761,7 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Copy").click();
     harness.run_steps(1);
     assert_eq!(copied(&harness).as_deref(), Some("Aurora"), "Copy puts the text on the clipboard");
-    clipboard.offer(&[ClipItem::Text("clipboard sentinel".into())]).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Text("clipboard sentinel".into())]).unwrap(), Written::Written);
     harness.run_steps(1);
     assert_eq!(copied(&harness).as_deref(), Some("clipboard sentinel"), "copy is published once");
 
@@ -1038,7 +1041,8 @@ fn copy_offers_html_and_paste_keeps_bold() {
     assert!(html.contains("<b>"), "{html}");
     assert_eq!(plain, "Hi");
     let mut h = step_app(Services::default());
-    ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(plain.clone().into())]).unwrap();
+    let offer = [ClipItem::Html(html.into()), ClipItem::Text(plain.clone().into())];
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&offer).unwrap(), Written::Written);
     h.event(egui::Event::Paste(plain));
     h.run_steps(1);
     let st = h.state().session.active().unwrap();

@@ -59,13 +59,10 @@ pub(crate) fn harness_with(
 
 fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
     {
-        let host = craft::host::Host::builder(craft::host::AppInfo {
-            id: "deckcraft",
-            name: crate::flavor::app_name().into(),
-            version: crate::flavor::version().into(),
-        })
-        .files(Arc::new(craft::host::ScriptedFiles::new()))
-        .build();
+        let host =
+            craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: crate::flavor::app_name(), version: crate::flavor::version() })
+                .files(Arc::new(craft::host::ScriptedFiles::new()))
+                .build();
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
         let mut platform = Platform {
             install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
@@ -83,10 +80,8 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
         let mut app = SlideApp::new(&cc.egui_ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
         app.session = session;
         app.services = services;
-        let generation = app.catalog_generation.wrapping_add(1);
-        let catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
-        app.catalog = catalog;
-        app.catalog_generation = generation;
+        let generation = app.catalog.generation().wrapping_add(1);
+        app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
         app
     }
 }

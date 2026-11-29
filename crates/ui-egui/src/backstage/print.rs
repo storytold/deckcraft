@@ -251,7 +251,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
         }
     };
     Stack::new().sizing(Sizing::FillWidth).gap(Gap::Row).show(ui, |ui, _| {
-        Picture::painter("Print preview", ThumbAspect::from_ratio(pw / ph.max(1.0)), &paint_page).extent(PictureSize::Fit).show(ui);
+        Picture::painter("Print preview", ThumbAspect::from_ratio(pw / ph.max(1.0)), paint_page).extent(PictureSize::Fit).show(ui);
         // PanePager reports only the input delivered to this pass; a second pass cannot repeat its step.
         match (PanePager {
             shown: if count == 0 { 0 } else { index + 1 },

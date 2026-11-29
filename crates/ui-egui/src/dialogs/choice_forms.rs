@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 /// The slide show configuration form.
 pub(crate) mod setup_show {
-    use super::*;
+    use super::{
+        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, SlideApp, Value, json,
+    };
 
     /// Opens show options seeded from the deck and the cursor preference.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -62,7 +64,9 @@ pub(crate) mod setup_show {
 
 /// The clipboard representation form.
 pub(crate) mod paste_special {
-    use super::*;
+    use super::{
+        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, SlideApp, Value, json,
+    };
 
     /// Opens paste choices with reasons for formats requiring copied shapes.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {

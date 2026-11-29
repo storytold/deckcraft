@@ -80,7 +80,7 @@ pub(crate) fn color_row_named(
     });
     field.settle(|_, output| {
         let mut popup = Popover::new(Word::plain("Color"), Bind::kept().reset(false))
-            .id_salt(&format!("{key}:menu"))
+            .id_salt(format!("{key}:menu"))
             .overlay(|overlay| overlay.opened_by(&output.response, Trigger::Click))
             .show(ui, |ui, cx| color_menu(app, ui, cx, &key, none));
         let picked = popup.settle(|_, pick| pick.take()).flatten();

@@ -116,8 +116,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let size = ((page_size.width * scale).round().max(1.0) as u32, (page_size.height * scale).round().max(1.0) as u32);
     let visible = visible_region(space.view.visible(), scale);
     let picture = &mut app.picture;
-    let source =
-        picture.source.get_or_insert_with(|| Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
+    let source = picture.source.get_or_insert(Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
     if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
         let estimate = match layout {
             Some((master, layout)) => deckcraft_render::layout_extent(render_doc, master, layout),

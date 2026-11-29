@@ -288,7 +288,7 @@ impl CanvasTool for ShowTool<'_> {
         false
     }
 
-    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+    fn cursor(&self, _: &ToolContext<'_>) -> Cursor {
         let icon = if self.show.pen || self.show.zoom_arm || self.show.grid {
             CursorIcon::Crosshair
         } else if self.show.laser {

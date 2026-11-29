@@ -112,9 +112,9 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     bars::show(ui, show, p.doc, p.room);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
-    let pick =
+    let picked =
         grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
-    if let Some(index) = pick.picked {
+    if let Some(index) = picked {
         show.grid = false;
         show.blank = None;
         show.dismiss_zoom(&p.zoom);

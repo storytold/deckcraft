@@ -129,7 +129,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
                     GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
                 };
-                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect).picked {
+                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect) {
                     out.push(Command::Goto { slide });
                 }
             } else {

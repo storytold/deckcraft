@@ -91,70 +91,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
     if let Some(result) = crate::dialogs::control(app, ctx, method, &req.params) {
         return wrap(result);
     }
-    if matches!(
-        method,
-        "ui.click"
-            | "ui.move"
-            | "ui.drag"
-            | "ui.release"
-            | "ui.key"
-            | "ui.type"
-            | "ui.ime"
-            | "ui.wheel"
-            | "ui.focus"
-            | "ui.drop"
-            | "ui.capsLock"
-            | "ui.find"
-            | "ui.screenshot"
-            | "ui.window"
-    ) {
-        let (viewport, mut params) = match window_target(app, ctx, &req.params) {
-            Ok(target) => target,
-            Err(error) => return err(error),
-        };
-        // `active` is the protocol's older name for the preedit's converted segment.
-        if method == "ui.ime"
-            && let Some(active) = params.as_object_mut().and_then(|fields| fields.remove("active"))
-        {
-            params["cursor"] = active;
-        }
-        if method == "ui.screenshot" {
-            let params = match ScreenshotParams::from_params(&params) {
-                Ok(params) => params,
-                Err(error) => return err(error),
-            };
-            let token = match CAPTURE_SERIAL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) {
-                Ok(token) => token,
-                Err(_) => return err("screenshot token space exhausted"),
-            };
-            return Reply::screenshot(token, params, viewport);
-        }
-        let map = |page: usize, point: egui::Pos2| {
-            if viewport != egui::ViewportId::ROOT || app.show.is_some() || app.backstage.is_some() {
-                return None;
-            }
-            let document = app.session.active()?;
-            if document.selection.slide != page || app.canvas_rect().is_none() {
-                return None;
-            }
-            Some(app.canvas_view.to_screen(craft::behavior::kurbo::Point::new(f64::from(point.x), f64::from(point.y))))
-        };
-        if let Some(result) = craft::automation::synthetic::input_method(method, &params, &host, viewport, &map) {
-            return match result {
-                Ok(()) => {
-                    app.note_injected(ctx);
-                    Reply::AfterInput
-                }
-                Err(error) => err(error),
-            };
-        }
-        if let Some(result) = craft::automation::access::access_method(method, &params, &host, viewport) {
-            return wrap(result);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(result) = craft::automation::window::window_method(&host, viewport, method, &params) {
-            return wrap(result);
-        }
+    if let Some(reply) = window_input(app, ctx, &host, method, &req.params) {
+        return reply;
     }
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
@@ -374,6 +312,77 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         other => err(format!("unknown method `{other}`")),
     }
+}
+
+/// The input, accessibility, screenshot and window methods, answered for the window the request names.
+/// `None` when `method` is not one of them, or no handler answered it.
+fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, method: &str, request: &Value) -> Option<Reply> {
+    if !matches!(
+        method,
+        "ui.click"
+            | "ui.move"
+            | "ui.drag"
+            | "ui.release"
+            | "ui.key"
+            | "ui.type"
+            | "ui.ime"
+            | "ui.wheel"
+            | "ui.focus"
+            | "ui.drop"
+            | "ui.capsLock"
+            | "ui.find"
+            | "ui.screenshot"
+            | "ui.window"
+    ) {
+        return None;
+    }
+    let (viewport, mut params) = match window_target(app, ctx, request) {
+        Ok(target) => target,
+        Err(error) => return Some(err(error)),
+    };
+    // `active` is the protocol's older name for the preedit's converted segment.
+    if method == "ui.ime"
+        && let Some(active) = params.as_object_mut().and_then(|fields| fields.remove("active"))
+    {
+        params["cursor"] = active;
+    }
+    if method == "ui.screenshot" {
+        let params = match ScreenshotParams::from_params(&params) {
+            Ok(params) => params,
+            Err(error) => return Some(err(error)),
+        };
+        let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
+            return Some(err("screenshot token space exhausted"));
+        };
+        return Some(Reply::screenshot(token, params, viewport));
+    }
+    let map = |page: usize, point: egui::Pos2| {
+        if viewport != egui::ViewportId::ROOT || app.show.is_some() || app.backstage.is_some() {
+            return None;
+        }
+        let document = app.session.active()?;
+        if document.selection.slide != page || app.canvas_rect().is_none() {
+            return None;
+        }
+        Some(app.canvas_view.to_screen(craft::behavior::kurbo::Point::new(f64::from(point.x), f64::from(point.y))))
+    };
+    if let Some(result) = craft::automation::synthetic::input_method(method, &params, host, viewport, &map) {
+        return Some(match result {
+            Ok(()) => {
+                app.note_injected(ctx);
+                Reply::AfterInput
+            }
+            Err(error) => err(error),
+        });
+    }
+    if let Some(result) = craft::automation::access::access_method(method, &params, host, viewport) {
+        return Some(wrap(result));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(result) = craft::automation::window::window_method(host, viewport, method, &params) {
+        return Some(wrap(result));
+    }
+    None
 }
 
 fn mods_from(p: &Value) -> Mods {

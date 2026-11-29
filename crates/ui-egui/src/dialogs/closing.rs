@@ -4,7 +4,7 @@ use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
 use craft::ui::dialog::{DialogHost, DialogId, StackDialog, UnsavedChangesDialog};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use egui::{Context, ViewportId};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::SlideApp;
 use crate::app::files::SaveOutcome;

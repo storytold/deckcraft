@@ -89,7 +89,7 @@ fn run(app: &mut SlideApp, id: &str, p: serde_json::Value) {
 
 /// The selection list identity for a document.
 pub fn list_id(uid: u64) -> egui::Id {
-    egui::Id::new(("selection_pane", uid))
+    egui::Id::unique(("selection_pane", uid))
 }
 
 const EYE: ColumnKey = ColumnKey::new("eye");

@@ -108,6 +108,40 @@ impl SlideApp {
     }
 }
 
+/// The native open queue and its monotonic attempt-key allocator.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OpeningJobs {
+    queue: craft::host::queue::JobQueue<u64, Result<LoadedFile, String>>,
+    next_key: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpeningJobs {
+    /// Build the queue with the installed host's jobs and its window's repaint wake.
+    pub(crate) fn new(jobs: std::sync::Arc<dyn craft::host::Jobs>, wake: craft::host::Wake) -> Self {
+        Self { queue: craft::host::queue::JobQueue::new(jobs, wake, Default::default()), next_key: 0 }
+    }
+
+    fn submit(&mut self, path: &str, host: &craft::host::Host) -> Result<u64, String> {
+        let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
+        self.next_key = key;
+        let path = path.to_owned();
+        let host = host.clone();
+        let roots = deckcraft_engine::file_access::current();
+        self.queue.submit(key, craft::host::queue::Priority::VISIBLE, move |_| {
+            deckcraft_engine::file_access::confine(roots.as_ref(), || {
+                deckcraft_engine::cmd::file::read_presentation_file_with(
+                    &path,
+                    |path| host.files().read_metadata(std::path::Path::new(path)).map_err(|error| error.to_string()),
+                    |path| host.files().read(std::path::Path::new(path)).map_err(|error| error.to_string()),
+                )
+                .map_err(|error| error.to_string())
+            })
+        });
+        Ok(key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -300,39 +334,5 @@ mod tests {
             assert_eq!(harness.state().session.documents().len(), 1, "{leave:?}: the deck stays open");
             assert_eq!(harness.state().ui.view, crate::ViewMode::Normal);
         }
-    }
-}
-
-/// The native open queue and its monotonic attempt-key allocator.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct OpeningJobs {
-    queue: craft::host::queue::JobQueue<u64, Result<LoadedFile, String>>,
-    next_key: u64,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl OpeningJobs {
-    /// Build the queue with the installed host's jobs and its window's repaint wake.
-    pub(crate) fn new(jobs: std::sync::Arc<dyn craft::host::Jobs>, wake: craft::host::Wake) -> Self {
-        Self { queue: craft::host::queue::JobQueue::new(jobs, wake, Default::default()), next_key: 0 }
-    }
-
-    fn submit(&mut self, path: &str, host: &craft::host::Host) -> Result<u64, String> {
-        let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
-        self.next_key = key;
-        let path = path.to_owned();
-        let host = host.clone();
-        let roots = deckcraft_engine::file_access::current();
-        self.queue.submit(key, craft::host::queue::Priority::VISIBLE, move |_| {
-            deckcraft_engine::file_access::confine(roots.as_ref(), || {
-                deckcraft_engine::cmd::file::read_presentation_file_with(
-                    &path,
-                    |path| host.files().read_metadata(std::path::Path::new(path)).map_err(|error| error.to_string()),
-                    |path| host.files().read(std::path::Path::new(path)).map_err(|error| error.to_string()),
-                )
-                .map_err(|error| error.to_string())
-            })
-        });
-        Ok(key)
     }
 }

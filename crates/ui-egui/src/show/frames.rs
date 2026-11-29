@@ -309,11 +309,6 @@ impl ShowFrames {
         self.next.as_ref().map(|(_, texture)| texture)
     }
 
-    /// The current store key, retained by a transition when leaving the slide.
-    pub(super) fn current_key(&self) -> Option<FrameKey> {
-        self.current.as_ref().map(|(key, _)| key.clone())
-    }
-
     /// Retained current pixels, if their texture has not been evicted.
     pub(crate) fn current_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
         let key = &self.current.as_ref()?.0;
