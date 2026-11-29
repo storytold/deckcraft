@@ -45,7 +45,10 @@ support partly there), **40–70 h** to parity plus native-speaker review.
 | Korean | ko | 0 (0%) | no | system Hangul fonts, in the interface too; IME composition (#101) | no | none | yes | 4–7 |
 | Vietnamese | vi | 0 (0%) | no | stacked diacritics through HarfRust | no | none | **no** (Windows only) | 3–5 |
 
-Other languages shipped: **German** and **Russian** (1,210 rows in `locales/ru/deckcraft.tsv` plus shared `common.tsv` rows: ribbon, menus, palette, status bar, File tab, dialogs, panes; initial rows native-reviewed in the running app, recent additions pending native review; Ukrainian is in review as PR #34). PowerPoint for Mac ships 16 more
+DeckCraft also offers **Russian** in builds with the catalogs embedded. Its 1,218 app rows plus
+shared `common.tsv` rows cover the ribbon, menus, palette, status bar, File tab, dialogs, and panes.
+The initial catalog was reviewed by a native speaker in the running app. Later additions are
+pending native-speaker review. Ukrainian is in review as PR #34. PowerPoint for Mac ships 16 more
 than the twelve above: Czech, Danish, Greek, Finnish, Hebrew, Hungarian, Italian, Dutch, Norwegian,
 Polish, Russian, Slovak, Swedish, Thai, Turkish and Traditional Chinese.
 
@@ -76,7 +79,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-29 | minor | Russian interface offered (`ru` in `LANGUAGES`, `craft-i18n.rev` bumped to craft-i18n#301; ~1,210 DeckCraft rows plus shared `common.tsv`, stacked on #1488) |
+| 2026-11-29 | minor | Russian interface offered (`ru` in `LANGUAGES`, `craft-i18n.rev` bumped to craft-i18n#301; 1,218 DeckCraft rows plus shared `common.tsv`, stacked on #1488) |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |
 | 2026-10-24 | minor | Local 0.37 candidate adds an opt-in native LXGW WenKai Lite glyph fallback and CJK interface-test coverage. This records local implementation only: managed tests, formatting, clippy, wasm-size and native GUI qualification remain pending. Browser font budget and uniform Chinese typography are unchanged. |

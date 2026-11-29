@@ -131,7 +131,7 @@ English, German and Russian. Interface text comes from the shared [craft-i18n](h
 | Indonesian | id | 0% | none | 3–5 |
 | Japanese | ja | 0% | none | 4–7 |
 | German | de | ~80% | partial | 1–3 |
-| Russian | ru | ~95% | partial | 1–2 |
+| Russian | ru | 1,218 catalog rows plus shared strings | partial | 1–2 |
 | Korean | ko | 0% | none | 4–7 |
 | Vietnamese | vi | 0% | none | 3–5 |
 
