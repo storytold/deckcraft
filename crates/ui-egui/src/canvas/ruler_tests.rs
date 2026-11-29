@@ -181,3 +181,21 @@ fn tabs_dialog_sets_clears_and_applies_on_ok() {
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(ruler(&mut h), before, "one undo restores both the stops and the default interval");
 }
+
+/// The slide rulers label whole inches and centimetres, never closer than a label needs at any zoom, and write a
+/// minus sign left of and above the slide's edge.
+#[test]
+fn slide_rulers_label_whole_units_with_room_and_sign_the_far_side() {
+    use craft::ui::canvas::CENTIMETRE_LABEL_STEP_MIN;
+    use deckcraft_geom::Unit;
+    for unit in [Unit::Inches, Unit::Centimeters] {
+        let units = super::rulers::ruler_text(unit).units;
+        for zoom in [0.05, 0.2, 0.5, 1.0, 2.0, 8.0] {
+            let (step, _) = units.step(zoom, 0.0);
+            assert_eq!(step.fract(), 0.0, "{unit:?} at zoom {zoom}: labels on whole units, step {step}");
+            let apart = step / units.per_doc * zoom;
+            assert!(apart >= f64::from(CENTIMETRE_LABEL_STEP_MIN), "{unit:?} at zoom {zoom}: labels {apart} points apart");
+        }
+        assert!(units.label_value(-1.0, 1.0) < 0.0, "{unit:?}: a label left of the slide is negative");
+    }
+}

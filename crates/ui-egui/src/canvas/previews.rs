@@ -30,7 +30,8 @@ pub(crate) fn paint(draw: &Draw<'_>, cx: &ToolContext<'_>, app: &SlideApp) {
             SmartLine::new(a, b).dashed()
         })
         .collect();
-    cx.paint_smart_guides(&SmartGuides::new(&lines, &[]));
+    // Smart guides take the accent, as a dragged guide does.
+    cx.paint_smart_guides(&SmartGuides::new(&lines, &[]).color(DataColor::new(accent.egui())));
     if let Some(rect) = tool.marquee {
         cx.paint_marquee(&Marquee::rect("Selection band", rect).look(MarqueeLook::Band));
     }
