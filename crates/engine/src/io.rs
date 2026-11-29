@@ -82,6 +82,29 @@ pub fn file_len(_path: &str) -> Option<u64> {
     None
 }
 
+/// Checks read access and regular-file metadata before reading through the callbacks.
+/// Rejects metadata or returned bytes over 2 GiB, retaining the path in errors.
+pub fn read_file_with<M, R>(path: &str, metadata: M, read: R) -> Result<Vec<u8>, String>
+where
+    M: FnOnce(&str) -> Result<(bool, u64), String>,
+    R: FnOnce(&str) -> Result<Vec<u8>, String>,
+{
+    crate::file_access::check_read(path)?;
+    let (regular, len) = metadata(path).map_err(|error| format!("{path}: {error}"))?;
+    if !regular {
+        return Err(format!("{path}: not a regular file"));
+    }
+    check_read_size(path, len)?;
+    let bytes = read(path).map_err(|error| format!("{path}: {error}"))?;
+    check_read_size(path, bytes.len() as u64)?;
+    Ok(bytes)
+}
+
+fn check_read_size(path: &str, len: u64) -> Result<(), String> {
+    const MAX_FILE_SIZE: u64 = 2 << 30;
+    if len > MAX_FILE_SIZE { Err(format!("{path}: file size {len} exceeds 2 GiB limit")) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,27 +167,4 @@ mod tests {
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "only the root is there");
         let _ = std::fs::remove_dir_all(&base);
     }
-}
-
-/// Checks read access and regular-file metadata before reading through the callbacks.
-/// Rejects metadata or returned bytes over 2 GiB, retaining the path in errors.
-pub fn read_file_with<M, R>(path: &str, metadata: M, read: R) -> Result<Vec<u8>, String>
-where
-    M: FnOnce(&str) -> Result<(bool, u64), String>,
-    R: FnOnce(&str) -> Result<Vec<u8>, String>,
-{
-    crate::file_access::check_read(path)?;
-    let (regular, len) = metadata(path).map_err(|error| format!("{path}: {error}"))?;
-    if !regular {
-        return Err(format!("{path}: not a regular file"));
-    }
-    check_read_size(path, len)?;
-    let bytes = read(path).map_err(|error| format!("{path}: {error}"))?;
-    check_read_size(path, bytes.len() as u64)?;
-    Ok(bytes)
-}
-
-fn check_read_size(path: &str, len: u64) -> Result<(), String> {
-    const MAX_FILE_SIZE: u64 = 2 << 30;
-    if len > MAX_FILE_SIZE { Err(format!("{path}: file size {len} exceeds 2 GiB limit")) } else { Ok(()) }
 }

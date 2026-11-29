@@ -688,11 +688,11 @@ impl Session {
             if !self.text_boundary_matches() || (!text_input && (spec.undoable || spec.journal)) {
                 self.text_edit_session = None;
             }
-            if (spec.undoable && id != "slide.notes") || matches!(id, "edit.undo" | "edit.redo") {
-                if let Some(st) = self.active_mut() {
-                    st.notes_run = None;
-                    st.notes_before = None;
-                }
+            if ((spec.undoable && id != "slide.notes") || matches!(id, "edit.undo" | "edit.redo"))
+                && let Some(st) = self.active_mut()
+            {
+                st.notes_run = None;
+                st.notes_before = None;
             }
         }
         // Any other edit (or a click, a key, undo) settles an input method's composition first.
