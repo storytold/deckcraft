@@ -554,6 +554,18 @@ mod tests {
     }
 
     #[test]
+    fn an_off_centre_tile_keeps_the_focus_in_the_shape_box() {
+        // The tile is the right half of the shape. A centred focus rect sits at the shape's centre,
+        // on the tile's left edge, and the ramp ends on the tile's right edge.
+        let b = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let tile = Rect::new(200.0, 0.0, 400.0, 200.0);
+        let at = |x: f64| position_in_tile("rect", b, tile, CENTRE, &[], Point::new(x, 100.0));
+        assert_eq!(at(200.0), 0.0, "the focus is at the shape's centre");
+        assert!((at(300.0) - 0.5).abs() < 1e-9, "half way to the tile's right edge: {}", at(300.0));
+        assert_eq!(at(400.0), 1.0, "the ramp ends on the tile's right edge");
+    }
+
+    #[test]
     fn a_tile_reaching_past_the_shape_keeps_its_detail() {
         // The tile is four boxes wide; the hard stop half way sits 200 pt in. The raster covers the
         // shape only, so the edge stays within about a point.
