@@ -214,7 +214,16 @@ fn app_icon() -> Option<egui::IconData> {
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // The trusted Launcher protocol (or direct nightly self-isolation) is decided before
     // logger/crash/update/font/prefs access.
-    let argv = std::env::args_os().skip(1);
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // Preserve standalone version probes in environments without a resolvable profile directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1
+        && argv.len() == 1
+        && argv.first().is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "DeckCraft {}", build_flavor::version(build_flavor::COMPILED, deckcraft_ui_egui::flavor::version()));
+        return None;
+    }
     let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
         report_launch_profile_error(&error.to_string());
         std::process::exit(2)
