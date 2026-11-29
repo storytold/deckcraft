@@ -65,18 +65,26 @@ const QUICK_STYLE_ASPECT: f32 = 40.0 / 26.0;
 /// Width over height of a slide layout picture: the 16:9 slide.
 const LAYOUT_TILE_ASPECT: f32 = 96.0 / 54.0;
 
+/// The diagram a layout gallery previews and the command a picked layout runs.
+pub(crate) struct LayoutPick<'a> {
+    /// The command run with the picked layout's `kind`.
+    pub cmd: &'a str,
+    /// Further command parameters.
+    pub extra: Value,
+    /// The layout shown as selected.
+    pub current: &'a str,
+    /// The quick style the previews draw in.
+    pub style: &'a str,
+    /// The colour scheme the previews draw in.
+    pub colors: &'a str,
+    /// The selected diagram's items, previewed in each layout.
+    pub nodes: Option<&'a [deckcraft_model::DiagramNode]>,
+}
+
 /// Shows diagram layouts by category, with a preview of the graphic's outline in each tooltip.
-pub(crate) fn smartart_gallery(
-    app: &mut SlideApp,
-    ui: &mut Ui,
-    cx: &mut BodyCx<'_>,
-    cmd: &str,
-    extra: Value,
-    current: &str,
-    (style, colors): (&str, &str),
-    nodes: Option<&[deckcraft_model::DiagramNode]>,
-) {
+pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, pick: LayoutPick<'_>) {
     use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
+    let LayoutPick { cmd, extra, current, style, colors, nodes } = pick;
     let Some((doc, slide)) = app.session.active().map(|active| (active.doc.clone(), active.selection.slide)) else { return };
     let thumbs = super::diagram_thumbs::thumbnails(ui.ctx());
     let pictures = super::diagram_thumbs::DiagramThumbs::new(&doc, slide, style, colors, nodes);

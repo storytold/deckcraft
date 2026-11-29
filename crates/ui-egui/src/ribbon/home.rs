@@ -17,7 +17,7 @@ use egui::{Color32, Ui};
 use serde_json::{Value, json};
 
 use super::arrange::arrange_menu;
-use super::galleries::{self, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
+use super::galleries::{self, LayoutPick, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
 use super::{fmt_state, fonts};
 use crate::SlideApp;
 use crate::icons::Icon;
@@ -359,7 +359,8 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .enabled(commands::resolve(ui.ctx(), "smartArt.fromText").enabled)
                 .show(ui);
             Menu::new(Word::plain("Convert to Diagram")).opened_by(&diagram.response, Trigger::Click).show(ui, |ui, cx| {
-                smartart_gallery(app, ui, cx, "smartArt.fromText", json!({}), "", ("", ""), None);
+                let pick = LayoutPick { cmd: "smartArt.fromText", extra: json!({}), current: "", style: "", colors: "", nodes: None };
+                smartart_gallery(app, ui, cx, pick);
             });
             Button::command("format.paragraphDialog").label(Word::plain("Paragraph…")).show(ui);
         });

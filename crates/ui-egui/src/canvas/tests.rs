@@ -340,20 +340,66 @@ fn right_click(h: &mut Harness<'_, SlideApp>, pos: Pos2) {
     h.run_steps(2);
 }
 
+/// A rectangle in point editing, its outline opened at the first vertex when `open_path`, with canvas menu
+/// input confined to one pass.
+fn edit_points_harness(open_path: bool) -> Harness<'static, SlideApp> {
+    let mut h = harness();
+    h.ctx.on_end_pass(
+        "canvas menu second pass",
+        Arc::new(|ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("canvas menu input belongs to one pass");
+            }
+        }),
+    );
+    h.state_mut().run("slide.layout", json!({"layout": "blank"})).unwrap();
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [200, 150, 300, 200]})).unwrap();
+    h.state_mut().run("shape.editPoints", json!({"on": true})).unwrap();
+    if open_path {
+        h.state_mut().run("shape.openPath", json!({"path": 0, "index": 0})).unwrap();
+    }
+    h.run_steps(3);
+    h
+}
+
+/// The edited shape's `shape.points` answer and its first path's vertices.
+fn path_points(h: &mut Harness<'_, SlideApp>) -> (Value, Vec<Point>) {
+    let value = h.state_mut().session.execute("shape.points", &json!({})).unwrap();
+    let vertices = value["paths"][0].as_array().unwrap().iter().map(|p| Point::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
+    (value, vertices)
+}
+
+/// A point-editing menu command and the geometry it is asked for.
+#[derive(Clone, Copy, Debug)]
+enum Case {
+    Curve,
+    Add,
+    OpenSegment,
+    OpenVertex,
+    DeleteSegment,
+    DisabledDelete,
+    CloseVertex,
+    DeleteVertex,
+}
+
+impl Case {
+    /// The slide point right-clicked on the rectangle with vertices `original`, and the menu row's label and role.
+    fn target(self, original: &[Point]) -> (Point, &'static str, Role) {
+        match self {
+            Case::Curve => (Point::new(500.0, 250.0), "Curved Segment", Role::MenuItemRadio),
+            Case::Add => (Point::new(275.0, 150.0), "Add Point", Role::MenuItem),
+            Case::OpenSegment => (Point::new(500.0, 250.0), "Open Path", Role::MenuItem),
+            Case::OpenVertex => (original[2], "Open Path", Role::MenuItem),
+            Case::DeleteSegment | Case::DisabledDelete => (Point::new(500.0, 250.0), "Delete Segment", Role::MenuItem),
+            Case::CloseVertex => (original[0], "Close Path", Role::MenuItem),
+            Case::DeleteVertex => (original[1], "Delete Point", Role::MenuItem),
+        }
+    }
+}
+
 /// Segment menus use the pointer's parameter and the segment's start, and renumbering drops stale picks.
 #[test]
 fn edit_points_segment_menu_adds_points_and_deletes_segments() {
-    #[derive(Clone, Copy, Debug)]
-    enum Case {
-        Curve,
-        Add,
-        OpenSegment,
-        OpenVertex,
-        DeleteSegment,
-        DisabledDelete,
-        CloseVertex,
-        DeleteVertex,
-    }
     for case in [
         Case::Curve,
         Case::Add,
@@ -364,37 +410,9 @@ fn edit_points_segment_menu_adds_points_and_deletes_segments() {
         Case::CloseVertex,
         Case::DeleteVertex,
     ] {
-        let mut h = harness();
-        h.ctx.on_end_pass(
-            "canvas menu second pass",
-            Arc::new(|ui| {
-                if ui.ctx().current_pass_index() == 0 {
-                    ui.ctx().request_discard("canvas menu input belongs to one pass");
-                }
-            }),
-        );
-        h.state_mut().run("slide.layout", json!({"layout": "blank"})).unwrap();
-        h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [200, 150, 300, 200]})).unwrap();
-        h.state_mut().run("shape.editPoints", json!({"on": true})).unwrap();
-        if matches!(case, Case::DisabledDelete | Case::CloseVertex) {
-            h.state_mut().run("shape.openPath", json!({"path": 0, "index": 0})).unwrap();
-        }
-        h.run_steps(3);
-        let query = |h: &mut Harness<'_, SlideApp>| h.state_mut().session.execute("shape.points", &json!({})).unwrap();
-        let vertices = |value: &Value| -> Vec<Point> {
-            value["paths"][0].as_array().unwrap().iter().map(|p| Point::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect()
-        };
-        let before = query(&mut h);
-        let original = vertices(&before);
-        let (at, label, role) = match case {
-            Case::Curve => (Point::new(500.0, 250.0), "Curved Segment", Role::MenuItemRadio),
-            Case::Add => (Point::new(275.0, 150.0), "Add Point", Role::MenuItem),
-            Case::OpenSegment => (Point::new(500.0, 250.0), "Open Path", Role::MenuItem),
-            Case::OpenVertex => (original[2], "Open Path", Role::MenuItem),
-            Case::DeleteSegment | Case::DisabledDelete => (Point::new(500.0, 250.0), "Delete Segment", Role::MenuItem),
-            Case::CloseVertex => (original[0], "Close Path", Role::MenuItem),
-            Case::DeleteVertex => (original[1], "Delete Point", Role::MenuItem),
-        };
+        let mut h = edit_points_harness(matches!(case, Case::DisabledDelete | Case::CloseVertex));
+        let (before, original) = path_points(&mut h);
+        let (at, label, role) = case.target(&original);
         let p = screen(h.state(), at.x, at.y);
         let asked = slide_point(&h, p);
         right_click(&mut h, p);
@@ -407,8 +425,7 @@ fn edit_points_segment_menu_adds_points_and_deletes_segments() {
         assert!(!h.get_by_role_and_label(role, label).accesskit_node().is_disabled(), "{case:?}: the command is available");
         h.get_by_role_and_label(role, label).click();
         h.run_steps(3);
-        let after = query(&mut h);
-        let result = vertices(&after);
+        let (after, result) = path_points(&mut h);
         match case {
             Case::Curve => {
                 let (path, index) = picks.0.unwrap();
@@ -447,14 +464,19 @@ fn edit_points_segment_menu_adds_points_and_deletes_segments() {
                 assert!(!result.contains(&at), "the picked vertex is removed");
             }
         }
-        if !matches!(case, Case::Curve) {
-            assert!(
-                h.state().session.tool.edit_segment.is_none() && h.state().session.tool.edit_vertex.is_none(),
-                "{case:?}: renumbering clears both picks"
-            );
-        }
-        assert!(h.state().canvas_menu.is_none(), "a picked command closes the menu across the second pass");
+        assert_command_settled(&h, case);
     }
+}
+
+/// After `case`'s command: a renumbering command cleared both picks, and the menu closed.
+fn assert_command_settled(h: &Harness<'_, SlideApp>, case: Case) {
+    if !matches!(case, Case::Curve) {
+        assert!(
+            h.state().session.tool.edit_segment.is_none() && h.state().session.tool.edit_vertex.is_none(),
+            "{case:?}: renumbering clears both picks"
+        );
+    }
+    assert!(h.state().canvas_menu.is_none(), "a picked command closes the menu across the second pass");
 }
 
 /// The menu follows live selection and text state, including a repeated word's actual character range.

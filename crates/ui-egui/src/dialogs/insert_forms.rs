@@ -14,7 +14,7 @@ fn form(ctx: &Context, id: &'static str, title: &'static str, fields: DialogFiel
 
 /// The table dimensions form.
 pub(crate) mod table {
-    use super::*;
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
     /// Opens the table dimensions with positive row and column counts.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -39,7 +39,7 @@ pub(crate) mod table {
 
 /// The comment composition form.
 pub(crate) mod comment {
-    use super::*;
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
     /// Opens a multiline comment editor.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -66,7 +66,7 @@ pub(crate) mod comment {
 
 /// The outline insertion form.
 pub(crate) mod outline {
-    use super::*;
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
     /// Opens an outline editor that preserves indentation.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -120,7 +120,7 @@ fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String>
 
 /// The section rename form.
 pub(crate) mod rename_section {
-    use super::*;
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
 
     /// Opens a name editor carrying the section index.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
@@ -135,7 +135,7 @@ pub(crate) mod rename_section {
 
 /// The shape rename form.
 pub(crate) mod rename_shape {
-    use super::*;
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
 
     /// Opens a name editor carrying the shape id.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
@@ -150,7 +150,7 @@ pub(crate) mod rename_shape {
 
 /// The layout rename form.
 pub(crate) mod rename_layout {
-    use super::*;
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
 
     /// Opens the layout name editor.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
@@ -165,7 +165,7 @@ pub(crate) mod rename_layout {
 
 /// The linear equation insertion form.
 pub(crate) mod equation {
-    use super::*;
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
     /// Opens the equation editor with its linear notation guide.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
