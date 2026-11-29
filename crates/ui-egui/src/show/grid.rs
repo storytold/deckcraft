@@ -29,7 +29,7 @@ pub enum GridSource<'a> {
 
 fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
     TileGrid::new(Word::plain("All slides"))
-        .column_rule(ColumnRule::FitToView { most_columns: 8 })
+        .column_rule(ColumnRule::fit_to_view(8))
         .aspect(aspect)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
