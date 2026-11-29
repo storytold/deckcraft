@@ -220,6 +220,7 @@ pub struct SlideApp {
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,

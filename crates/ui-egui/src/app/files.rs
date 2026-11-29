@@ -261,13 +261,23 @@ impl SlideApp {
     /// layout, slides and options) is written to the temporary folder and opened in the system's
     /// PDF viewer, which has the printers; on the web it downloads.
     pub fn print_pdf(&mut self, params: Value) -> bool {
+        if self.session.active().is_none() {
+            return false;
+        }
+        let params = if params.is_object() { params } else { json!({}) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.host.files().browser_saves() {
+            return self.print_preview(params);
+        }
+        self.export_as("pdf", params)
+    }
+
+    /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn print_preview(&mut self, mut params: Value) -> bool {
         let Some(title) = self.session.active().map(|d| d.title()) else {
             return false;
         };
-        let mut params = if params.is_object() { params } else { json!({}) };
-        if self.host.files().browser_saves() {
-            return self.export_as("pdf", params);
-        }
         let title: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-') { c } else { '_' }).collect();
         let preview_path = match self.print_previews.create("deckcraft-print", &format!("{title} (print).pdf")) {
             Ok(path) => path,

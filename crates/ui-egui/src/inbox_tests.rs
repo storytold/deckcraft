@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use craft::host::{PickId, Picked, ScriptedFiles};
+use craft::platform::open::DroppedFile;
 
 use deckcraft_model::ShapeKind;
 use serde_json::json;
@@ -122,6 +123,33 @@ fn late_picker_files_keep_their_document_slide_and_operation() {
     assert_eq!(a.doc.slides.len(), 3);
     // The user had moved to slide 0 of A before switching documents; B is what's on screen.
     assert_eq!(app.session.active().unwrap().selection.slide, 0);
+}
+
+/// The web shell hands files dropped on the canvas to the intake as name and bytes, with no
+/// path, once the browser has read them: such a picture lands on the current slide, and a file
+/// the browser could not read is reported instead of vanishing.
+#[test]
+fn a_pathless_drop_with_bytes_inserts_and_an_unread_one_is_reported() {
+    let (intake, drops) = craft::platform::open::FileIntake::new(craft::host::Wake::new(|| {}));
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+        platform.intake = Some(intake)
+    });
+    h.run_steps(2);
+    let (uid, slide) = {
+        let doc = h.state().session.active().unwrap();
+        (doc.uid, doc.current_slide().unwrap().id)
+    };
+    let dropped = |name: &str, bytes: Option<Vec<u8>>| DroppedFile { path: None, name: name.into(), bytes: bytes.map(Into::into) };
+
+    drops.dropped(vec![dropped("shot.png", Some(png()))]);
+    h.run_steps(2);
+    assert_eq!(pictures(h.state(), uid, slide), 1, "the dropped picture is inserted on the slide in view");
+
+    h.state_mut().status = None;
+    drops.dropped(vec![dropped("unread.png", None)]);
+    h.run_steps(2);
+    assert_eq!(pictures(h.state(), uid, slide), 1, "nothing is inserted for an unread file");
+    assert!(h.state().status.is_some(), "the unread file is reported");
 }
 
 /// Closing the presentation, or dismissing the picker, drops the file instead of inserting
