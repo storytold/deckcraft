@@ -1,5 +1,6 @@
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{Axis, EditEvent};
+use craft::theme::Rgba;
 use craft::ui::canvas::{CanvasSpace, Guide, GuideKey, GuideLine};
 use craft::ui::canvas_controls::{CanvasGrid, GridCrowding, GuideReadout, Guides};
 use craft::ui::contract::{Bind, Show as _};
@@ -8,6 +9,9 @@ use deckcraft_model::DrawGuide;
 use serde_json::json;
 
 use crate::SlideApp;
+
+/// The drawing guides' ink: one see-through mid grey in every theme, so a guide reads on any slide.
+const GUIDE_INK: Rgba = Rgba([120, 120, 120, 170]);
 
 /// Selected guide indices and the document guide list they identify; never saved.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,6 +64,7 @@ pub(crate) fn show_guides(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasS
         .map(|(index, guide)| {
             let mut value = Guide::new(GuideKey::new(index as u64), if guide.vertical { Axis::Y } else { Axis::X }, guide.pos);
             value.line = GuideLine::Dashed;
+            value.color = Some(GUIDE_INK);
             value.span = Some((0.0, if guide.vertical { size.height } else { size.width }));
             value
         })
