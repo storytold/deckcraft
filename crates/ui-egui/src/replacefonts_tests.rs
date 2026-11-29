@@ -65,6 +65,10 @@ fn ribbon_button_opens_the_dialog_and_replaces() {
             .query_all_by_label_contains(&quoted_from)
             .any(|node| { node.accesskit_node().label().is_some_and(|label| label.contains(&quoted_to)) })
     );
+    // The Replace list is rebuilt from the fonts now used, and picks one of them for the next replacement.
+    let used = h.state_mut().session.execute("font.used", &json!({})).unwrap();
+    let fields = crate::dialogs::inspect(&ctx).as_array().unwrap().iter().find(|dialog| dialog["key"] == "replaceFonts").unwrap()["fields"].clone();
+    assert!(used.as_array().unwrap().contains(&fields["from"]), "Replace holds a used font: {fields}");
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), n + 1);
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(run_font(&h).as_deref(), Some(from.as_str()));

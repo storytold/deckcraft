@@ -131,7 +131,9 @@ pub(crate) fn offer(app: &mut SlideApp, tag: &str) -> Result<(), String> {
     if !app.updates_rt.stable_services {
         return Err(NIGHTLY_UPDATES.into());
     }
-    app.updates_rt.updater.offer(craft::update::Release { tag: tag.into(), ..Default::default() });
+    // The release's page is the app's release on GitHub, which the prompt's What's new link opens.
+    let html_url = format!("https://github.com/{}/releases/tag/{tag}", crate::UPDATE_APP.repo);
+    app.updates_rt.updater.offer(craft::update::Release { tag: tag.into(), html_url, ..Default::default() });
     Ok(())
 }
 

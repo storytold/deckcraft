@@ -40,6 +40,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                     .group_display(IconPickerGroups::Headings)
                     .natural_height(true)
                     .search(IconPickerSearch::None)
+                    .columns(10)
                     .show(ui);
                 if let Some(symbol) = out.picked {
                     cx.request_action(symbol);

@@ -1,14 +1,15 @@
 use crate::SlideApp;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout};
 use egui::Context;
 use serde_json::{Value, json};
 
 /// The slide show configuration form.
 pub(crate) mod setup_show {
     use super::{
-        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, SlideApp, Value, json,
+        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout, SlideApp,
+        Value, json,
     };
 
     /// Opens show options seeded from the deck and the cursor preference.
@@ -43,6 +44,7 @@ pub(crate) mod setup_show {
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
+                .radios(RadioLayout::Column)
                 .ok_label("OK".into())
         })
     }
@@ -65,7 +67,8 @@ pub(crate) mod setup_show {
 /// The clipboard representation form.
 pub(crate) mod paste_special {
     use super::{
-        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, SlideApp, Value, json,
+        Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout, SlideApp,
+        Value, json,
     };
 
     /// Opens paste choices with reasons for formats requiring copied shapes.
@@ -93,6 +96,7 @@ pub(crate) mod paste_special {
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
+                .radios(RadioLayout::Column)
                 .ok_label("OK".into())
         })
     }

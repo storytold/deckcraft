@@ -1,7 +1,7 @@
 use crate::SlideApp;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout};
 use craft::ui::runtime::env::UnitKind;
 use egui::Context;
 use serde_json::{Value, json};
@@ -47,6 +47,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
+            .radios(RadioLayout::Column)
             .ok_label("OK".into())
     })
 }

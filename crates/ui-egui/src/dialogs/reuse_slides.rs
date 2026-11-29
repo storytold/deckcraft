@@ -7,7 +7,7 @@ use craft::i18n::Word;
 use craft::theme::ControlSize;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Props as _, Remember as _, Show as _, ShowCollection as _, ShowContainer as _, SweepApply, SweepStep,
+    Bind, CollectionEvent, ColumnSpec, Props as _, Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SweepApply, SweepStep,
     ToggleColumn, clicked,
 };
 use craft::ui::dialog::DialogHost;
@@ -116,7 +116,9 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
                     .map(|(index, title)| (*index, format!("{}  {}", index + 1, if title.is_empty() { untitled.as_ref() } else { title.as_str() })))
                     .collect();
                 let source = SlideRows { rows: &rows, ticked: &picked };
+                // As wide as the longest title, so the dialog shows every title whole.
                 let out = List::<usize>::new(Word::plain("Slides"))
+                    .sizing(Sizing::Content)
                     .max_rows(8)
                     .columns(vec![ColumnSpec::toggle(CHECK, Label::Empty, ToggleColumn::sweepable())])
                     .header(false)

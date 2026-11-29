@@ -64,8 +64,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                 }
                 out.response
             })
-            .opens_with("datetime1")
-            .full_width(),
+            .opens_with("datetime1"),
             Param::new(
                 "language",
                 "Language",
@@ -80,7 +79,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             .full_width(),
             Param::new("update", "Update automatically", ParamKind::bool(true)),
         ];
-        ParamDialog::new("dateTime", "Date and Time", params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
+        ParamDialog::new("dateTime", "Date and Time", params).layout(ParamLayout::Document).values(Bind::bound(fields))
     })
 }
 

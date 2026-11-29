@@ -5,6 +5,7 @@ use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field};
+use craft::ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
@@ -15,7 +16,6 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::Word;
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
-use craft::ui::value_drag::Slider;
 use deckcraft_geom::Unit;
 use egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -177,9 +177,10 @@ impl AutoCorrectForm {
                 ColumnSpec::new(TO, Word::plain("With"), ColumnWidth::fill(1.0)),
             ];
             const DELETE: TrailingPart = TrailingPart::new(0);
+            // The replacement is the row's label, in the last column, so Delete ends the row after Replace and With.
             let shown = Table::new(Word::plain("Replacements"), columns).striped(true).max_rows(8).show_items(ui, &source, &mut |key, cx| {
                 let replacement = entries.iter().find(|(from, _)| from == key).map(|(_, to)| to.clone()).unwrap_or_default();
-                ListRow::new(key.clone()).cells(cx.cells()).striped(cx.row.striped).cell(TO, replacement).trailing_part(
+                ListRow::new(replacement).cells(cx.cells()).striped(cx.row.striped).cell(FROM, key.clone()).trailing_part(
                     DELETE,
                     TrailingFace::Strong(Word::plain("Delete").into()),
                     Word::plain("Delete"),
@@ -260,7 +261,10 @@ impl PreferencesModel for PreferencesDialog {
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
         match key {
             "uiScale" => {
-                let response = Slider::new(Bind::bound(&mut self.scale_shown), 0.75..=1.75).label(Word::plain("Interface size")).show(ui);
+                let response = SliderField::new(Word::plain("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
+                    .layout(SliderFieldLayout::Inline)
+                    .field_decimals(FieldDecimals::Fixed(2))
+                    .show(ui);
                 // Applying Update would resize the track under the pointer.
                 if let Some(value) = response.events.committed() {
                     let changed = self.draft.ui_scale != *value;
