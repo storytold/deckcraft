@@ -424,14 +424,19 @@ impl SlideApp {
             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
-            .page(show_page || self.backstage.is_some(), page_scope, |_| None, |ui, cx, app| {
-                if app.show.is_some() {
-                    show::ui(app, ui, cx);
-                } else {
-                    backstage::page(app, ui, cx);
-                }
-                app.shell_body_end(ui);
-            })
+            .page(
+                show_page || self.backstage.is_some(),
+                page_scope,
+                |_| None,
+                |ui, cx, app| {
+                    if app.show.is_some() {
+                        show::ui(app, ui, cx);
+                    } else {
+                        backstage::page(app, ui, cx);
+                    }
+                    app.shell_body_end(ui);
+                },
+            )
             .page_kind(page_kind)
             .body(|ui, _, app| {
                 if app.session.active().is_some() {

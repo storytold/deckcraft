@@ -342,28 +342,33 @@ mod tests {
                         .map(|(index, preview)| store.get_or_put(ui.ctx(), index, Revision::new(0), || preview.image().unwrap()))
                         .collect();
                     AppShell::new(WindowKey::main())
-                        .page(true, ShowCommands::SCOPE, |_| None, |ui, cx, trial: &mut PopupTrial| {
-                            let snapshot = &trial.snapshot;
-                            let model = PresenterModel {
-                                aspect: snapshot.aspect,
-                                slide: snapshot.slide,
-                                total: snapshot.total,
-                                ended: snapshot.ended,
-                                elapsed: snapshot.elapsed,
-                                paused: snapshot.paused,
-                                notes: &snapshot.notes,
-                                notes_px: snapshot.notes_px,
-                                blank: None,
-                                grid: snapshot.grid,
-                                zoom_armed: snapshot.zoom_armed,
-                                zoomed: snapshot.zoomed,
-                                zoom_frame: None,
-                                current: PreviewPic::Pending,
-                                next: NextPic::Pending,
-                                slides: crate::show::GridSource::Pictures(&pictures),
-                            };
-                            presenter_body(ui, cx, &model, &mut trial.sent);
-                        })
+                        .page(
+                            true,
+                            ShowCommands::SCOPE,
+                            |_| None,
+                            |ui, cx, trial: &mut PopupTrial| {
+                                let snapshot = &trial.snapshot;
+                                let model = PresenterModel {
+                                    aspect: snapshot.aspect,
+                                    slide: snapshot.slide,
+                                    total: snapshot.total,
+                                    ended: snapshot.ended,
+                                    elapsed: snapshot.elapsed,
+                                    paused: snapshot.paused,
+                                    notes: &snapshot.notes,
+                                    notes_px: snapshot.notes_px,
+                                    blank: None,
+                                    grid: snapshot.grid,
+                                    zoom_armed: snapshot.zoom_armed,
+                                    zoomed: snapshot.zoomed,
+                                    zoom_frame: None,
+                                    current: PreviewPic::Pending,
+                                    next: NextPic::Pending,
+                                    slides: crate::show::GridSource::Pictures(&pictures),
+                                };
+                                presenter_body(ui, cx, &model, &mut trial.sent);
+                            },
+                        )
                         .show(ui, trial);
                     // Replaying a pass within the same frame must not replay its presses.
                     if trial.rerun && ui.ctx().current_pass_index() == 0 {
