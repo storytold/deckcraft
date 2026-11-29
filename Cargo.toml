@@ -11,7 +11,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/deckcraft"
 
 [workspace.dependencies]
-craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "b229b9adc29a151b332cc0655dbce66a38e4d707", version = "=0.1.0" }
+craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "55b72e55030e93f8919be444034e2133874069bf", version = "=0.1.0" }
 # OPC part-name primitives and package reader/writer.
 craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "0.1.0" }
 # Compound File Binary directory reads (password-protected deck detection).
