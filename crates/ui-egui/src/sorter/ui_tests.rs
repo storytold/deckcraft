@@ -291,3 +291,29 @@ fn the_outline_view_leaves_footer_date_and_slide_number_out() {
         assert!(!values.contains(&text), "footer, date and slide number stay out of Outline fields");
     }
 }
+
+/// Every Outline slide has a title field, also a slide whose layout has no title placeholder, and a long body
+/// paragraph wraps over several lines of the pane instead of being cut on one.
+#[test]
+fn the_outline_gives_every_slide_a_title_field_and_wraps_long_paragraphs() {
+    let mut s = Session::with_new();
+    let long = "Aurora forms where charged particles from the sun meet the magnetic field and the upper air. ".repeat(4);
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Aurora", "body": long.trim()})).unwrap();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let slides = s.active().unwrap().doc.slides.len();
+    let mut h = crate::test_harness::harness_framed(s, Services::default(), Harness::builder().with_size(egui::vec2(1400.0, 900.0)), |app, ui| {
+        app.logic(ui.ctx());
+        crate::panels::show_editor(app, ui);
+    });
+    h.state_mut().ui.view = crate::ViewMode::Outline;
+    h.run_steps(3);
+    let words = craft::ui::runtime::env::Env::of_root(&h.ctx).words::<super::SorterWords>();
+    let titles: Vec<_> = h.query_all_by_role_and_label(Role::TextInput, words.slide_title.as_str()).collect();
+    assert_eq!(titles.len(), slides, "each slide has its title field, with or without a title placeholder");
+    let line = titles[0].rect().height();
+    let body = h
+        .query_all_by_role_and_label(Role::MultilineTextInput, words.slide_text.as_str())
+        .find(|node| node.value().is_some_and(|value| value == long.trim()))
+        .expect("the long body shows in the Outline");
+    assert!(body.rect().height() > 2.0 * line, "the long paragraph wraps: {} against a title line of {line}", body.rect().height());
+}
