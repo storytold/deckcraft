@@ -76,6 +76,45 @@ fn the_language_setting_is_auto_or_an_offered_code() {
     }
 }
 
+/// A Quick Access Toolbar label a caller supplies through `app.qat` is its own text: it stays as
+/// given even when it matches a catalog key, while a built-in label follows the language.
+#[test]
+fn a_callers_toolbar_label_stays_literal() {
+    let de = fixture_lang("de", DE);
+    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    app.run("app.qat", json!({"add": "insert.table", "label": "Home"})).unwrap();
+    let saved: UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+    let find = |id: &str| saved.qat.iter().find(|q| q.id == id).unwrap().clone();
+    let (home, table) = (find("app.home"), find("insert.table"));
+    set_current(de);
+    let (home_tip, table_tip) = (crate::qat::tip(&home, 0, true), crate::qat::tip(&table, 6, true));
+    let (home_shown, table_shown) = (home.shown_label(), table.shown_label());
+    set_current(Lang::EN);
+    assert!(home_tip.starts_with("Start") && home_shown == "Start", "a built-in label translates: {home_tip}");
+    assert!(table_tip.starts_with("Home") && table_shown == "Home", "a caller's label stays literal: {table_tip}");
+}
+
+/// A toolbar saved before `literal` existed has no record of where a label came from. The built-in
+/// item still translates. A custom caption stays as saved, even when its command and label
+/// match a built-in item but its icon or parameters differ.
+#[test]
+fn a_toolbar_saved_before_labels_recorded_their_origin_keeps_custom_labels() {
+    let de = fixture_lang("de", DE);
+    let old: UiState = serde_json::from_value(json!({"qat": [
+        {"id": "app.home", "label": "Home", "icon": "home"},
+        {"id": "app.home", "label": "Home", "icon": "table"},
+        {"id": "app.home", "label": "Home", "icon": "home", "params": {"context": "custom"}},
+        {"id": "insert.table", "label": "Home", "icon": "table"},
+        {"id": "insert.table", "params": {"rows": 2}, "label": "New Slide", "icon": "table"},
+    ]}))
+    .unwrap();
+    let new = crate::qat::QatItem::new("app.home", "Home", crate::icons::Icon::Home);
+    set_current(de);
+    let shown: Vec<String> = old.qat.iter().chain([&new]).map(|q| q.shown_label()).collect();
+    set_current(Lang::EN);
+    assert_eq!(shown, ["Start", "Home", "Home", "Home", "New Slide", "Start"]);
+}
+
 #[test]
 fn app_language_reports_and_changes_the_setting() {
     use_fixture("de", DE);
