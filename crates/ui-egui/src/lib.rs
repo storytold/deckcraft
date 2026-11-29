@@ -201,6 +201,8 @@ struct InputTarget {
     /// Dialog, palette or Backstage view over the canvas. A modal transition changes what a
     /// queued window-point click means even when the document and canvas layout are unchanged.
     dialog: Option<egui::Id>,
+    /// Preferences, which has a slot of its own beside `dialog`.
+    prefs: Option<egui::Id>,
     /// Command palette query *and* highlighted entry: the keyboard target moves with the
     /// selection even when the query does not.
     palette: Option<egui::Id>,

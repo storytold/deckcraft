@@ -132,14 +132,16 @@ pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context) {
     if ctx.embed_viewports() {
         // No OS windows here (the web build, tests): an in-app window stands in.
         let mut open = true;
+        // The palette and other dialogs are drawn later and read the same keys: Enter and Esc are theirs then.
+        let others = app.palette.is_some() || app.dialog.is_some();
         egui::Window::new(title(&d.id))
             .id(egui::Id::unique("deckcraft_preferences"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
             .open(&mut open)
-            .show(ctx, |ui| close = body(app, ui, &mut d));
-        cancel = !open || crate::framework::escape_pressed(ctx);
+            .show(ctx, |ui| close = body(app, ui, &mut d) && !(others && ui.input(|i| i.key_pressed(egui::Key::Enter))));
+        cancel = !open || (!others && crate::framework::escape_pressed(ctx));
     } else {
         let focus = d.fields.remove("focus").is_some();
         ctx.show_viewport_immediate(

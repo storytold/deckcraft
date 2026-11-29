@@ -632,6 +632,10 @@ fn start_screen_opens_the_palette_and_preferences() {
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
     h.run_steps(3);
     assert!(h.state().palette.is_some() && h.state().prefs.is_some(), "Preferences is modeless: the palette opens beside it");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().palette.is_none(), "Esc closes the palette");
+    assert!(h.state().prefs.is_some(), "and leaves Preferences open");
 }
 
 /// Ctrl+O still asks the app's open dialog on the start screen, and Alt+F opens the File tab with

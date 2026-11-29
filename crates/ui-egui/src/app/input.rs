@@ -15,6 +15,7 @@ impl SlideApp {
             canvas: self.canvas_rect.map(|r| [bits(r.min.x), bits(r.min.y), bits(r.max.x), bits(r.max.y)]),
             canvas_scale: bits(self.canvas_scale),
             dialog: self.dialog.as_ref().map(|d| egui::Id::unique(("dialog", d.id.as_str()))),
+            prefs: self.prefs.as_ref().map(|d| egui::Id::unique(("prefs", d.id.as_str()))),
             palette: self.palette.as_ref().map(|(q, sel)| egui::Id::unique(("palette", q.as_str(), *sel))),
             backstage: self.backstage.as_ref().map(|b| egui::Id::unique(("backstage", b.page.id()))),
             ribbon_tab: egui::Id::unique(("ribbon-tab", self.ui.tab.as_str())),
