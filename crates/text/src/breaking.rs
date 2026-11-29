@@ -82,6 +82,11 @@ fn is_cj_nonstarter(c: char) -> bool {
     )
 }
 
+/// A Thai letter, vowel, tone mark or digit.
+fn is_thai(c: char) -> bool {
+    matches!(u32::from(c), 0x0E00..=0x0E7F)
+}
+
 /// A character that continues a Latin-style word: a letter or digit that Unicode does not break
 /// between, as opposed to CJK ideographs, kana, spaces, punctuation and symbols such as `&` or `×`
 /// (which share the AL and AI line-break classes with letters).
@@ -94,7 +99,10 @@ fn is_word_char(c: char) -> bool {
 /// PowerPoint's differences: without `latinLnBrk` a word doesn't break after `/`, `\`, `?`, `!`, `}`
 /// or `+` inside a word (measured in PowerPoint 2016 for Windows; before an ideograph or a space
 /// the Unicode break stays), and Korean breaks only between words.
-pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, Vec<bool>) {
+/// Thai, which UAX #14 never breaks inside, breaks between its words (craft-text's dictionary).
+/// That pass runs only when `thai_words`: a paragraph that doesn't wrap never reads the soft breaks,
+/// so it skips the segmentation.
+pub(crate) fn break_opportunities(text: &str, latin_break: bool, thai_words: bool) -> (Vec<bool>, Vec<bool>) {
     let n = text.chars().count();
     let mut allowed = vec![false; n + 1];
     let mut mandatory = vec![false; n + 1];
@@ -112,6 +120,19 @@ pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, 
                 && let Some(m) = mandatory.get_mut(ci)
             {
                 *m = true;
+            }
+        }
+    }
+    // Between two Thai words, where UAX #14 gives no break (class SA).
+    if thai_words && text.chars().any(is_thai) {
+        for b in craft_text::segment::line_breaks(text, &craft_text::segment::Options::default()) {
+            let inside_thai = text.get(..b.offset).and_then(|t| t.chars().next_back()).is_some_and(is_thai)
+                && text.get(b.offset..).and_then(|t| t.chars().next()).is_some_and(is_thai);
+            if inside_thai
+                && let Some(&ci) = byte_to_char.get(&b.offset)
+                && let Some(a) = allowed.get_mut(ci)
+            {
+                *a = true;
             }
         }
     }
@@ -158,7 +179,7 @@ pub(crate) struct BreakParams<'a> {
 pub(crate) fn break_lines(p: &ParaShaped, params: &BreakParams) -> Vec<RawLine> {
     let BreakParams { first_w, rest_w, wrap, tab_stops, default_tab, x0_first, x0_rest, hang: hang_stop } = *params;
     let text: String = p.cells.iter().map(|c| c.ch).collect();
-    let (allowed, _) = break_opportunities(&text, p.props.latin_line_break.unwrap_or(false));
+    let (allowed, _) = break_opportunities(&text, p.props.latin_line_break.unwrap_or(false), wrap);
     let hang = p.props.hanging_punct.unwrap_or(false);
     let n = p.cells.len();
     let mut lines = vec![];
