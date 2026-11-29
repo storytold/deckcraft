@@ -81,8 +81,10 @@ impl SlideApp {
     /// `ui_setup` applies), so the runtime's zoom and DeckCraft's agree.
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
         let mode = if self.ui.brightness == crate::theme::Brightness::Dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
+        let lang = crate::i18n::Lang::from_pref(&self.ui.language);
+        let dir = if crate::i18n::is_rtl_lang(lang.code()) { craft_ui::runtime::env::Direction::Rtl } else { craft_ui::runtime::env::Direction::Ltr };
         // The slide show and the canvas read Ctrl/Cmd+wheel themselves, so a smooth Ctrl+wheel stays a wheel event.
-        let root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.ui_scale.clamp(0.5, 3.0))).ctrl_wheel_pinch(false);
+        let root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.ui_scale.clamp(0.5, 3.0))).direction(dir).ctrl_wheel_pinch(false);
         FrameInput::new(root).host(Arc::clone(&self.framework_host))
     }
 
