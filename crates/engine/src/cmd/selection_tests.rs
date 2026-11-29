@@ -135,6 +135,46 @@ fn eye_show_all_and_hide_all() {
     assert!(!flags(&s, a).0 && flags(&s, g).0 && flags(&s, e).0);
 }
 
+// @rcmola 2026-11-29 (#2454): Unlock All must reach locks inside nested groups, take one undo
+// step, and leave no step when nothing is locked.
+#[test]
+fn unlock_all_clears_nested_locks_in_one_undo_step() {
+    let (mut s, ids) = deck();
+    let (a, c, e, h) = (ids[0], ids[2], ids[4], ids[6]);
+    s.execute("shape.lock", &json!({"ids": [a, c], "locked": true})).unwrap();
+    // E sits two groups deep (G → H → E).
+    s.execute("shape.lock", &json!({"id": e, "locked": true})).unwrap();
+    assert!(flags(&s, a).1 && flags(&s, c).1 && flags(&s, e).1 && !flags(&s, h).1);
+    let n = s.doc().unwrap().history.undo.len();
+    s.execute("selection.unlockAll", &json!({})).unwrap();
+    for id in &ids {
+        assert!(!flags(&s, *id).1, "{id} still locked");
+    }
+    assert_eq!(s.doc().unwrap().history.undo.len(), n + 1, "one undo step");
+    s.execute("selection.unlockAll", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.len(), n + 1, "nothing locked: no undo step");
+    undo(&mut s);
+    assert!(flags(&s, a).1 && flags(&s, c).1 && flags(&s, e).1 && !flags(&s, h).1, "undo restores every lock");
+}
+
+// @rcmola 2026-11-29 (#2454): in Slide Master view Unlock All acts on the master being edited
+// (what the pane lists), and leaves the slides' locks alone.
+#[test]
+fn unlock_all_in_master_view_unlocks_the_master_not_the_slides() {
+    let (mut s, ids) = deck();
+    let a = ids[0];
+    s.execute("shape.lock", &json!({"id": a, "locked": true})).unwrap();
+    s.execute("view.slideMaster", &json!({"master": 0})).unwrap();
+    let on_master: Vec<u32> = s.doc().unwrap().shapes().iter().map(|sh| sh.id.0).collect();
+    assert!(!on_master.is_empty(), "the master has shapes to lock");
+    s.execute("shape.lock", &json!({"ids": on_master, "locked": true})).unwrap();
+    assert!(s.doc().unwrap().shapes().iter().all(|sh| sh.locked));
+    s.execute("selection.unlockAll", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shapes().iter().all(|sh| !sh.locked), "master shapes unlocked");
+    let slide_a = s.doc().unwrap().doc.slides.iter().find_map(|sl| deckcraft_model::find_shape(&sl.shapes, deckcraft_model::ShapeId(a)));
+    assert!(slide_a.is_some_and(|sh| sh.locked), "the slide's lock is untouched");
+}
+
 #[test]
 fn lock_group_with_its_child_targeted_leaves_child_locked() {
     let (mut s, ids) = deck();

@@ -1,4 +1,5 @@
-//! Selection pane: picking objects from the list, Show All and Hide All. Its other actions are
+// @rcmola 2026-11-29 (#2454): the module doc now names Unlock All, which lives here too.
+//! Selection pane: picking objects from the list, Show All, Hide All and Unlock All. Its other actions are
 //! ordinary commands: `shape.visible` (eye), `shape.lock` (padlock), `shape.rename`,
 //! `arrange.bringForward` / `arrange.sendBackward` (arrows) and `arrange.reorder` (drag and drop).
 
@@ -21,6 +22,17 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("selection.showAll", "Show All", ["Selection Pane"], None, "{} shows every object on the slide, inside groups too", has_slide, show_all),
         cmd!("selection.hideAll", "Hide All", ["Selection Pane"], None, "{} hides every top-level object on the slide", has_slide, hide_all),
+        // @rcmola 2026-11-29 (#2454): one command clears every lock on the slide, so the pane's
+        // Unlock All button, the CLI and MCP share it.
+        cmd!(
+            "selection.unlockAll",
+            "Unlock All",
+            ["Selection Pane"],
+            None,
+            "{} unlocks every object on the slide, inside groups too; one undo step, none when nothing is locked",
+            has_slide,
+            unlock_all
+        ),
     ]
 }
 
@@ -119,6 +131,31 @@ fn hide_all(s: &mut Session, _p: &Value) -> Result<Value> {
         for sh in crate::shapes_mut(doc, sel).ok_or_else(|| bad("selection.hideAll", "no slide"))? {
             sh.hidden = true;
         }
+        Ok(())
+    })?;
+    ok()
+}
+
+// @rcmola 2026-11-29 (#2454): Unlock All walks the whole tree like Show All, so a lock inside a
+// group is cleared too; a slide with nothing locked leaves no undo step.
+fn unlock_all(s: &mut Session, _p: &Value) -> Result<Value> {
+    let mut any_locked = false;
+    deckcraft_model::walk(s.doc()?.shapes(), &mut |sh, _| any_locked |= sh.locked);
+    if !any_locked {
+        return ok();
+    }
+    s.edit(|doc, sel| {
+        fn rec(v: &mut [Shape], depth: usize) {
+            for sh in v {
+                sh.locked = false;
+                if depth < 64
+                    && let Some(c) = sh.children_mut()
+                {
+                    rec(c, depth + 1);
+                }
+            }
+        }
+        rec(crate::shapes_mut(doc, sel).ok_or_else(|| bad("selection.unlockAll", "no slide"))?, 0);
         Ok(())
     })?;
     ok()

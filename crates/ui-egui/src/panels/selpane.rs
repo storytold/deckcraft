@@ -118,9 +118,25 @@ fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> egu
     resp.on_hover_text(label)
 }
 
-fn toolbar(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, has_sel: bool) {
+// @rcmola 2026-11-29 (#2454): which bulk lock buttons the toolbar shows: Lock Selected with two
+// or more objects selected, Unlock All while anything on the slide is locked (inside groups too).
+/// (show Lock Selected, show Unlock All)
+fn lock_buttons(selected: usize, shapes: &[Shape]) -> (bool, bool) {
+    let mut any_locked = false;
+    deckcraft_model::walk(shapes, &mut |sh, _| any_locked |= sh.locked);
+    (selected >= 2, any_locked)
+}
+
+// @rcmola 2026-11-29 (#2454): the toolbar also takes the selected ids and which bulk lock buttons
+// to show (`lock_buttons`), to offer Lock Selected and Unlock All only when they would do something.
+fn toolbar(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, selected: &[u32], (lock_selected, unlock_all): (bool, bool)) {
+    let has_sel = !selected.is_empty();
+    let mut show_all_id = None;
     ui.horizontal(|ui| {
-        if ui.add(egui::Button::new("Show All").stroke(Stroke::new(1.0, t.border))).clicked() {
+        // @rcmola 2026-11-29 (#2454): Show All's id is kept so Unlock All can hand it focus.
+        let show_all = ui.add(egui::Button::new("Show All").stroke(Stroke::new(1.0, t.border)));
+        show_all_id = Some(show_all.id);
+        if show_all.clicked() {
             run(app, "selection.showAll", json!({}));
         }
         if ui.add(egui::Button::new("Hide All").stroke(Stroke::new(1.0, t.border))).clicked() {
@@ -134,6 +150,35 @@ fn toolbar(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, has_sel: bool) {
                 run(app, "arrange.bringForward", json!({}));
             }
         });
+    });
+    // @rcmola 2026-11-29 (#2454): Lock Selected and Unlock All sit on a row of their own so the
+    // first row keeps fitting a narrow pane. Each button has a fixed id, so keyboard focus stays
+    // on it when the other one appears or goes away; both are ordinary egui buttons, reached by
+    // Tab and pressed by Space or Enter, and named by their visible label.
+    if !(lock_selected || unlock_all) {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if lock_selected {
+            let resp = ui.push_id("selpane_lock_selected", |ui| ui.add(egui::Button::new("Lock Selected").stroke(Stroke::new(1.0, t.border)))).inner;
+            if resp.on_hover_text("Lock every selected object").clicked() {
+                run(app, "shape.lock", json!({"ids": selected, "locked": true}));
+            }
+        }
+        if unlock_all {
+            let resp = ui.push_id("selpane_unlock_all", |ui| ui.add(egui::Button::new("Unlock All").stroke(Stroke::new(1.0, t.border)))).inner;
+            let had_focus = resp.has_focus();
+            if resp.on_hover_text("Unlock every object on the slide").clicked() {
+                run(app, "selection.unlockAll", json!({}));
+                // @rcmola 2026-11-29 (#2454): the button goes away once nothing is locked; a
+                // keyboard user's focus moves to Show All so it doesn't fall out of the pane (a
+                // mouse click leaves focus alone, so Show All isn't drawn as pressed).
+                if had_focus && let Some(id) = show_all_id {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+        }
     });
 }
 
@@ -171,9 +216,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     app.selpane.bind(st.uid);
     let rows = rows(st.shapes(), &app.selpane.collapsed);
     let selected: Vec<u32> = st.selection.shapes.iter().map(|i| i.0).collect();
-    let has_sel = !selected.is_empty();
+    // @rcmola 2026-11-29 (#2454): decided while the document is borrowed; `toolbar` then runs
+    // commands on `app`.
+    let lock = lock_buttons(selected.len(), st.shapes());
 
-    toolbar(app, ui, &t, has_sel);
+    toolbar(app, ui, &t, &selected, lock);
     ui.add_space(6.0);
 
     // The list has the keyboard while one of its rows has focus.

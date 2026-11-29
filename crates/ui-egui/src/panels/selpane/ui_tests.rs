@@ -257,3 +257,34 @@ fn arrow_keys_move_through_the_list_and_collapse_hides_children() {
     h.run_steps(2);
     assert!(h.query_by_label("D").is_some());
 }
+
+// @rcmola 2026-11-29 (#2454): the bulk lock buttons appear only when they would do something,
+// lock the whole selection in one undo step, and Unlock All clears locks inside groups too and
+// leaves keyboard focus in the pane when it goes away.
+#[test]
+fn lock_selected_and_unlock_all_buttons() {
+    let (mut h, _) = harness();
+    assert!(h.query_by_label("Lock Selected").is_none() && h.query_by_label("Unlock All").is_none(), "nothing selected or locked");
+    h.get_by_label("A").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Lock Selected").is_none(), "one object: the padlock does it");
+    h.get_by_label("C").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("Lock Selected").click();
+    h.run_steps(2);
+    assert!(shape(&h, "A").locked && shape(&h, "C").locked && !shape(&h, "B").locked);
+    h.get_by_label("Unlock All").click();
+    h.run_steps(2);
+    assert!(!shape(&h, "A").locked && !shape(&h, "C").locked);
+    assert!(h.query_by_label("Unlock All").is_none());
+    // A lock inside the group alone shows Unlock All; pressed from the keyboard, focus moves on.
+    h.get_by_label("Lock E").click();
+    h.run_steps(2);
+    h.get_by_label("Unlock All").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(!shape(&h, "E").locked);
+    assert!(h.query_by_label("Unlock All").is_none(), "nothing left to unlock");
+    assert!(h.get_by_label("Show All").is_focused(), "focus stays in the pane");
+}
