@@ -7356,6 +7356,13 @@ fn a_malformed_index_is_refused_not_read_as_omitted() {
         let err = s.execute("slide.selectSlides", &json!({ "indices": bad })).unwrap_err().to_string();
         assert!(err.contains("`indices` is a list"), "{bad}: {err}");
     }
+    // A PDF's `slides` is a list of indices or a range as text. Anything else is refused, not read
+    // as if it were left out (which exported every slide).
+    for bad in [json!(1), json!(true), json!({"from": 0})] {
+        let params = json!({"path": dir.join("d.pdf").to_string_lossy(), "format": "pdf", "slides": bad});
+        let err = s.execute("file.export", &params).expect_err(&format!("{params}")).to_string();
+        assert!(err.contains("`slides`") && err.contains("`file.export`"), "{params}: {err}");
+    }
     assert_eq!(s.doc().unwrap().doc, before, "a refused command changes nothing");
     assert!(!dir.exists(), "a refused export writes nothing");
 }

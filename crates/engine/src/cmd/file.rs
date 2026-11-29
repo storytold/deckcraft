@@ -408,7 +408,11 @@ pub fn pdf_options(p: &Value, count: usize) -> Result<deckcraft_pdf::PdfOptions>
                 .collect::<Result<Vec<_>>>()?,
         ),
         Some(Value::String(text)) if !text.trim().is_empty() => Some(parse_slide_range(text, count)?),
-        _ => None,
+        // Left out, null or blank text: every slide.
+        None | Some(Value::Null | Value::String(_)) => None,
+        Some(other) => {
+            return Err(bad("file.export", format!("`slides` must be a list of 0-based indices or a range as text such as \"1-3, 5\", not {other}")));
+        }
     };
     o.include_hidden = bool_or(p, "includeHidden", false);
     o.text_layer = bool_or(p, "textLayer", true);
