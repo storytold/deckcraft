@@ -115,7 +115,8 @@ impl PaneContent<Pane> for Content<'_, '_> {
         let (edge, size, min, max) = match pane {
             Pane::Thumbs => (PaneEdge::Start, 236.0, 150.0, 420.0),
             Pane::Outline => (PaneEdge::Start, 360.0, 240.0, 520.0),
-            Pane::Notes => (PaneEdge::Bottom, 160.0, 36.0, 400.0),
+            // Two lines of notes: the notes pane opens at its least height, as 0.19's did.
+            Pane::Notes => (PaneEdge::Bottom, 160.0, 78.0, 400.0),
             Pane::Task(_) => (PaneEdge::End, 300.0, 240.0, 520.0),
         };
         let mut spec = PaneSpec::new(self.title(pane), PaneState::docked(edge, size), vec2(size, size));
