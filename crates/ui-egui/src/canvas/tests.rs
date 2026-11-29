@@ -86,18 +86,8 @@ fn a_placeholder_that_inherits_its_box_has_a_resize_cursor() {
 }
 
 fn harness() -> Harness<'static, SlideApp> {
-<<<<<<< HEAD
     let mut h =
         crate::test_harness::harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(vec2(1200.0, 800.0)), |_| {});
-=======
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SlideApp::new(Session::with_new(), Services::default()),
-    );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }
@@ -214,23 +204,9 @@ fn app_with_table() -> (Harness<'static, SlideApp>, deckcraft_model::ShapeId) {
     let r = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 400.0, 80.0], "data": data})).unwrap();
     let id = deckcraft_model::ShapeId(r["id"].as_u64().unwrap() as u32);
     s.execute("edit.deselect", &json!({})).unwrap();
-<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(vec2(1200.0, 800.0)), |_| {});
     h.run_steps(2);
     (h, id)
-=======
-    let mut harness =
-        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            SlideApp::new(s, Services::default()),
-        );
-    // The app keeps requesting repaints, so step frames instead of run().
-    harness.run_steps(2);
-    (harness, id)
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 }
 
 /// Screen position of slide point (x, y).

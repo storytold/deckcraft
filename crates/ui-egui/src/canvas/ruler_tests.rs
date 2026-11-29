@@ -44,7 +44,6 @@ fn ruler(h: &mut Harness<'_, SlideApp>) -> serde_json::Value {
 #[test]
 fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let _gpu = crate::gpu_lock::gpu_lock();
-<<<<<<< HEAD
     let mut h = editing_harness();
     let words = Arc::new(OnceLock::new());
     let resolved_words = words.clone();
@@ -60,32 +59,6 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let (slide, scale) = (h.state().slide_rect().unwrap(), h.state().canvas_scale());
     let x0 = initial["x"].as_f64().unwrap() as f32;
     let rx = |q: f32| slide.min.x + (x0 + q) * scale;
-=======
-    let mut s = Session::with_new();
-    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let id = s.execute("insert.textBox", &json!({"rect": [100, 150, 500, 40]})).unwrap()["id"].as_u64().unwrap();
-    s.execute("text.edit", &json!({"id": id})).unwrap();
-    s.execute("text.insert", &json!({"text": "Name\tRole\tTeam"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.ruler = true;
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-    h.run_steps(3);
-    let (slide, k) = (h.state().slide_rect.unwrap(), h.state().canvas_scale);
-    let x0 = ruler(&mut h)["x"].as_f64().unwrap() as f32;
-    // The horizontal ruler runs along the top of the canvas.
-    let top = h.state().canvas_rect.unwrap().min.y;
-    let rx = |q: f32| slide.min.x + (x0 + q) * k;
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 
     let first = h.get_by_label(words.first_line_indent.as_str()).rect().center();
     drag(&mut h, first, Pos2::new(rx(36.0), first.y));
@@ -142,7 +115,6 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
 }
 
 fn editing_harness() -> Harness<'static, SlideApp> {
-<<<<<<< HEAD
     let mut session = Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let id = session.execute("insert.textBox", &json!({"rect": [100, 150, 500, 40]})).unwrap()["id"].as_u64().unwrap();
@@ -163,26 +135,6 @@ fn editing_harness() -> Harness<'static, SlideApp> {
             }
         }),
     );
-=======
-    let mut s = Session::with_new();
-    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let id = s.execute("insert.textBox", &json!({"rect": [100, 150, 500, 40]})).unwrap()["id"].as_u64().unwrap();
-    s.execute("text.edit", &json!({"id": id})).unwrap();
-    s.execute("text.insert", &json!({"text": "Item\t9.50"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.ruler = true;
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }
