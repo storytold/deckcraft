@@ -358,8 +358,10 @@ impl SlideApp {
         self.finish_document(&ctx, document_before);
         toast::note_missing_fonts(self);
         toast::show(self, &ctx);
+        // A dialog Esc or Enter closes here still owns that key when Preferences reads it next.
+        let dialog_open = self.dialog.is_some();
         dialogs::show(self, &ctx);
-        dialogs::show_preferences(self, &ctx);
+        dialogs::show_preferences(self, &ctx, dialog_open);
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, &ctx);
         self.framework_dialogs.run(ui);

@@ -125,7 +125,7 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
 
 /// Preferences in an OS window of its own: a normal title bar, movable, and modeless. The
 /// close button and Esc are Cancel, as they were for the in-window dialog.
-pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context) {
+pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context, dialog_open: bool) {
     let Some(mut d) = app.prefs.take() else { return };
     let mut close = false;
     let mut cancel = false;
@@ -133,7 +133,7 @@ pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context) {
         // No OS windows here (the web build, tests): an in-app window stands in.
         let mut open = true;
         // The palette and other dialogs are drawn later and read the same keys: Enter and Esc are theirs then.
-        let others = app.palette.is_some() || app.dialog.is_some();
+        let others = dialog_open || app.palette.is_some() || app.dialog.is_some();
         egui::Window::new(title(&d.id))
             .id(egui::Id::unique("deckcraft_preferences"))
             .collapsible(false)

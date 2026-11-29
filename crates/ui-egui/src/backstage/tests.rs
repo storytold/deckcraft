@@ -636,6 +636,15 @@ fn start_screen_opens_the_palette_and_preferences() {
     h.run_steps(3);
     assert!(h.state().palette.is_none(), "Esc closes the palette");
     assert!(h.state().prefs.is_some(), "and leaves Preferences open");
+    h.state_mut().dialog = Some(crate::dialogs::Dialog::new("autocorrect"));
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "Esc closes AutoCorrect");
+    assert!(h.state().prefs.is_some(), "and leaves Preferences open");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().prefs.is_none(), "with nothing above it, Esc cancels Preferences");
 }
 
 /// Ctrl+O still asks the app's open dialog on the start screen, and Alt+F opens the File tab with
