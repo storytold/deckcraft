@@ -1,8 +1,11 @@
 use super::{Backstage, Icon, Outcome, Page, SlideApp, Ui, Value, json};
 use crate::app::files::SaveOutcome;
 use craft::behavior::ColumnWidth;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::{Arrangement, Button, Link};
-use craft::ui::contract::{Bind, BodyCx, Entry, FieldLayout, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use craft::ui::contract::{
+    Bind, BodyCx, Entry, FieldLayout, Gap, LabelGap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth,
+};
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::CellAlign;
@@ -10,6 +13,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::Span;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+use craft::ui::runtime::env::{Overrides, with_env};
 use craft::ui::runtime::focus;
 use craft::ui::style::{TypeRole, Variant};
 use craft::ui::text::TextField;
@@ -41,6 +45,7 @@ pub(super) const PROPERTIES: [(&str, &str, &str); 7] = [
 /// A task's action beside its heading and explanation, sized by the controls and content.
 pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'static str, detail: &'static str, enabled: bool) -> bool {
     Row::new()
+        .gap(Gap::Section)
         .show(ui, |ui, _| {
             let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
@@ -62,7 +67,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
     let path = v.get("path").and_then(Value::as_str).map(str::to_string);
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
     let dirty = v.get("dirty").and_then(Value::as_bool).unwrap_or(false);
-    Text::new(title.to_string()).role(TypeRole::Heading).show(ui);
+    Text::new(title.to_string()).role(TypeRole::Display).tone(Tone::Accent).show(ui);
     Text::new(path.as_deref().unwrap_or("Not saved yet").to_string()).shade(Shade::Muted).show(ui);
     if let Some(path) = &path {
         Row::new().wrap(true).show(ui, |ui, _| {
@@ -79,7 +84,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
         });
     }
     Grid::new(&[ColumnWidth::Content, ColumnWidth::Content]).cells(CellAlign::Top).show(ui, |ui, _| {
-        Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+        Stack::new().wrap_width(WrapWidth::Column).gap(Gap::Section).show(ui, |ui, _| {
             if task_row(
                 ui,
                 Icon::Accessibility,
@@ -102,34 +107,40 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
         Stack::new().show(ui, |ui, _| {
             Text::new("Properties").role(TypeRole::Heading).show(ui);
             let props = v.get("properties").cloned().unwrap_or_default();
-            FieldGroup::new("Properties").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let readout = |ui: &mut Ui, label: &'static str, value: String| {
-                    Field::new(label).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
-                        Text::new(value.clone()).show(ui);
-                    });
-                };
-                if let Some(size) = v.get("bytes").and_then(Value::as_u64).map(format_bytes) {
-                    readout(ui, "Size", size);
-                }
-                readout(ui, "Slides", v.get("slides").and_then(Value::as_u64).unwrap_or(0).to_string());
-                readout(ui, "Hidden slides", v.get("hiddenSlides").and_then(Value::as_u64).unwrap_or(0).to_string());
-                for (i, (key, label, hint)) in PROPERTIES.iter().enumerate() {
-                    let saved = props.get(*key).and_then(Value::as_str).unwrap_or("").to_string();
-                    let Some(draft) = bs.props.get_mut(i) else { continue };
-                    Field::new(*label).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
-                        let response = TextField::new(*label, Bind::bound(draft)).placeholder(*hint).show(ui);
-                        if (response.text_lost_focus || response.submitted) && *draft != saved {
-                            // Losing focus can precede this field's body, so its draft must commit before it is refreshed.
-                            let mut params = serde_json::Map::new();
-                            params.insert((*key).to_string(), json!(draft.clone()));
-                            let _ = app.run("file.properties", Value::Object(params));
-                        } else if !focus::is_focused(ui.ctx(), response.response.id) && *draft != saved {
-                            draft.clone_from(&saved);
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                }
-                readout(ui, "Location", path.clone().unwrap_or_else(|| "Not saved yet".into()));
+            // The values stand in their own column, apart from the longest name ("Hidden slides").
+            let wide = |overrides: &mut Overrides| {
+                overrides.values.set(LabelGap::Section);
+            };
+            with_env(ui, wide, |ui| {
+                FieldGroup::new("Properties").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                    let readout = |ui: &mut Ui, label: &'static str, value: String| {
+                        Field::new(label).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
+                            Text::new(value.clone()).show(ui);
+                        });
+                    };
+                    if let Some(size) = v.get("bytes").and_then(Value::as_u64).map(format_bytes) {
+                        readout(ui, "Size", size);
+                    }
+                    readout(ui, "Slides", v.get("slides").and_then(Value::as_u64).unwrap_or(0).to_string());
+                    readout(ui, "Hidden slides", v.get("hiddenSlides").and_then(Value::as_u64).unwrap_or(0).to_string());
+                    for (i, (key, label, hint)) in PROPERTIES.iter().enumerate() {
+                        let saved = props.get(*key).and_then(Value::as_str).unwrap_or("").to_string();
+                        let Some(draft) = bs.props.get_mut(i) else { continue };
+                        Field::new(*label).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
+                            let response = TextField::new(*label, Bind::bound(draft)).placeholder(*hint).show(ui);
+                            if (response.text_lost_focus || response.submitted) && *draft != saved {
+                                // Losing focus can precede this field's body, so its draft must commit before it is refreshed.
+                                let mut params = serde_json::Map::new();
+                                params.insert((*key).to_string(), json!(draft.clone()));
+                                let _ = app.run("file.properties", Value::Object(params));
+                            } else if !focus::is_focused(ui.ctx(), response.response.id) && *draft != saved {
+                                draft.clone_from(&saved);
+                                ui.ctx().request_repaint();
+                            }
+                        });
+                    }
+                    readout(ui, "Location", path.clone().unwrap_or_else(|| "Not saved yet".into()));
+                })
             });
         });
     });
