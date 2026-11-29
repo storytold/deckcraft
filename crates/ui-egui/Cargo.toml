@@ -21,16 +21,7 @@ deckcraft-anim = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-media = { workspace = true }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
-<<<<<<< HEAD
 ttf-parser = "0.25"
-=======
-egui_extras = { workspace = true }
-craft-ui = { workspace = true }
-craft-host = { workspace = true }
-craft-keymap = { workspace = true }
-craft-theme = { workspace = true }
-craft-window = { workspace = true }
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

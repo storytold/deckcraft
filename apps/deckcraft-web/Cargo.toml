@@ -17,13 +17,6 @@ path = "src/main.rs"
 craft = { workspace = true, features = ["ui", "automation", "window", "settings", "font-catalog"] }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
-<<<<<<< HEAD
-=======
-# The page command API (storytold/craft-libs#413): window.deckcraft over the control channel.
-craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "0.1.0" }
-# The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "0.1.0" }
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 egui = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }

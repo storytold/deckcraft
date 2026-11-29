@@ -62,19 +62,11 @@ struct App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-<<<<<<< HEAD
         self.app.logic(ctx);
-=======
-        #[cfg(target_os = "macos")]
-        apple_events::poll(&self.1, &mut self.0, ctx);
-        self.0.logic(ctx);
-        self.0.close_path(ctx);
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
     /// runtime this frame's root values.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-<<<<<<< HEAD
         // egui-winit's WindowEvent::Focused arm emits WindowFocused. Only this pass's events
         // trigger a refresh; a second pass with no input cannot repeat the activation.
         if raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))) {
@@ -87,14 +79,6 @@ impl eframe::App for App {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
         self.panels.pump(Some(frame));
-=======
-        self.0.raw_input_hook(ctx, raw);
-        self.0.before_input(ctx);
-    }
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        deckcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
-        self.0.ui(ui);
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     }
     fn on_exit(&mut self) {
         self.app.leave();
@@ -351,14 +335,6 @@ fn main() -> eframe::Result {
             Backend::from_env()
         }
     };
-<<<<<<< HEAD
-=======
-    // `Default` lets winit choose, and winit takes Wayland whenever `WAYLAND_DISPLAY` is set.
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    let x11 = false;
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let native_wayland = !x11 && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|w| !w.is_empty());
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let backend = Backend::from_env();
     let decision = decide_for(PREFIX, backend, if cfg!(target_os = "macos") { TitleBarPref::Integrated } else { TitleBarPref::System });
@@ -410,7 +386,6 @@ fn main() -> eframe::Result {
         deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
         options,
         Box::new(move |cc| {
-<<<<<<< HEAD
             let ctx = &cc.egui_ctx;
             let _ = context.set(ctx.clone());
             #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -451,15 +426,6 @@ fn main() -> eframe::Result {
                     }
                     Err(error) => log::error!("control server: {error}"),
                 }
-=======
-            deckcraft_ui_egui::framework::install(&cc.egui_ctx, x11)?;
-            deckcraft_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
-            let mut app = SlideApp::new(Session::new(), services);
-            // Presenter View asks winit how many displays there are when a show starts.
-            #[cfg(all(unix, not(target_os = "macos")))]
-            if let Some(window) = cc.winit_window().cloned() {
-                app.services.displays = Some(Box::new(move || display_count(&window)));
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
             let mut app = SlideApp::new(ctx, platform)?;
             if !nightly {

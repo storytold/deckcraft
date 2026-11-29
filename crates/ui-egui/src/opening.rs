@@ -100,19 +100,8 @@ impl SlideApp {
             .show(ui, |ui, _| {
                 Text::new(format!("Reading the file: {secs:.0} s")).shade(Shade::Muted).show(ui);
             });
-<<<<<<< HEAD
         // BlockingOverlay::cancel emits Requested for its button and Escape for the key.
         if shown.output.closed.is_some() {
-=======
-            ui.add_space(6.0);
-            ui.weak(format!("Reading the file: {secs:.0} s"));
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if cancel || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || crate::framework::take_window_cancel(ctx) {
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             self.cancel_opening();
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -263,40 +252,8 @@ mod tests {
         }));
     }
 
-<<<<<<< HEAD
     /// Encoded host bytes of a deck; the file extension selects its format.
     fn saved_as(file: &str, slides: usize) -> (String, Vec<u8>) {
-=======
-    /// Opening a path displays progress; cancelling closes the progress window without opening the
-    /// deck.
-    #[test]
-    fn the_progress_window_shows_and_cancel_closes_it() {
-        use egui_kittest::kittest::Queryable;
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
-        // A read that never answers: the window stays until Cancel.
-        let (_tx, rx) = std::sync::mpsc::channel();
-        app.opening = Some(Opening { path: "/decks/Big deck.pptx".into(), started_ms: crate::now_ms(), generation: 1, rx });
-        let mut harness = egui_kittest::Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(egui::vec2(1000.0, 700.0))
-            .build_ui_state(
-                |ui, app: &mut SlideApp| {
-                    app.logic(ui.ctx());
-                    app.ui(ui);
-                },
-                app,
-            );
-        harness.run_steps(3);
-        harness.get_by_label("Opening Big deck.pptx…");
-        harness.get_by_label("Cancel").click();
-        harness.run_steps(2);
-        assert!(harness.state().opening.is_none());
-        assert_eq!(harness.state().session.documents().len(), 1);
-    }
-
-    /// A deck of `slides` slides saved as `file` (its extension picks the format).
-    fn saved_as(file: &str, slides: usize) -> String {
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         let mut s = Session::with_new();
         for _ in 1..slides {
             s.execute("slide.new", &serde_json::json!({})).unwrap();
@@ -359,24 +316,9 @@ mod tests {
     fn leaving_the_ppsx_show_keeps_the_deck_open() {
         let (path, bytes) = saved_as("leave.ppsx", 2);
         for leave in [egui::Key::Escape, egui::Key::ArrowRight] {
-<<<<<<< HEAD
             let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes.clone()));
             let mut harness = scripted(Session::new(), files);
             assert!(harness.state_mut().open_from_system(std::slice::from_ref(&path)).is_empty());
-=======
-            let mut app = SlideApp::new(Session::new(), crate::Services::default());
-            assert!(app.open_from_system(std::slice::from_ref(&path)).is_empty());
-            let mut harness = egui_kittest::Harness::builder()
-                .with_context_setup(crate::framework::install_headless)
-                .with_size(egui::vec2(1000.0, 700.0))
-                .build_ui_state(
-                    |ui, app: &mut SlideApp| {
-                        app.logic(ui.ctx());
-                        app.ui(ui);
-                    },
-                    app,
-                );
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             harness.run_steps(3);
             assert!(harness.state().show.is_some(), "the show is running");
             if leave == egui::Key::ArrowRight {
