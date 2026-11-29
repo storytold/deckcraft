@@ -99,5 +99,20 @@ fn shape_pattern_fill_keeps_preset_and_system_colors() {
         assert_eq!(recolored.fg, ColorRef::rgb(Rgba::from_hex("00FF00").unwrap()), "the hex submission reached the foreground");
         assert_eq!(recolored.bg, before.bg, "a foreground edit keeps the system background");
         assert_eq!(recolored.preset, picked.preset, "a foreground edit keeps the chosen pattern");
+        assert!(paints_color(&h, "Foreground color", egui::Color32::from_rgb(0, 255, 0)), "the opener shows the colour picked");
     }
+}
+
+/// Whether the button `label` paints `color` inside itself.
+fn paints_color(h: &Harness<'_, SlideApp>, label: &str, color: egui::Color32) -> bool {
+    fn any(shape: &egui::Shape, within: egui::Rect, color: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| any(shape, within, color)),
+            egui::Shape::Rect(rect) => rect.fill == color && within.contains_rect(rect.rect),
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == color && within.contains(vertex.pos)),
+            _ => false,
+        }
+    }
+    let button = h.get_by_role_and_label(Role::Button, label).rect().expand(0.5);
+    h.output().shapes.iter().any(|shape| any(&shape.shape, button, color))
 }
