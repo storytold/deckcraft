@@ -15,9 +15,22 @@ fn harness() -> Harness<'static, SlideApp> {
     let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.pane = Some("format".into());
     h.state_mut().ui.format_tab = "fill".into();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.pane = Some("format".into());
+    app.ui.format_tab = "effects".into();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     click(&mut h, "Effects");
     h

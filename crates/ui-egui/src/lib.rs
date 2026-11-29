@@ -19,6 +19,7 @@ pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
 pub mod flavor;
+pub mod framework;
 pub mod icons;
 pub mod media;
 pub mod menus;
@@ -211,6 +212,41 @@ pub struct SlideApp {
     fonts_noted: std::collections::HashSet<u64>,
     /// Frame and picture rendering measurements.
     pub perf: Perf,
+<<<<<<< HEAD
+=======
+    /// Synthetic input events (control channel `ui.click` etc.), injected one per frame.
+    pub(crate) synthetic: Vec<egui::Event>,
+    /// A synthetic batch has been injected but the UI pass has not acknowledged it. While this
+    /// is set no second batch is injected, so a hidden/discarded frame cannot replay an event.
+    synthetic_pending: bool,
+    /// Events queued while an older batch is still pending. They belong to the target at the time
+    /// they were queued, so a later document change cannot make them fall in behind the old batch
+    /// and get cleared with it.
+    synthetic_next: Vec<egui::Event>,
+    synthetic_next_target: Option<InputTarget>,
+    /// The exact events appended to the pending `RawInput`; retracted on a target change.
+    synthetic_injected: Vec<egui::Event>,
+    /// Where `synthetic_injected` was appended in `RawInput::events`. Retraction uses this
+    /// index so an identical host event earlier in the batch is never removed instead.
+    synthetic_injected_at: Option<usize>,
+    /// Identity of the last injected synthetic batch (for diagnostics).
+    synthetic_generation: u64,
+    /// Document/slide/canvas identity the queued/injected batch belongs to.
+    synthetic_target: Option<InputTarget>,
+    /// Focus identity the pending batch was injected with (the document window counts as none); a focus change
+    /// retracts it.
+    synthetic_focus: Option<egui::Id>,
+    /// The document window as a Tab stop, and when it takes the keyboard focus.
+    document_focus: app::DocumentFocus,
+    /// `RawInput::time` of the pass the batch was injected into. A logic-only callback leaves
+    /// `InputState` from the previous pass; comparing this value keeps retraction from draining
+    /// an unrelated batch out of that stale input.
+    synthetic_injected_time: Option<f64>,
+    /// Horizontal scroll offset (as `f32` bits) of each ribbon tab, recorded for
+    /// [`InputTarget`]. Scroll state is per tab in egui, so the identity is too.
+    ribbon_scroll: HashMap<String, u32>,
+    /// Monotonic identity for a new slide show instance (`start_show`).
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     show_instance: u64,
     /// An eyedropper waiting for a sample from the slide.
     pub eyedropper: Option<eyedropper::Armed>,
@@ -223,7 +259,33 @@ pub struct SlideApp {
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
+<<<<<<< HEAD
     /// Selection pane: folded groups and the Shift-run anchor.
+=======
+    /// The framework dialogs (the update prompt and check result), run once per pass after the
+    /// app's own UI.
+    pub framework_dialogs: craft_ui::dialog::DialogHost,
+    /// Who DeckCraft is to the framework's dialogs.
+    framework_host: std::sync::Arc<craft_host::Host>,
+    /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.
+    pending_copy: Option<String>,
+    /// Bounded screenshot completion slots for the control channel (egui 0.37 callbacks).
+    capture: capture::Capture,
+    styled: bool,
+    restyle: bool,
+    fonts_ready: bool,
+    last_time: f64,
+    /// When AutoRecover data was last written (monotonic seconds, not wall time).
+    pub last_recovery: f64,
+    /// Quit was confirmed (changes saved or discarded): let the window close.
+    pub quit_confirmed: bool,
+    pub(crate) notes_buf: (u64, usize, notes::Draft),
+    /// Faces borrowed from the font database for text the interface fonts can't draw (#101).
+    pub ui_fonts: uifonts::UiFonts,
+    /// Slide drag in the thumbnail pane or the Slide Sorter: the dragged slides and the drop gap.
+    pub(crate) thumb_drag: Option<thumbs::SlideDrag>,
+    /// Selection pane: folded groups, renaming, drag and drop.
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     pub selpane: selpane::State,
     pub(crate) align_to: Option<(Vec<deckcraft_model::ShapeId>, bool)>,
     /// The second document window, while open.
@@ -248,8 +310,12 @@ mod collection_scroll_tests;
 #[cfg(test)]
 mod compare_tests;
 #[cfg(test)]
+<<<<<<< HEAD
 #[path = "datetime_tests.rs"]
 mod datetime_tests;
+=======
+mod document_focus_tests;
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 #[cfg(test)]
 mod eyedropper_tests;
 #[cfg(test)]

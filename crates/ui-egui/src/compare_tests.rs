@@ -21,7 +21,22 @@ fn harness() -> (Harness<'static, SlideApp>, usize) {
     s.close_document(1);
     s.set_active(0);
     s.execute("review.compare", &json!({"name": "Q3 review.deckcraft", "data": rev})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness(s, Services::default());
+=======
+    let app = SlideApp::new(s, Services::default());
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(4);
     (h, n)
 }

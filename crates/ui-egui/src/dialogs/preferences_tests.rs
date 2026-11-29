@@ -20,6 +20,22 @@ fn interface_size<'a>(h: &'a Harness<'_, SlideApp>) -> Node<'a> {
     slider
 }
 
+<<<<<<< HEAD
+=======
+fn harness() -> Harness<'static, SlideApp> {
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        SlideApp::new(Session::with_new(), Services::default()),
+    );
+    // The app keeps asking for frames, so step instead of run().
+    h.run_steps(3);
+    h
+}
+
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 fn open_options(h: &mut Harness<'_, SlideApp>) {
     h.state_mut().open_dialog("preferences", json!({}));
     h.run_steps(3);

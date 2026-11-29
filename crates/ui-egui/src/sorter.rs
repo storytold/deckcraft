@@ -88,7 +88,208 @@ fn groups(doc: &Presentation) -> Vec<(Option<usize>, Vec<usize>)> {
     out
 }
 
+<<<<<<< HEAD
 /// Grid of slides with collapsible, editable and movable sections.
+=======
+struct Header<'a> {
+    uid: u64,
+    index: usize,
+    name: &'a str,
+    count: usize,
+    first: Option<u32>,
+}
+
+/// Render one slide-sorter section header, handle its collapse/drag interactions, and return the
+/// occupied rectangle.
+fn section_header(app: &mut SlideApp, ui: &mut Ui, h: &Header<'_>) -> Rect {
+    let t = Tokens::get(ui.ctx());
+    let width = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    let resp = ui.interact(r, ui.scope_id().with(("sorter-section", h.uid, h.index)), Sense::click_and_drag());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, h.name));
+    let open = h.first.is_none_or(|id| !app.sorter.collapsed.contains(&(h.uid, id)));
+    let dragging = app.sorter.drag.is_some_and(|(from, _)| from == h.index);
+    let bg = if dragging {
+        t.selected
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.card
+    };
+    let painter = ui.painter_at(r);
+    painter.rect_filled(r, CornerRadius::same(4), bg);
+    let chev = Rect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(24.0, 24.0));
+    let cresp = ui.interact(chev, ui.scope_id().with(("sorter-fold", h.uid, h.index)), Sense::click());
+    let fold = format!("{} {}", if open { "Collapse" } else { "Expand" }, h.name);
+    cresp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &fold));
+    icons::paint(&painter, chev.shrink(4.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim, h.first.is_none());
+    let renaming = app.sorter.renaming.clone().filter(|(uid, index, _)| *uid == h.uid && *index == h.index).map(|(_, _, text)| text);
+    let name_rect = Rect::from_min_max(pos2(r.min.x + 40.0, r.min.y + 4.0), pos2(r.max.x - 56.0, r.max.y - 4.0));
+    if let Some(mut buf) = renaming {
+        let edit_id = ui.scope_id().with(("sorter-rename", h.uid, h.index));
+        let out =
+            ui.put(name_rect, egui::TextEdit::singleline(&mut buf).id(edit_id).hint_text("Name").font(theme::bold(13.0)).margin(vec2(4.0, 2.0)));
+        let already = app.sorter.rename_started;
+        if !already {
+            out.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(buf.chars().count()));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), edit_id);
+            }
+            app.sorter.rename_started = true;
+        }
+        let (enter, esc) = (ui.input(|i| i.key_pressed(egui::Key::Enter)), crate::framework::escape_pressed(ui.ctx()));
+        // The frame that asks for focus has not had it yet; committing then would cancel the rename.
+        if already && (out.lost_focus() || enter || esc) {
+            app.sorter.renaming = None;
+            app.sorter.rename_started = false;
+            let trimmed = buf.trim();
+            if !esc && !trimmed.is_empty() && trimmed != h.name {
+                let _ = app.run("section.rename", json!({"index": h.index, "name": trimmed}));
+            }
+        } else if let Some((_, _, text)) = app.sorter.renaming.as_mut() {
+            *text = buf;
+        }
+    } else {
+        painter.text(pos2(name_rect.min.x, r.center().y), Align2::LEFT_CENTER, h.name, theme::bold(13.0), t.text);
+    }
+    painter.text(pos2(r.max.x - 16.0, r.center().y), Align2::RIGHT_CENTER, format!("({})", h.count), theme::font(12.0), t.text_dim);
+    if cresp.clicked()
+        && let Some(id) = h.first
+    {
+        let key = (h.uid, id);
+        if open {
+            app.sorter.collapsed.insert(key);
+        } else {
+            app.sorter.collapsed.remove(&key);
+        }
+    } else if resp.double_clicked() && app.sorter.renaming.is_none() {
+        app.sorter.renaming = Some((h.uid, h.index, h.name.to_string()));
+        app.sorter.rename_started = false;
+    }
+    let on_chevron = resp.interact_pointer_pos().is_some_and(|p| chev.contains(p));
+    if resp.drag_started() && !on_chevron && app.sorter.renaming.is_none() {
+        app.sorter.drag = Some((h.index, h.index));
+        app.thumb_drag = None;
+    }
+    let index = h.index;
+    let name = h.name.to_string();
+    resp.context_menu(|ui| {
+        if ui.button("Rename Section…").clicked() {
+            let mut d = crate::dialogs::Dialog::new("renameSection");
+            d.params = json!({"index": index, "name": name});
+            app.dialog = Some(d);
+            ui.close();
+        }
+        if ui.button("Add Section").clicked() {
+            if let Some(at) = app.session.active().map(|st| st.selection.slide) {
+                let _ = app.run("section.add", json!({"at": at}));
+            }
+            ui.close();
+        }
+        if ui.button("Remove Section").clicked() {
+            let _ = app.run("section.remove", json!({"index": index}));
+            ui.close();
+        }
+        if ui.button("Remove Section & Slides").clicked() {
+            let _ = app.run("section.remove", json!({"index": index, "slides": true}));
+            ui.close();
+        }
+        if ui.button("Move Section Up").clicked() {
+            let _ = app.run("section.move", json!({"index": index, "to": index.saturating_sub(1)}));
+            ui.close();
+        }
+        if ui.button("Move Section Down").clicked() {
+            let _ = app.run("section.move", json!({"index": index, "to": index + 1}));
+            ui.close();
+        }
+    });
+    r
+}
+
+struct Grid<'a> {
+    doc: &'a Presentation,
+    indices: &'a [usize],
+    cur: usize,
+    multi: &'a [SlideId],
+    tw: f32,
+    th: f32,
+}
+
+/// One section's thumbnails. Returns whether a thumbnail is still being drawn.
+fn place_slides(app: &mut SlideApp, ui: &mut Ui, g: &Grid<'_>, budget: &mut u32, rects: &mut Vec<(usize, Rect)>) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let ppp = ui.ctx().pixels_per_point();
+    let cols = ((ui.available_width() - 32.0) / (g.tw + 36.0)).floor().max(1.0) as usize;
+    let mut need_more = false;
+    let rows = g.indices.len().div_ceil(cols);
+    for row in 0..rows {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            for c in 0..cols {
+                let Some(&i) = g.indices.get(row * cols + c) else { break };
+                let (cell, resp) = ui.allocate_exact_size(vec2(g.tw + 36.0, g.th + 36.0), Sense::click_and_drag());
+                let label = format!("Slide {}", i + 1);
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                let img = crate::textures::device_pixel_rect(Rect::from_min_size(cell.min + vec2(18.0, 8.0), vec2(g.tw, g.th)), ppp);
+                rects.push((i, cell));
+                let p = ui.painter();
+                // Only cells in view (plus a little margin) ask for a thumbnail, so a deck bigger
+                // than the thumbnail cache does not evict its own thumbnails forever (#969).
+                let near = ui.clip_rect().expand2(vec2(0.0, 2.0 * cell.height())).intersects(cell);
+                let tex =
+                    if near { app.textures.thumb(ui.ctx(), g.doc, i, (img.width() * ppp).round() as u32, app.ui.grayscale, budget) } else { None };
+                match tex {
+                    Some(tex) => {
+                        p.image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        p.rect_filled(img, CornerRadius::ZERO, Color32::WHITE);
+                        need_more |= near;
+                    }
+                }
+                let id = g.doc.slides.get(i).map(|s| s.id);
+                let selected = i == g.cur || id.is_some_and(|id| g.multi.contains(&id));
+                p.rect_stroke(
+                    img.expand(if selected { 2.0 } else { 0.0 }),
+                    CornerRadius::same(3),
+                    Stroke::new(if selected { 3.0 } else { 1.0 }, if selected { t.accent } else { t.border }),
+                    egui::StrokeKind::Outside,
+                );
+                p.text(pos2(img.min.x, img.max.y + 12.0), Align2::LEFT_CENTER, format!("{}", i + 1), theme::font(12.0), t.text_dim);
+                if let Some(tr) = g.doc.slides.get(i).and_then(|s| s.transition.as_ref()).filter(|tr| tr.kind != "none") {
+                    p.text(pos2(img.max.x, img.max.y + 12.0), Align2::RIGHT_CENTER, format!("★ {}", tr.kind), theme::font(10.5), t.text_faint);
+                }
+                if resp.clicked() {
+                    let (shift, add) = ui.input(|inp| (inp.modifiers.shift, inp.modifiers.command));
+                    if shift {
+                        let _ = app.run("slide.selectRange", json!({"to": i, "add": add}));
+                    } else if add {
+                        if let Some(id) = id {
+                            let _ = app.run("slide.selectSlides", json!({"ids": [id.0], "add": true}));
+                        }
+                    } else {
+                        let _ = app.run("slide.go", json!({"index": i}));
+                    }
+                }
+                if resp.double_clicked() {
+                    let _ = app.run("slide.go", json!({"index": i}));
+                    app.ui.view = crate::ViewMode::Normal;
+                }
+                if resp.drag_started() && app.sorter.drag.is_none() {
+                    crate::thumbs::start_slide_drag(app, i);
+                }
+                resp.context_menu(|ui| crate::thumbs::slide_menu(app, ui, i));
+            }
+        });
+    }
+    need_more
+}
+
+/// Grid of slides; click selects, double-click opens in Normal view, drag reorders.
+/// With sections, each one is a bar: add, rename, collapse, and drag the whole section.
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let Some(st) = app.session.active() else { return };
     let (uid, doc, cur) = (st.uid, st.doc.clone(), st.selection.slide);
@@ -107,6 +308,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         }
         keys.extend(slides.iter().map(|&index| Key::Slide(doc.slides[index].id)));
     }
+<<<<<<< HEAD
     let source = keyed(&keys, |key: &Key| *key);
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
@@ -122,6 +324,21 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
             } else {
                 let _ = app.run(&fired.command.id, fired.command.params);
+=======
+    let doc = st.doc.clone();
+    let cur = st.selection.slide;
+    let multi = st.selection.slides.clone();
+    let zoom = app.ui.sorter_zoom.clamp(0.5, 3.0);
+    let grouped = groups(&doc);
+    // Behind the thumbnails, which take the presses: the document's Tab stop and key target.
+    app.document_behind(ui, ui.available_rect_before_wrap());
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if ui.add(egui::Button::new("Add Section").stroke(Stroke::new(1.0, t.border))).clicked() {
+                let _ = app.run("section.add", json!({"at": cur}));
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
         }
         if Button::new(words.add_section.clone()).show(ui).clicked() {
@@ -242,6 +459,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
+<<<<<<< HEAD
 fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<Key>) {
     let selected: HashSet<_> = selection.items.iter().copied().collect();
     let mut ids: Vec<_> = doc.slides.iter().filter(|slide| selected.contains(&Key::Slide(slide.id))).map(|slide| slide.id.0).collect();
@@ -259,6 +477,16 @@ fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<K
 }
 
 fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Response, words: &SorterWords) {
+=======
+/// Notes Page: the slide on top and its notes underneath, on a page.
+pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let avail = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(avail, CornerRadius::ZERO, t.canvas);
+    if app.session.active().is_some() {
+        app.document_widget(ui, avail, Sense::click());
+    }
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     let Some(st) = app.session.active() else { return };
     let Some(section) = st.doc.sections.get(index) else { return };
     let (name, current, count) = (section.name.clone(), st.selection.slide, st.doc.sections.len());

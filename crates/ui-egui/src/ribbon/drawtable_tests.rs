@@ -33,6 +33,7 @@ fn table(h: &Harness<'_, SlideApp>) -> Option<(deckcraft_model::Table, deckcraft
 fn draw_a_table_split_it_and_erase_the_border() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(
         s,
         Services::default(),
@@ -40,6 +41,21 @@ fn draw_a_table_split_it_and_erase_the_border() {
         |_| {},
     );
     h.state_mut().ui.tab = "Insert".into();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.tab = "Insert".into();
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h.get_by_label("Table").click();
     h.run_steps(2);

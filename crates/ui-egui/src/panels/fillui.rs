@@ -231,6 +231,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         GradientShape::Path { path, .. } if path == "shape" => "Path",
         GradientShape::Path { .. } => "Radial",
     };
+<<<<<<< HEAD
     let types: Vec<_> = ["Linear", "Radial", "Rectangular", "Path"].into_iter().map(|k| Entry::new(k, Word::plain(k))).collect();
     let mut type_field = Field::new(Word::plain("Type"))
         .show(ui, |ui, _| Select::new(Word::plain("Type"), Bind::given(kind), &types).show(ui).events.committed().copied());
@@ -246,6 +247,57 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
             _ => GradientShape::Path { path: "circle".into(), focus },
         };
         out = Some(Gradient { shape, ..g.clone() });
+=======
+    ui.horizontal(|ui| {
+        let field = ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Type"));
+        let combo = egui::ComboBox::from_id_salt((id, "kind")).selected_text(kind).width(120.0).show_ui(ui, |ui| {
+            for k in ["Linear", "Radial", "Rectangular", "Path"] {
+                if ui.selectable_label(kind == k, k).clicked() && kind != k {
+                    let focus = match &g.shape {
+                        GradientShape::Path { focus, .. } => *focus,
+                        _ => [0.5, 0.5, 0.5, 0.5],
+                    };
+                    let shape = match k {
+                        "Linear" => GradientShape::Linear { angle: 90.0, scaled: false },
+                        "Rectangular" => GradientShape::Path { path: "rect".into(), focus },
+                        "Path" => GradientShape::Path { path: "shape".into(), focus },
+                        _ => GradientShape::Path { path: "circle".into(), focus },
+                    };
+                    out = Some(Gradient { shape, ..g.clone() });
+                }
+            }
+        });
+        let _ = combo.response.labelled_by(field.id);
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Direction"));
+        match &g.shape {
+            GradientShape::Linear { angle, .. } => {
+                for (l, a) in DIRECTIONS_LINEAR {
+                    let on = (angle - a).abs() < 0.5;
+                    if ui.selectable_label(on, l).on_hover_text(format!("{a}°")).clicked() {
+                        out = Some(Gradient { shape: GradientShape::Linear { angle: a, scaled: false }, ..g.clone() });
+                    }
+                }
+            }
+            GradientShape::Path { path, focus } => {
+                for (l, f) in DIRECTIONS_PATH {
+                    let on = focus.iter().zip(f).all(|(a, b)| (a - b).abs() < 1e-3);
+                    if ui.selectable_label(on, l.trim_start_matches("From ")).on_hover_text(l).clicked() {
+                        out = Some(Gradient { shape: GradientShape::Path { path: path.clone(), focus: f }, ..g.clone() });
+                    }
+                }
+            }
+        }
+    });
+    if let GradientShape::Linear { angle, .. } = &g.shape {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Angle"));
+            if let Some(a) = widgets::spinner(ui, &format!("{id}-angle"), "Angle", *angle, 15.0, "°", 70.0) {
+                out = Some(Gradient { shape: GradientShape::Linear { angle: a.rem_euclid(360.0), scaled: false }, ..g.clone() });
+            }
+        });
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     }
     match &g.shape {
         GradientShape::Linear { angle, scaled } => {

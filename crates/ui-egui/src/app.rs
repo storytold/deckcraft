@@ -19,14 +19,21 @@ use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 mod clipboard;
 mod commands;
 mod control;
+mod document_focus;
 pub(crate) mod files;
 mod frame;
 mod input;
 mod keys;
 mod playback;
 
+<<<<<<< HEAD
 pub(crate) use commands::GRID_SPACING_RANGE;
 pub(crate) use files::FileOperation;
+=======
+#[cfg(test)]
+pub(crate) use clipboard::{OBJECTS_MARKER, system_clipboard_text};
+pub(crate) use document_focus::DocumentFocus;
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 #[cfg(test)]
 pub(crate) use files::web_image_files;
 pub(crate) use keys::QAT_CLAIMS;
@@ -186,17 +193,51 @@ impl SlideApp {
             status: None,
             opening: None,
             fonts_noted: Default::default(),
+<<<<<<< HEAD
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
+=======
+            perf: Perf { frame_ms: 0.0, render_ms: 0.0, fps: 0.0 },
+            synthetic: vec![],
+            synthetic_pending: false,
+            synthetic_next: vec![],
+            synthetic_next_target: None,
+            synthetic_injected: vec![],
+            synthetic_injected_at: None,
+            synthetic_generation: 0,
+            synthetic_target: None,
+            synthetic_focus: None,
+            document_focus: DocumentFocus::default(),
+            synthetic_injected_time: None,
+            ribbon_scroll: HashMap::new(),
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+<<<<<<< HEAD
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
+=======
+            updates_rt: updates_ui::Runtime::default(),
+            framework_dialogs: craft_ui::dialog::DialogHost::new(),
+            framework_host: crate::framework::host(),
+            pending_copy: None,
+            capture: capture::Capture::default(),
+            styled: false,
+            restyle: true,
+            fonts_ready: false,
+            last_time: 0.0,
+            last_recovery: 0.0,
+            quit_confirmed: false,
+            notes_buf: (0, usize::MAX, notes::Draft::default()),
+            ui_fonts: uifonts::UiFonts::default(),
+            thumb_drag: None,
+            selpane: selpane::State::default(),
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             align_to: None,
             doc_window: None,
             sorter: Default::default(),
@@ -381,7 +422,24 @@ impl SlideApp {
             self.poll_opening();
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
+<<<<<<< HEAD
             self.take_file_answers();
+=======
+            // Inbox results are host file bytes and do not need fonts or a painted frame. A
+            // window that starts hidden must still apply a file picked before its first UI pass.
+            self.drain_inbox();
+        }
+        self.drain_screenshots();
+        // `raw_input_hook` ran before this logic pass. This is normally a no-op now that
+        // target-changing work is deferred for a live batch; it still covers a target change
+        // made by other logic, and keeps a logic-only batch pending for the next hook.
+        self.retract_synthetic_after_logic(ctx);
+        // Queued/settling screenshots force the bounded hidden paints they need; issued ones
+        // rely on the screenshot command and the completion callback, with only a deadline wake.
+        self.capture.request_paint_if_needed(ctx, web_time::Instant::now());
+        if !self.synthetic.is_empty() || !self.synthetic_next.is_empty() || self.synthetic_pending {
+            ctx.request_repaint();
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         }
         self.autosave_if_due(ctx);
         self.tick_media_clock(ctx);
@@ -401,7 +459,35 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+<<<<<<< HEAD
         let started = craft::platform::clock::monotonic_ms();
+=======
+        self.ui_inner(ui);
+        // The last writer (all panels, dialogs, the custom producer and deferred child windows)
+        // has run. Observe the actual custom descriptor for this pass, then reconcile the reset
+        // lifetime against the actual committed output. This also runs for discarded passes.
+        self.ime_frame_viewport = Some(ctx.viewport_id());
+        let custom = self.observe_ime(&ctx);
+        self.finalize_ime_reset(&ctx, custom);
+    }
+
+    /// Run the admitted root UI pass, including setup gating, panels, canvas, dialogs, overlays, and
+    /// show mode.
+    fn ui_inner(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.ime_frame_viewport = Some(ctx.viewport_id());
+        self.ime_pending = None;
+        let document_before = self.document_focus.drawn.take();
+        if !self.ui_setup(&ctx) {
+            // This pass is discarded for the new fonts. The input events were already consumed
+            // by egui, so keep them queued for the next frame instead of silently losing them.
+            self.requeue_injected_synthetic();
+            return;
+        }
+        let t0 = now_ms();
+        let t = theme::Tokens::get(&ctx);
+        self.note_ui_text(&ctx);
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
@@ -430,6 +516,7 @@ impl SlideApp {
                 } else {
                     backstage::page(app, ui, cx);
                 }
+<<<<<<< HEAD
                 app.shell_body_end(ui);
             })
             .page_kind(page_kind)
@@ -489,6 +576,18 @@ impl SlideApp {
             self.set_status(format!("Could not save settings: {error}"));
         }
         self.notices.clone().show(ui);
+=======
+            }
+        });
+        self.finish_document(&ctx, document_before);
+        toast::note_missing_fonts(self);
+        toast::show(self, &ctx);
+        dialogs::show(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        updates_ui::show(self, &ctx);
+        self.framework_dialogs.run(ui);
+        menus::palette(self, &ctx);
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }

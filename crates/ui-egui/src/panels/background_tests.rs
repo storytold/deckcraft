@@ -13,10 +13,23 @@ use crate::{Services, SlideApp};
 /// 1×1 PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+<<<<<<< HEAD
 fn harness(session: Session) -> Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.tab = "Design".into();
     h.state_mut().ui.pane = Some("background".into());
+=======
+fn harness(mut app: SlideApp) -> Harness<'static, SlideApp> {
+    app.ui.tab = "Design".into();
+    app.ui.pane = Some("background".into());
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }

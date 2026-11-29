@@ -26,6 +26,7 @@ fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
 #[test]
 fn turn_guides_on_drag_one_and_drop_it_off_the_slide() {
     let _gpu = crate::gpu_lock::gpu_lock();
+<<<<<<< HEAD
     let mut session = Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     session.prefs.snap_to_grid = true;
@@ -46,6 +47,22 @@ fn turn_guides_on_drag_one_and_drop_it_off_the_slide() {
             }
         }),
     );
+=======
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let app = SlideApp::new(s, Services::default());
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     let words = words.get().unwrap();
     h.state_mut().run("view.guides", json!({"on": true})).unwrap();

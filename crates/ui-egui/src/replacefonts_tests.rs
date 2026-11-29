@@ -15,8 +15,26 @@ fn harness() -> Harness<'static, SlideApp> {
     s.execute("text.exit", &json!({})).unwrap();
     s.execute("format.font", &json!({"family": "Comic Neue"})).unwrap();
     s.execute("format.size", &json!({"size": 40})).unwrap();
+<<<<<<< HEAD
     let builder = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0);
     let mut h = crate::test_harness::harness_with(s, Services::default(), builder, |_| {});
+=======
+    let app = SlideApp::new(s, Services::default());
+    // The product's default window. The Home ribbon overflows here with the bundled interface
+    // fonts; the ribbon's own edge chevron must make its Editing group reachable instead of the
+    // regression widening the fixture past the width the app actually opens at.
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }

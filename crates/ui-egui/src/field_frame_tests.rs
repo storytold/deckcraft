@@ -12,9 +12,25 @@ use serde_json::json;
 
 use crate::{Services, SlideApp};
 
+<<<<<<< HEAD
 fn harness() -> Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
     h.state_mut().ui.brightness = Default::default();
+=======
+fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    // The app keeps asking for frames, so step instead of run().
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h
 }

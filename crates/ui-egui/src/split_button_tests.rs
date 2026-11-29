@@ -21,8 +21,20 @@ fn harness(tab: &str) -> (Harness<'static, SlideApp>, [ShapeId; 2]) {
         ids[i] = ShapeId(r["id"].as_u64().unwrap() as u32);
     }
     s.execute("selection.select", &json!({"ids": [ids[0].0, ids[1].0]})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
     h.state_mut().ui.tab = tab.into();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.tab = tab.into();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     (h, ids)
 }

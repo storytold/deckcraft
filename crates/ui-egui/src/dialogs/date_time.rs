@@ -35,6 +35,7 @@ pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
     rows
 }
 
+<<<<<<< HEAD
 /// Opens date format, language and automatic updating settings.
 pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     HostedParamDialog::new(ctx, "dateTime", DialogFields::new(), |fields| {
@@ -46,6 +47,35 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                     && let Some((kind, _)) = rows.first()
                 {
                     fields.set("format", *kind);
+=======
+/// Render language and format controls; OK applies `insert.dateTime`, and the return value says
+/// whether the dialog should close.
+pub(super) fn date_time_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+    ui.set_min_width(440.0);
+    ui.label("Available formats:");
+    let lang = d.get("language", "en-US");
+    let rows = date_rows(&lang);
+    if !rows.iter().any(|(k, _)| *k == d.get("format", "datetime1"))
+        && let Some((k, _)) = rows.first()
+    {
+        d.fields.insert("format".into(), (*k).to_string());
+    }
+    let format = d.get("format", "datetime1");
+    egui::ScrollArea::vertical().max_height(280.0).min_scrolled_height(220.0).auto_shrink([false, false]).show(ui, |ui| {
+        for (kind, sample) in &rows {
+            if ui.selectable_label(format == *kind, sample).clicked() {
+                d.fields.insert("format".into(), (*kind).to_string());
+            }
+        }
+    });
+    let lang_label = DATE_LANGS.iter().find(|(k, _)| *k == lang).map(|(_, l)| *l).unwrap_or("English (United States)");
+    ui.horizontal(|ui| {
+        ui.label("Language:");
+        let opened = egui::ComboBox::from_id_salt("date-lang").selected_text(lang_label).width(240.0).show_ui(ui, |ui| {
+            for (k, l) in DATE_LANGS {
+                if ui.selectable_label(lang == *k, *l).clicked() {
+                    d.fields.insert("language".into(), (*k).to_string());
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 }
                 let current = fields.text("format").map(str::to_owned);
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);

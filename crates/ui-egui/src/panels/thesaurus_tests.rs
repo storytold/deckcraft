@@ -17,8 +17,24 @@ fn thesaurus_pane_swaps_the_word_at_the_caret() {
     s.execute("text.edit", &json!({"id": id})).unwrap();
     s.execute("text.insert", &json!({"text": original})).unwrap();
     s.execute("text.edit", &json!({"id": id, "at": [0, 6]})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness(s, Services::default());
     h.state_mut().ui.tab = "Review".into();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.tab = "Review".into();
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     h.get_by_label("Thesaurus").click();
     h.run_steps(3);

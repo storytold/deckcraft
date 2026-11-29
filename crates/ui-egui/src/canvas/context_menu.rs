@@ -25,6 +25,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui, canvas: &Response, ask: Opti
         let view = app.canvas_view;
         app.squiggles.menu_word = app.session.active().and_then(|st| app.squiggles.word_at(st, view.to_doc(at), 4.0 / view.zoom));
     }
+<<<<<<< HEAD
     let Some(menu) = &app.canvas_menu else { return };
     let at = menu.at;
     let mut open = true;
@@ -32,6 +33,14 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui, canvas: &Response, ask: Opti
         let editing = app.session.active().and_then(|st| app.session.tool.editing_points(st).and_then(|id| st.shape(id).cloned()));
         if let Some(shape) = editing {
             edit_points_menu(app, ui, &shape);
+=======
+    // Real clicks only: with the canvas focused, egui's own context menu would close on Enter and Space.
+    let open = if resp.secondary_clicked() { Some(true) } else { resp.clicked_by(egui::PointerButton::Primary).then_some(false) };
+    egui::Popup::context_menu(resp).open_memory(open.map(egui::SetOpenCommand::Bool)).show(|ui| {
+        let editing = app.session.active().and_then(|d| app.session.tool.editing_points(d).and_then(|id| d.shape(id).cloned()));
+        if let Some(sh) = editing {
+            edit_points_menu(app, ui, &sh);
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             return;
         }
         if let Some(word) = app.squiggles.menu_word.clone() {

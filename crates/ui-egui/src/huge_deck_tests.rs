@@ -13,6 +13,7 @@ fn harness(n: usize) -> egui_kittest::Harness<'static, SlideApp> {
     for _ in 1..n {
         s.execute("slide.new", &json!({})).unwrap();
     }
+<<<<<<< HEAD
     crate::test_harness::harness(s, Services::default())
 }
 
@@ -28,6 +29,15 @@ fn step_uploads(h: &mut egui_kittest::Harness<'_, SlideApp>, frames: usize) -> u
     let before = renders(h);
     h.run_steps(frames);
     renders(h) - before
+=======
+    egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        SlideApp::new(s, Services::default()),
+    )
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 }
 
 /// Outline view of 2000 slides lays out the slides in view (and the current one), not all 2000

@@ -161,6 +161,7 @@ mod tests {
             },
             ..Default::default()
         };
+<<<<<<< HEAD
         let stray = DeckSettings { ui: UiState { zoom: Some(1.0e4), ..Default::default() }, ..Default::default() };
         for (name, settings) in [("hostile", hostile), ("stray", stray)] {
             let path = dir(name)?;
@@ -175,6 +176,22 @@ mod tests {
                 egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)),
                 |platform| platform.settings = Location::Dir(path.clone()),
             );
+=======
+        for ui in [hostile.clone().sanitized(), UiState { zoom: Some(1.0e4), ..Default::default() }] {
+            let mut app = crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+            // The second case is not sanitized: the canvas keeps a stray zoom in range itself.
+            app.ui = ui;
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(crate::framework::install_headless)
+                .with_size(egui::vec2(1200.0, 800.0))
+                .build_ui_state(
+                    |ui, app: &mut crate::SlideApp| {
+                        app.logic(ui.ctx());
+                        app.ui(ui);
+                    },
+                    app,
+                );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             h.run_steps(4);
             assert_eq!(h.state().ui.zoom, expected.ui.zoom);
             let scale = h.state().canvas_scale();

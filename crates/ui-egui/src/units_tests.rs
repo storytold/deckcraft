@@ -11,8 +11,19 @@ use crate::{Services, SlideApp};
 use deckcraft_engine::Session;
 use deckcraft_geom::Unit;
 
+<<<<<<< HEAD
 fn harness(session: Session) -> Harness<'static, SlideApp> {
     crate::test_harness::harness(session, Services::default())
+=======
+fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
+    Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    )
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 }
 
 /// A blank slide with one 2" x 1.5" rectangle at (1", 0.5"), selected.

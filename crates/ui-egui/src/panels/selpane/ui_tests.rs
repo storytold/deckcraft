@@ -23,8 +23,24 @@ fn harness() -> (Harness<'static, SlideApp>, Vec<u32>) {
     s.execute("shape.rename", &json!({"id": g, "name": "G"})).unwrap();
     s.execute("edit.select", &json!({"ids": []})).unwrap();
     ids.push(g);
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness(s, Services::default());
     h.state_mut().run("view.pane", json!({"pane": "selection"})).unwrap();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.pane = Some("selection".into());
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(3);
     (h, ids)
 }

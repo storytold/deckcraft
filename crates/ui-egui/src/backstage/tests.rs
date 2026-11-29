@@ -15,12 +15,22 @@ use serde_json::json;
 use crate::backstage::{Backstage, Page, PrintScope, SAVE_TYPES, print_page_size, print_params, print_slides};
 use crate::{Services, SlideApp};
 
+<<<<<<< HEAD
 fn harness(session: Session, files: Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness_with(
         session,
         Services::default(),
         Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
         |platform| platform.host = platform.host.with_files(files),
+=======
+fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     );
     h.run_steps(3);
     h
@@ -130,6 +140,7 @@ fn every_page_renders() {
 
 /// The New page heads its starter templates as production did, with a plain heading: nothing folds them away.
 #[test]
+<<<<<<< HEAD
 fn the_new_pages_templates_have_no_fold() {
     let mut h = new_app();
     h.state_mut().run("app.backstage", json!({"page": Page::New.id()})).unwrap();
@@ -139,6 +150,15 @@ fn the_new_pages_templates_have_no_fold() {
     assert!(
         view.query_all_by_label("Templates").all(|node| node.accesskit_node().data().is_expanded().is_none()),
         "the templates heading opens and closes nothing"
+=======
+fn new_tiles_keep_the_right_margin_in_a_narrow_window() {
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1000.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        new_app(),
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     );
     page_choice(&h, "Briefing");
 }
@@ -631,3 +651,60 @@ fn print_slides_follow_the_settings() {
     bs.print_layout = "slides";
     assert_eq!(print_page_size(&bs, &doc), (doc.slide_size.width as f32, doc.slide_size.height as f32), "slides print slide-shaped");
 }
+<<<<<<< HEAD
+=======
+
+/// Options in the File tab opens the Preferences dialog, and Cancel closes it (#782, #752).
+#[test]
+fn options_in_backstage_opens_preferences_and_cancel_closes_it() {
+    let mut h = harness(new_app());
+    h.get_by_label("File").click();
+    h.run_steps(3);
+    assert!(h.state().backstage_open());
+    h.get_by_label("Options").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some(), "Options opens Preferences dialog");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"));
+    h.query_all_by_role_and_label(Role::Button, "Cancel").next().expect("Cancel button").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "Cancel closes Preferences dialog");
+    assert!(h.state().backstage_open(), "Backstage remains open");
+}
+
+/// About replaces the account entry and still opens the credits dialog.
+#[test]
+fn about_has_product_links_and_credits_without_account_controls() {
+    let mut h = harness(new_app());
+    h.get_by_label("File").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Account").is_none());
+    click_nav(&h, "About");
+    h.run_steps(3);
+    assert_eq!(page(&h), Some(Page::About));
+    assert!(h.query_by_label("User Information").is_none());
+    assert!(h.query_by_label("Source on GitHub").is_some());
+    assert!(h.query_by_label("Join our community on Discord").is_some());
+    assert!(h.query_all_by_label("Appearance").next().is_some());
+    click_on_page(&h, "Credits");
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some());
+    assert!(h.query_by_label("Contributors").is_some());
+    assert!(h.query_by_label("Models").is_some());
+}
+
+/// At the 900-point minimum window width the About columns stack and Appearance stays on the page.
+#[test]
+fn about_appearance_stays_on_the_page_at_minimum_width() {
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        new_app(),
+    );
+    h.state_mut().run("app.backstage", json!({"page": "about"})).unwrap();
+    h.run_steps(3);
+    let r = h.query_all_by_role_and_label(Role::ComboBox, "Appearance").next().expect("Appearance selector").rect();
+    assert!(r.right() <= 900.0, "Appearance selector ends at {}, inside the window", r.right());
+}
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08

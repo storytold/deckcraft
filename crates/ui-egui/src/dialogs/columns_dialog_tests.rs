@@ -29,7 +29,22 @@ fn two_boxes() -> Harness<'static, SlideApp> {
 }
 
 fn harness_of(s: Session) -> Harness<'static, SlideApp> {
+<<<<<<< HEAD
     let mut h: Harness<'static, SlideApp> = crate::test_harness::harness(s, Services::default());
+=======
+    let app = SlideApp::new(s, Services::default());
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(4);
     h
 }

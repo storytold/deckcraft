@@ -19,8 +19,20 @@ fn picture_format(width: f32) -> Harness<'static, SlideApp> {
     let data = deckcraft_engine::cmd::base64_encode(&png);
     let id = s.execute("insert.picture", &json!({"data": data, "name": "a.png", "rect": [200, 100, 400, 250]})).unwrap()["id"].clone();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+<<<<<<< HEAD
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |_| {});
     h.state_mut().ui.tab = "Picture Format".into();
+=======
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.tab = "Picture Format".into();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(width, 900.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     h.run_steps(4);
     h
 }

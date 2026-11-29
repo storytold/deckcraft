@@ -9,6 +9,23 @@ use serde_json::json;
 use crate::test_harness::harness_with;
 use crate::{Services, SlideApp};
 
+<<<<<<< HEAD
+=======
+fn harness() -> Harness<'static, SlideApp> {
+    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    app.ui.tab = "Design".into();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 fn scheme(h: &Harness<'_, SlideApp>) -> deckcraft_color::ColorScheme {
     h.state().session.active().unwrap().doc.masters[0].theme.colors.clone()
 }

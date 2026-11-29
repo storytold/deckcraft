@@ -357,6 +357,7 @@ mod tests {
     use crate::Services;
     use crate::test_harness::Framed;
 
+<<<<<<< HEAD
     fn slides(count: usize) -> Result<Session, String> {
         let mut session = Session::with_new();
         for _ in 1..count {
@@ -372,6 +373,11 @@ mod tests {
             Services::default(),
             Harness::builder().with_size(vec2(1200.0, height)).with_step_dt(1.0 / 60.0),
             |app, ui| {
+=======
+    fn harness() -> Harness<'static, SlideApp> {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 app.logic(ui.ctx());
                 app.ui(ui);
                 if ui.ctx().current_pass_index() == 0 {
@@ -540,6 +546,7 @@ mod tests {
         }
         h.drop_at(to);
         h.run_steps(3);
+<<<<<<< HEAD
         let after: Vec<_> = deck(&h)?.doc.slides.iter().map(|slide| slide.id).collect();
         // An interior destination prevents the engine's end clamp from hiding an extra header in the index.
         let expected = [before[1], before[0], before[2], before[3]];
@@ -548,6 +555,48 @@ mod tests {
         h.state_mut().run("edit.undo", json!({}))?;
         assert_eq!(deck(&h)?.doc.slides.iter().map(|slide| slide.id).collect::<Vec<_>>(), before);
         Ok(())
+=======
+        let last = h.state().session.active().unwrap().doc.slides.len() - 1;
+        assert_eq!(thumbs_scroll(&h), 0.0, "the pane starts at the top");
+
+        // Jump to the last slide: the pane follows and reveals it.
+        h.state_mut().session.execute("slide.go", &json!({"index": last})).unwrap();
+        h.run_steps(120); // the scroll eases in over several frames
+        let jumped = thumbs_scroll(&h);
+        assert!(jumped > 100.0, "the pane scrolled to the last slide, offset {jumped}");
+
+        // One slide up was already on screen after that scroll: the pane holds still.
+        h.state_mut().session.execute("slide.go", &json!({"index": last - 1})).unwrap();
+        h.run_steps(120);
+        let held = thumbs_scroll(&h);
+        assert!((held - jumped).abs() < 1.0, "no re-scroll for a visible slide: {jumped} -> {held}");
+    }
+
+    /// A tall window, so every thumbnail of a small deck is on screen.
+    fn tall_harness(slides: usize) -> (Harness<'static, SlideApp>, Vec<u32>) {
+        let mut s = Session::with_new();
+        while s.doc().unwrap().doc.slides.len() < slides {
+            s.execute("slide.new", &json!({})).unwrap();
+        }
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 1600.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, app: &mut SlideApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                SlideApp::new(s, Services::default()),
+            );
+        h.run_steps(3);
+        let ids = order(&h);
+        (h, ids)
+    }
+
+    fn order(h: &Harness<'_, SlideApp>) -> Vec<u32> {
+        h.state().session.active().unwrap().doc.slides.iter().map(|s| s.id.0).collect()
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     }
 
     /// Equal slide ids in a new presentation cannot accept a drag from the old grid's document scope.

@@ -63,7 +63,18 @@ fn header_footer_apply_keeps_an_existing_date_format() {
             })
             .collect()
     };
+<<<<<<< HEAD
     let mut harness = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(vec2(1200.0, 900.0)), |_| {});
+=======
+    let mut harness =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SlideApp::new(session, crate::Services::default()),
+        );
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     harness.run_steps(2);
     assert_eq!(date_fields(harness.state()), vec!["datetime4".to_string()]);
     harness.state_mut().run("app.dialog", json!({"id": "headerFooter"})).unwrap();
@@ -79,6 +90,7 @@ fn export_dialog_writes_an_animated_gif() {
     let files = Arc::new(ScriptedFiles::new().saving_suggested());
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
+<<<<<<< HEAD
     let mut h = export_harness(session, files.clone());
     h.run_steps(2);
     h.state_mut().run("app.exportDialog", json!({})).unwrap();
@@ -109,6 +121,40 @@ fn export_dialog_writes_an_animated_gif() {
     let path = &written[0];
     assert_eq!(path.extension().unwrap(), "gif");
     let bytes = files.file(path).unwrap();
+=======
+    let mut harness =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SlideApp::new(session, services),
+        );
+    harness.run_steps(2);
+    harness.state_mut().run("app.exportDialog", json!({})).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Animated GIF (.gif)").click_accesskit();
+    harness.run_steps(2);
+    assert_eq!(harness.state().dialog.as_ref().and_then(|d| d.fields.get("fmt")).map(String::as_str), Some("gif"));
+    harness.get_by_label("Seconds per slide:");
+    harness.get_by_label("Loop forever").click_accesskit();
+    harness.run_steps(2);
+    // A range outside the deck keeps the dialog open with a message, and nothing is written.
+    harness.state_mut().dialog.as_mut().unwrap().fields.insert("gifTo".into(), "9".into());
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().dialog.is_some());
+    assert!(harness.state().status.as_ref().is_some_and(|(m, _)| m.contains("Slides")), "{:?}", harness.state().status);
+    assert!(!path.exists());
+    harness.state_mut().dialog.as_mut().unwrap().fields.insert("gifTo".into(), "2".into());
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().dialog.is_none(), "the dialog closes after exporting");
+    assert!(suggested.borrow().ends_with(".gif"), "{}", suggested.borrow());
+    let bytes = std::fs::read(&path).unwrap();
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     assert!(bytes.starts_with(b"GIF89a"));
     assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 960, "medium by default");
     assert!(!bytes.windows(11).any(|w| w == b"NETSCAPE2.0"), "Loop forever unticked: plays once");
@@ -117,6 +163,7 @@ fn export_dialog_writes_an_animated_gif() {
 /// The transparent PNG option omits the slide background from the exported pixels.
 #[test]
 fn export_dialog_writes_a_png_with_a_transparent_background() {
+<<<<<<< HEAD
     let files = Arc::new(ScriptedFiles::new().saving_suggested());
     let mut h = export_harness(deckcraft_engine::Session::with_new(), files.clone());
     h.run_steps(2);
@@ -130,6 +177,42 @@ fn export_dialog_writes_a_png_with_a_transparent_background() {
     let written = files.written();
     assert_eq!(written.len(), 1);
     let img = deckcraft_render::decode_image(&files.file(&written[0]).unwrap()).unwrap();
+=======
+    use egui::vec2;
+    use egui_kittest::kittest::Queryable as _;
+    use serde_json::json;
+
+    use crate::SlideApp;
+    let dir = std::env::temp_dir().join(format!("deckcraft-ui-png-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("slide.png");
+    let picked = path.to_string_lossy().to_string();
+    let services = crate::Services { pick_save: Some(Box::new(move |_: &str| Some(picked.clone()))), ..Default::default() };
+    let mut harness =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SlideApp::new(deckcraft_engine::Session::with_new(), services),
+        );
+    harness.run_steps(2);
+    harness.state_mut().run("app.exportDialog", json!({})).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Transparent background").is_none(), "PDF has no transparent background");
+    harness.get_by_label("JPEG image (current slide)").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Transparent background").is_none(), "nor has JPEG");
+    harness.get_by_label("PNG images (current slide)").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("Transparent background").click_accesskit();
+    harness.run_steps(2);
+    assert_eq!(harness.state().dialog.as_ref().and_then(|d| d.fields.get("pngTransparent")).map(String::as_str), Some("true"));
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().dialog.is_none(), "the dialog closes after exporting");
+    let img = deckcraft_render::decode_image(&std::fs::read(&path).unwrap()).unwrap();
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     assert_eq!(img.get_pixel(2, 2).0[3], 0, "the background is left out");
 }
 

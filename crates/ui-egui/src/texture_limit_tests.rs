@@ -10,6 +10,19 @@ use crate::show::commands::{ShowCommands, ShowWindow, run_command};
 use crate::test_harness::harness_with;
 use deckcraft_engine::Session;
 
+<<<<<<< HEAD
+=======
+fn harness(session: Session, size: egui::Vec2) -> egui_kittest::Harness<'static, SlideApp> {
+    egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(size).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        SlideApp::new(session, Services::default()),
+    )
+}
+
+>>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
 /// The tallest slide allowed (1 × 56): its thumbnails and presenter-view preview are tens of
 /// thousands of pixels high at their usual widths.
 fn tall_deck() -> Session {
