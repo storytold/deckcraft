@@ -151,6 +151,12 @@ pub fn show_preferences(app: &mut SlideApp, ctx: &egui::Context, dialog_open: bo
                 if focus {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                // The window's size is in points: when the interface size changes, ask for it again so the window
+                // grows or shrinks with its contents instead of clipping them.
+                let zoom = ui.ctx().zoom_factor().to_string();
+                if d.fields.insert("zoom".into(), zoom.clone()).is_some_and(|z| z != zoom) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(440.0, 330.0)));
+                }
                 cancel = ui.input(|i| i.viewport().close_requested()) || crate::framework::escape_pressed(ui.ctx());
                 // The dialog card colour, as the in-app window had.
                 let frame = egui::Frame::central_panel(ui.style()).fill(ui.visuals().window_fill);

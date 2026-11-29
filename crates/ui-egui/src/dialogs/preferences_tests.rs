@@ -44,7 +44,7 @@ fn dark(app: &SlideApp) -> bool {
 fn the_interface_size_slider_is_labelled_on_screen() {
     let mut h = harness();
     open_options(&mut h);
-    let label = h.query_by_label("Interface size:").expect("the slider's label is shown");
+    let label = h.query_by_role_and_label(egui::accesskit::Role::Label, "Interface size:").expect("the slider's label is shown");
     let slider = interface_size(&h);
     let (label, slider) = (label.rect(), slider.rect());
     assert!(label.max.x <= slider.min.x, "the label sits before the slider: {label:?}, {slider:?}");

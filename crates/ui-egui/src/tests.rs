@@ -1820,6 +1820,39 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     assert!(after > before + 0.3, "letting go applies the size dragged to: {before} -> {after}");
     assert!(harness.state().prefs.is_some(), "Preferences stays open");
 }
+/// Preferences › Interface size takes a typed percentage (Enter applies it and leaves Preferences open), and
+/// the 100% button puts the size back.
+#[test]
+fn interface_size_takes_a_typed_percentage_and_100_percent_resets_it() {
+    let mut harness =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SlideApp::new(Session::with_new(), Services::default()),
+        );
+    harness.run_steps(2);
+    harness.state_mut().run("app.preferences", json!({})).unwrap();
+    harness.run_steps(4);
+    let before = harness.state().ui.ui_scale;
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Interface size:").click();
+    harness.run_steps(1);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Interface size:").type_text("150");
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let typed = harness.state().ui.ui_scale;
+    assert!(typed > before + 0.3, "the typed percentage applies: {before} -> {typed}");
+    assert!(harness.state().prefs.is_some(), "Enter in the field leaves Preferences open");
+    harness.get_by_label("100%").click();
+    harness.run_steps(3);
+    let reset = harness.state().ui.ui_scale;
+    assert!(reset < typed && (reset - 1.0).abs() < 1e-6, "100% puts the size back: {typed} -> {reset}");
+}
+
 /// The status bar's zoom slider has no room for a visible label; it still needs an accessible
 /// name, and adding that name must not change the slider's shared control geometry at either
 /// size.

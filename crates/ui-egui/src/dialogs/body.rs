@@ -1357,15 +1357,34 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     let mut scale = pending.unwrap_or(app.ui.ui_scale);
     // Labelled like the Measurement units row below it. The egui 0.37 migration (#1350) dropped
     // the slider's own text and kept only its accessible name, which left a bare "1.00".
-    let r = ui
+    let (r, typed, reset) = ui
         .horizontal(|ui| {
-            ui.label("Interface size:");
-            ui.add(egui::Slider::new(&mut scale, 0.75..=1.75))
+            let label = ui.label("Interface size:");
+            let r = ui.add(egui::Slider::new(&mut scale, 0.75..=1.75).show_value(false)).labelled_by(label.id);
+            // The size as a percentage the user can type; it applies on Enter or when the field is left.
+            let mut text = d.fields.get("uiScaleText").cloned().unwrap_or_else(|| format!("{:.0}%", scale * 100.0));
+            let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(48.0)).labelled_by(label.id);
+            let typed = if field.lost_focus() {
+                d.fields.remove("uiScaleText");
+                // Enter here sets the size; it must not also press OK.
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                text.trim().trim_end_matches('%').trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(0.75, 1.75))
+            } else {
+                if field.has_focus() {
+                    d.fields.insert("uiScaleText".into(), text);
+                }
+                None
+            };
+            let reset = ui.add_enabled(scale != 1.0, egui::Button::new("100%")).on_hover_text("Reset the interface size").clicked();
+            (r, typed, reset)
         })
         .inner;
     let enabled = r.enabled();
     r.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(scale), "Interface size"));
-    if r.is_pointer_button_down_on() {
+    if let Some(v) = typed.or(reset.then_some(1.0)) {
+        app.ui.ui_scale = v;
+        d.fields.remove("uiScale");
+    } else if r.is_pointer_button_down_on() {
         if r.changed() || pending.is_some() {
             d.fields.insert("uiScale".into(), scale.to_string());
         }
