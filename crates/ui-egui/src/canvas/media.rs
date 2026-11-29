@@ -64,6 +64,7 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
         .scope_builder(UiBuilder::new().id_salt(("media_controls", id.0)).max_rect(room), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(space.view.rect));
             let controls = MediaControls::new(name, position, duration)
+                .over_picture()
                 .playing(playing)
                 .trim((clip.trim_start_ms as f64 / 1000.0, duration - clip.trim_end_ms as f64 / 1000.0))
                 .background_press(BarBackgroundPress::Absorb);

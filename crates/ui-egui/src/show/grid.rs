@@ -2,7 +2,8 @@ use super::zoom::{GRID_CAP, grid_indices};
 use crate::thumb_source::{self, ThumbKey};
 use craft::behavior::{Flow, ItemLayout as _, Proposal, ScrollPos, Selection};
 use craft::i18n::{Direction, Word};
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, Pad, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::theme::Mode;
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, Pad, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ThemeScope};
 use craft::ui::display::{Elide, Picture, Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -90,8 +91,10 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
     let indices = grid_indices(count);
     let room = ui.available_rect_before_wrap();
     let mut picked = None;
+    // The sheet stands on the show's dark surface in every theme, as the letterbox around the slide does.
     Stack::new()
         .fill()
+        .theme(ThemeScope::new().mode(Mode::Dark))
         .surface(SurfaceKind::Canvas)
         .pad(Pad::Roomy)
         .gap(Gap::None)

@@ -83,7 +83,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .fill()
         .command_scope(ShowCommands::SCOPE)
         .theme(ThemeScope::new().mode(Mode::Dark))
-        .surface(SurfaceKind::Background)
+        // The show's dark surface, as the audience letterbox and All slides sheet, so the pictures stand out.
+        .surface(SurfaceKind::Canvas)
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {

@@ -1,13 +1,13 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_target, run_media_cues, shapes_under_pointer, show_media};
+use super::media::{media_bar_height, media_bar_target, run_media_cues, shapes_under_pointer, show_media};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
-use craft::theme::ControlSize;
+use craft::theme::{ControlSize, Mode};
 use craft::timeline::ui::transport::MediaControls;
 use craft::ui::bars::BarBackgroundPress;
 use craft::ui::buttons::IconButton;
@@ -15,12 +15,16 @@ use craft::ui::canvas::{
     AppPaint, Canvas, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ToolHost, ViewCommands, ViewFit,
     ViewTarget, WheelScheme, tool_pass, with_canvas_space,
 };
-use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, BodyCx, Pad, Props as _, Show as _, ShowContainer as _, ThemeScope, clicked};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::texture_side;
 use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
+use craft::ui::style::TypeRole;
 use deckcraft_model::Presentation;
 use egui::{Rect, Ui, UiBuilder};
 use serde_json::json;
@@ -49,7 +53,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     };
     let Some(mut show) = app.show.take() else { return };
-    let now = frame::clock(&ctx);
+    let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
@@ -109,7 +113,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
-    bars::show(ui, show, p.doc, p.room);
+    bars::show(ui, show, p.doc, p.room, p.now);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
@@ -136,7 +140,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     navigation.trackpad_rotate = false;
     navigation.touch_gestures = false;
     if show.reading {
-        bars::show(ui, show, p.doc, p.room);
+        bars::show(ui, show, p.doc, p.room, p.now);
     }
     let mut media_wake = None;
     with_env(
@@ -155,9 +159,11 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                 .show(&mut child, |ui, body| {
                     let Some(mut pass) = tool_pass(&body.env) else { return };
                     let Some(mut space) = pass.space else { return };
-                    // The letterbox around the slide is the canvas's black pasteboard, under everything the show draws.
+                    // The letterbox around the slide is the canvas's black pasteboard, under everything the show draws;
+                    // the end screen has no slide, so it is black throughout.
                     let page = [PageFrame::new(DocRect::from_origin_size((0.0, 0.0), p.zoom.size))];
-                    Pasteboard::new(Word::plain("Slide show pasteboard"), &page).border(PageBorder::None).show_at(ui, body.rect);
+                    let pages: &[PageFrame] = if show.ended { &[] } else { &page };
+                    Pasteboard::new(Word::plain("Slide show pasteboard"), pages).border(PageBorder::None).show_at(ui, body.rect);
                     let given = show.view.zoom;
                     show.view = pass.view.unwrap_or_else(|| space.target());
                     // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
@@ -167,7 +173,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
                     if !show.reading {
-                        bars::show(ui, show, p.doc, p.room);
+                        bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
                     commands(bcx, show, p.doc, p.now, &p.zoom, out);
@@ -184,6 +190,14 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     }
                     media_wake = prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, pass.rect);
                     space.set_view(show.view);
+                    if show.ended {
+                        // The end screen is the black letterbox with its notice; the bar stays over it.
+                        end_notice(ui, pass.rect);
+                        return;
+                    }
+                    // A zoomed slide stays within the fitted picture: the letterbox bands, painted over it in the
+                    // picture slot and so under the controls, stay black.
+                    let fitted = fitted_picture(pass.rect, &target, &p.zoom);
                     with_canvas_space(ui, space, |ui| {
                         let frames = &show.frames;
                         let media = &app.media;
@@ -196,10 +210,45 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         .picture()
                         .show_at(ui, pass.rect);
                     });
+                    if show.zoomed {
+                        space.paint_picture(&ctx, letterbox(pass.rect, fitted));
+                    }
                 });
         },
     );
     media_wake
+}
+
+/// The slide's rect on screen when fitted to `rect`, as the unzoomed show draws it.
+fn fitted_picture(rect: Rect, target: &ViewTarget, zoom: &ShowZoomInputs<'_>) -> Rect {
+    let mut view = CanvasView::new(rect, Point::ZERO, 1.0);
+    ViewCommands::FitOnScreen.apply(&mut view, target, None, zoom.pixels_per_point, zoom.scheme);
+    Rect::from_two_pos(view.to_screen(Point::ZERO), view.to_screen(Point::new(zoom.size.width, zoom.size.height)))
+}
+
+/// The black bands of `room` around `picture`, as the projector's letterbox.
+fn letterbox(room: Rect, picture: Rect) -> Vec<egui::Shape> {
+    let picture = picture.intersect(room);
+    [
+        Rect::from_min_max(room.min, egui::pos2(room.max.x, picture.min.y)),
+        Rect::from_min_max(egui::pos2(room.min.x, picture.max.y), room.max),
+        Rect::from_min_max(egui::pos2(room.min.x, picture.min.y), egui::pos2(picture.min.x, picture.max.y)),
+        Rect::from_min_max(egui::pos2(picture.max.x, picture.min.y), egui::pos2(room.max.x, picture.max.y)),
+    ]
+    .into_iter()
+    .filter(|band| band.is_positive())
+    .map(|band| egui::Shape::rect_filled(band, 0.0, egui::Color32::BLACK))
+    .collect()
+}
+
+/// The end screen's notice, centred along the top in the show's muted light ink.
+fn end_notice(ui: &mut Ui, rect: Rect) {
+    let mut child = ui.new_child(UiBuilder::new().id_salt("show.end").max_rect(rect));
+    Stack::new().fill_width().theme(ThemeScope::new().mode(Mode::Dark)).pad(Pad::Roomy).show(&mut child, |ui, _| {
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Text::new(Word::plain("End of slide show, click to exit.")).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
+        });
+    });
 }
 
 fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass) {
@@ -226,7 +275,7 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
         show.view = view;
     }
     // A still pointer hides over everything, links included; the pen's and the magnifier's crosshair stay.
-    if !show.pen && !show.zoom_arm && show.hides_idle_cursor(show.hold.unwrap_or(p.now)) {
+    if !show.pen && !show.zoom_arm && show.hides_idle_cursor(p.now) {
         pass.hide_pointer(ui);
     }
 }
@@ -266,8 +315,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
     }
     let pointer = pointer::frame(ui.ctx()).pos;
     if let Some(at) = pointer.map(|p| view.to_doc(p)) {
-        // PLAN: assumed media_bar_target(doc, show, view: CanvasView, at: Point) -> Option<(ShapeId, MediaClip, Rect)> (show-w4)
-        if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at) {
+        let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
+        if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
             media_bar(app, ui, doc, doc_uid, id, &clip, rect);
         }
     }
@@ -309,6 +358,7 @@ fn media_bar(
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
     let playing = status.as_ref().is_some_and(|s| matches!(s.state, deckcraft_media::PlayState::Playing | deckcraft_media::PlayState::Loading));
     let mut controls = MediaControls::new(Word::plain("Media controls"), position, duration)
+        .over_picture()
         .playing(playing)
         .trim((clip.trim_start_ms as f64 / 1000.0, (duration - clip.trim_end_ms as f64 / 1000.0).max(0.0)))
         .background_press(BarBackgroundPress::Absorb);
