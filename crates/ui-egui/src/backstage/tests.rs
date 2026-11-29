@@ -143,6 +143,23 @@ fn the_new_pages_templates_have_no_fold() {
     page_choice(&h, "Briefing");
 }
 
+/// Home heads its new presentations and starter templates with plain page headings, as the New page does: neither
+/// folds away, and each keeps its link to the New page.
+#[test]
+fn the_home_pages_headings_have_no_fold() {
+    let mut h = new_app();
+    h.state_mut().run("app.backstage", json!({"page": Page::Home.id()})).unwrap();
+    h.run_steps(3);
+    let view = h.get_by_role_and_label(Role::Group, "File view");
+    for heading in ["New", "Templates"] {
+        let mut nodes = view.query_all_by_label(heading).filter(|node| !in_navigation(node)).peekable();
+        assert!(nodes.peek().is_some(), "Home has its {heading} heading");
+        assert!(nodes.all(|node| node.accesskit_node().data().is_expanded().is_none()), "the {heading} heading opens and closes nothing");
+    }
+    page_choice(&h, "More themes");
+    page_choice(&h, "More templates");
+}
+
 #[test]
 fn open_lists_recent_files_and_opens_one() {
     let dir = temp_dir("open");
