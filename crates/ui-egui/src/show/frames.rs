@@ -398,9 +398,7 @@ pub(crate) fn prepare(
     let clips = crate::media::slide_media(doc, slide);
     let hidden: Vec<_> = clips
         .iter()
-        .filter(|(id, _, clip)| {
-            clip.hide_while_not_playing && !media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)
-        })
+        .filter(|(id, _, clip)| clip.hidden_during_show(media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)))
         .map(|clip| clip.0)
         .collect();
     let animating = show.state.playing || show.state.trigger_playing();

@@ -1181,11 +1181,7 @@ mod tests {
         c.y_format = Some(r#"_-* #\ ##0\ "₽"_-;\-* #\ ##0\ "₽"_-;_-* "-"??\ "₽"_-;_-@_-"#.into());
         c.lang = Some("ru-RU".into());
         assert_eq!(c.axis_label(false, 800_000.0), "800\u{a0}000 ₽");
-<<<<<<< HEAD
-        // The zero section `"-"??\ "₽"`: each `?` shows an insignificant zero as a digit-wide space (ECMA-376 §18.8.31).
-=======
         // Excel shows each `?` of the zero section as a space.
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         assert_eq!(c.axis_label(false, 0.0), "-   ₽");
         // No format: General.
         assert_eq!(c.axis_label(true, 2.5), "2,5");
