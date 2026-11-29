@@ -114,6 +114,7 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _p
             HyperlinkDialog::new(current_link_of(app.session.active()), None)
                 .key("hyperlink".to_owned())
                 .place_groups(vec![LinkPlaceGroup::new("Slide Titles", places)])
+                .starting_place(0)
                 .parts(HyperlinkParts::Basic)
                 .held_ok(),
         ),

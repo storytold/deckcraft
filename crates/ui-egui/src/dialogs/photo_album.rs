@@ -49,9 +49,16 @@ fn album_json_id(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
+/// The album's items: the list the dialog keeps, or the JSON text of one that automation sets.
 fn items(fields: &DialogFields) -> Result<Vec<Value>, String> {
-    let value = fields.get("items").ok_or_else(|| "The picture list is invalid".to_string())?;
-    serde_json::to_value(value).ok().and_then(|value| value.as_array().cloned()).ok_or_else(|| "The picture list is invalid".to_string())
+    let list = match fields.get("items") {
+        Some(FieldValue::Json(Value::Array(list))) => Some(list.clone()),
+        Some(FieldValue::Text(raw) | FieldValue::Json(Value::String(raw))) => {
+            serde_json::from_str::<Value>(raw).ok().and_then(|value| value.as_array().cloned())
+        }
+        _ => None,
+    };
+    list.ok_or_else(|| "The picture list is invalid".to_string())
 }
 
 fn selected(fields: &DialogFields, list: &[Value]) -> Option<usize> {

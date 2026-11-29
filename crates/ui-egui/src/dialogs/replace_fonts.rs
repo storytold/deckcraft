@@ -62,8 +62,10 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, host: &mut Dialog
         format!("Replaced “{from}” with “{to}”.")
     };
     dialog.set_notes(vec![note.into()]);
+    // The Replace list is the fonts used now, the replacement among them, and starts on the first as on open.
     let used = app.run("font.used", json!({}))?;
+    let first = used.as_array().and_then(|rows| rows.first()).and_then(Value::as_str).unwrap_or_default().to_owned();
     dialog.set_field("used", FieldValue::Json(used));
-    dialog.set_field("from", FieldValue::Text(String::new()));
+    dialog.set_field("from", FieldValue::Text(first));
     Ok(())
 }

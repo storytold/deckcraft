@@ -85,6 +85,26 @@ fn create_inserts_the_album_in_one_step() {
     assert_eq!(texts, [text]);
 }
 
+/// Automation may set the items as JSON text, as production's field held them: the list shows them and OK inserts them.
+#[test]
+fn items_set_as_json_text_list_and_insert() {
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    let before = slides(&h);
+    h.state_mut().run("insert.photoAlbum", json!({})).expect("open");
+    h.run_steps(3);
+    control(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "items", "value": "[{\"text\":\"Hello\"}]"}));
+    h.run_steps(3);
+    assert!(h.query_by_label("The picture list is invalid").is_none(), "the list takes the items");
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(4);
+    assert!(slides(&h) > before, "the album went in");
+}
+
 #[test]
 fn update_reflows_the_open_album() {
     let data = deckcraft_engine::cmd::base64_encode(&png());

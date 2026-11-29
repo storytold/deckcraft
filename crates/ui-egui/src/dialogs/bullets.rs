@@ -19,7 +19,15 @@ const MAX_SIZE: f64 = 400.0;
 const MIN_START: i64 = 1;
 const MAX_START: i64 = 32767;
 
-fn styles(key: &'static str, label: &'static str, cells: &'static [(&'static str, &'static str)], default: &'static str, wide: bool) -> Param {
+/// The styles as a grid `columns` cells across.
+fn styles(
+    key: &'static str,
+    label: &'static str,
+    cells: &'static [(&'static str, &'static str)],
+    default: &'static str,
+    wide: bool,
+    columns: usize,
+) -> Param {
     let groups = vec![IconPickerGroup::new(
         "",
         cells
@@ -32,7 +40,7 @@ fn styles(key: &'static str, label: &'static str, cells: &'static [(&'static str
     )];
     Param::custom(key, label, move |ui, fields, _| {
         let selected = fields.text(key).map(str::to_owned);
-        let out = IconPicker::new(label, Bind::given(selected), &groups).search(IconPickerSearch::None).show(ui);
+        let out = IconPicker::new(label, Bind::given(selected), &groups).search(IconPickerSearch::None).columns(columns).show(ui);
         if let Some(picked) = out.picked {
             fields.set(key, picked);
         }
@@ -79,6 +87,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         &[("•", "•"), ("○", "○"), ("■", "■"), ("□", "□"), ("◆", "◆"), ("➢", "➢"), ("✓", "✓"), ("–", "–"), ("★", "★")],
                         "•",
                         false,
+                        5,
                     ),
                     Param::new("custom", "Custom character", ParamKind::text("")),
                 ],
@@ -100,6 +109,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         ],
                         "arabicPeriod",
                         true,
+                        4,
                     ),
                     Param::new("start", "Start at", ParamKind::int(Some(MIN_START), Some(MAX_START), MIN_START)),
                 ],

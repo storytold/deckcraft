@@ -1,8 +1,7 @@
 use craft::behavior::Mixed;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamLayout, ParamResult};
-use craft::ui::text::{AltText, AltTextField};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -28,28 +27,15 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         Mixed::Same(decorative) => fields.set("decorative", decorative),
         Mixed::Mixed => fields.set_mixed("decorative"),
     }
-    let row = Param::custom("text", PROMPT, |ui, fields, custom| {
-        let mut alt = AltText::parts(
-            fields.text("text").map_or(Mixed::Mixed, |text| Mixed::Same(text.to_owned())),
-            fields.bool("decorative").map_or(Mixed::Mixed, Mixed::Same),
-        );
-        let before = alt.clone();
-        let out = AltTextField::new(PROMPT, Bind::bound(&mut alt)).show(ui);
-        if alt != before {
-            if let Mixed::Same(text) = alt.text {
-                fields.set("text", text);
-            }
-            if let Mixed::Same(decorative) = alt.decorative {
-                fields.set("decorative", decorative);
-            }
-        }
-        custom.gesture(&out.events);
-        out.response
-    })
-    .companions(["decorative"])
-    .full_width();
+    // The instruction over the description, which spans the dialog, and the labelled check under it; a decorative
+    // object's description keeps its text and does not edit.
+    let rows = vec![
+        Param::read_only_text("prompt", "", PROMPT).full_width(),
+        Param::new("text", PROMPT, ParamKind::text("")).multiline(6).full_width().enabled_when("decorative", false),
+        Param::new("decorative", "Mark as decorative", ParamKind::bool(false)),
+    ];
     HostedParamDialog::new(ctx, "altText", fields, move |fields| {
-        ParamDialog::new("altText", "Alt Text", vec![row.clone()]).values(Bind::bound(fields)).layout(ParamLayout::Document).caption_column(true)
+        ParamDialog::new("altText", "Alt Text", rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
     })
 }
 
