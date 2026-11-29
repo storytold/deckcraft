@@ -1,0 +1,273 @@
+//! Wingman exposes document commands, never the desktop/file command dispatcher.
+use craft_wingman::Tool;
+use deckcraft_engine::cmd::{CommandSpec, parse_params};
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+
+const GROUPS: &[(&str, &str)] = &[
+    ("animation", "add clear get list move options painter painterApply remove set timing"),
+    (
+        "arrange",
+        "align bringForward bringToFront distribute flipHorizontal flipVertical group nudge regroup reorder rotateLeft rotateRight sendBackward sendToBack ungroup",
+    ),
+    ("chart", "data options type"),
+    ("comment", "add delete list next prev reply resolve"),
+    ("design", "applyIdea background colors effects fonts headerFooter hideBackgroundGraphics ideas slideSize theme themes variant variants"),
+    ("document", "inspect"),
+    ("draw", "inkToShape"),
+    ("edit", "delete deselect duplicate select selectAll"),
+    ("font", "replace used"),
+    (
+        "format",
+        "align alignCenter alignLeft alignRight anchor autofit bold bullets caps case clear color columns direction font fontDialog grow highlight indent italic justify language languageAll lineSpacing margins numbering outdent painter painterApply paragraph paragraphDialog rtl ruler shrink size spacing state strikethrough subscript superscript tabs textOutline textShadow textTransparency textWarp underline wrap",
+    ),
+    ("guide", "add delete list move"),
+    ("handout", "placeholders"),
+    ("insert", "chart dateTime icon icons slideNumber smartArt symbol table textBox wordArt zoom"),
+    ("master", "deleteLayout insertLayout insertPlaceholder placeholders preserve renameLayout"),
+    ("notes", "placeholders"),
+    ("picture", "adjust artisticEffect compress crop recolor recolors removeBackground reset style styles transparentColor"),
+    ("review", "accessibility replaceWord spelling spellingChange thesaurus"),
+    ("section", "add move remove removeAll rename"),
+    ("selection", "hideAll select showAll"),
+    (
+        "shape",
+        "addPoint adjust altText change closePath connect deletePoint deleteSegment editPoints effects fill flip freeform insert inspect line lock merge move moveHandle movePoint openPath pointType points presets quickStyle rename resize rotate segmentType setBounds setDefault sites sizePosition smoothCorners visible",
+    ),
+    (
+        "slide",
+        "actions colorAt delete duplicate first fromOutline go hide inspect last layout move new next notes previous rename reset selectRange selectSlides",
+    ),
+    ("smartArt", "addNode colors demote fromText layout nodes promote removeNode setNodes style toShapes toText"),
+    (
+        "table",
+        "borders cellAlign cellFill cellMargins columnWidth deleteColumn deleteRow distributeColumns distributeRows drawLine eraseLine insertColumnLeft insertColumnRight insertRowAbove insertRowBelow merge options rowHeight selectCells split style",
+    ),
+    ("text", "commit delete edit exit find get insert move replace select selectAll selectParagraph selectWord set"),
+    ("transition", "applyAll list options set timing"),
+    ("view", "closeMaster handoutMaster notesMaster slideMaster"),
+];
+
+fn admitted(id: &str) -> bool {
+    id.split_once('.')
+        .is_some_and(|(group, action)| GROUPS.iter().any(|(p, names)| *p == group && names.split_ascii_whitespace().any(|n| n == action)))
+}
+
+fn section(id: &str) -> &'static str {
+    match id.split_once('.').map(|(group, _)| group) {
+        Some("document") => "Inspect",
+        Some("slide" | "section") => "Slides",
+        Some("arrange" | "guide" | "edit" | "selection") => "Arrange",
+        Some("shape" | "draw") => "Shapes",
+        Some("format" | "font") => "Typography",
+        Some("text") => "Text",
+        Some("design" | "view" | "master" | "handout" | "notes") => "Design",
+        Some("insert") => "Insert",
+        Some("smartArt") => "Diagrams",
+        Some("chart") => "Charts",
+        Some("table") => "Tables",
+        Some("picture") => "Pictures",
+        Some("animation") => "Animation",
+        Some("transition") => "Transitions",
+        _ => "Review",
+    }
+}
+
+// Parameters such as colors, point lists and motion paths have several legal JSON shapes.
+// The engine owns those grammars; do not reduce them to strings in a guessed schema.
+#[derive(Clone, Copy)]
+enum Kind {
+    Any,
+    Number,
+    Index,
+    Bool,
+    Text,
+    Ids,
+    Rect,
+    Strings,
+    Series,
+    Object,
+}
+impl Kind {
+    fn of(id: &str, name: &str, about: &str) -> Self {
+        use Kind::*;
+        match (id, name) {
+            ("design.applyIdea", "id") => Text,
+            ("master.renameLayout" | "master.deleteLayout" | "view.slideMaster", "layout") | (_, "master") => Index,
+            (_, "id" | "index" | "rows" | "cols") => Index,
+            (_, "ids") => Ids,
+            (_, "rect") => Rect,
+            (
+                _,
+                "x" | "y" | "w" | "h" | "dx" | "dy" | "rot" | "by" | "deg" | "brightness" | "contrast" | "saturation" | "transparency" | "scaleW"
+                | "scaleH" | "tolerance" | "smoothing",
+            ) => Number,
+            ("format.size", "size") => Number,
+            ("shape.adjust", "value") => Number,
+            ("chart.data" | "insert.chart", "series") => Series,
+            ("chart.data" | "insert.chart", "categories") => Strings,
+            ("chart.options", "gridlines" | "dataLabels") => Bool,
+            ("slide.move", "from" | "to") => Index,
+            ("transition.set", "duration") => Number,
+            ("format.align", "align") | ("arrange.align", "edge" | "to") | ("shape.fill" | "design.background", "preset") => Text,
+            ("text.replace", "at") => Object,
+            ("text.find" | "text.replace", "text" | "with") => Text,
+            (_, "text" | "layout" | "preset" | "name" | "edge" | "family" | "scheme" | "dir" | "align" | "axis") => Text,
+            (_, "on" | "all" | "lockAspect" | "matchCase" | "wholeWords") => Bool,
+            _ if about.starts_with("bool") => Bool,
+            _ if about == "pt" || about.starts_with("pt (") => Number,
+            _ => Any,
+        }
+    }
+    fn schema(self) -> Value {
+        match self {
+            Self::Any => json!({}),
+            Self::Text => json!({"type":"string","maxLength":65536}),
+            Self::Object => json!({"type":"object"}),
+            Self::Bool => json!({"type":"boolean"}),
+            Self::Number => json!({"type":"number"}),
+            Self::Index => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
+            Self::Ids => json!({"type":"array","maxItems":512,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
+            Self::Rect => json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}),
+            Self::Strings => json!({"type":"array","maxItems":256,"items":{"type":"string","maxLength":1024}}),
+            Self::Series => {
+                json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","maxItems":256,"items":{"type":"number"}}},"required":["name","values"]}})
+            }
+        }
+    }
+    fn accepts(self, v: &Value) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Text => v.as_str().is_some_and(|s| s.len() <= 65536),
+            Self::Bool => v.is_boolean(),
+            Self::Object => v.is_object(),
+            Self::Number => v.is_number(),
+            Self::Index => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
+            Self::Ids => v.as_array().is_some_and(|a| a.len() <= 512 && a.iter().all(|x| Self::Index.accepts(x))),
+            Self::Rect => v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
+            Self::Strings => v.as_array().is_some_and(|a| a.len() <= 256 && a.iter().all(|x| x.as_str().is_some_and(|s| s.len() <= 1024))),
+            Self::Series => v.as_array().is_some_and(|a| {
+                a.len() <= 32
+                    && a.iter()
+                        .all(|s| s["name"].is_string() && s["values"].as_array().is_some_and(|v| v.len() <= 256 && v.iter().all(Value::is_number)))
+            }),
+        }
+    }
+}
+
+struct Entry {
+    spec: &'static CommandSpec,
+    name: String,
+    tool: Tool,
+    keys: Vec<(&'static str, Kind)>,
+    required: Vec<&'static str>,
+}
+fn catalog() -> &'static [Entry] {
+    static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        deckcraft_engine::cmd::command_specs()
+            .iter()
+            .filter(|s| admitted(s.id))
+            .filter_map(|spec| {
+                // Shape fill documents pictureProps after the main object. Its nested keys aren't independent commands.
+                let doc = if spec.id == "shape.fill" {
+                    spec.params.split_once("; pictureProps?").map_or(spec.params, |(main, _)| main)
+                } else {
+                    spec.params
+                };
+                let params = parse_params(doc).ok()?;
+                let alternatives = params.iter().any(|p| p.or || p.object > 0);
+                let mut fields = serde_json::Map::new();
+                let mut required = Vec::new();
+                let mut keys = Vec::new();
+                for p in &params {
+                    if spec.id == "shape.rotate" && p.name == "gesture" {
+                        continue;
+                    }
+                    if matches!(p.name, "picture" | "data") && matches!(spec.id, "shape.fill" | "design.background") {
+                        continue;
+                    }
+                    let kind = Kind::of(spec.id, p.name, p.about);
+                    let mut field = kind.schema();
+                    if !p.about.is_empty() {
+                        field["description"] = json!(p.about);
+                    }
+                    fields.insert(p.name.to_owned(), field);
+                    keys.push((p.name, kind));
+                    if !p.optional && !alternatives && !required.contains(&p.name) {
+                        required.push(p.name);
+                    }
+                }
+                if spec.id == "shape.fill" {
+                    fields.insert("pictureProps".into(), Kind::Object.schema());
+                    keys.push(("pictureProps", Kind::Object));
+                }
+                let name = spec.id.replace('.', "_");
+                let guidance = if matches!(spec.id, "shape.fill" | "design.background") { " Use picture_useAttachment for image fills." } else { "" };
+                let params = if spec.id == "shape.rotate" { "{deg?: absolute, by?: relative, ids?}" } else { spec.params };
+                let description = format!("{}: {}{}", spec.label, params, guidance);
+                let tool = Tool::new(
+                    &name,
+                    &description,
+                    json!({"type":"object","properties":fields,"required":required,"additionalProperties":false}),
+                    spec.journal,
+                )
+                .section(section(spec.id));
+                Some(Entry { spec, name, tool, keys, required })
+            })
+            .collect()
+    })
+}
+pub(super) fn tools() -> Vec<Tool> {
+    catalog().iter().map(|e| e.tool.clone()).collect()
+}
+
+pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> {
+    let e = catalog().iter().find(|e| e.name == name).ok_or("Unknown presentation tool")?;
+    let obj = args.as_object().ok_or("Expected named parameters")?;
+    if obj.iter().any(|(k, v)| !e.keys.iter().any(|(field, kind)| k == field && kind.accepts(v))) || e.required.iter().any(|k| !obj.contains_key(*k))
+    {
+        return Err(format!("Expected {}", e.spec.params));
+    }
+    if obj.is_empty()
+        && matches!(
+            e.spec.id,
+            "format.fontDialog"
+                | "format.paragraphDialog"
+                | "format.columns"
+                | "format.tabs"
+                | "shape.sizePosition"
+                | "design.colors"
+                | "design.fonts"
+                | "insert.dateTime"
+        )
+    {
+        return Err(format!("Supply explicit settings: {}", e.spec.params));
+    }
+    if e.spec.id == "insert.table" && ["rows", "cols"].iter().any(|k| !matches!(args[*k].as_u64(), Some(1..=100))) {
+        return Err("Rows and columns must be in 1–100".into());
+    }
+    Ok(e.spec.id)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_admitted_control_has_a_callable_schema() {
+        for (group, actions) in GROUPS {
+            for action in actions.split_ascii_whitespace() {
+                let id = format!("{group}.{action}");
+                assert!(catalog().iter().any(|e| e.spec.id == id), "missing {id}");
+            }
+        }
+    }
+    #[test]
+    fn desktop_paths_and_generated_bytes_are_not_picture_sources() {
+        assert!(command("shape_setBounds", &json!({"x":"120","y":0,"w":10,"h":10})).is_err());
+        assert!(command("shape_rotate", &json!({"by":10,"gesture":"move"})).is_err());
+        assert!(command("picture_change", &json!({"path":"x"})).is_err());
+        assert!(command("shape_fill", &json!({"picture":"raw"})).is_err());
+        assert!(command("design_background", &json!({"path":"x"})).is_err());
+        assert_eq!(command("arrange_align", &json!({"edge":"center","to":"slide","ids":[1]})), Ok("arrange.align"));
+    }
+}

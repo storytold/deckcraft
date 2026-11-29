@@ -226,6 +226,10 @@ pub struct SlideApp {
     wingman: craft_wingman::Wingman,
     #[cfg(not(target_arch = "wasm32"))]
     wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_picture: Option<wingman::Picture>,
+    #[cfg(not(target_arch = "wasm32"))]
+    picture_revision: u64,
     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
     pub last_fill: serde_json::Value,
     /// Shape Outline's last colour, likewise. Text 1 until one is picked.

@@ -46,6 +46,10 @@ impl SlideApp {
             wingman: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wingman_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_picture: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            picture_revision: 0,
             last_fill: serde_json::json!("accent1"),
             last_outline: serde_json::json!("tx1"),
             table_pen: serde_json::json!({"width": 1.0}),
