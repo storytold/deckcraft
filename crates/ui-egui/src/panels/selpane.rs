@@ -144,7 +144,7 @@ fn toolbar(ui: &mut Ui, has_selection: bool, commands: &mut Vec<Command>) {
     Bar::new("Selection actions", BarKind::Tool)
         .trailing(|ui, _| {
             for (icon, label, command) in
-                [(Icon::ChevronDown, "Send Backward", "arrange.sendBackward"), (Icon::ChevronUp, "Bring Forward", "arrange.bringForward")]
+                [(Icon::ChevronUp, "Bring Forward", "arrange.bringForward"), (Icon::ChevronDown, "Send Backward", "arrange.sendBackward")]
             {
                 if IconButton::new(icon.id()).label(label).enabled(has_selection).show(ui).clicked() {
                     trailing.push((command, json!({})));
@@ -196,8 +196,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             let mut line = ListRow::new(row.name.clone())
                 .depth(row.depth)
                 .cells(icx.cells())
-                .toggle(ToggleCell::eye(EYE, !row.hidden).name(if row.hidden { "Show {row}" } else { "Hide {row}" }))
-                .toggle(ToggleCell::lock(LOCK, row.locked).name(if row.locked { "Unlock {row}" } else { "Lock {row}" }));
+                .toggle(ToggleCell::eye(EYE, !row.hidden).name(if row.hidden { "Show {row}" } else { "Hide {row}" }).always_visible())
+                .toggle(ToggleCell::lock(LOCK, row.locked).name(if row.locked { "Unlock {row}" } else { "Lock {row}" }).always_visible());
             if row.group {
                 line = line.group(icx.row.open);
             }

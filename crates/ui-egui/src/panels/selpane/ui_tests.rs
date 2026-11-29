@@ -79,6 +79,32 @@ fn lists_front_most_first_with_groups_expanded() {
     assert!(h.query_by_label("Hide A").is_some() && h.query_by_label("Lock A").is_some());
 }
 
+/// Whether something is painted inside the node named `label`.
+fn paints_inside(h: &Harness<'_, SlideApp>, label: &str) -> bool {
+    fn any(shape: &egui::Shape, within: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| any(shape, within)),
+            shape => {
+                let bounds = shape.visual_bounding_rect();
+                bounds.is_positive() && within.expand(0.5).contains_rect(bounds)
+            }
+        }
+    }
+    let cell = h.get_by_label(label).rect();
+    h.output().shapes.iter().any(|shape| any(&shape.shape, cell))
+}
+
+#[test]
+fn an_unlocked_row_and_a_hidden_group_show_their_toggles_without_the_pointer() {
+    let (mut h, ids) = harness();
+    h.state_mut().run("shape.visible", json!({"id": ids[5], "visible": false})).unwrap();
+    h.run_steps(3);
+    h.hover_at(Pos2::new(1.0, 1.0));
+    h.run_steps(2);
+    assert!(paints_inside(&h, "Lock A"), "an unlocked shape shows the padlock it is locked with");
+    assert!(paints_inside(&h, "Show G"), "a hidden group shows its struck eye");
+}
+
 #[test]
 fn click_ctrl_click_and_shift_click_select() {
     let (mut h, _) = harness();
