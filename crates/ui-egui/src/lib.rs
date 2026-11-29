@@ -49,7 +49,7 @@ mod state;
 
 use std::collections::HashMap;
 
-use deckcraft_engine::{Mods, Session, Target, UiRequest};
+use deckcraft_engine::{Session, Target, UiRequest};
 use deckcraft_model::{LayoutId, MasterId, SlideId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -138,7 +138,6 @@ pub struct SlideApp {
     /// Guide selection scoped to the active document and its guide list.
     pub(crate) guide_selection: canvas::guides::GuideSelection,
     catalog: craft::ui::runtime::commands::AppCatalog,
-    catalog_generation: u64,
     injected_target: Option<InputTarget>,
     /// The frame a trackpad twist last turned the selection in; a repeat pass of that frame carries no
     /// twist and must not end the gesture.
@@ -178,7 +177,7 @@ pub struct SlideApp {
     /// Alignment of the next tab stop inserted with the ruler.
     pub ruler_tab_kind: craft::text::ui::ruler::TabAlign,
     /// The open canvas context menu.
-    pub canvas_menu: Option<canvas::context_menu::CanvasMenu>,
+    pub(crate) canvas_menu: Option<canvas::context_menu::CanvasMenu>,
     /// Optional motion-mode request for the text editor host: `Some(false)` turns the caret blink off.
     pub(crate) caret_blink: Option<bool>,
     /// The input method context of the selected shape the canvas composes for (`text_host::show_selection_ime`).
@@ -235,7 +234,6 @@ pub struct SlideApp {
     host_start: Option<u64>,
     store: craft::settings::SettingsStore<settings::DeckSettings>,
     intake: Option<craft::platform::open::FileIntake>,
-    frame: craft::window::policy::Frame,
     at_exit: Option<Box<dyn FnOnce()>>,
     left: bool,
 }

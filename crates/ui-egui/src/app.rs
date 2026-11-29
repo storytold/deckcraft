@@ -6,8 +6,8 @@ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview, FileTarget, HashMap, InputTarget, PendingFile, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs,
-    doc_window, json, media, menus, preview, qat, ribbon, show, sorter, status, toast,
+    AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
+    media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
@@ -128,8 +128,7 @@ impl SlideApp {
         let saved = store.get().clone().sanitized();
         let mut session = Session::default();
         session.prefs = saved.prefs;
-        let catalog_generation = 1;
-        let catalog = catalog::build(&session, catalog_generation).map_err(AppError::Catalog)?;
+        let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
         let wake_ctx = ctx.clone();
         let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
         let intake = intake.or_else(|| Some(craft::platform::open::FileIntake::new(wake.clone()).0));
@@ -148,7 +147,6 @@ impl SlideApp {
             palette_state: Default::default(),
             guide_selection: Default::default(),
             catalog,
-            catalog_generation,
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
@@ -206,7 +204,6 @@ impl SlideApp {
             host_start: None,
             store,
             intake,
-            frame,
             at_exit,
             left: false,
         };

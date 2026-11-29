@@ -27,14 +27,6 @@ pub enum GridSource<'a> {
     Pictures(&'a [craft::ui::primitives::CachedTexture]),
 }
 
-/// The selected slide and grid cell bounds.
-pub(crate) struct GridPick {
-    /// The slide activated by this pass's input.
-    pub picked: Option<usize>,
-    /// Tile bounds computed for this pass's room.
-    pub cells: Vec<egui::Rect>,
-}
-
 fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
     TileGrid::new(Word::plain("All slides"))
         .column_rule(ColumnRule::FitToView { most_columns: 8 })
@@ -88,15 +80,16 @@ fn grid_cells(ctx: &egui::Context, env: &Env, room: Rect, indices: &[usize], asp
         .collect()
 }
 
-/// Shows the same slide grid in the audience page, presenter page and popup.
-pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect: f32) -> GridPick {
+/// Shows the same slide grid in the audience page, presenter page and popup, and returns the slide
+/// activated by this pass's input.
+pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect: f32) -> Option<usize> {
     let (count, note) = match &slides {
         GridSource::Deck { doc, .. } => (doc.slides.len(), doc.slides.len() > GRID_CAP),
         GridSource::Pictures(pictures) => (pictures.len(), false),
     };
     let indices = grid_indices(count);
     let room = ui.available_rect_before_wrap();
-    let mut result = GridPick { picked: None, cells: vec![] };
+    let mut picked = None;
     Stack::new()
         .fill()
         .surface(SurfaceKind::Canvas)
@@ -106,9 +99,7 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
             header().show(ui, |ui, _| heading(ui, note));
         })
         .show_at(ui, room, |ui, _| {
-            let body = ui.available_rect_before_wrap();
             let env = Env::of(ui);
-            let cells = grid_cells(ui.ctx(), &env, body, &indices, aspect);
             let source = craft::behavior::keyed(&indices, |key: &usize| *key);
             let mut selection = Selection::single(current);
             let thumb_aspect = ThumbAspect::from_ratio(aspect);
@@ -129,13 +120,12 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
                 Tile::new(label).picture(thumb_aspect, picture)
             });
 
-            let picked = output.response.events.iter().find_map(|event| match event {
+            picked = output.response.events.iter().find_map(|event| match event {
                 CollectionEvent::Activate(index) => Some(*index),
                 _ => None,
             });
-            result = GridPick { picked, cells };
         });
-    result
+    picked
 }
 
 /// Recomputes grid bounds with the heading, note and inherited style used by the sheet.

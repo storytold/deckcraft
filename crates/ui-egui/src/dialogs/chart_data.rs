@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use craft::i18n::Word;
 use craft::table::ui::grid::{CellAt, CellGrid, GridModel, GridState, LineIndex};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, PaintUi, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, PaintUi, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};

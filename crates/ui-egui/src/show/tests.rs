@@ -521,11 +521,9 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let h = harness(s, Services::default());
     let ctx = &h.ctx;
     initialize_inline_frames(&mut show, ctx, &h.state().host);
-    // PLAN: assumed fn prefetch_backdrop(&mut self, ctx: &egui::Context, doc: &Arc<Presentation>, key: BackKey) (show-w4)
-    show.prefetch_backdrop(ctx, &doc, key);
+    show.frames.prefetch_backdrop(ctx, &doc, key);
     show.frames.run_inline(16);
-    // PLAN: assumed fn backdrop(&mut self, ctx: &egui::Context, doc: &Arc<Presentation>, key: BackKey) -> Arc<deckcraft_render::Image> (show-w4)
-    let back = show.backdrop(ctx, &doc, key);
+    let back = show.frames.backdrop(ctx, &doc, key);
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
@@ -536,11 +534,11 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
     assert!(worst.is_some_and(|d| d <= 2), "frames differ by up to {worst:?}");
     // The backdrop is kept, not rendered again.
-    assert!(std::sync::Arc::ptr_eq(&back, &show.backdrop(ctx, &doc, key)));
+    assert!(std::sync::Arc::ptr_eq(&back, &show.frames.backdrop(ctx, &doc, key)));
     // Another document under the same key (an edit whose copy reused the old address) gets
     // its own backdrop.
     let edited = std::sync::Arc::new((*doc).clone());
-    assert!(!std::sync::Arc::ptr_eq(&back, &show.backdrop(ctx, &edited, key)));
+    assert!(!std::sync::Arc::ptr_eq(&back, &show.frames.backdrop(ctx, &edited, key)));
 }
 
 #[test]
@@ -558,17 +556,15 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
     let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
     let old = *show.frames.current_texture().expect("the slide left is shown");
-    let old_key = show.frames.current_key();
     let enter = show.state.goto(&doc, 1);
     assert_eq!(enter, ShowAction::Slide(1));
     assert!(show.apply(enter, &doc, 0.0));
     let tr = show.trans.as_ref().expect("the fade plays");
     assert_eq!(tr.from, Some(0));
-    assert_eq!(show.frames.current_key(), old_key, "the transition keeps the frame left on screen");
+    assert_eq!(show.frames.current_texture(), Some(&old), "the transition keeps the frame left on screen");
     assert_eq!(show.frames.shown_slide(), Some(0));
     let _ = prepare(&mut show, &doc, &media, ctx, 0.1, &[], room);
     let new = show.frames.current_texture().expect("the new slide has a frame");
-    assert_ne!(show.frames.current_key(), old_key, "the new slide is stored under its own key");
     // Store pages share texture ids; a picture is its page and its place on it.
     assert_ne!(*new, old, "the new slide cannot overwrite the transition's old picture");
 }
@@ -788,12 +784,58 @@ fn ctrl_wheel_zooms_the_show_and_the_plain_wheel_turns_the_page() {
     }
 }
 
+/// Number keys pressed in the audience window, or in the presenter window when `presenter`, type a slide number
+/// that Escape clears and Enter goes to.
+fn typed_digits_go_to_a_slide(presenter: bool) {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = show_of_three();
+    if presenter {
+        let doc = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().show = Some(Show::new(&doc, 0, false, true));
+        h.run_steps(2);
+        h.get_by_label("Next ▶").click();
+    } else {
+        click_at(&mut h, pos2(500.0, 350.0));
+    }
+    h.key_press(egui::Key::Home);
+    h.run_steps(2);
+    for (number, key) in [
+        egui::Key::Num0,
+        egui::Key::Num1,
+        egui::Key::Num2,
+        egui::Key::Num3,
+        egui::Key::Num4,
+        egui::Key::Num5,
+        egui::Key::Num6,
+        egui::Key::Num7,
+        egui::Key::Num8,
+        egui::Key::Num9,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().goto.parse::<usize>().unwrap(), number, "{key:?}, presenter={presenter}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().show.as_ref().unwrap().goto.is_empty());
+    }
+    h.key_press(egui::Key::Num3);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 2, "typed slide 3 is zero-based slide 2");
+    assert!(show.goto.is_empty());
+}
+
 /// A window backs out of its own modes; typed navigation has one command owner.
 #[test]
 fn show_keys_move_the_show_state_in_order() {
     use ShowCommands::*;
     use craft::ui::canvas::{CanvasTool, ToolContext, ToolKey};
-    use egui_kittest::kittest::Queryable;
 
     #[derive(Clone, Debug, Default, PartialEq)]
     struct State {
@@ -910,46 +952,7 @@ fn show_keys_move_the_show_state_in_order() {
             assert!(run_command(&mut show, &doc, 1.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
             assert_eq!(show.goto.parse::<usize>().unwrap(), number, "digit command in either window");
         }
-        let mut h = show_of_three();
-        if presenter {
-            let doc = h.state().session.active().unwrap().doc.clone();
-            h.state_mut().show = Some(Show::new(&doc, 0, false, true));
-            h.run_steps(2);
-            h.get_by_label("Next ▶").click();
-        } else {
-            click_at(&mut h, pos2(500.0, 350.0));
-        }
-        h.key_press(egui::Key::Home);
-        h.run_steps(2);
-        for (number, key) in [
-            egui::Key::Num0,
-            egui::Key::Num1,
-            egui::Key::Num2,
-            egui::Key::Num3,
-            egui::Key::Num4,
-            egui::Key::Num5,
-            egui::Key::Num6,
-            egui::Key::Num7,
-            egui::Key::Num8,
-            egui::Key::Num9,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            h.key_press(key);
-            h.run_steps(2);
-            assert_eq!(h.state().show.as_ref().unwrap().goto.parse::<usize>().unwrap(), number, "{key:?}, presenter={presenter}");
-            h.key_press(egui::Key::Escape);
-            h.run_steps(2);
-            assert!(h.state().show.as_ref().unwrap().goto.is_empty());
-        }
-        h.key_press(egui::Key::Num3);
-        h.run_steps(2);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(2);
-        let show = h.state().show.as_ref().unwrap();
-        assert_eq!(show.state.slide, 2, "typed slide 3 is zero-based slide 2");
-        assert!(show.goto.is_empty());
+        typed_digits_go_to_a_slide(presenter);
     }
     for key in [egui::Key::B, egui::Key::W] {
         let mut h = show_of_three();

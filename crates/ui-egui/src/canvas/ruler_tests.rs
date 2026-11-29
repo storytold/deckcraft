@@ -18,7 +18,6 @@ fn drag_with_modifiers(h: &mut Harness<'_, SlideApp>, a: Pos2, b: Pos2, modifier
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.hover_at(a);
     h.run_steps(1);
-    let editing = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().selection.text.is_some();
     h.event(egui::Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
     for i in 1..=8 {
