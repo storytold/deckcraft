@@ -136,6 +136,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let h = 28.0 + if app.ui.ribbon_collapsed { 4.0 } else { RIBBON_H + 20.0 };
     egui::Panel::top("ribbon").exact_size(h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.ui.show_wingman && app.ui.ribbon_collapsed && rect.width() >= 128.0 {
+            let tile = Rect::from_min_max(pos2(rect.right() - 96.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.top() + 29.0));
+            app.wingman_tile(ui, tile, true);
+            ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(rect.min, pos2(tile.left() - 6.0, rect.bottom()))));
+        }
         // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
         // PowerPoint.
         let mut x = rect.min.x + 12.0;
@@ -191,6 +197,14 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         }
         // The white card.
         let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        let card = if app.ui.show_wingman && card.width() >= 128.0 {
+            let tile = Rect::from_min_max(pos2(card.right() - 74.0, card.top() + 1.0), pos2(card.right(), card.bottom() - 1.0));
+            app.wingman_tile(ui, tile, false);
+            Rect::from_min_max(card.min, pos2(tile.left() - 6.0, card.bottom()))
+        } else {
+            card
+        };
         ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
         ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
         let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
