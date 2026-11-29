@@ -113,8 +113,8 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // Hebrew is listed when its catalog is embedded. A checkout that embeds other languages and
-    // omits `locales/he/deckcraft.tsv` fails below, after the German checks have run.
+    // Hebrew is listed only when its catalog is embedded; builds without `locales/he/deckcraft.tsv`
+    // omit `"he"` from `available`, while fixture and German checks still run.
     let expected: Vec<&str> = ["en", "de", "he"].into_iter().filter(|c| *c != "he" || hebrew_catalog_embedded()).collect();
     assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
@@ -199,8 +199,8 @@ fn embedded_catalogs_parse_cleanly() {
 }
 
 /// The Hebrew catalog translates core labels from both the shared and DeckCraft rows, and Hebrew
-/// locale tags resolve to it. Skipped only in a build with no catalogs at all. A `CRAFT_I18N_DIR`
-/// that embeds other languages and omits `locales/he/deckcraft.tsv` fails.
+/// locale tags resolve to it. Skips its embedded-catalog assertions when `locales/he/deckcraft.tsv`
+/// is absent in `CRAFT_I18N_DIR`, while fixture-based localization tests still run unconditionally.
 #[test]
 fn the_hebrew_catalog_translates_core_labels() {
     if !hebrew_catalog_embedded() {
