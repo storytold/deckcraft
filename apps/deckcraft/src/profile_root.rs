@@ -15,7 +15,7 @@ const FOLDER_ONLY_ENTRIES: &[&str] = &["Recovery", "Dictionaries", crate::loggin
 /// stable directory names, portable markers, folder-only entries, and OS-specific extra
 /// forbidden roots.
 pub fn spec() -> AppProfileSpec {
-    spec_with(std::env::var_os)
+    spec_with(|k| std::env::var_os(k))
 }
 
 fn spec_with(env: impl Fn(&str) -> Option<OsString>) -> AppProfileSpec {
