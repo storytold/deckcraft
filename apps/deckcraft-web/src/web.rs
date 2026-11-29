@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use craft::automation::control::ControlChannel;
 use craft::host::target::ShellInfo;
-use craft::host::{AppInfo, Host};
+use craft::host::{AppInfo, Host, Wake};
 use craft::platform::browser_files::BrowserFiles;
+use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::settings::Location;
 use craft::ui::runtime::InstallSpec;
 use craft::ui::runtime::env::SystemReader;
@@ -72,11 +73,13 @@ pub fn start() {
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
                         .build();
+                    let wake = cc.egui_ctx.clone();
+                    let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
                     let platform = Platform {
                         install,
                         host,
                         settings: Location::Memory,
-                        intake: None,
+                        intake: Some(intake),
                         audio_out: None,
                         control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
                         frame: Frame::Native,
@@ -107,7 +110,7 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    Ok(Box::new(WebShell { app, bridge: app_bridge }))
+                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
                 }),
             )
             .await;
@@ -159,6 +162,8 @@ struct WebShell {
     app: SlideApp,
     /// The parent page that keeps the files (`?host=parent`).
     bridge: Option<crate::host::Bridge>,
+    /// Feeds the files dropped on the canvas into the app's intake once the browser has read them.
+    drops: IntakeSender,
 }
 
 impl eframe::App for WebShell {
@@ -179,8 +184,29 @@ impl eframe::App for WebShell {
         }
     }
 
-    /// Delegate only this pass's input to the app's framework hooks.
+    /// Delegate only this pass's input to the app's framework hooks. Browsers read dropped files
+    /// only asynchronously: this pass's drops are taken here and reach the app's intake, in drop
+    /// order, once read. A file that cannot be read arrives without bytes, which the app reports.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let dropped = std::mem::take(&mut raw.dropped_files);
+        if !dropped.is_empty() {
+            let drops = self.drops.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut files = Vec::with_capacity(dropped.len());
+                for file in dropped {
+                    let name = file.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let bytes = match file.bytes_async().await {
+                        Ok(bytes) => Some(bytes.into()),
+                        Err(error) => {
+                            log::error!("couldn't read dropped file {name}: {error}");
+                            None
+                        }
+                    };
+                    files.push(DroppedFile { path: None, name, bytes });
+                }
+                drops.dropped(files);
+            });
+        }
         self.app.raw_input_hook(ctx, raw);
     }
 

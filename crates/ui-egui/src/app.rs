@@ -97,10 +97,10 @@ impl SlideApp {
         embed::install(ctx, install, &fonts)?;
         host.clone().install(ctx);
 
-        use craft::settings::Settings as _;
         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            use craft::settings::Settings as _;
             let portable = craft::settings::Portable {
                 markers: crate::settings::DeckSettings::PORTABLE_MARKERS,
                 dir: crate::settings::DeckSettings::PORTABLE_DIR,
@@ -192,6 +192,7 @@ impl SlideApp {
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             backstage: None,
             pending_urls: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
@@ -214,6 +215,7 @@ impl SlideApp {
     }
 
     /// Removes temporary PDFs created for printing.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn cleanup_print_previews(&mut self) {
         self.print_previews.cleanup();
     }
@@ -245,8 +247,10 @@ impl SlideApp {
             log::error!("Could not save settings: {error}");
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_pending_update();
-        self.cleanup_print_previews();
+        {
+            self.start_pending_update();
+            self.cleanup_print_previews();
+        }
     }
 
     /// Displays a transient message in the status bar.
@@ -426,10 +430,10 @@ impl SlideApp {
                 } else {
                     backstage::page(app, ui, cx);
                 }
-                app.shell_body_end(ui, cx);
+                app.shell_body_end(ui);
             })
             .page_kind(page_kind)
-            .body(|ui, cx, app| {
+            .body(|ui, _, app| {
                 if app.session.active().is_some() {
                     match app.ui.view {
                         ViewMode::Sorter => sorter::show(app, ui),
@@ -437,14 +441,14 @@ impl SlideApp {
                         _ => crate::panels::show_editor(app, ui),
                     }
                 }
-                app.shell_body_end(ui, cx);
+                app.shell_body_end(ui);
             })
             .show(ui, self);
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
     }
 
-    fn shell_body_end(&mut self, ui: &mut egui::Ui, _cx: &mut craft::ui::contract::BodyCx<'_>) {
+    fn shell_body_end(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.opening_ui(ui);
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
@@ -473,8 +477,6 @@ impl SlideApp {
         {
             self.icon_sheet = None;
         }
-        #[cfg(target_arch = "wasm32")]
-        self.web_window_drop(_cx);
         self.drain_requests();
         dialogs::pump(self, &ctx);
         self.sync_settings();
@@ -589,37 +591,5 @@ impl SlideApp {
     /// Opens a URL after the shell's controls have finished the pass.
     pub fn open_url(&mut self, url: &str) {
         self.pending_urls.push(url.to_owned());
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-struct WebWindowFiles(egui::Rect);
-
-#[cfg(target_arch = "wasm32")]
-impl craft::ui::contract::WindowDropTarget<craft::ui::contract::OsFiles> for WebWindowFiles {
-    type Drop = craft::ui::contract::OsFiles;
-
-    fn accept(&self, payload: &Self::Drop, _: craft::ui::contract::DropOperation) -> Option<Self::Drop> {
-        (!payload.files.is_empty()).then(|| payload.clone())
-    }
-
-    fn mark(&self, _: &Self::Drop) -> craft::ui::contract::DropMark {
-        craft::ui::contract::DropMark::Into(self.0)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl SlideApp {
-    fn web_window_drop(&mut self, cx: &mut craft::ui::contract::BodyCx<'_>) {
-        use craft::ui::contract::Pointer as _;
-        if let Some(files) = cx.window_drop_target::<craft::ui::contract::OsFiles, _>(&WebWindowFiles(cx.rect)) {
-            for file in files.files {
-                if let Some(bytes) = file.bytes {
-                    self.open_or_insert_bytes(&file.name, bytes.to_vec());
-                } else {
-                    self.set_status("The dropped file has no readable content");
-                }
-            }
-        }
     }
 }
