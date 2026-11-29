@@ -9,6 +9,8 @@
     "typography.body.size": 13,
     "typography.body_strong.size": 13,
     "typography.caption.size": 11,
+    "typography.display.line_height": 36,
+    "typography.display.size": 28,
     "typography.heading.line_height": 24,
     "typography.heading.size": 18,
     "typography.label.size": 13,
