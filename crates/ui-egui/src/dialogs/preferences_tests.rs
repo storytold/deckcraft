@@ -144,3 +144,31 @@ fn options_close_button_restores_the_settings() {
     assert_eq!(h.state().session.prefs.smart_guides, was, "the close button restores the setting");
     assert!(h.state().dialog.is_none(), "and the dialog closes");
 }
+
+#[test]
+fn options_translate_the_interface_size_label() {
+    crate::i18n::use_fixture("ru", "@id\tlanguage.name\tРусский\n\tInterface size\tМасштаб интерфейса\n");
+    let mut h = harness();
+    h.state_mut().run("app.language", json!({"language": "ru"})).expect("Russian is offered");
+    open_options(&mut h);
+    assert!(h.query_by_label("Масштаб интерфейса:").is_some());
+}
+
+/// Cancel puts back a saved language this build doesn't offer (a code a build with more catalogs
+/// wrote, which `UiState::sanitized` keeps), rather than leaving the one picked in the dialog.
+#[test]
+fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n");
+    let mut h = harness();
+    h.state_mut().ui.language = "fr".into();
+    open_options(&mut h);
+
+    h.state_mut().run("app.language", json!({"language": "de"})).expect("German is offered");
+    h.run_steps(2);
+    assert_eq!(h.state().ui.language, "de");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.language, "fr", "Esc restores the saved code");
+    assert!(h.state().dialog.is_none(), "and the dialog closes");
+}
