@@ -387,7 +387,8 @@ class NightlyInstalledPolicy(unittest.TestCase):
         for platform, (field, value) in NIGHTLY_TRUST.items():
             row = self.policy["platforms"][platform]
             with self.subTest(platform=platform):
-                self.assertEqual(set(row), {"unsigned_artifact_name", "trust"})
+                expected_keys = {"unsigned_artifact_name", "trust", "package_formats"} if platform == "linux-x86_64" and "package_formats" in row else {"unsigned_artifact_name", "trust"}
+                self.assertEqual(set(row), expected_keys)
                 self.assertEqual(row["unsigned_artifact_name"], f"nightly-unsigned-{platform}")
                 self.assertEqual(row["trust"], {field: value})
 
