@@ -128,6 +128,21 @@ fn every_page_renders() {
     }
 }
 
+/// The New page heads its starter templates as production did, with a plain heading: nothing folds them away.
+#[test]
+fn the_new_pages_templates_have_no_fold() {
+    let mut h = new_app();
+    h.state_mut().run("app.backstage", json!({"page": Page::New.id()})).unwrap();
+    h.run_steps(3);
+    let view = h.get_by_role_and_label(Role::Group, "File view");
+    assert!(view.query_all_by_label("Templates").next().is_some(), "the templates have their heading");
+    assert!(
+        view.query_all_by_label("Templates").all(|node| node.accesskit_node().data().is_expanded().is_none()),
+        "the templates heading opens and closes nothing"
+    );
+    page_choice(&h, "Briefing");
+}
+
 #[test]
 fn open_lists_recent_files_and_opens_one() {
     let dir = temp_dir("open");
