@@ -6,7 +6,7 @@ use craft::ui::patterns::form_dialogs::{
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerItem, IconPickerSearch};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::tile_grid::GlyphLayout;
+use craft::ui::tile_grid::{GlyphLayout, PictureEdge};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -40,7 +40,11 @@ fn styles(
     )];
     Param::custom(key, label, move |ui, fields, _| {
         let selected = fields.text(key).map(str::to_owned);
-        let out = IconPicker::new(label, Bind::given(selected), &groups).search(IconPickerSearch::None).columns(columns).show(ui);
+        let out = IconPicker::new(label, Bind::given(selected), &groups)
+            .search(IconPickerSearch::None)
+            .columns(columns)
+            .picture_edge(PictureEdge::Fill)
+            .show(ui);
         if let Some(picked) = out.picked {
             fields.set(key, picked);
         }

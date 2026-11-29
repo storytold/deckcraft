@@ -805,6 +805,24 @@ fn ctrl_wheel_zooms_the_show_and_the_plain_wheel_turns_the_page() {
     }
 }
 
+/// A zoom at the top of the letterboxed slide keeps the slide over the fitted picture, as production's zoom window
+/// stays on the slide: its top edge stays at the picture's, not pushed up to the window's.
+#[test]
+fn a_zoom_at_the_slides_top_stays_over_the_fitted_picture() {
+    use craft::behavior::kurbo::Point;
+    let mut h = show_of_three();
+    let fitted = h.state().show.as_ref().unwrap().view;
+    let top = fitted.to_screen(Point::ZERO).y;
+    assert!(top > fitted.rect.top() + 1.0, "premise: the slide is letterboxed: {top} in {:?}", fitted.rect);
+    show_wheel(&mut h, pos2(fitted.rect.center().x, top + 1.0), 4.0, egui::Modifiers::CTRL);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("still showing");
+    assert!(show.zoomed, "the wheel zooms in");
+    let zoomed = show.view.to_screen(Point::ZERO).y;
+    assert!(zoomed <= top + 0.5, "the zoomed slide still covers the picture's top: {zoomed} against {top}");
+    assert!(zoomed > fitted.rect.top() + 1.0, "the slide is not pushed up to the window's top: {zoomed}");
+}
+
 /// Number keys pressed in the audience window, or in the presenter window when `presenter`, type a slide number
 /// that Escape clears and Enter goes to.
 fn typed_digits_go_to_a_slide(presenter: bool) {
