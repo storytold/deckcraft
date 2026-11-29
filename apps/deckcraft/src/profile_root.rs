@@ -187,6 +187,9 @@ mod tests {
             std::fs::create_dir(prepared.join(dir_name)).unwrap();
         }
         assert_eq!(validate_and_prepare_root(&profile, &s).unwrap(), prepared);
+        for name in ["ui.json", "prefs.json", "nightly-session.lock", "nightly-session.json"] {
+            assert_eq!(std::fs::read(prepared.join(name)).unwrap(), b"saved profile data", "{name} changed when reopening");
+        }
 
         for dir_name in FOLDER_ONLY_ENTRIES {
             let entry = prepared.join(dir_name);
@@ -196,6 +199,19 @@ mod tests {
             std::fs::remove_file(&entry).unwrap();
             std::fs::create_dir(&entry).unwrap();
         }
+    }
+
+    #[test]
+    fn a_non_directory_profile_stops_startup_without_installing_a_profile() {
+        let temp = TempDir::new("invalid-root");
+        let root = temp.path().join("ordinary-file");
+        std::fs::write(&root, b"existing file").unwrap();
+        let argv = craft_nightly::launch_arguments(&root, &[]);
+        assert!(craft_nightly::current().is_none());
+        let result = crate::launch_profile::prepare(craft_nightly::BuildFlavor::NightlyV1, argv);
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert!(craft_nightly::current().is_none());
+        assert_eq!(std::fs::read(root).unwrap(), b"existing file");
     }
 
     #[test]
