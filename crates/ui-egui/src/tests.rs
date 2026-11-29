@@ -1821,9 +1821,9 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     assert!(harness.state().prefs.is_some(), "Preferences stays open");
 }
 /// Preferences › Interface size takes a typed percentage (Enter applies it and leaves Preferences open), and
-/// the 100% button puts the size back.
+/// Reset puts the size back to 100%.
 #[test]
-fn interface_size_takes_a_typed_percentage_and_100_percent_resets_it() {
+fn interface_size_takes_a_typed_percentage_and_reset_puts_back_100_percent() {
     let mut harness =
         egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
             |ui, app: &mut SlideApp| {
@@ -1847,10 +1847,10 @@ fn interface_size_takes_a_typed_percentage_and_100_percent_resets_it() {
     let typed = harness.state().ui.ui_scale;
     assert!(typed > before + 0.3, "the typed percentage applies: {before} -> {typed}");
     assert!(harness.state().prefs.is_some(), "Enter in the field leaves Preferences open");
-    harness.get_by_label("100%").click();
+    harness.get_by_label("Reset interface size").click();
     harness.run_steps(3);
     let reset = harness.state().ui.ui_scale;
-    assert!(reset < typed && (reset - 1.0).abs() < 1e-6, "100% puts the size back: {typed} -> {reset}");
+    assert!(reset < typed && (reset - 1.0).abs() < 1e-6, "Reset puts the size back: {typed} -> {reset}");
 }
 
 /// The status bar's zoom slider has no room for a visible label; it still needs an accessible

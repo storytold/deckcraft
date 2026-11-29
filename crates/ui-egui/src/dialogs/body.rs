@@ -1375,7 +1375,15 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
                 None
             };
-            let reset = ui.add_enabled(scale != 1.0, egui::Button::new("100%")).on_hover_text("Reset the interface size").clicked();
+            // Outlined like the dialog's Cancel: the theme's buttons are flat for the ribbon.
+            let border = crate::theme::Tokens::get(ui.ctx()).border;
+            let reset = ui
+                .add_enabled(scale != 1.0, egui::Button::new("Reset").stroke(egui::Stroke::new(1.0, border)))
+                .on_hover_text("Reset the interface size to 100%");
+            // A screen reader hears what it resets, not a bare "Reset".
+            let on = reset.enabled();
+            reset.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "Reset interface size"));
+            let reset = reset.clicked();
             (r, typed, reset)
         })
         .inner;
