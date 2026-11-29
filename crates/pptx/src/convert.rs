@@ -1876,13 +1876,47 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         decorative: s.decorative,
         click: s.click.as_ref().map(hyperlink_to),
         hover: s.hover.as_ref().map(hyperlink_to),
-        tags: s.tags.clone(),
+        tags: shape_tags(s),
         raw_ext: s.raw_ext.clone(),
         diagram: s.diagram.as_ref().map(diagram_to),
     }
 }
 
+/// The tags a shape is written with: a generated group's description (a Harvey ball, a checkbox)
+/// joins its kept tags as `ARTCRAFT_GENERATED`. It goes first, so the writer's cap on tags per part
+/// never drops it, and a reader takes it before any other. A stale description among the kept tags
+/// that DeckCraft would read is dropped (the group's own replaces it); one it refuses (another
+/// version, a value it can't parse) is someone else's data and is kept.
+fn shape_tags(s: &deckcraft_model::Shape) -> Vec<(String, String)> {
+    use deckcraft_model::generated::{Generated, TAG};
+    let Some(value) = s.generated.as_ref().filter(|_| s.is_group()).and_then(|g| g.to_tag()) else { return s.tags.clone() };
+    let mut tags = vec![(TAG.to_string(), value)];
+    tags.extend(s.tags.iter().filter(|(n, v)| n != TAG || Generated::from_tag(v).is_none()).cloned());
+    tags
+}
+
+/// A group DeckCraft generated (a Harvey ball, a checkbox) carries what it was drawn from in the
+/// tag `ARTCRAFT_GENERATED`: parsed into `generated` and taken out of the tags, so a save doesn't
+/// write it twice. A value that isn't version 1 or doesn't parse stays an ordinary tag, and the
+/// group an ordinary group.
+fn take_generated(s: &mut deckcraft_model::Shape) {
+    use deckcraft_model::generated::{Generated, TAG};
+    let Some((i, g)) = s.tags.iter().enumerate().find_map(|(i, (n, v))| (n == TAG).then(|| Generated::from_tag(v)).flatten().map(|g| (i, g))) else {
+        return;
+    };
+    s.tags.remove(i);
+    s.generated = Some(g);
+}
+
 fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
+    let mut shape = shape_from_parts(s);
+    if shape.is_group() {
+        take_generated(&mut shape);
+    }
+    shape
+}
+
+fn shape_from_parts(s: craft_pptx::Shape) -> deckcraft_model::Shape {
     deckcraft_model::Shape {
         id: shape_id_from(s.id),
         name: s.name,
@@ -1912,6 +1946,7 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         tags: s.tags,
         raw_ext: s.raw_ext,
         diagram: s.diagram.map(diagram_from),
+        generated: None,
     }
 }
 
