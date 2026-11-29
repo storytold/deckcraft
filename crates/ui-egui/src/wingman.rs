@@ -1,4 +1,7 @@
 //! The presentation window, not a second automation session, owns the editing target.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity;
+
 use crate::SlideApp;
 use craft_wingman::{Host, Tool, commands::Action};
 use serde_json::{Value, json};
