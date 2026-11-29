@@ -1777,6 +1777,7 @@ version = "0.20.0"
 dependencies = [
  "arboard",
  "chrono",
+ "clipboard-win",
  "cpal",
  "craft-nightly",
  "craft-update",
