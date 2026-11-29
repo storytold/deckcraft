@@ -314,6 +314,38 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
     }
 }
 
+/// The protocol's flat drag, `{x, y, toX, toY, coordinates?, page?}`, as the library's `{from, to}`: both points take
+/// the one space. A request that already names `from` or `to`, or names no end point, is left as sent; a flat one
+/// missing a coordinate is refused, as the protocol has always refused it.
+fn flat_drag(params: &mut Value) -> Result<(), String> {
+    let Some(fields) = params.as_object_mut() else {
+        return Ok(());
+    };
+    if fields.contains_key("from") || fields.contains_key("to") || !(fields.contains_key("toX") || fields.contains_key("toY")) {
+        return Ok(());
+    }
+    if let Some(missing) = ["x", "y", "toX", "toY"].into_iter().find(|key| !fields.contains_key(*key)) {
+        return Err(format!("missing `{missing}`"));
+    }
+    let mut from = serde_json::Map::new();
+    for key in ["coordinates", "page"] {
+        if let Some(value) = fields.remove(key) {
+            from.insert(key.to_owned(), value);
+        }
+    }
+    let mut to = from.clone();
+    for (side, x, y) in [(&mut from, "x", "y"), (&mut to, "toX", "toY")] {
+        for (flat, key) in [(x, "x"), (y, "y")] {
+            if let Some(value) = fields.remove(flat) {
+                side.insert(key.to_owned(), value);
+            }
+        }
+    }
+    fields.insert("from".to_owned(), Value::Object(from));
+    fields.insert("to".to_owned(), Value::Object(to));
+    Ok(())
+}
+
 /// The input, accessibility, screenshot and window methods, answered for the window the request names.
 /// `None` when `method` is not one of them, or no handler answered it.
 fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, method: &str, request: &Value) -> Option<Reply> {
@@ -345,6 +377,11 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         && let Some(active) = params.as_object_mut().and_then(|fields| fields.remove("active"))
     {
         params["cursor"] = active;
+    }
+    if method == "ui.drag"
+        && let Err(error) = flat_drag(&mut params)
+    {
+        return Some(err(error));
     }
     if method == "ui.screenshot" {
         let params = match ScreenshotParams::from_params(&params) {
@@ -1198,6 +1235,39 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         harness.run_steps(3);
         assert!(harness.query_by_label("Colorful").is_some(), "the colour menu is open");
+        Ok(())
+    }
+
+    /// The protocol's flat `ui.drag {x, y, toX, toY}` still drags, as the library's `{from, to}` does: scripts written
+    /// for it keep working.
+    #[test]
+    fn a_flat_drag_is_taken_as_from_and_to() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.run_steps(3);
+        let mut drag = |params: Value| -> Result<Value, Box<dyn Error>> {
+            let (request, reply) = ControlRequest::new("ui.drag", params);
+            sender.send(request).map_err(|_| "control channel closed")?;
+            for _ in 0..60 {
+                harness.run_steps(1);
+                if let Ok(answer) = reply.try_recv() {
+                    return Ok(answer);
+                }
+            }
+            Err("ui.drag was not answered".into())
+        };
+        let flat = drag(json!({"x": 300, "y": 300, "toX": 700, "toY": 350, "steps": 4}))?;
+        assert_eq!(flat["ok"], true, "the flat form drags: {flat}");
+        let split = drag(json!({"from": {"x": 300, "y": 450}, "to": {"x": 700, "y": 500}, "steps": 4}))?;
+        assert_eq!(split["ok"], true, "the library's form drags: {split}");
+        let missing = drag(json!({"x": 300, "y": 300, "toX": 700}))?;
+        assert_ne!(missing["ok"], true, "a flat drag without its end's y is refused: {missing}");
+        assert!(missing.to_string().contains("toY"), "the refusal names the missing coordinate: {missing}");
         Ok(())
     }
 
