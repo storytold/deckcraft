@@ -39,11 +39,11 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("show", "Show", Icon::Gridlines.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
-            Checkbox::new(Bind::given(app.ui.ruler)).command("view.ruler").show(ui);
-            Checkbox::new(Bind::given(app.ui.gridlines)).command("view.gridlines").show(ui);
-            Checkbox::new(Bind::given(app.ui.guides)).command("view.guides").show(ui);
+            Checkbox::new(Bind::given(app.ui.ruler)).command("view.ruler").label("Ruler").show(ui);
+            Checkbox::new(Bind::given(app.ui.gridlines)).command("view.gridlines").label("Gridlines").show(ui);
+            Checkbox::new(Bind::given(app.ui.guides)).command("view.guides").label("Guides").show(ui);
         });
-        Button::command("view.gridOptions").icon(Icon::Gridlines.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("view.gridOptions").label("Grid Options").icon(Icon::Gridlines.id()).arrangement(Arrangement::Stacked).show(ui);
         ToggleButton::command("view.notes").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui);
     });
     row.group(RibbonGroup::new("zoom", "Zoom", Icon::ZoomGlass.id().into()), |ui| {
@@ -51,6 +51,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             [400, 200, 150, 100, 75, 66, 50, 33].into_iter().map(|pct| Entry::new(Some(pct), format!("{pct}%"))).collect();
         entries.push(Entry::new(None, "Fit"));
         let picked = SplitButton::command("view.zoomDialog", SplitMenu::Entries(&entries))
+            .label("Zoom")
             .arrow_label("Zoom options")
             .icon(Icon::ZoomGlass.id())
             .arrangement(Arrangement::Stacked)

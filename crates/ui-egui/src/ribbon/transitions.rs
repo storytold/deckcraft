@@ -7,11 +7,13 @@ use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, Ribbon
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::ContentPainterCx;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{CornerRadius, Rect, Stroke, Ui, pos2, vec2};
 use serde_json::{Value, json};
@@ -121,9 +123,11 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         entries.push(Entry::separator());
         let other = Entry::new(SoundChoice::Other, "Other Sound…").stepped(false);
         entries.push(if app.host.files().can_pick() { other } else { other.disabled_reason("Choosing a sound file needs the desktop app") });
-        let output = Select::new("Sound:", Bind::given(value), &entries).placeholder(name).show(ui);
+        let mut field = Field::new("Sound").id_salt("sound").show(ui, |ui, _| {
+            Select::new("Sound", Bind::given(value.clone()), &entries).placeholder(name.clone()).show(ui).events.committed().cloned()
+        });
         let looping = cur.as_ref().is_some_and(|t| t.sound_loop);
-        if let Some(choice) = output.events.committed() {
+        if let Some(choice) = field.settle(|_, value| value.take()).flatten() {
             match choice {
                 SoundChoice::None => {
                     let _ = app.run("transition.sound", json!({"none": true}));
@@ -138,37 +142,55 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 SoundChoice::Stored => {}
             }
         }
-        let output = Checkbox::new(Bind::given(looping)).label("Loop Until Next Sound").enabled(has_sound).show(ui);
-        if let Some(looping) = output.events.committed() {
-            let _ = app.run("transition.sound", json!({"loop": looping}));
-        }
     });
     row.group(RibbonGroup::new("timing", "Timing", Icon::Duration.id().into()), |ui| {
-        let duration = cur.as_ref().map(|t| t.duration_ms as f64 / 1000.0).unwrap_or(1.0);
-        let output = NumberField::new("Duration:", Bind::given(Some(duration))).range(0.0..=f64::MAX).step(0.25).unit("s").show(ui);
-        if let Some(seconds) = output.events.committed().and_then(|value| *value) {
-            let _ = app.run("transition.timing", json!({"duration": (seconds * 1000.0).round() as u64}));
-        }
-        let click = cur.as_ref().is_none_or(|t| t.advance_on_click);
-        let output = Checkbox::new(Bind::given(click)).label("On Mouse Click").show(ui);
-        if let Some(click) = output.events.committed() {
-            let _ = app.run("transition.timing", json!({"onClick": click}));
-        }
-        ui.horizontal(|ui| {
-            let after = cur.as_ref().and_then(|t| t.advance_after_ms);
-            let output = Checkbox::new(Bind::given(after.is_some())).label("After:").show(ui);
-            if let Some(on) = output.events.committed() {
-                let _ = app.run("transition.timing", json!({"after": if *on { json!(after.unwrap_or(0)) } else { Value::Null }}));
-            }
-            let output =
-                NumberField::new("After", Bind::given(Some(after.unwrap_or(0) as f64 / 1000.0))).range(0.0..=f64::MAX).step(1.0).unit("s").show(ui);
-            if let Some(seconds) = output.events.committed().and_then(|value| *value) {
-                let _ = app.run("transition.timing", json!({"after": (seconds * 1000.0).round() as u64}));
-            }
-        });
+        // Duration, On Mouse Click and After stand in three rows, as the old ribbon stacked them.
+        Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref()));
     });
     row.group(RibbonGroup::new("apply", "Apply To All", Icon::ApplyToAll.id().into()), |ui| {
         Button::command("transition.applyAll").label("Apply\nTo All").icon(Icon::ApplyToAll.id()).arrangement(Arrangement::Stacked).show(ui);
+    });
+}
+
+/// The Timing group's labelled Duration field, On Mouse Click, and the After check box with its field, over the
+/// current transition `cur`.
+fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Transition>) {
+    let duration = cur.map(|t| t.duration_ms as f64 / 1000.0).unwrap_or(1.0);
+    let mut field = Field::new("Duration").id_salt("duration").show(ui, |ui, _| {
+        NumberField::new("Duration", Bind::given(Some(duration)))
+            .range(0.0..=f64::MAX)
+            .step(0.25)
+            .unit("s")
+            .step_arrows(StepArrows::Trailing)
+            .show(ui)
+            .events
+            .committed()
+            .copied()
+            .flatten()
+    });
+    if let Some(seconds) = field.settle(|_, value| value.take()).flatten() {
+        let _ = app.run("transition.timing", json!({"duration": (seconds * 1000.0).round() as u64}));
+    }
+    let click = cur.is_none_or(|t| t.advance_on_click);
+    let output = Checkbox::new(Bind::given(click)).label("On Mouse Click").show(ui);
+    if let Some(click) = output.events.committed() {
+        let _ = app.run("transition.timing", json!({"onClick": click}));
+    }
+    ui.horizontal(|ui| {
+        let after = cur.and_then(|t| t.advance_after_ms);
+        let output = Checkbox::new(Bind::given(after.is_some())).label("After:").show(ui);
+        if let Some(on) = output.events.committed() {
+            let _ = app.run("transition.timing", json!({"after": if *on { json!(after.unwrap_or(0)) } else { Value::Null }}));
+        }
+        let output = NumberField::new("After", Bind::given(Some(after.unwrap_or(0) as f64 / 1000.0)))
+            .range(0.0..=f64::MAX)
+            .step(1.0)
+            .unit("s")
+            .step_arrows(StepArrows::Trailing)
+            .show(ui);
+        if let Some(seconds) = output.events.committed().and_then(|value| *value) {
+            let _ = app.run("transition.timing", json!({"after": (seconds * 1000.0).round() as u64}));
+        }
     });
 }
 

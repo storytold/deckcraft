@@ -194,8 +194,8 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         }
     });
     row.group(RibbonGroup::new("media", "Media", Icon::Video.id().into()), |ui| {
-        Button::command("app.insertVideoDialog").icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);
-        Button::command("app.insertAudioDialog").icon(Icon::Audio.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("app.insertVideoDialog").label("Video").icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("app.insertAudioDialog").label("Audio").icon(Icon::Audio.id()).arrangement(Arrangement::Stacked).show(ui);
     });
 }
 

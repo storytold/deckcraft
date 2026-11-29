@@ -275,13 +275,15 @@ pub fn app_sizes() -> std::sync::Arc<craft::theme::AppSizes> {
 
 /// The app's root values before the frame's own: [`RootEnv`](craft::ui::runtime::env::RootEnv) with DeckCraft's sizes,
 /// and number fields that write their number and unit as one run at their start, to two decimals ("1.39″", "0.75 pt")
-/// and whole percents, as the old app's fields did.
+/// and whole percents, as the old app's fields did. Value menus (Zoom, Change Colors, Paste) mark their current value
+/// with the selection fill and no radio circles, as the old app's plain lists did.
 pub fn root_env() -> craft::ui::runtime::env::RootEnv {
     let mut root = craft::ui::runtime::env::RootEnv::new();
     root.sizes = app_sizes();
     root.values.set(craft::ui::text::NumberLook::Inline);
     root.values.set(craft::ui::text::NumberPrecision::Hundredths);
     root.values.set(craft::ui::runtime::env::InchSpelling::Mark);
+    root.values.set(craft::ui::menu::ValueMark::Fill);
     root
 }
 
