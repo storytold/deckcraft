@@ -421,10 +421,10 @@ impl SlideApp {
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
         AppShell::new(WindowKey::main())
-            .title_bar(|ui, cx, app| ribbon::title_bar(app, ui, cx))
-            .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |ui, _, app| ribbon::show(app, ui))
-            .status(editor, |ui, _, app| status::status_bar(app, ui))
-            .page(show_page || self.backstage.is_some(), page_scope, |ui, cx, app| {
+            .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
+            .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
+            .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
+            .page(show_page || self.backstage.is_some(), page_scope, |_| None, |ui, cx, app| {
                 if app.show.is_some() {
                     show::ui(app, ui, cx);
                 } else {

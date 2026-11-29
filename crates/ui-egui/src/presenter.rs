@@ -342,7 +342,7 @@ mod tests {
                         .map(|(index, preview)| store.get_or_put(ui.ctx(), index, Revision::new(0), || preview.image().unwrap()))
                         .collect();
                     AppShell::new(WindowKey::main())
-                        .page(true, ShowCommands::SCOPE, |ui, cx, trial: &mut PopupTrial| {
+                        .page(true, ShowCommands::SCOPE, |_| None, |ui, cx, trial: &mut PopupTrial| {
                             let snapshot = &trial.snapshot;
                             let model = PresenterModel {
                                 aspect: snapshot.aspect,

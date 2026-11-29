@@ -1230,6 +1230,7 @@ name = "craft-appkit"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
 ]
@@ -1356,12 +1357,22 @@ version = "0.1.0"
 dependencies = [
  "craft-ai-agents",
  "craft-atomic",
+ "craft-control-protocol",
  "craft-flags",
+ "craft-platform",
  "dirs",
- "getrandom 0.3.4",
  "log",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-control-protocol"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde_json",
+ "subtle",
 ]
 
 [[package]]
@@ -1380,6 +1391,7 @@ name = "craft-dialogs"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "craft-appkit",
  "craft-atomic",
  "craft-behavior",
  "craft-browse",
@@ -2084,11 +2096,13 @@ dependencies = [
 name = "craft-update"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "craft-host",
  "craft-theme",
  "craft-ui",
  "dunce",
+ "ed25519-dalek",
  "egui",
  "flate2",
  "image",
@@ -2101,6 +2115,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "toml",
  "ureq",
  "verifysign",
  "winreg",
@@ -2273,6 +2288,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "curve25519-dalek"
+version = "4.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "curve25519-dalek-derive",
+ "digest",
+ "fiat-crypto",
+ "rustc_version",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2286,7 +2328,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "deckcraft"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -2309,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-anim"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "deckcraft-geom",
  "deckcraft-model",
@@ -2318,7 +2360,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-cli"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft",
  "deckcraft-engine",
@@ -2329,14 +2371,14 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-color"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-drawingml",
 ]
 
 [[package]]
 name = "deckcraft-engine"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "craft-mime",
@@ -2364,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-fonts"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft",
  "epaint_default_fonts",
@@ -2377,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-format"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-deckcraft-format",
  "craft-rtf",
@@ -2388,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-geom"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-drawingml",
  "kurbo",
@@ -2397,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-mcp"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft",
  "craft-mcp-server",
@@ -2409,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-media"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-audio",
  "craft-media",
@@ -2422,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-model"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-drawingml",
  "deckcraft-color",
@@ -2435,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-pdf"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-pdf",
  "deckcraft-fonts",
@@ -2453,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-ppt"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "deckcraft-color",
  "deckcraft-engine",
@@ -2468,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-pptx"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-cfb",
  "craft-drawingml",
@@ -2488,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-render"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft-metafile",
  "deckcraft-anim",
@@ -2507,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-text"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
@@ -2522,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-ui-egui"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
@@ -2550,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "deckcraft-web"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "craft",
  "deckcraft-engine",
@@ -2777,6 +2819,30 @@ version = "0.37.0"
 dependencies = [
  "bytemuck",
  "emath",
+]
+
+[[package]]
+name = "ed25519"
+version = "2.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
+dependencies = [
+ "pkcs8",
+ "signature",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519",
+ "serde",
+ "sha2",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -3103,6 +3169,12 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "filetime"
@@ -5862,6 +5934,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkcs8"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
+dependencies = [
+ "der",
+ "spki",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6211,6 +6293,9 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "rand_core"
@@ -6864,9 +6949,9 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "1.1.1"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
 ]
@@ -7907,9 +7992,9 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.1.6+spec-1.1.0"
+version = "1.1.8+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
+checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
 dependencies = [
  "indexmap",
  "serde_core",
@@ -7922,9 +8007,9 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
-version = "1.1.1+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
 ]
@@ -7946,18 +8031,18 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.3+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
 
 [[package]]
 name = "toml_writer"
-version = "1.1.2+spec-1.1.0"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -9535,7 +9620,7 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 
 [[package]]
 name = "xtask"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "serde_json",
 ]

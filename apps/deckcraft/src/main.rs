@@ -262,6 +262,9 @@ fn report_launch_profile_error(error: &str) {
 
 /// Install logging, parse startup arguments and environment, launch the native app, and
 /// propagate an eframe startup failure.
+/// The log folder's name in the profile (and the config folder), which the profile check expects.
+pub(crate) const LOG_DIR: &str = "logs";
+
 fn main() -> eframe::Result {
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
@@ -312,7 +315,7 @@ fn main() -> eframe::Result {
 
     // The log file lives under the settings directory; opened after the arguments, so `--help` and
     // `--version` leave no file behind. Records logged until now are written to it first.
-    let log_dir = app_dirs::config_dir().map(|dir| dir.join("logs"));
+    let log_dir = app_dirs::config_dir().map(|dir| dir.join(LOG_DIR));
     if let Some(logger) = logger {
         match log_dir.as_deref().map(|dir| logger.attach_dir(dir)) {
             Some(Ok(path)) => log::info!("log file {}", path.display()),

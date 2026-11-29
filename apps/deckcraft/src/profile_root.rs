@@ -294,7 +294,7 @@ fn validate_for(
     Ok(confirmed)
 }
 
-const PROFILE_FOLDERS: [&str; 3] = ["Recovery", "Dictionaries", crate::logging::LOG_DIR];
+const PROFILE_FOLDERS: [&str; 3] = ["Recovery", "Dictionaries", crate::LOG_DIR];
 
 #[cfg(test)]
 mod tests {
