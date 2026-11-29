@@ -384,7 +384,7 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
 /// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it, including
 /// frames in which the canvas was not laid out at all (the File view replaces it).
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
-    let shown = egui::Id::new("slide-text-editor-shown");
+    let shown = egui::Id::unique("slide-text-editor-shown");
     let frame = ui.ctx().cumulative_frame_nr();
     let hosted = ui.data(|data| data.get_temp::<(egui::Id, u64)>(shown)).filter(|(_, at)| at + 1 >= frame).map(|(id, _)| id);
     let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() || app.opening.is_some();

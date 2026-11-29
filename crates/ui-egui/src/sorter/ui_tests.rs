@@ -27,7 +27,7 @@ fn harness(with_sections: bool) -> Harness<'static, Framed> {
         |app, ui| {
             let rerun = ui.input(|input| !input.events.is_empty());
             app.logic(ui.ctx());
-            let _ = inspect::record(ui, egui::Id::new("sorter-trial"), |ui| app.ui(ui));
+            let _ = inspect::record(ui, egui::Id::unique("sorter-trial"), |ui| app.ui(ui));
             // egui supplies events to the first pass only; rerunning that frame must not repeat them.
             if rerun {
                 craft::ui::runtime::frame::discard_pass(ui.ctx(), "exercise the input frame's second pass");
@@ -75,7 +75,7 @@ pub(crate) fn drag(h: &mut Harness<'_, Framed>, from: Pos2, to: Pos2) {
 }
 
 fn fold(h: &mut Harness<'_, Framed>, group: usize) {
-    let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
+    let record = inspect::recorded(&h.ctx, egui::Id::unique("sorter-trial")).unwrap();
     let disclosure = record.hits.iter().find(|hit| hit.part == Some(PartKey::new("group_toggle").at(group as u64))).unwrap().rect.center();
     h.hover_at(disclosure);
     h.run_steps(1);
@@ -88,7 +88,7 @@ fn fold(h: &mut Harness<'_, Framed>, group: usize) {
 
 fn header_rect(h: &Harness<'_, Framed>, index: usize) -> egui::Rect {
     let names = section_names(h);
-    let record = inspect::recorded(&h.ctx, egui::Id::new("sorter-trial")).unwrap();
+    let record = inspect::recorded(&h.ctx, egui::Id::unique("sorter-trial")).unwrap();
     let label = record
         .elements
         .iter()

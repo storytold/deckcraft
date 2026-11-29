@@ -56,12 +56,12 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             continue;
         }
         let Some((_, control)) = selection_box(st, sh) else { continue };
-        control.id(ui.id().with(("selection", *id))).show_at(ui, space.view.rect);
+        control.id(ui.scope_id().with(("selection", *id))).show_at(ui, space.view.rect);
         if !sh.locked {
             let geometry = deckcraft_render::shape_geometry(sh, x.w, x.h);
             let mut points: Vec<Point> = geometry.handles.iter().map(|h| a * h.pos).collect();
             points.extend(deckcraft_engine::tools::wordart_handles(&st.doc, &st.selection, sh, x.w, x.h).into_iter().map(|h| a * h.pos));
-            AdjustHandles::new("Adjustment points", &points).id(ui.id().with(("adjustment_points", *id))).show_at(ui, space.view.rect);
+            AdjustHandles::new("Adjustment points", &points).id(ui.scope_id().with(("adjustment_points", *id))).show_at(ui, space.view.rect);
         }
     }
     space.paint_overlay(ui, |draw, _| {
