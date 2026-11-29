@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 #[test]
 fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
     app.ui.show_wingman = true;
     let before = app.target();
@@ -25,9 +25,25 @@ fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
     h.get_by_label("Wingman message").type_text("/help");
     h.run_steps(2);
     assert_eq!(h.get_by_label("Wingman message").value().as_deref(), Some("/help"));
-    h.get_by_label("Send").click();
+    let send = h.get_by_label("Send").rect();
+    h.get_by_label("Send").hover();
+    h.run_steps(1);
+    let pointer =
+        |pressed| egui::Event::PointerButton { pos: send.center(), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(pointer(true));
+    h.run_steps(1);
+    let at_press = h.get_by_label("Send").rect();
+    h.event(pointer(false));
     h.run_steps(3);
-    assert!(h.query_by_label_contains("References:").is_some(), "local command reached Wingman");
+    let at_release = h.get_by_label("Send").rect();
+    let draft = h.get_by_label("Wingman message").value();
+    assert_eq!(draft.unwrap_or_default(), "", "Send moved: before={send:?}, pressed={at_press:?}, released={at_release:?}");
+    assert!(
+        h.root()
+            .children_recursive()
+            .any(|node| { [node.accesskit_node().label(), node.value()].into_iter().flatten().any(|text| text.starts_with("References:")) }),
+        "the transcript contains the local command's reply"
+    );
     assert_eq!(h.state().target(), before, "typing into the dock never edits the document");
     h.get_by_label("Close Wingman").click();
     h.run_steps(2);
