@@ -5,11 +5,11 @@ use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, Ribbon
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, IconSpec};
-use craft::ui::layout_components::Stack;
 use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use deckcraft_model::AnimClass;
