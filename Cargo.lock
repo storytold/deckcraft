@@ -2011,6 +2011,7 @@ version = "0.20.0"
 dependencies = [
  "craft-host",
  "craft-keymap",
+ "craft-platform",
  "craft-theme",
  "craft-ui",
  "craft-update",
