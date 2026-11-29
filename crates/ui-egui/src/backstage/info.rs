@@ -162,7 +162,6 @@ pub fn format_bytes(b: u64) -> String {
     }
 }
 
-<<<<<<< HEAD
 /// The chosen file type enters the file coordinator with this File view's completion intent.
 pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
     let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
@@ -171,61 +170,6 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
     Field::new("Save as type").show(ui, |ui, _| {
         Select::new("Save as type", Bind::bound(&mut bs.file_type), &entries).show(ui);
-=======
-/// Save As: the file type, then the system Save dialog (desktop) or a download (web). A
-/// presentation saved as .pptx or .deckcraft takes the new file; the other types are copies.
-pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
-    let t = Tokens::get(ui.ctx());
-    let (title, path) = app.session.active().map(|d| (d.title(), d.path.clone())).unwrap_or_default();
-    ui.label(RichText::new(&title).font(theme::font(15.0)).color(t.text));
-    dim(ui, path.as_deref().unwrap_or("Not saved yet"));
-    ui.add_space(14.0);
-    let current = SAVE_TYPES.iter().find(|s| s.0 == bs.file_type).map_or(SAVE_TYPES[0].1, |s| s.1);
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("backstage_save_type")
-            .width(340.0)
-            // Every type in view: at the default height the last ones were behind a scroll.
-            .height(f32::INFINITY)
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                for (id, label, _) in SAVE_TYPES {
-                    if ui.selectable_label(bs.file_type == id, label).clicked() {
-                        bs.file_type = id;
-                    }
-                }
-            })
-            .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Save as type"));
-        // A page that keeps the files (`host_save`) saves; plain web downloads.
-        let web = app.services.pick_save.is_none() && app.services.host_save.is_none();
-        let label = if web { "Download" } else { "Save" };
-        let save = ui.add(egui::Button::new(RichText::new(label).color(t.accent_text)).fill(t.accent).min_size(vec2(84.0, 26.0)));
-        if save
-            .on_hover_text(if web {
-                "Download the file"
-            } else if app.services.host_save.is_some() {
-                "Save to the page"
-            } else {
-                "Choose where to save"
-            })
-            .clicked()
-        {
-            let fmt = bs.file_type;
-            let done = if matches!(fmt, "pptx" | "deckcraft") {
-                // A save bumps the revision, also one under the same name that leaves the path
-                // and the dirty flag as they were; a cancelled dialog or a failed save doesn't.
-                let snapshot = |app: &SlideApp| app.session.active().map(|d| (d.path.clone(), d.is_dirty(), d.revision));
-                let before = snapshot(app);
-                app.save_as_dialog(fmt);
-                web || snapshot(app) != before
-            } else {
-                app.export_as(fmt, json!({}))
-            };
-            if done {
-                out.close = true;
-            }
-        }
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     });
     let files = app.host.files();
     let download = files.browser_saves() && !files.saves_to_page();
@@ -274,7 +218,6 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
                 Link::new(label).url(url).show(ui);
             }
         });
-<<<<<<< HEAD
         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
             Text::new("Appearance").role(TypeRole::Heading).show(ui);
             let dark = app.ui.brightness == crate::state::Brightness::Dark;
@@ -282,25 +225,6 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             if let Some(on) = Select::new("Appearance", Bind::given(dark), &entries).show(ui).value() {
                 let _ = app.run("view.dark", json!({"on": on}));
             }
-=======
-        ui.add_space(40.0);
-        ui.vertical(|ui| {
-            ui.set_width(340.0);
-            heading(ui, "Appearance");
-            let dark = app.ui.brightness == theme::Brightness::Dark;
-            egui::ComboBox::from_id_salt("backstage_appearance")
-                .width(260.0)
-                .selected_text(if dark { "Dark" } else { "Light" })
-                .show_ui(ui, |ui| {
-                    for (on, label) in [(false, "Light"), (true, "Dark")] {
-                        if ui.selectable_label(dark == on, label).clicked() {
-                            let _ = app.run("view.dark", json!({"on": on}));
-                        }
-                    }
-                })
-                .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Appearance"));
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
         });
     });
 }

@@ -98,74 +98,9 @@ fn selection_takes_background_fill(app: &SlideApp) -> bool {
     ok
 }
 
-<<<<<<< HEAD
 fn slider(ui: &mut Ui, label: &'static str, value: f64, range: std::ops::RangeInclusive<f64>, unit: UnitKind) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
         SliderField::new(Word::plain(label), Bind::given(value), range.clone()).layout(SliderFieldLayout::Inline).unit_kind(unit).show(ui)
-=======
-/// Format Shape ▸ Size & Properties: size, rotation, scale, position and alt text.
-fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape, x: deckcraft_model::Xfrm, single: bool, uid: u64) {
-    let lock_id = ui.scope_id().with("fmt-lock-aspect");
-    let mut lock: bool = ui.data_mut(|d| d.get_temp(lock_id).unwrap_or(false));
-    let locked = lock;
-    // Scale is measured from the size the shape had when this tab first showed it, like the
-    // Size and Position dialog; the origin choice is kept for the session.
-    let base_id = ui.scope_id().with(("fmt-scale-base", uid, sh.id.0));
-    let (base_w, base_h): (f64, f64) = ui.data_mut(|d| d.get_temp(base_id).unwrap_or((x.w, x.h)));
-    ui.data_mut(|d| d.insert_temp(base_id, (base_w, base_h)));
-    let origin_id = ui.scope_id().with("fmt-origin-center");
-    let mut center: bool = single && ui.data_mut(|d| d.get_temp(origin_id).unwrap_or(false));
-    let len = app.session.prefs.units;
-    let mut fields = |ui: &mut Ui, label: &str, id: &str, v: f64, key: &str, cmd: &str, angle: bool| {
-        let (unit, suffix) = if angle { (1.0, "°") } else { (len.points_per_unit(), len.suffix()) };
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label));
-            if let Some(nv) = widgets::spinner(ui, id, label, v / unit, 0.1, suffix, 70.0) {
-                let mut p = json!({key: nv * unit});
-                if cmd == "shape.resize" && locked {
-                    p["lockAspect"] = json!(true);
-                }
-                run(app, cmd, p);
-            }
-        });
-    };
-    ui.label(egui::RichText::new("Size").font(theme::bold(13.0)));
-    fields(ui, "Height", "fh", x.h, "h", "shape.resize", false);
-    fields(ui, "Width", "fw", x.w, "w", "shape.resize", false);
-    fields(ui, "Rotation", "fr", x.rot, "deg", "shape.rotate", true);
-    for (label, id, cur, base, key) in [("Scale Height", "fsh", x.h, base_h, "h"), ("Scale Width", "fsw", x.w, base_w, "w")] {
-        ui.add_enabled_ui(single, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label));
-                let pct = if base > 0.0 { cur / base * 100.0 } else { 100.0 };
-                if let Some(nv) = widgets::spinner(ui, id, label, pct, 1.0, "%", 70.0)
-                    && nv > 0.0
-                {
-                    let mut p = json!({key: base * nv / 100.0});
-                    if locked {
-                        p["lockAspect"] = json!(true);
-                    }
-                    run(app, "shape.sizePosition", p);
-                }
-            })
-        });
-    }
-    if ui.checkbox(&mut lock, "Lock aspect ratio").changed() {
-        ui.data_mut(|d| d.insert_temp(lock_id, lock));
-    }
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Position").font(theme::bold(13.0)));
-    ui.add_enabled_ui(single, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(90.0, 20.0), egui::Label::new("From"));
-            let combo =
-                egui::ComboBox::from_id_salt("fmt-origin").selected_text(if center { "Center" } else { "Top Left Corner" }).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut center, false, "Top Left Corner");
-                    ui.selectable_value(&mut center, true, "Center");
-                });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "From"));
-        })
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     });
     field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
 }
@@ -300,160 +235,6 @@ pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
                 Section::fixed(Word::plain("Line")).id_salt("shape-line").show(ui, |ui, _| line_options(app, ui, &sh));
             }
         }
-<<<<<<< HEAD
-=======
-        _ => {
-            // Fill & Line.
-            ui.label(egui::RichText::new("Fill").font(theme::bold(13.0)));
-            let members_background = members_have_background_fill(&sh);
-            let kind = match &sh.fill {
-                _ if members_background => "background",
-                None => "auto",
-                Some(Fill::None) => "none",
-                Some(Fill::Solid { .. }) => "solid",
-                Some(Fill::Gradient(_)) => "gradient",
-                Some(Fill::Picture(_)) => "picture",
-                Some(Fill::Pattern(_)) => "pattern",
-                Some(Fill::Background) => "background",
-                _ => "auto",
-            };
-            let background_ok = selection_takes_background_fill(app);
-            for (l, k) in [
-                ("No fill", "none"),
-                ("Solid fill", "solid"),
-                ("Gradient fill", "gradient"),
-                ("Picture or texture fill", "picture"),
-                ("Pattern fill", "pattern"),
-                ("Slide background fill", "background"),
-                ("Automatic", "auto"),
-            ] {
-                if k == "background" && !background_ok {
-                    continue;
-                }
-                if ui.radio(kind == k, l).clicked() {
-                    match k {
-                        "none" => run(app, "shape.fill", json!({"none": true})),
-                        "solid" => run(app, "shape.fill", json!({"color": "accent1"})),
-                        "gradient" => run(
-                            app,
-                            "shape.fill",
-                            json!({"gradient": {"stops": [[0, "accent1"], [1, {"scheme": "accent1", "lumMod": 50000}]], "angle": 90}}),
-                        ),
-                        "pattern" => run(app, "shape.fill", json!({"pattern": {"preset": "pct25", "fg": "accent1", "bg": "bg1"}})),
-                        "picture" => pick_fill_picture(app),
-                        "background" => run(app, "shape.fill", json!({"background": true})),
-                        _ => run(app, "shape.fill", json!({"reset": true})),
-                    }
-                }
-            }
-            // The Color button sets a solid fill, so it shows only for a solid or automatic fill. A
-            // gradient takes its colors from its stops, and a pattern takes them from its Foreground
-            // and Background menus below.
-            if matches!(kind, "solid" | "auto") {
-                color_button(app, ui, "Color", Some("No Fill"), |c| match c {
-                    Some(c) => ("shape.fill".into(), json!({"color": cref_param(&c)})),
-                    None => ("shape.fill".into(), json!({"none": true})),
-                });
-            }
-            // `shape.fill {transparency}` changes a solid fill (an automatic one through its
-            // effective color) and a picture fill; a gradient has a transparency per stop.
-            let transparency = !members_background && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)));
-            ui.horizontal(|ui| {
-                if !transparency {
-                    return;
-                }
-                let label = ui.label("Transparency");
-                // Seed from this shape. A shared temp defaulted to 0, so a shape that was
-                // already 40% transparent showed as opaque, and leaving the slider wrote 0.
-                let seed = match &sh.fill {
-                    Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-                    fill => solid_fill_transparency_percent(fill.as_ref()),
-                };
-                let id = ui.scope_id().with(("ftr", sh.id.0));
-                let mut v: f32 = ui.data_mut(|d| d.get_temp(id).unwrap_or(seed));
-                let r = ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%")).labelled_by(label.id);
-                if r.drag_stopped() || r.lost_focus() {
-                    if let Some(t) = fill_transparency_to_apply(v, seed) {
-                        let _ = app.run("shape.fill", json!({"transparency": t}));
-                    }
-                    ui.data_mut(|d| d.remove::<f32>(id));
-                } else if r.dragged() || r.changed() {
-                    ui.data_mut(|d| d.insert_temp(id, v));
-                }
-            });
-            // A group that keeps a fill for its pictures shows no editor for that fill while its
-            // shapes have the slide background fill.
-            let shown_fill = sh.fill.as_ref().filter(|_| !members_background);
-            if let Some(Fill::Picture(pf)) = shown_fill {
-                picture_fill_options(app, ui, sh.id.0, pf);
-            }
-            if let Some(Fill::Gradient(g)) = shown_fill {
-                let sc = scheme(app);
-                if let Some(ng) = crate::fillui::gradient_editor(ui, "shape-grad", g, &sc) {
-                    run(app, "shape.fill", json!({"gradient": crate::fillui::gradient_json(&ng)}));
-                }
-                let mut rot = g.rotate_with_shape;
-                if ui.checkbox(&mut rot, "Rotate with shape").changed() {
-                    let ng = deckcraft_model::style::Gradient { rotate_with_shape: rot, ..g.clone() };
-                    run(app, "shape.fill", json!({"gradient": crate::fillui::gradient_json(&ng)}));
-                }
-            }
-            if let Some(Fill::Pattern(pt)) = shown_fill
-                && let Some(np) = crate::fillui::pattern_editor(ui, pt, &scheme(app))
-            {
-                run(app, "shape.fill", json!({"pattern": crate::fillui::pattern_json(&np)}));
-            }
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Line").font(theme::bold(13.0)));
-            let none = matches!(sh.line.as_ref().and_then(|l| l.fill.as_ref()), Some(Fill::None));
-            if ui.radio(none, "No line").clicked() {
-                run(app, "shape.line", json!({"none": true}));
-            }
-            if ui.radio(!none && sh.line.is_some(), "Solid line").clicked() {
-                run(app, "shape.line", json!({"color": "tx1", "width": 1}));
-            }
-            if ui.radio(sh.line.is_none(), "Automatic").clicked() {
-                run(app, "shape.line", json!({"reset": true}));
-            }
-            color_button(app, ui, "Color", Some("No Outline"), |c| match c {
-                Some(c) => ("shape.line".into(), json!({"color": cref_param(&c)})),
-                None => ("shape.line".into(), json!({"none": true})),
-            });
-            ui.horizontal(|ui| {
-                ui.label("Width");
-                let w = sh.line.as_ref().and_then(|l| l.width).unwrap_or(0.75);
-                if let Some(v) = widgets::spinner(ui, "lw", "Width", w, 0.25, " pt", 60.0) {
-                    run(app, "shape.line", json!({"width": v.max(0.0)}));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Dash");
-                for (l, d) in [("—", "solid"), ("···", "sysDot"), ("- -", "dash"), ("-·-", "dashDot"), ("— —", "lgDash")] {
-                    if ui.small_button(l).clicked() {
-                        run(app, "shape.line", json!({"dash": d}));
-                    }
-                }
-            });
-            line_details(app, ui, &sh);
-        }
-    }
-}
-
-/// A labelled drop-down on the Format Shape pane: picks one of `items` (label, value) and runs
-/// `shape.line` with `{key: value}`.
-fn line_choice(app: &mut SlideApp, ui: &mut Ui, label: &str, key: &str, current: &str, items: &[(&str, &str)]) {
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label));
-        let shown = items.iter().find(|(_, v)| *v == current).map_or(current, |(l, _)| *l);
-        let combo = egui::ComboBox::from_id_salt(("fmt-line", key)).selected_text(shown).width(120.0).show_ui(ui, |ui| {
-            for (l, v) in items {
-                if ui.selectable_label(*v == current, *l).clicked() {
-                    run(app, "shape.line", json!({key: v}));
-                }
-            }
-        });
-        let _ = combo.response.labelled_by(field.id);
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
     });
 }
 
@@ -656,28 +437,11 @@ fn picture_fill_options(app: &mut SlideApp, ui: &mut Ui, picture: &deckcraft_mod
                 ("Bottom", "b"),
                 ("Bottom right", "br"),
             ];
-<<<<<<< HEAD
             let mirrors = [("None", "none"), ("Horizontal", "x"), ("Vertical", "y"), ("Both", "xy")];
             for (label, key, options, current) in [("Alignment", "align", &aligns[..], align), ("Mirror type", "mirror", &mirrors[..], flip)] {
                 if let Some(value) = select(ui, label, current, options) {
                     run(app, "shape.fill", json!({"pictureProps": {key: value}}));
                 }
-=======
-            let mirrors = [("none", "None"), ("x", "Horizontal"), ("y", "Vertical"), ("xy", "Both")];
-            for (label, key, opts, cur) in [("Alignment", "align", &aligns[..], align), ("Mirror type", "mirror", &mirrors[..], flip)] {
-                ui.horizontal(|ui| {
-                    let field = ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label));
-                    let shown = opts.iter().find(|(k, _)| k == cur).map_or(opts[0].1, |(_, l)| *l);
-                    let combo = egui::ComboBox::from_id_salt(("picfill", id, key)).selected_text(shown).show_ui(ui, |ui| {
-                        for (k, l) in opts {
-                            if ui.selectable_label(*k == cur.as_str(), *l).clicked() {
-                                run(app, "shape.fill", json!({"pictureProps": {key: k}}));
-                            }
-                        }
-                    });
-                    let _ = combo.response.labelled_by(field.id);
-                });
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
         }
         PictureMode::Stretch { fill_rect } => {
@@ -718,7 +482,6 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         if let Some(anchor) = choice_buttons(ui, "Vertical alignment", anchor, &[("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")]) {
             run(app, "format.anchor", json!({"anchor": anchor}));
         }
-<<<<<<< HEAD
         let autofit = match body.autofit {
             Some(AutoFit::Shrink { .. }) => "shrink",
             Some(AutoFit::Shape) => "resize",
@@ -744,20 +507,6 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             ] {
                 if let Some(value) = number(ui, label, value, 1.0, UnitKind::Points) {
                     run(app, "format.margins", json!({key: value.max(0.0)}));
-=======
-    }
-    out
-}
-
-/// A drop-down of `options`; picking one runs `shape.effects` with `{threeD: {key: option}}`.
-fn three_d_combo(app: &mut SlideApp, ui: &mut Ui, id: u32, label: &str, key: &str, cur: &str, options: &[&str]) {
-    ui.horizontal(|ui| {
-        let field = ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label));
-        let combo = egui::ComboBox::from_id_salt(("3d", id, key)).selected_text(preset_label(cur)).width(170.0).show_ui(ui, |ui| {
-            for o in options {
-                if ui.selectable_label(*o == cur, preset_label(o)).clicked() {
-                    run(app, "shape.effects", json!({"threeD": {key: o}}));
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 }
             }
         });

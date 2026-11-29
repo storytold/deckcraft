@@ -99,80 +99,10 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
             } else {
                 "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer."
             };
-<<<<<<< HEAD
             if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
                 && let Ok(slides) = &slides
             {
                 app.print_pdf(print_params(bs, slides));
-=======
-            let combo = egui::ComboBox::from_id_salt("backstage_print_scope").width(240.0).selected_text(scope).show_ui(ui, |ui| {
-                for (s, label) in
-                    [(PrintScope::All, "Print All Slides"), (PrintScope::Current, "Print Current Slide"), (PrintScope::Custom, "Custom Range")]
-                {
-                    if ui.selectable_label(bs.print_scope == s, label).clicked() {
-                        bs.print_scope = s;
-                        bs.preview_page = 0;
-                    }
-                }
-            });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Print range"));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let l = ui.label("Slides:");
-                let r = ui.add(egui::TextEdit::singleline(&mut bs.print_range).hint_text("e.g. 1-3, 5").desired_width(176.0)).labelled_by(l.id);
-                if r.changed() {
-                    // Typing a range picks Custom Range, as in PowerPoint.
-                    bs.print_scope = if bs.print_range.trim().is_empty() { PrintScope::All } else { PrintScope::Custom };
-                    bs.preview_page = 0;
-                }
-            });
-            ui.add_space(4.0);
-            let layout = LAYOUTS.iter().find(|l| l.0 == bs.print_layout).map_or("Full Page Slides", |l| l.1);
-            let combo = egui::ComboBox::from_id_salt("backstage_print_layout").width(240.0).selected_text(layout).show_ui(ui, |ui| {
-                for (id, label) in LAYOUTS {
-                    if ui.selectable_label(bs.print_layout == id, label).clicked() {
-                        bs.print_layout = id;
-                        bs.preview_page = 0;
-                    }
-                }
-            });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Print layout"));
-            ui.add_space(4.0);
-            // PowerPoint prints full-page slides on slide-shaped pages; paper and orientation are
-            // for notes pages and handouts.
-            ui.add_enabled_ui(bs.print_layout != "slides", |ui| {
-                let paper = deckcraft_engine::cmd::file::PAPERS.iter().find(|p| p.0 == bs.print_paper).map_or("Letter", |p| p.1);
-                egui::ComboBox::from_id_salt("backstage_print_paper")
-                    .width(240.0)
-                    .selected_text(paper)
-                    .show_ui(ui, |ui| {
-                        for (id, label, _) in deckcraft_engine::cmd::file::PAPERS {
-                            if ui.selectable_label(bs.print_paper == id, label).clicked() {
-                                bs.print_paper = id;
-                            }
-                        }
-                    })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Paper size"));
-                ui.add_space(4.0);
-                let orient = if bs.print_landscape { "Landscape Orientation" } else { "Portrait Orientation" };
-                egui::ComboBox::from_id_salt("backstage_print_orientation")
-                    .width(240.0)
-                    .selected_text(orient)
-                    .show_ui(ui, |ui| {
-                        for (land, label) in [(false, "Portrait Orientation"), (true, "Landscape Orientation")] {
-                            if ui.selectable_label(bs.print_landscape == land, label).clicked() {
-                                bs.print_landscape = land;
-                            }
-                        }
-                    })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Orientation"));
-            });
-            ui.add_space(4.0);
-            if ui.checkbox(&mut bs.print_hidden, "Print Hidden Slides").changed() {
-                bs.preview_page = 0;
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
             }
             Text::new("Settings").role(TypeRole::Heading).show(ui);
             FieldGroup::new("Settings").show(ui, |ui, _| {
@@ -431,7 +361,6 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
                     app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
                 }
-<<<<<<< HEAD
             }
             ExportTask::FileType => {
                 Text::new("Change File Type").role(TypeRole::Heading).show(ui);
@@ -444,26 +373,6 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                         .label("Transparent background")
                         .tooltip("Leave the slide background out: only what is on the slide is drawn")
                         .show(ui);
-=======
-                ExportTask::Handouts => {
-                    ui.label(RichText::new("Create Handouts").font(theme::font(16.0)).color(t.text));
-                    bullets(ui, &["Several slides on each page of a PDF", "Three a page leaves lines for notes", "Print them for your audience"]);
-                    let combo = egui::ComboBox::from_id_salt("backstage_handouts")
-                        .width(240.0)
-                        .selected_text(format!("{} slides per page", bs.handouts_per_page))
-                        .show_ui(ui, |ui| {
-                            for n in [1u8, 2, 3, 4, 6, 9] {
-                                if ui.selectable_label(bs.handouts_per_page == n, format!("{n} slides per page")).clicked() {
-                                    bs.handouts_per_page = n;
-                                }
-                            }
-                        });
-                    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Slides per page"));
-                    ui.add_space(10.0);
-                    if square_button(ui, Icon::Notes, "Create Handouts", true).clicked() {
-                        app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
-                    }
->>>>>>> b6dd921b46498082f4f451673ff694ee83413c08
                 }
                 if Button::new("Save As")
                     .icon(Icon::SaveAs.id())
