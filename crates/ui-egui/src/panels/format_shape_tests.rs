@@ -279,3 +279,20 @@ fn dash_samples_and_direction_buttons_set_what_they_show() -> TestResult {
     assert!((angle - 180.0).abs() < 0.5, "the 180° button turns the gradient to 180°: {angle}");
     Ok(())
 }
+
+#[test]
+fn picture_sliders_share_one_column() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let result = session.execute("insert.picture", &json!({"data": picture_data(), "name": "generated.png"}))?;
+    session.execute("edit.select", &json!({"ids": [result["id"]]}))?;
+    let mut h = pane(session);
+    h.state_mut().ui.format_tab = "picture".into();
+    h.run_steps(3);
+    let starts: Vec<f32> = ["Brightness", "Contrast", "Saturation", "Transparency"]
+        .iter()
+        .map(|label| h.get_by_role_and_label(Role::Slider, label).rect().left())
+        .collect();
+    assert!(starts.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5), "the sliders start in one column: {starts:?}");
+    Ok(())
+}
