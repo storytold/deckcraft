@@ -31,13 +31,17 @@ fn write_deck(path: &Path, titles: &[&str]) {
 }
 
 fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     h
 }
@@ -137,6 +141,35 @@ fn search_shows_only_the_slides_that_match() {
     h.run_steps(30);
     assert!(h.query_by_label_contains("Nothing matches").is_some());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The folder drop-down is the framework's own, so it opens only under the runtime DeckCraft
+/// installs; with a second copy of the framework in the build it would never open.
+#[test]
+fn the_folder_drop_down_shows_one_folder_then_all_again() {
+    let (one, two) = (folder("pick-one"), folder("pick-two"));
+    write_deck(&one.join("one.pptx"), &["Agenda"]);
+    write_deck(&two.join("two.pptx"), &["Pricing"]);
+    let mut s = Session::with_new();
+    for dir in [&one, &two] {
+        s.execute("library.addFolder", &json!({"path": dir.to_string_lossy()})).unwrap();
+    }
+    let mut app = SlideApp::new(s, Services::default());
+    app.ui.pane = Some("library".into());
+    let mut h = harness(app);
+    h.run_steps(20);
+    assert!(h.query_by_label("Slide 1: Agenda").is_some() && h.query_by_label("Slide 1: Pricing").is_some());
+    let name = |dir: &Path| dir.file_name().unwrap().to_string_lossy().into_owned();
+    for (entry, shown, hidden) in [(name(&two), "Slide 1: Pricing", Some("Slide 1: Agenda")), ("All folders".into(), "Slide 1: Agenda", None)] {
+        h.get_by_label("Library folder").click();
+        h.run_steps(4);
+        h.get_by_label(&entry).click();
+        h.run_steps(20);
+        assert!(h.query_by_label(shown).is_some(), "{shown} after picking {entry}");
+        assert!(hidden.and_then(|l| h.query_by_label(l)).is_none(), "{hidden:?} hidden after picking {entry}");
+    }
+    assert!(h.query_by_label("Slide 1: Pricing").is_some(), "every folder again");
+    let _ = (std::fs::remove_dir_all(one), std::fs::remove_dir_all(two));
 }
 
 #[test]

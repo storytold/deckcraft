@@ -418,8 +418,9 @@ impl Prefs {
 /// The preferences file ([`Prefs`]) in [`settings_dir`].
 pub const PREFS_FILE: &str = "prefs.json";
 
-/// The per-user settings folder the desktop app keeps `prefs.json`, `ui.json` and its logs in; the
-/// CLI reads the Library folders from there too. Only the path: nothing is read here.
+/// The per-user settings folder the stable desktop app keeps `prefs.json`, `ui.json` and its logs in
+/// (a Nightly profile keeps its own); the CLI reads the Library folders from there too. Only the
+/// path: nothing is read here.
 pub fn settings_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if cfg!(target_os = "macos") {
