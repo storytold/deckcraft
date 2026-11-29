@@ -1851,6 +1851,29 @@ fn interface_size_takes_a_typed_percentage_and_reset_puts_back_100_percent() {
     harness.run_steps(3);
     let reset = harness.state().ui.ui_scale;
     assert!(reset < typed && (reset - 1.0).abs() < 1e-6, "Reset puts the size back: {typed} -> {reset}");
+
+    // A fractional percentage stays as typed over the passes after Enter (the shown "123%" must not commit again).
+    let field = || egui::accesskit::Role::TextInput;
+    harness.get_by_role_and_label(field(), "Interface size:").click();
+    harness.run_steps(1);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_role_and_label(field(), "Interface size:").type_text("123.4");
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(6);
+    let fine = harness.state().ui.ui_scale;
+    assert!((fine - 1.234).abs() < 1e-4, "123.4% stays 123.4%: {fine}");
+
+    // Reset clicked while the field holds an edit: the reset wins.
+    harness.get_by_role_and_label(field(), "Interface size:").click();
+    harness.run_steps(1);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_role_and_label(field(), "Interface size:").type_text("160");
+    harness.run_steps(1);
+    harness.get_by_label("Reset interface size").click();
+    harness.run_steps(4);
+    let after = harness.state().ui.ui_scale;
+    assert!((after - 1.0).abs() < 1e-6, "Reset beats the pending edit: {after}");
 }
 
 /// The status bar's zoom slider has no room for a visible label; it still needs an accessible

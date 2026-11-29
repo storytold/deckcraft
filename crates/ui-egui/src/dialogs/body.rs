@@ -1364,13 +1364,17 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             // The size as a percentage the user can type; it applies on Enter or when the field is left.
             let mut text = d.fields.get("uiScaleText").cloned().unwrap_or_else(|| format!("{:.0}%", scale * 100.0));
             let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(48.0)).labelled_by(label.id);
+            // egui reports `lost_focus` for more than one pass, so only an edit still in the dialog commits:
+            // the text rebuilt from the scale ("123%" for 123.4) must not commit again.
             let typed = if field.lost_focus() {
-                d.fields.remove("uiScaleText");
                 // Enter here sets the size; it must not also press OK.
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                text.trim().trim_end_matches('%').trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(0.75, 1.75))
+                d.fields.remove("uiScaleText").and_then(|_| {
+                    text.trim().trim_end_matches('%').trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(0.75, 1.75))
+                })
             } else {
-                if field.has_focus() {
+                // Only an edit is kept: focus alone must not round the size to the shown percentage.
+                if field.has_focus() && (field.changed() || d.fields.contains_key("uiScaleText")) {
                     d.fields.insert("uiScaleText".into(), text);
                 }
                 None
@@ -1389,7 +1393,8 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         .inner;
     let enabled = r.enabled();
     r.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(scale), "Interface size"));
-    if let Some(v) = typed.or(reset.then_some(1.0)) {
+    // A click on Reset while the field has focus also ends the edit; the reset wins.
+    if let Some(v) = reset.then_some(1.0).or(typed) {
         app.ui.ui_scale = v;
         d.fields.remove("uiScale");
     } else if r.is_pointer_button_down_on() {
