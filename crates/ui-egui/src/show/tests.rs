@@ -2,7 +2,7 @@
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
-use super::media::slide_media_bars;
+use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
@@ -60,6 +60,26 @@ fn a_still_cursor_hides_over_a_clickable_shape() {
     assert_eq!(craft::ui::runtime::cursor::current(&harness.ctx), Some(Cursor::System(CursorIcon::PointingHand)));
     harness.run_steps(12);
     assert_eq!(craft::ui::runtime::cursor::current(&harness.ctx), Some(Cursor::Painted(PaintedCursor::Hidden)), "still for 3 s: hidden");
+}
+
+/// `ui.show.hold {t}` reads every clock `t` seconds after the show's start, the page's included: held past the idle
+/// time, the bar a moved pointer woke hides however little frame time has passed.
+#[test]
+fn a_held_show_hides_its_bar_by_the_held_clock() {
+    use egui_kittest::kittest::Queryable;
+    let session = deckcraft_engine::Session::with_new();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_some(), "a moved pointer shows the bar");
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "held past the idle time, the bar hides");
 }
 
 /// The bands a window of another shape leaves around the slide are black, as a projector shows them, not the editor's
@@ -246,7 +266,8 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     harness.run_steps(2);
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
-    let bar = slide_media_bars(view, &doc, 0)[0].3;
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let bar = slide_media_bars(view, &doc, 0, height)[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }

@@ -6,7 +6,7 @@ use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, NavigationOptions, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, TurnAxis, wheel_turn};
 use craft::ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape, TextRun, Wrap};
-use craft::ui::style::{DataColor, Ink, TypeRole, UiTokens};
+use craft::ui::style::{DataColor, Ink, StateSet, TypeRole};
 use deckcraft_anim::ShowAction;
 use deckcraft_model::Presentation;
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
@@ -15,12 +15,12 @@ use std::sync::Arc;
 craft::ui::words! {
     /// Translated hints painted over the audience canvas.
     struct ShowWords {
-        /// The audience's end-screen instruction.
-        end: plain = "End of slide show, click to exit.";
         /// The pending magnifier's instruction.
         zoom: plain = "Click the slide to zoom in. Esc cancels.";
         /// The prefix of the pending slide-number hint.
         goto: plain = "Go to slide";
+        /// The rehearsal readout: the time on this slide and since the show began.
+        rehearse: plain = "Slide {slide}   Total {total}";
         /// The pointer tool's accessible name.
         tool: plain = "Slide show";
     }
@@ -48,7 +48,7 @@ pub(crate) struct Out {
 
 impl ShowTool<'_> {
     fn time(&self, cx: &ToolContext<'_>) -> f64 {
-        self.show.hold.unwrap_or(cx.time)
+        self.show.clock(cx.time)
     }
 
     fn on_slide(&self) -> bool {
@@ -303,10 +303,6 @@ impl CanvasTool for ShowTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let words = cx.words::<ShowWords>();
-        if self.show.ended {
-            draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(Color32::BLACK));
-            hint(draw, cx, words.end.as_str(), true);
-        }
         if let Some(blank) = self.show.blank {
             let color = match blank {
                 Blank::Black => Color32::BLACK,
@@ -333,10 +329,19 @@ impl CanvasTool for ShowTool<'_> {
             draw.data_fill(&PaintShape::Circle(pointer.pos, LASER_DOT_RADIUS), DataColor::new(color));
         }
         if self.show.zoom_arm && !self.show.grid {
-            hint(draw, cx, words.zoom.as_str(), true);
+            hint(draw, cx, words.zoom.as_str(), HintPlace::Top);
         }
         if !self.show.goto.is_empty() {
-            hint(draw, cx, &format!("{} {}", words.goto.as_str(), self.show.goto), false);
+            hint(draw, cx, &format!("{} {}", words.goto.as_str(), self.show.goto), HintPlace::LowerStart(self.picture_rect(cx)));
+        }
+        if self.show.rehearse && !self.show.ended {
+            let now = self.time(cx);
+            let text = words
+                .rehearse
+                .as_str()
+                .replace("{slide}", &tenths(now - self.show.slide_start))
+                .replace("{total}", &seconds(now - self.show.show_start));
+            hint(draw, cx, &text, HintPlace::TopStart);
         }
     }
 
@@ -370,19 +375,59 @@ fn data_color(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-fn hint(draw: &Draw<'_>, cx: &ToolContext<'_>, text: &str, top: bool) {
+impl ShowTool<'_> {
+    /// The slide picture on screen, within the canvas.
+    fn picture_rect(&self, cx: &ToolContext<'_>) -> Rect {
+        let size = self.doc.slide_size;
+        Rect::from_two_pos(self.show.view.to_screen(Point::ZERO), self.show.view.to_screen(Point::new(size.width, size.height))).intersect(cx.rect)
+    }
+}
+
+/// Where a hint pill stands.
+#[derive(Clone, Copy)]
+enum HintPlace {
+    /// Centred along the top of the canvas.
+    Top,
+    /// At the top start corner of the canvas.
+    TopStart,
+    /// At the lower start corner of the picture.
+    LowerStart(Rect),
+}
+
+/// Paints `text` on the over-picture pill at `place`.
+fn hint(draw: &Draw<'_>, cx: &ToolContext<'_>, text: &str, place: HintPlace) {
     let Some(style) = cx.style() else { return };
     let pad = style.tokens.space.pad.control;
     let gap = style.tokens.space.gap.section;
-    let run = TextRun::new(text).role(TypeRole::BodyLarge).align(HAlign::Center).wrap(Wrap::Wrap).color(style.ink(Ink::OnDark));
-    let room = cx.rect.shrink(gap);
+    let align = if matches!(place, HintPlace::Top) { HAlign::Center } else { HAlign::Start };
+    let run = TextRun::new(text).role(TypeRole::BodyLarge).align(align).wrap(Wrap::Wrap).color(style.ink(Ink::OnDark));
+    let room = match place {
+        HintPlace::LowerStart(picture) => picture,
+        HintPlace::Top | HintPlace::TopStart => cx.rect,
+    }
+    .shrink(gap);
     let layout = draw.layout(&run, (room.width() - 2.0 * pad).max(0.0));
     let size = (layout.size() + vec2(2.0 * pad, 2.0 * pad)).min(room.size().max(egui::Vec2::ZERO));
-    let y = if top { room.top() } else { room.bottom() - size.y };
-    let rect = Rect::from_min_size(pos2(room.center().x - size.x / 2.0, y), size);
-    // PLAN: plan error: Draw::surface_look over-picture resolver (show-w2) is not in this tree; the scrim pill stays hand-built until it lands.
-    draw.fill(&PaintShape::Rect(rect, UiTokens::corner(style.tokens.shape.radius.pill)), style.color(style.tokens.color.surface.scrim));
+    let min = match place {
+        HintPlace::Top => pos2(room.center().x - size.x / 2.0, room.top()),
+        HintPlace::TopStart => room.min,
+        HintPlace::LowerStart(_) => pos2(room.left(), room.bottom() - size.y),
+    };
+    let rect = Rect::from_min_size(min, size);
+    draw.surface_look(rect, &style.over_picture_surface(), &StateSet::default());
     draw.clipped(rect, |draw| {
         draw.text(rect.shrink(pad), &run);
     });
+}
+
+/// `01:05.0`: minutes and seconds to the tenth.
+fn tenths(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0).floor() as u64;
+    format!("{:02}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// `01:05`: minutes and whole seconds.
+fn seconds(seconds: f64) -> String {
+    let whole = seconds.max(0.0).floor() as u64;
+    format!("{:02}:{:02}", whole / 60, whole % 60)
 }

@@ -1,6 +1,10 @@
 use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
-use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{CanvasView, Proposal};
+use craft::timeline::ui::transport::MediaControls;
+use craft::ui::contract::ShowContainer as _;
+use craft::ui::layout_components::Stack;
+use craft::ui::runtime::env::{Env, Word};
 use deckcraft_anim::AnimState;
 
 /// The media-host voice for slide transition sounds (no shape has this id).
@@ -64,10 +68,21 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
     }
 }
 
-/// Playback bar for one clip: along the bottom inside a large shape, just under a small icon.
-fn media_bar_rect(shape: Rect) -> Rect {
-    let h = 26.0f32;
-    let w = shape.width().clamp(160.0, 420.0);
+/// The widest a clip's playback bar grows.
+const BAR_WIDEST: f32 = 420.0;
+
+/// The height of a clip's playback bar as the show draws it: the over-picture media controls.
+pub(super) fn media_bar_height(ctx: &egui::Context, env: &Env) -> f32 {
+    Stack::new()
+        .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
+            MediaControls::new(Word::plain("Media controls"), 0.0, 1.0).over_picture().show(ui)
+        })
+        .y
+}
+
+/// Playback bar `h` high for one clip: along the bottom inside a large shape, just under a small icon.
+fn media_bar_rect(shape: Rect, h: f32) -> Rect {
+    let w = shape.width().clamp(160.0, BAR_WIDEST);
     if shape.height() >= h + 16.0 && shape.width() >= 160.0 {
         Rect::from_min_size(pos2(shape.min.x + 4.0, shape.max.y - h - 4.0), vec2((shape.width() - 8.0).min(w), h))
     } else {
@@ -75,25 +90,36 @@ fn media_bar_rect(shape: Rect) -> Rect {
     }
 }
 
-/// Map media shapes through the canvas view before placing their screen-space playback bars.
-pub(super) fn slide_media_bars(view: CanvasView, doc: &Presentation, slide: usize) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
+/// Map media shapes through the canvas view before placing their screen-space playback bars, `bar_height` high.
+pub(super) fn slide_media_bars(
+    view: CanvasView,
+    doc: &Presentation,
+    slide: usize,
+    bar_height: f32,
+) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
     crate::media::slide_media(doc, slide)
         .into_iter()
         .map(|(id, x, clip)| {
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
-            let bar = media_bar_rect(r);
+            let bar = media_bar_rect(r, bar_height);
             (id, clip, r, bar)
         })
         .collect()
 }
 
 /// The clip whose bar or shape is under the pointer, when Show Media Controls is on.
-pub(super) fn media_bar_target(doc: &Presentation, show: &Show, view: CanvasView, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip, Rect)> {
+pub(super) fn media_bar_target(
+    doc: &Presentation,
+    show: &Show,
+    view: CanvasView,
+    at: Point,
+    bar_height: f32,
+) -> Option<(ShapeId, deckcraft_model::MediaClip, Rect)> {
     if !doc.show.show_media_controls || show.pen || show.ended || show.blank.is_some() {
         return None;
     }
     let p = view.to_screen(at);
-    let items = slide_media_bars(view, doc, show.state.slide);
+    let items = slide_media_bars(view, doc, show.state.slide, bar_height);
     if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
         return Some((*id, clip.clone(), *bar));
     }

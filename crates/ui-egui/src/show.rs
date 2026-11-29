@@ -289,7 +289,7 @@ impl Show {
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
-        let now = self.hold.unwrap_or(now);
+        let now = self.clock(now);
         self.tick_triggers(doc, now);
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
@@ -312,7 +312,7 @@ impl Show {
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
     fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<ShowAction>) -> bool {
-        let now = self.hold.unwrap_or(now);
+        let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
@@ -403,7 +403,7 @@ impl Show {
     }
 
     fn apply(&mut self, a: ShowAction, doc: &Presentation, now: f64) -> bool {
-        let now = self.hold.unwrap_or(now);
+        let now = self.clock(now);
         match a {
             ShowAction::PlayStep(k) => {
                 self.step_start = now;
@@ -636,6 +636,10 @@ impl Show {
         if !self.goto.is_empty() {
             consider(self.goto_at + zoom::GOTO_HOLD);
         }
+        // The rehearsal readout counts in tenths of a second.
+        if self.rehearse && !self.ended {
+            consider(now + 0.1);
+        }
         if self.pointer_awake(now) {
             consider(self.last_move + POINTER_IDLE);
         }
@@ -666,9 +670,17 @@ const PREVIEW_DELAY: f64 = 0.8;
 const POINTER_IDLE: f64 = 2.5;
 
 impl Show {
-    /// Holds the show at the requested time.
+    /// Holds every clock `t` seconds after the show's start; `None` lets them run again.
     pub(crate) fn set_hold(&mut self, t: Option<f64>) {
         self.hold = t.filter(|t| t.is_finite());
+    }
+
+    /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
+    pub(crate) fn clock(&self, now: f64) -> f64 {
+        match self.hold {
+            Some(t) if self.started => self.show_start + t,
+            _ => now,
+        }
     }
 }
 
