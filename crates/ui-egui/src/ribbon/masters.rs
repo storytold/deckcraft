@@ -147,20 +147,21 @@ pub(crate) fn handout_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             app.session.active().and_then(|d| d.doc.handout_master.as_ref()).is_some_and(|m| m.shapes.iter().any(|s| s.ph_type() == Some(k)))
         };
         use deckcraft_model::PhType;
-        let checks = [
-            ("Header", "header", PhType::Header),
-            ("Date", "date", PhType::Date),
-            ("Footer", "footer", PhType::Footer),
-            ("Page Number", "pageNumber", PhType::SlideNum),
+        // Columns of three, as the notes master's, so the four boxes keep the ribbon's three-row body.
+        let columns = [
+            &[("Header", "header", PhType::Header), ("Date", "date", PhType::Date), ("Footer", "footer", PhType::Footer)][..],
+            &[("Page Number", "pageNumber", PhType::SlideNum)][..],
         ]
-        .map(|(label, key, kind)| (label, key, shown(app, kind)));
-        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            for (label, key, on) in checks {
-                if let Some(value) = Checkbox::new(Bind::given(on)).label(label).show(ui).value() {
-                    let _ = app.run("handout.placeholders", json!({key: *value}));
+        .map(|column| column.iter().map(|&(label, key, kind)| (label, key, shown(app, kind))).collect::<Vec<_>>());
+        for column in columns {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                for &(label, key, on) in &column {
+                    if let Some(value) = Checkbox::new(Bind::given(on)).label(label).show(ui).value() {
+                        let _ = app.run("handout.placeholders", json!({key: *value}));
+                    }
                 }
-            }
-        });
+            });
+        }
     });
     row.group(RibbonGroup::new("handout.background", "Background", Icon::FormatBackground.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "background"})))

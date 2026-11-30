@@ -143,3 +143,21 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     let st = h.state().session.active().unwrap();
     assert_eq!(deckcraft_engine::cmd::smartart::selected(st).unwrap().1.kind, layout.0);
 }
+
+/// The layout gallery marks the selected graphic's own layout as the current tile, and no other.
+#[test]
+fn layout_gallery_marks_the_graphics_current_layout() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build", "Ship"]})).unwrap();
+    let mut h = harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
+    h.state_mut().ui.tab = "SmartArt Design".into();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Layouts").click();
+    h.run_steps(3);
+    let label = |kind: &str| deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(key, _)| *key == kind).unwrap().1;
+    let selected = |label: &str| h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).accesskit_node().is_selected();
+    assert_eq!(selected(label("process")), Some(true), "the graphic's layout is the current tile");
+    assert_ne!(selected(label("list")), Some(true), "another layout is not marked");
+}
