@@ -24,6 +24,8 @@ mod build_flavor;
 mod control_server;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
+#[cfg(target_os = "macos")]
+mod edit_menu;
 #[cfg(any(target_os = "windows", test))]
 mod graphics;
 mod launch_profile;
@@ -129,6 +131,15 @@ fn open_dialog(purpose: &str) -> rfd::FileDialog {
     }
 }
 
+/// Show a blocking file panel. On macOS the menu bar has an Edit menu meanwhile, so ⌘A, ⌘X, ⌘C
+/// and ⌘V work in the panel ([`edit_menu`]).
+fn panel<T>(show: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    return edit_menu::during(show);
+    #[cfg(not(target_os = "macos"))]
+    show()
+}
+
 /// The desktop services. `native_wayland`: the window is a Wayland client (not Xwayland).
 fn services(native_wayland: bool) -> Services {
     // On native Wayland, egui-winit owns the clipboard through winit's data device, which carries
@@ -137,11 +148,13 @@ fn services(native_wayland: bool) -> Services {
     // else. There, text goes through egui and pictures arrive as `PasteImage` events.
     let pasteboard = !native_wayland;
     Services {
-        pick_open: Some(Box::new(|purpose: &str| open_dialog(purpose).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_open: Some(Box::new(|purpose: &str| panel(|| open_dialog(purpose).pick_file()).map(|p| p.to_string_lossy().to_string()))),
         pick_open_many: Some(Box::new(|purpose: &str| {
-            open_dialog(purpose).pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
+            panel(|| open_dialog(purpose).pick_files()).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         })),
-        pick_save: Some(Box::new(|name: &str| rfd::FileDialog::new().set_file_name(name).save_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_save: Some(Box::new(|name: &str| {
+            panel(|| rfd::FileDialog::new().set_file_name(name).save_file()).map(|p| p.to_string_lossy().to_string())
+        })),
         read: Some(Box::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string()))),
         write: Some(Box::new(|p: &str, b: &[u8]| std::fs::write(p, b).map_err(|e| e.to_string()))),
         clipboard_image: pasteboard.then(|| Box::new(pasteboard::image_png) as Box<dyn FnMut() -> Option<Vec<u8>>>),
@@ -415,6 +428,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             deckcraft_ui_egui::framework::install(&cc.egui_ctx, x11)?;
             deckcraft_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
+            // The menu bar, with an Edit menu while a file panel is open (⌘A, ⌘X, ⌘C, ⌘V there).
+            #[cfg(target_os = "macos")]
+            edit_menu::install(deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()));
             let mut app = SlideApp::new(Session::new(), services);
             // Presenter View asks winit how many displays there are when a show starts.
             #[cfg(all(unix, not(target_os = "macos")))]
