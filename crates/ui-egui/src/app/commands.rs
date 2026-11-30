@@ -227,8 +227,9 @@ impl SlideApp {
             }
             "app.about" => self.dialog = Some(dialogs::Dialog::new("about")),
             "app.checkUpdates" => {
+                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
                 #[cfg(not(target_arch = "wasm32"))]
-                updates_ui::request_check(self);
+                updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
                 return Err("updates are handled by the browser: reload the page".into());
             }
@@ -237,7 +238,7 @@ impl SlideApp {
             "app.openDialog" => self.pick_and_open(),
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {
-                if self.services.pick_open.is_none() {
+                if self.services.pick_open.is_none() && self.services.open_dialog.is_none() {
                     return Err("picking a Diagram picture needs the desktop app".into());
                 }
                 self.pick_and_run("picture", "smartArt.picture", p);
@@ -259,7 +260,7 @@ impl SlideApp {
                 if self.session.active().is_none() {
                     return Err("open a presentation first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.services.pick_open.is_some() || self.services.open_dialog.is_some() {
                     self.pick_and_insert("theme", "design.browseTheme");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.
@@ -277,7 +278,7 @@ impl SlideApp {
                 if self.session.active().is_none() {
                     return Err("open the presentation to compare first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.services.pick_open.is_some() || self.services.open_dialog.is_some() {
                     self.pick_and_insert("open", "review.compare");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.

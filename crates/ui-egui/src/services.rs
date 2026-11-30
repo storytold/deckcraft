@@ -50,8 +50,8 @@ pub struct Services {
     pub pick_open: Option<PickFn>,
     /// Open-file dialog that answers later (desktop), so the window keeps handling events while
     /// it is open (#2040). Open, Reuse Slides and the single-file picks (Insert/Change Picture,
-    /// Insert Audio and Video, transition sounds, Browse for Themes, Compare) use it in place of
-    /// `pick_open`.
+    /// Diagram pictures, Insert Audio and Video, transition sounds, Browse for Themes, Compare)
+    /// use it in place of `pick_open`; hosts may provide this callback without `pick_open`.
     pub open_dialog: Option<OpenDialogFn>,
     /// Save dialog with a suggested name → path.
     pub pick_save: Option<PickFn>,
@@ -82,4 +82,7 @@ pub struct Services {
     pub audio_out: Option<Box<dyn deckcraft_media::AudioOut>>,
     /// How many displays are connected, when the host can tell: Presenter View needs a second.
     pub displays: Option<Box<dyn FnMut() -> Option<usize>>>,
+    /// Work that must finish on a clean quit. `eframe::App::on_exit` takes and runs it once: on
+    /// macOS ⌘Q ends the process inside AppKit's terminate, so nothing after `run_native` runs.
+    pub at_exit: Option<Box<dyn FnOnce()>>,
 }

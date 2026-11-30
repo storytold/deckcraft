@@ -11,7 +11,6 @@
 
 use std::pin::Pin;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
 
 use deckcraft_ui_egui::OpenDialogFn;
 
@@ -48,19 +47,7 @@ impl Launcher {
             // Built here, on the UI thread: macOS shows the panel as a sheet on the window now.
             let picking: Picking = Box::pin(dialog(&purpose).set_parent(parent).pick_file());
             let ctx = self.ctx.clone();
-            let waiting = std::thread::Builder::new().name("file dialog".into()).spawn(move || {
-                let started = Instant::now();
-                let mut picked = pollster::block_on(picking);
-                // Some Linux portals can't parent the dialog (xdg-foreign on Wayland) and rfd
-                // reports that as a cancel: ask once more without a parent, as the old dialog did.
-                // Only on Linux and the BSDs, and only quicker than anyone could dismiss a dialog.
-                if picked.is_none() && failed_at_once(started.elapsed()) {
-                    log::info!("the parented file dialog closed at once; showing it without a parent");
-                    picked = pollster::block_on(dialog(&purpose).pick_file());
-                }
-                let _ = answer.send(picked.map(|f| f.path().to_string_lossy().to_string()));
-                ctx.request_repaint();
-            });
+            let waiting = std::thread::Builder::new().name("file dialog".into()).spawn(move || finish_pick(picking, answer, &ctx));
             // The answer's sender went with the closure, so the app sees the dialog as cancelled.
             if let Err(e) = waiting {
                 log::error!("couldn't wait for the file dialog: {e}");
@@ -69,16 +56,13 @@ impl Launcher {
     }
 }
 
-/// Quicker than anyone can see a dialog and dismiss it (WordCraft uses the same bound): a cancel
-/// this soon is the portal failing, not the user. A timing heuristic, as rfd folds the portal's
-/// failure into "cancelled"; a portal failing slower than this still reads as a cancel.
-const AT_ONCE: Duration = Duration::from_millis(300);
-
-/// The parented dialog failed rather than being cancelled. Only the xdg-desktop-portal (Linux and
-/// the BSDs) folds a failure into a cancel; Windows and macOS always show their dialog, so a quick
-/// cancel there is the user's and is answered as one.
-fn failed_at_once(elapsed: Duration) -> bool {
-    cfg!(all(unix, not(target_os = "macos"))) && elapsed < AT_ONCE
+/// Wait off the UI thread and deliver exactly one answer, including a quick cancellation.
+fn finish_pick(picking: Picking, answer: Sender<Option<String>>, ctx: &egui::Context) {
+    // rfd reports both cancellation and backend failure as None. Without a distinct failure
+    // signal, even an immediate answer must cancel rather than reopen.
+    let picked = pollster::block_on(picking);
+    let _ = answer.send(picked.map(|f| f.path().to_string_lossy().to_string()));
+    ctx.request_repaint();
 }
 
 /// An open dialog for `purpose`, offering its file types.
@@ -96,9 +80,10 @@ pub fn open_filters(purpose: &str) -> &'static [(&'static str, &'static [&'stati
         "video" => &[("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"])],
         "theme" => &[("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]), ("Office Theme", &["thmx"])],
         _ => &[
-            ("Presentations", &["deckcraft", "pptx", "potx", "ppsx"]),
+            ("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"]),
             ("DeckCraft", &["deckcraft"]),
             ("PowerPoint", &["pptx", "potx", "ppsx"]),
+            ("PowerPoint 97-2003", &["ppt", "pot", "pps"]),
             ("Outline", &["txt", "md"]),
         ],
     }
@@ -109,10 +94,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_immediate_portal_cancel_retries_without_a_parent() {
-        let portal = cfg!(all(unix, not(target_os = "macos")));
-        assert_eq!(failed_at_once(Duration::from_millis(20)), portal, "a portal that failed at once is asked again");
-        assert!(!failed_at_once(Duration::from_millis(400)), "an Escape a moment after the dialog showed is a cancel");
-        assert!(!failed_at_once(Duration::from_secs(3)), "a user who cancels is not asked again");
+    fn an_immediate_cancel_is_delivered_without_reopening() {
+        let (answer, rx) = channel();
+        let picking: Picking = Box::pin(std::future::ready(None));
+        finish_pick(picking, answer, &egui::Context::default());
+        assert_eq!(rx.try_recv(), Ok(None));
+        assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected), "a cancel is the final answer");
     }
 }

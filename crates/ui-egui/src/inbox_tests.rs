@@ -252,7 +252,6 @@ fn nonblocking_app(file: Vec<u8>) -> (SlideApp, Dialogs) {
     let dialogs: Dialogs = Arc::default();
     let record = dialogs.clone();
     let services = Services {
-        pick_open: Some(Box::new(|_: &str| panic!("the blocking picker is never used"))),
         open_dialog: Some(Box::new(move |purpose: &str| {
             let (answer, rx) = std::sync::mpsc::channel();
             record.lock().unwrap().push((purpose.to_string(), answer));
@@ -335,27 +334,109 @@ fn a_transition_sound_goes_to_the_slides_selected_when_the_dialog_opened() {
     }
 }
 
-/// #2040: Reuse Slides uses the non-blocking dialog too; the slides go after the slide that
-/// was current when it opened.
+/// #2040: Reuse Slides inserts after its original target, without changing either document's
+/// later view or selection, even when the user switches documents before completing the reuse.
 #[test]
 fn reuse_slides_uses_the_nonblocking_dialog() {
     let mut src = Session::with_new();
     src.execute("slide.new", &json!({"layout": "titleAndContent", "title": "From elsewhere"})).unwrap();
     let bytes = deckcraft_engine::cmd::file::save_bytes(&src.doc().unwrap().doc, "deckcraft").unwrap();
-    let (mut app, dialogs) = nonblocking_app(bytes);
-    let first = app.session.active().unwrap().current_slide().unwrap().id;
-    app.session.execute("slide.new", &json!({})).unwrap();
-    app.session.execute("slide.go", &json!({"index": 0})).unwrap();
-    let second = app.session.active().unwrap().doc.slides[1].id;
-    app.run("app.reuseSlidesDialog", json!({})).unwrap();
-    assert!(app.dialog.is_none(), "nothing is listed before the dialog answers");
-    app.session.execute("slide.go", &json!({"index": 1})).unwrap();
-    answer(&mut app, &dialogs, "/decks/src.deckcraft");
-    assert_eq!(app.dialog.as_ref().map(|d| d.id.as_str()), Some("reuseSlides"));
-    assert!(app.reuse_slides(&app.dialog.as_ref().unwrap().params["source"].clone(), false, &[1]));
-    let st = app.session.active().unwrap();
-    assert_eq!(st.doc.slides.len(), 3);
-    assert_eq!(st.doc.slides[0].id, first);
-    assert_eq!(st.doc.slides[1].title(), "From elsewhere", "inserted after the slide current when the dialog opened");
-    assert_eq!(st.doc.slides[st.selection.slide].id, second, "the slide in view stays in view");
+    for switch_document in [false, true] {
+        let (mut app, dialogs) = nonblocking_app(bytes.clone());
+        let first = app.session.active().unwrap().current_slide().unwrap().id;
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let shape = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+        let second = app.session.active().unwrap().current_slide().unwrap().id;
+        app.session.execute("slide.go", &json!({"index": 0})).unwrap();
+        app.run("app.reuseSlidesDialog", json!({})).unwrap();
+        assert!(app.dialog.is_none(), "nothing is listed before the dialog answers");
+        app.session.execute("slide.go", &json!({"index": 1})).unwrap();
+        app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        app.session.active_mut().unwrap().selection.slides = vec![second];
+        let mut saved_a = app.session.active().unwrap().selection.clone();
+        if switch_document {
+            app.session.execute("file.new", &json!({})).unwrap();
+            app.session.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+        }
+        let active = app.session.active_index();
+        let saved_view = app.session.active().unwrap().selection.clone();
+        answer(&mut app, &dialogs, "/decks/src.deckcraft");
+        assert_eq!(app.dialog.as_ref().map(|d| d.id.as_str()), Some("reuseSlides"));
+        let source = app.dialog.as_ref().unwrap().params["source"].clone();
+        assert!(app.reuse_slides(&source, false, &[1]));
+        assert_eq!(app.session.active_index(), active, "the active document stays in view");
+        let st = &app.session.documents()[0];
+        assert_eq!(st.doc.slides.len(), 3);
+        assert_eq!(st.doc.slides[0].id, first);
+        assert_eq!(st.doc.slides[1].title(), "From elsewhere", "inserted after the slide current when the dialog opened");
+        assert_eq!(st.current_slide().unwrap().id, second, "the slide in view stays in view");
+        saved_a.slide = 2;
+        assert_eq!(st.selection, saved_a, "the target's complete selection is restored at the slide's new index");
+        if switch_document {
+            assert_eq!(app.session.active().unwrap().selection, saved_view, "the other document's selection is untouched");
+            app.session.set_active(0);
+            assert_eq!(app.session.active().unwrap().current_slide().unwrap().id, second, "returning to A still shows A1");
+        }
+    }
+}
+
+#[test]
+fn async_only_dialogs_apply_diagram_pictures_themes_and_comparisons() {
+    let (mut app, dialogs) = nonblocking_app(png());
+    app.session.execute("insert.smartArt", &json!({"kind": "pictureCaption", "items": ["Lake", "Hill"]})).unwrap();
+    app.run("app.smartArtPictureDialog", json!({"index": 0})).unwrap();
+    assert_eq!(dialogs.lock().unwrap()[0].0, "picture");
+    assert!(
+        app.session.active().unwrap().current_slide().unwrap().shapes.iter().find_map(|s| s.diagram.as_ref()).unwrap().nodes[0].picture.is_none()
+    );
+    answer(&mut app, &dialogs, "/pictures/lake.png");
+    let diagram = app.session.active().unwrap().current_slide().unwrap().shapes.iter().find_map(|s| s.diagram.as_ref()).unwrap();
+    assert!(diagram.nodes[0].picture.is_some(), "the picked picture reaches the Diagram node");
+    assert!(diagram.nodes[1].picture.is_none());
+
+    let mut source = Session::with_new();
+    source.execute("design.fonts", &json!({"major": "Lato", "minor": "Lato"})).unwrap();
+    let theme = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "pptx").unwrap();
+    let (mut app, dialogs) = nonblocking_app(theme);
+    app.run("app.browseThemeDialog", json!({})).unwrap();
+    assert_eq!(dialogs.lock().unwrap()[0].0, "theme");
+    answer(&mut app, &dialogs, "/themes/brand.pptx");
+    assert_eq!(app.session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
+
+    source.execute("slide.new", &json!({"title": "Revised"})).unwrap();
+    let revised = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    let (mut app, dialogs) = nonblocking_app(revised);
+    app.run("app.compareDialog", json!({})).unwrap();
+    assert_eq!(dialogs.lock().unwrap()[0].0, "open");
+    assert!(app.session.active().unwrap().compare.is_none());
+    answer(&mut app, &dialogs, "/decks/revised.deckcraft");
+    let changes = app.session.execute("review.revisions", &json!({})).unwrap();
+    assert!(!changes["changes"].as_array().unwrap().is_empty(), "the picked file starts a real comparison");
+}
+
+#[test]
+fn an_immediate_dialog_cancel_changes_nothing_and_releases_the_slot() {
+    let (mut app, dialogs) = nonblocking_app(png());
+    app.run("app.insertPictureDialog", json!({})).unwrap();
+    let (_, cancelled) = dialogs.lock().unwrap().remove(0);
+    cancelled.send(None).unwrap();
+    app.poll_pick();
+    assert!(app.pending_pick.is_none());
+    assert!(dialogs.lock().unwrap().is_empty(), "cancellation does not ask the host to reopen");
+    assert_eq!(app.session.active().unwrap().doc.media.len(), 0);
+    app.run("app.insertPictureDialog", json!({})).unwrap();
+    assert_eq!(dialogs.lock().unwrap().len(), 1, "a fresh user request can open a dialog");
+}
+
+#[test]
+fn desktop_only_picks_do_not_use_the_browser_document_picker() {
+    let (mut app, _, started) = setup();
+    assert!(app.run("app.smartArtPictureDialog", json!({"index": 0})).is_err());
+    app.run("app.browseThemeDialog", json!({})).unwrap();
+    assert!(app.status.as_ref().is_some_and(|(t, _)| t.contains("Browse for Themes needs the desktop")));
+    app.run("app.compareDialog", json!({})).unwrap();
+    assert!(app.status.as_ref().is_some_and(|(t, _)| t.contains("Compare needs the desktop")));
+    app.pick_transition_sound();
+    assert!(started.lock().unwrap().is_empty(), "the browser picker would open a new document, not apply these files");
+    assert!(app.pending_pick.is_none());
 }
