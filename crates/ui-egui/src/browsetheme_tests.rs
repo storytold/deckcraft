@@ -51,3 +51,43 @@ fn browse_button_applies_the_picked_files_theme() {
     assert_eq!(h.state().session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn browse_button_accepts_an_async_only_host_and_applies_the_later_answer() {
+    let mut brand = Session::with_new();
+    brand.execute("design.fonts", &json!({"major": "Lato", "minor": "Lato"})).unwrap();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&brand.doc().unwrap().doc, "pptx").unwrap();
+    let pending = Rc::new(RefCell::new(None));
+    let record = pending.clone();
+    let services = Services {
+        open_dialog: Some(Box::new(move |purpose| {
+            assert_eq!(purpose, "theme");
+            let (answer, rx) = std::sync::mpsc::channel();
+            *record.borrow_mut() = Some(answer);
+            rx
+        })),
+        read: Some(Box::new(move |_| Ok(bytes.clone()))),
+        ..Default::default()
+    };
+    let mut app = SlideApp::new(Session::with_new(), services);
+    app.ui.tab = "Design".into();
+    let before = app.session.active().unwrap().doc.masters[0].theme.fonts.major.latin.clone();
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(3);
+    h.get_by_label("Browse for Themes…").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().doc.masters[0].theme.fonts.major.latin, before, "the UI keeps running while the picker waits");
+    pending.borrow_mut().take().expect("the async-only host was asked").send(Some("/themes/Brand.pptx".into())).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
+}

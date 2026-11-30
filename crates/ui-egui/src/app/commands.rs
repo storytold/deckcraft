@@ -238,12 +238,18 @@ impl SlideApp {
             "app.openDialog" => self.pick_and_open(),
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {
-                if self.services.pick_open.is_none() {
+                if self.services.pick_open.is_none() && self.services.open_dialog.is_none() {
                     return Err("picking a Diagram picture needs the desktop app".into());
                 }
                 self.pick_and_run("picture", "smartArt.picture", p);
             }
-            "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
+            "app.changePictureDialog" => {
+                // The picture selected now is replaced, even if the selection changes while the
+                // dialog is open.
+                let ids: Vec<_> = self.session.active().map(|d| d.selection.shapes.iter().map(|id| id.0).collect()).unwrap_or_default();
+                let extra = if ids.is_empty() { json!({}) } else { json!({"ids": ids}) };
+                self.pick_and_run("picture", "picture.change", &extra);
+            }
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
             "app.reuseSlidesDialog" => self.pick_and_reuse(p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false)),
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
@@ -254,7 +260,7 @@ impl SlideApp {
                 if self.session.active().is_none() {
                     return Err("open a presentation first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.services.pick_open.is_some() || self.services.open_dialog.is_some() {
                     self.pick_and_insert("theme", "design.browseTheme");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.
@@ -272,7 +278,7 @@ impl SlideApp {
                 if self.session.active().is_none() {
                     return Err("open the presentation to compare first".into());
                 }
-                if self.services.pick_open.is_some() {
+                if self.services.pick_open.is_some() || self.services.open_dialog.is_some() {
                     self.pick_and_insert("open", "review.compare");
                 } else {
                     // The browser's asynchronous picker would open the file as a new document.
