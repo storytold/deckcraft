@@ -108,6 +108,27 @@ fn save_prefs(app: &SlideApp) {
     }
 }
 
+/// The open dialog with the file types for a purpose (`picture`, `audio`, `video`, `theme`,
+/// otherwise presentations).
+fn open_dialog(purpose: &str) -> rfd::FileDialog {
+    let d = rfd::FileDialog::new();
+    match purpose {
+        "picture" => d.add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+        "audio" => d.add_filter(
+            "Audio",
+            &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"],
+        ),
+        "video" => d.add_filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
+        "theme" => d.add_filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).add_filter("Office Theme", &["thmx"]),
+        _ => d
+            .add_filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
+            .add_filter("DeckCraft", &["deckcraft"])
+            .add_filter("PowerPoint", &["pptx", "potx", "ppsx"])
+            .add_filter("PowerPoint 97-2003", &["ppt", "pot", "pps"])
+            .add_filter("Outline", &["txt", "md"]),
+    }
+}
+
 /// The desktop services. `native_wayland`: the window is a Wayland client (not Xwayland).
 fn services(native_wayland: bool) -> Services {
     // On native Wayland, egui-winit owns the clipboard through winit's data device, which carries
@@ -116,24 +137,9 @@ fn services(native_wayland: bool) -> Services {
     // else. There, text goes through egui and pictures arrive as `PasteImage` events.
     let pasteboard = !native_wayland;
     Services {
-        pick_open: Some(Box::new(|purpose: &str| {
-            let d = rfd::FileDialog::new();
-            let d = match purpose {
-                "picture" => d.add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
-                "audio" => d.add_filter(
-                    "Audio",
-                    &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"],
-                ),
-                "video" => d.add_filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
-                "theme" => d.add_filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).add_filter("Office Theme", &["thmx"]),
-                _ => d
-                    .add_filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
-                    .add_filter("DeckCraft", &["deckcraft"])
-                    .add_filter("PowerPoint", &["pptx", "potx", "ppsx"])
-                    .add_filter("PowerPoint 97-2003", &["ppt", "pot", "pps"])
-                    .add_filter("Outline", &["txt", "md"]),
-            };
-            d.pick_file().map(|p| p.to_string_lossy().to_string())
+        pick_open: Some(Box::new(|purpose: &str| open_dialog(purpose).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_open_many: Some(Box::new(|purpose: &str| {
+            open_dialog(purpose).pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         })),
         pick_save: Some(Box::new(|name: &str| rfd::FileDialog::new().set_file_name(name).save_file().map(|p| p.to_string_lossy().to_string()))),
         read: Some(Box::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string()))),
