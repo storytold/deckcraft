@@ -14,6 +14,8 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
+        // The line that sets the bar apart from the slide or notes above it.
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, t.separator));
         let Some(st) = app.session.active() else { return };
         let n = st.doc.slides.len();
         let left = match st.selection.target {
