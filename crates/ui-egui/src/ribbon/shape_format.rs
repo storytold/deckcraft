@@ -269,6 +269,7 @@ fn warp_grid(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, label: &str, 
         .caption(CaptionPlace::None)
         .thumb_size(ThumbSize::Small)
         .aspect(34.0 / 28.0)
+        .card_columns(8)
         .sizing(Sizing::FillWidth);
     let grid = if scroll { grid.max_rows(7) } else { grid };
     let output = grid.show_items(ui, &source, &mut |id, _| {

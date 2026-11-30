@@ -11,13 +11,13 @@ use craft::ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContai
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::display::Divider;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, DataWidth, IconMark, IconSpec, PaintShape};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::style::DataColor;
-use craft::ui::tile_grid::TileGrid;
+use craft::ui::tile_grid::{ColumnRule, TileGrid};
 use deckcraft_model::{ColorRef, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use serde_json::{Value, json};
@@ -71,9 +71,11 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .collect();
         let mut more_pick = None;
         let mut body = |ui: &mut egui::Ui, cx: &mut BodyCx<'_>| {
-            if let Some(style) = style_grid(ui, TileGrid::new("Table Styles"), &styles, Some(&current), ThumbAspect::new(48, 36), |cx, rect, id| {
-                paint_table_style(cx, rect, id, &sc)
-            }) {
+            // Every style as a grid of swatches the size of the ribbon's, six to a row.
+            let grid = TileGrid::new("Table Styles").card_columns(6).column_rule(ColumnRule::Exactly(6)).thumb_size(ThumbSize::Large).natural_height(true);
+            if let Some(style) =
+                style_grid(ui, grid, &styles, Some(&current), ThumbAspect::new(48, 36), |cx, rect, id| paint_table_style(cx, rect, id, &sc))
+            {
                 more_pick = Some(style);
                 cx.request_close();
             }
