@@ -219,6 +219,7 @@ fn icons_popup(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .search(IconPickerSearch::KeepsQuery)
         .empty("No icons match.")
         .max_rows(12)
+        .columns(9)
         .show(ui)
         .picked
     {

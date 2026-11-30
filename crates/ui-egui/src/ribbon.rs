@@ -295,6 +295,16 @@ mod height_tests {
                 let shown = ribbon(&h);
                 assert_eq!((shown.top(), shown.bottom()), (home.top(), home.bottom()), "{id} keeps Home's ribbon height");
             }
+            // The master views' own tabs, whose placeholder groups stack the most check boxes.
+            for (view, tab) in [("view.slideMaster", "Slide Master"), ("view.handoutMaster", "Handout Master"), ("view.notesMaster", "Notes Master")]
+            {
+                h.state_mut().session.execute(view, &json!({})).unwrap();
+                h.state_mut().ui.tab = tab.into();
+                h.run_steps(3);
+                let shown = ribbon(&h);
+                assert_eq!((shown.top(), shown.bottom()), (home.top(), home.bottom()), "{tab} keeps Home's ribbon height");
+                h.state_mut().session.execute("view.closeMaster", &json!({})).unwrap();
+            }
         }
     }
 }

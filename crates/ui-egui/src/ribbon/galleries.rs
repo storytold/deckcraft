@@ -103,7 +103,9 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
         let start = layouts.len();
         layouts.extend(LAYOUTS.iter().copied().filter(|(kind, _)| category(kind) == cat));
         if layouts.len() > start {
-            groups.push(TileGroup::new(cat, start, layouts.len() - start, title));
+            // Headers and tiles share one key space, and a category's id is also a layout's ("list", "process"), so a
+            // header is keyed by its title: else the current layout's selection would land on its namesake header.
+            groups.push(TileGroup::new(title, start, layouts.len() - start, title));
         }
     }
     let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
