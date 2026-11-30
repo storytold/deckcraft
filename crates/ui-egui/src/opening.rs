@@ -93,7 +93,9 @@ impl SlideApp {
         let name = o.name();
         let secs = ((monotonic_ms() - o.started_ms) / 1000.0).max(0.0);
         let mut open = true;
+        // The window behind dims, as production's, so it reads as blocked while the file opens.
         let shown = BlockingOverlay::new("Opening presentation")
+            .scrim(true)
             .opened(Bind::bound(&mut open))
             .message(format!("Opening {name}…"))
             .cancel("Cancel")
