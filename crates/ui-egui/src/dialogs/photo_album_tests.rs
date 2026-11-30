@@ -80,6 +80,84 @@ fn create_inserts_the_album_in_one_step() {
     assert_eq!(text, ["Text Box"]);
 }
 
+fn album_names(h: &Harness<'_, SlideApp>) -> Vec<String> {
+    let d = h.state().dialog.as_ref().expect("dialog open");
+    let items: Vec<serde_json::Value> = serde_json::from_str(d.fields.get("items").map(String::as_str).unwrap_or("[]")).expect("items");
+    items.iter().filter_map(|v| v.get("name").and_then(serde_json::Value::as_str).map(str::to_string)).collect()
+}
+
+/// One Add Pictures… takes every file chosen in the picker, in order, and selects the last.
+#[test]
+fn add_pictures_takes_several_files_at_once() {
+    let bytes = png();
+    let services = Services {
+        pick_open_many: Some(Box::new(|_| vec!["/tmp/a.png".into(), "/tmp/b.png".into(), "/tmp/c.png".into()])),
+        read: Some(Box::new(move |_| Ok(bytes.clone()))),
+        ..Default::default()
+    };
+    let mut app = SlideApp::new(Session::with_new(), services);
+    app.run("insert.photoAlbum", json!({})).expect("open");
+    let mut h = harness(app);
+    h.get_by_label("Add Pictures…").click();
+    h.run_steps(2);
+    assert_eq!(album_names(&h), ["a.png", "b.png", "c.png"]);
+    let d = h.state().dialog.as_ref().expect("dialog open");
+    assert_eq!(d.fields.get("sel").map(String::as_str), Some("2"), "the last added picture is selected");
+}
+
+/// Pictures that together pass the engine's size budget are left out in the dialog, so Create
+/// does not fail on the whole album; a smaller file after them still goes in.
+#[test]
+fn add_pictures_keeps_the_album_within_the_size_budget() {
+    let big = vec![0u8; 15 * 1024 * 1024];
+    let small = png();
+    let services = Services {
+        pick_open_many: Some(Box::new(|_| {
+            let mut paths: Vec<String> = (0..6).map(|i| format!("/tmp/big{i}.jpg")).collect();
+            paths.push("/tmp/small.png".into());
+            paths
+        })),
+        read: Some(Box::new(move |p| Ok(if p.ends_with("small.png") { small.clone() } else { big.clone() }))),
+        ..Default::default()
+    };
+    let mut app = SlideApp::new(Session::with_new(), services);
+    app.run("insert.photoAlbum", json!({})).expect("open");
+    let mut h = harness(app);
+    h.get_by_label("Add Pictures…").click();
+    h.run_steps(2);
+    let names = album_names(&h);
+    assert!(names.len() < 7, "some big pictures are left out: {names:?}");
+    assert!(names.iter().any(|n| n == "small.png"), "a picture that still fits is added");
+    let status = h.state().status.as_ref().map(|s| s.0.as_str()).unwrap_or("");
+    assert!(status.contains("MB") && status.contains("not added"), "{status}");
+}
+
+/// Choosing more files than the album has room for keeps the ones that fit and says how many
+/// were left out; a file that can't be read is skipped without losing the others.
+#[test]
+fn add_pictures_stops_at_the_album_limit_and_reports_the_rest() {
+    let bytes = png();
+    let services = Services {
+        pick_open_many: Some(Box::new(|_| {
+            let mut paths: Vec<String> = (0..50).map(|i| format!("/tmp/p{i}.png")).collect();
+            paths.insert(1, "/tmp/broken.png".into());
+            paths
+        })),
+        read: Some(Box::new(move |p| if p.ends_with("broken.png") { Err("unreadable".into()) } else { Ok(bytes.clone()) })),
+        ..Default::default()
+    };
+    let mut app = SlideApp::new(Session::with_new(), services);
+    app.run("insert.photoAlbum", json!({})).expect("open");
+    let mut h = harness(app);
+    h.get_by_label("Add Pictures…").click();
+    h.run_steps(2);
+    let names = album_names(&h);
+    assert_eq!(names.len(), 48);
+    assert!(!names.iter().any(|n| n == "broken.png"));
+    let status = h.state().status.as_ref().map(|s| s.0.as_str()).unwrap_or("");
+    assert!(status.contains("not added"), "{status}");
+}
+
 /// Updating photo-album data reflows the already-open album without requiring it to be
 /// reopened.
 #[test]
