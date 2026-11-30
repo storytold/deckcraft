@@ -222,6 +222,7 @@ fn a_read_only_host_session_sends_the_page_nothing() {
     app.session.read_only = true;
     app.save();
     app.save_as_dialog("deckcraft");
+    assert!(app.run("file.saveTemplate", serde_json::json!({})).unwrap_err().contains("read-only"), "template save is refused before path handling");
     assert!(!app.export_as("pdf", serde_json::json!({})), "Export refuses");
     assert!(!app.export_as("pngAll", serde_json::json!({})), "Export All Images refuses");
     assert!(!app.print_pdf(serde_json::json!({})), "Print refuses");

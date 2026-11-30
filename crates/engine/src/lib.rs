@@ -529,7 +529,7 @@ pub const READ_ONLY_REFUSED: &str = "the presentation is open read-only";
 
 /// Commands that change the presentation or its file without being undo steps: Undo, Redo and
 /// Revert replace the document (Revert also clears history), and Save would write the host's file.
-const READ_ONLY_EXTRA: &[&str] = &["edit.undo", "edit.redo", "file.save", "file.saveAs", "file.revert"];
+const READ_ONLY_EXTRA: &[&str] = &["edit.undo", "edit.redo", "file.save", "file.saveAs", "file.saveTemplate", "file.revert"];
 
 impl Default for Session {
     fn default() -> Self {

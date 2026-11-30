@@ -37,6 +37,8 @@ fn a_read_only_session_refuses_changes_and_keeps_viewing() {
     refused(&mut s, "edit.redo", json!({}));
     refused(&mut s, "file.save", json!({}));
     refused(&mut s, "file.revert", json!({}));
+    refused(&mut s, "file.saveTemplate", json!({"path": path.with_extension("potx").to_string_lossy()}));
+    assert!(!path.with_extension("potx").exists(), "a refused template save must not create a file");
     // Typing and the tools' drags only reach the document through `edit`.
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
     assert!(s.key("Delete", Mods::default()).is_err(), "Delete is an edit");
@@ -68,7 +70,8 @@ fn read_only_command_availability_matches_execution() {
     assert_ne!(edited, before);
     s.read_only = true;
     let commands = s.commands();
-    for id in ["shape.insert", "slide.new", "slide.delete", "edit.undo", "edit.redo", "file.save", "file.saveAs", "file.revert"] {
+    for id in ["shape.insert", "slide.new", "slide.delete", "edit.undo", "edit.redo", "file.save", "file.saveAs", "file.saveTemplate", "file.revert"]
+    {
         let info = commands.iter().find(|c| c.id == id).unwrap();
         assert!(!info.enabled, "{id}");
         assert_eq!(info.disabled_reason.as_deref(), Some(crate::READ_ONLY_REFUSED), "{id}");
@@ -2727,6 +2730,24 @@ fn outline_rtf_exports_and_opens_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// PowerPoint's outline RTF keeps an empty title and a title starting `- `, through both openers.
+#[test]
+fn outline_rtf_keeps_empty_and_dash_titles_through_file_open_and_open_bytes() {
+    let rtf = r"{\rtf1\ansi{\stylesheet{\s1\li360 heading 1;}{\s2\li1080 heading 2;}}\pard\plain\s1 Roadmap\par\pard\plain\s2 Ship\par\pard\plain\s1 {\f3 \par }\pard\plain\s1 - dash\par}";
+    let titles = |s: &Session| s.doc().unwrap().doc.slides.iter().map(|sl| sl.title()).collect::<Vec<_>>();
+    let dir = std::env::temp_dir().join(format!("deckcraft-rtf-titles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deck.rtf");
+    std::fs::write(&path, rtf).unwrap();
+    let mut s = session();
+    s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(titles(&s), ["Roadmap", "", "- dash"]);
+    let mut s = session();
+    s.execute("file.openBytes", &json!({"name": "deck.rtf", "data": crate::cmd::base64_encode(rtf.as_bytes())})).unwrap();
+    assert_eq!(titles(&s), ["Roadmap", "", "- dash"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #725: a layout with a small body placeholder ahead of its content placeholder (as Keynote
 /// exports "Title & Bullets") still gets the body in the content placeholder (`idx="1"`).
 #[test]
@@ -2829,6 +2850,13 @@ fn plain_outlines_are_unchanged() {
     }
     let p = crate::cmd::file::open_presentation("outline.txt", MD_OUTLINE.as_bytes()).unwrap();
     assert_eq!(p.slides.first().map(|s| s.title()).as_deref(), Some("# Intro"));
+}
+
+#[test]
+fn rtf_without_heading_paragraphs_opens_as_one_blank_slide() {
+    let p = crate::cmd::file::open_presentation("empty.rtf", br"{\rtf1\ansi}").unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(p.slides[0].title(), "");
 }
 
 fn text_box_xfrm(s: &Session, id: u64) -> deckcraft_geom::Xfrm {
@@ -6771,6 +6799,30 @@ fn resizing_selected_shapes_refits_text_in_the_same_undo_step() {
     assert_eq!(s.doc().unwrap().doc, after, "redo includes the final text fit");
 }
 
+/// A host may turn read-only on during a drag; release must not apply its pending text fit.
+#[test]
+fn read_only_resize_release_cannot_refit_text() {
+    let (mut s, ids) = resize_selection_scene();
+    pending_resize_autofit(&mut s, &ids);
+    for (kind, x) in [(PointerKind::Down, 200.0), (PointerKind::Drag, 250.0)] {
+        s.pointer(PointerEvent { kind, x, y: 140.0, tol: 3.0, ..Default::default() }).unwrap();
+    }
+    let before = s.doc().unwrap().doc.clone();
+    let revision = s.doc().unwrap().revision;
+    s.read_only = true;
+    s.pointer(PointerEvent { kind: PointerKind::Up, x: 250.0, y: 140.0, tol: 3.0, ..Default::default() }).unwrap();
+    assert_eq!(s.doc().unwrap().doc, before, "release cannot change text size after read-only was enabled");
+    assert_eq!(s.doc().unwrap().revision, revision);
+    for id in ids {
+        assert!(cmd::text::fit_text_box(&mut s, ShapeId(id as u32)).unwrap_err().to_string().contains(crate::READ_ONLY_REFUSED));
+    }
+    s.read_only = false;
+    for id in ids {
+        cmd::text::fit_text_box(&mut s, ShapeId(id as u32)).unwrap();
+    }
+    assert_ne!(s.doc().unwrap().doc, before, "the fixture has pending fitting work in writable mode");
+}
+
 /// Clicking a resize handle without dragging neither modifies shapes nor triggers text autofit.
 #[test]
 fn clicking_a_resize_handle_does_not_change_or_refit_selected_shapes() {
@@ -7379,6 +7431,45 @@ fn master_body_placeholder_format_keeps_per_level_formatting() {
     s.execute("format.shrink", &json!({})).unwrap();
     assert_eq!((level(&s, 0).run.size, level(&s, 1).run.size), (Some(28.0), Some(24.0)));
     assert_eq!(shown(&s), vec![Some(28.0), Some(24.0)]);
+}
+
+#[test]
+fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
+    use deckcraft_model::table::{MAX_CELLS, Row};
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let cols = 200;
+    let rows = MAX_CELLS / cols;
+    let big = deckcraft_model::Table {
+        cols: vec![1.0; cols],
+        rows: vec![Row { height: 1.0, cells: vec![Default::default(); cols] }; rows],
+        ..Default::default()
+    };
+    for sl in std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).slides.iter_mut() {
+        for sh in std::sync::Arc::make_mut(sl).shapes.iter_mut() {
+            if sh.id == id {
+                sh.kind = deckcraft_model::ShapeKind::Table(big.clone());
+            }
+        }
+    }
+    for cmd in ["table.insertRowAbove", "table.insertRowBelow"] {
+        let e = s.execute(cmd, &json!({"id": id.0, "row": 0})).unwrap_err().to_string();
+        assert!(e.contains("cell limit"), "{cmd}: {e}");
+    }
+    let e = s.execute("table.insertColumnLeft", &json!({"id": id.0, "col": 0})).unwrap_err().to_string();
+    assert!(e.contains("cell limit"), "{e}");
+    assert_eq!(table_of(&s, id), big, "a refused insert leaves every row in place");
+    // A table already over the cap is refused too, not trimmed behind a success.
+    let huge = deckcraft_model::Table { rows: vec![Row { height: 1.0, cells: vec![Default::default(); cols] }; rows + 1], ..big.clone() };
+    for sl in std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).slides.iter_mut() {
+        for sh in std::sync::Arc::make_mut(sl).shapes.iter_mut() {
+            if sh.id == id {
+                sh.kind = deckcraft_model::ShapeKind::Table(huge.clone());
+            }
+        }
+    }
+    assert!(s.execute("table.deleteRow", &json!({"id": id.0, "row": 0})).is_err());
+    assert_eq!(table_of(&s, id).n_rows(), rows + 1);
 }
 
 /// #2059: Decrease Font Size (Ctrl+[, Cmd+Shift+,) steps down one size at a time from any size:
