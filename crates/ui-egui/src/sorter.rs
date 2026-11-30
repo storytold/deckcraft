@@ -129,7 +129,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 let _ = app.run(&fired.command.id, fired.command.params);
             }
         }
-        if Button::new(words.add_section.clone()).show(ui).clicked() {
+        // The button stands off the window's edge, as production's 24 pt inset row.
+        let add = Stack::new().pad(Pad::Roomy).show(ui, |ui, _| Button::new(words.add_section.clone()).show(ui).clicked());
+        if add.inner == Some(true) {
             let _ = app.run("section.add", json!({"at": cur}));
         }
         let make_grid = || {
