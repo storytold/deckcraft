@@ -3,6 +3,7 @@ use craft::ui::contract::{Bind, SelectMode, ShowCollection as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
 use deckcraft_text::datetime::DATE_KINDS;
 use egui::Context;
 use serde_json::{Value, json};
@@ -39,7 +40,8 @@ pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
 pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     HostedParamDialog::new(ctx, "dateTime", DialogFields::new(), |fields| {
         let params = vec![
-            Param::custom("format", "Available formats", |ui, fields, _| {
+            // A Word keeps its colon: the list's heading reads "Available formats:", as production's does.
+            Param::custom("format", Word::plain("Available formats:"), |ui, fields, _| {
                 let language = fields.text("language").unwrap_or("en-US");
                 let rows = date_rows(language);
                 if !rows.iter().any(|(kind, _)| Some(*kind) == fields.text("format"))

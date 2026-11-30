@@ -12,8 +12,8 @@ use craft::timeline::ui::transport::MediaControls;
 use craft::ui::bars::BarBackgroundPress;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{
-    AppPaint, Canvas, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ToolHost, ViewCommands, ViewFit,
-    ViewTarget, WheelScheme, tool_pass, with_canvas_space,
+    AppPaint, Canvas, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ScrollBounds, ToolHost, ViewCommands,
+    ViewFit, ViewTarget, WheelScheme, tool_pass, with_canvas_space,
 };
 use craft::ui::contract::{Bind, BodyCx, Pad, Props as _, Show as _, ShowContainer as _, ThemeScope, clicked};
 use craft::ui::display::{Shade, Text};
@@ -132,7 +132,8 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
 
 fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
     let ctx = ui.ctx().clone();
-    let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge);
+    // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
+    let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
     let room = bars::slide_room(p.room, show.reading);
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;

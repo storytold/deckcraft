@@ -70,12 +70,14 @@ pub(crate) mod paste_special {
         Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout, SlideApp,
         Value, json,
     };
+    use craft::ui::runtime::env::Word;
 
     /// Opens paste choices with reasons for formats requiring copied shapes.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
+        // A Word keeps its colon: the heading over the options reads "As:", as production's does.
         let mut paste = Param::new(
             "as",
-            "As:",
+            Word::plain("As:"),
             ParamKind::radio(
                 vec![
                     ("destinationTheme".into(), "Use Destination Theme".into()),
