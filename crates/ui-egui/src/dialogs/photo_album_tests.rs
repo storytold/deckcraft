@@ -109,14 +109,16 @@ fn add_pictures_takes_several_files_at_once() {
 /// does not fail on the whole album; a smaller file after them still goes in.
 #[test]
 fn add_pictures_keeps_the_album_within_the_size_budget() {
-    let big = vec![0u8; 15 * 1024 * 1024];
+    const BUDGET: usize = 64 * 1024 * 1024;
+    let big_len = 15 * 1024 * 1024;
+    let big = vec![0u8; big_len];
     let small = png();
+    let small_len = small.len();
+    let mut chosen: Vec<String> = (0..6).map(|i| format!("/tmp/big{i}.jpg")).collect();
+    chosen.push("/tmp/small.png".into());
+    let picked = chosen.clone();
     let services = Services {
-        pick_open_many: Some(Box::new(|_| {
-            let mut paths: Vec<String> = (0..6).map(|i| format!("/tmp/big{i}.jpg")).collect();
-            paths.push("/tmp/small.png".into());
-            paths
-        })),
+        pick_open_many: Some(Box::new(move |_| picked.clone())),
         read: Some(Box::new(move |p| Ok(if p.ends_with("small.png") { small.clone() } else { big.clone() }))),
         ..Default::default()
     };
@@ -126,8 +128,12 @@ fn add_pictures_keeps_the_album_within_the_size_budget() {
     h.get_by_label("Add Pictures…").click();
     h.run_steps(2);
     let names = album_names(&h);
-    assert!(names.len() < 7, "some big pictures are left out: {names:?}");
-    assert!(names.iter().any(|n| n == "small.png"), "a picture that still fits is added");
+    let used: usize = names.iter().map(|n| if n == "small.png" { small_len } else { big_len }).sum();
+    assert!(used <= BUDGET, "the album stays within the budget: {names:?}");
+    assert!(BUDGET - used < big_len, "every big picture that fits is added: {names:?}");
+    let order: Vec<usize> = names.iter().filter_map(|n| chosen.iter().position(|p| p.ends_with(n.as_str()))).collect();
+    assert!(order.len() == names.len() && order.windows(2).all(|w| w[0] < w[1]), "picker order is kept: {names:?}");
+    assert!(names.iter().any(|n| n == "small.png"), "a smaller picture after the left-out ones still goes in");
     let status = h.state().status.as_ref().map(|s| s.0.as_str()).unwrap_or("");
     assert!(status.contains("MB") && status.contains("not added"), "{status}");
 }
