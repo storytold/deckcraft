@@ -11,8 +11,8 @@ use deckcraft_model::{Background, Fill, PhType, Presentation, Shape, ShapeId, de
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, always, bad, bool_or, bool_param, cmd, color_param, color_value, f64_param, has_doc, has_slide, ok, opt_usize_param,
-    rect_param, str_param, usize_param, with_param,
+    CommandSpec, NO_ID_SPACE, always, bad, bool_or, bool_param, cmd, color_param, f64_param, has_doc, has_slide, ok, opt_usize_param, rect_param,
+    str_param, usize_param, with_param,
 };
 use crate::{Result, Session, Target};
 

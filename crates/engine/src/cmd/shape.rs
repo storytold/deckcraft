@@ -260,6 +260,20 @@ fn set_bounds(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// A `pattern` param: `{"preset":"pct25","fg":…,"bg":…}`. An omitted `fg` is accent 1 and an omitted
+/// `bg` is background 1; a color that is given but invalid is an error.
+pub(crate) fn pattern_param(pt: &Value, cmd: &str) -> Result<PatternFill> {
+    let color = |key: &str, default: SchemeSlot| match pt.get(key) {
+        None => Ok(ColorRef::scheme(default)),
+        Some(v) => color_value(v).ok_or_else(|| bad(cmd, format!("pattern `{key}` is not a valid color"))),
+    };
+    Ok(PatternFill {
+        preset: pt.get("preset").and_then(Value::as_str).unwrap_or("pct50").to_string(),
+        fg: color("fg", SchemeSlot::Accent1)?,
+        bg: color("bg", SchemeSlot::Bg1)?,
+    })
+}
+
 /// The fill a `shape.fill` request sets: `Some(None)` clears it, `Some(Some(_))` sets it, and `None`
 /// leaves it as it is.
 fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
@@ -280,11 +294,7 @@ fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
         return Ok(Some(Some(Fill::Gradient(gradient))));
     }
     if let Some(pt) = p.get("pattern") {
-        return Ok(Some(Some(Fill::Pattern(PatternFill {
-            preset: pt.get("preset").and_then(Value::as_str).unwrap_or("pct50").to_string(),
-            fg: pt.get("fg").and_then(color_value).unwrap_or(ColorRef::scheme(SchemeSlot::Accent1)),
-            bg: pt.get("bg").and_then(color_value).unwrap_or(ColorRef::scheme(SchemeSlot::Bg1)),
-        }))));
+        return Ok(Some(Some(Fill::Pattern(pattern_param(pt, "shape.fill")?))));
     }
     if p.get("picture").is_some() {
         let (name, bytes) = super::insert::media_bytes(&with_param(p, "data", p.get("picture").cloned().unwrap_or_default()), "shape.fill")?;
@@ -461,6 +471,29 @@ mod tests {
         let inner = group(&mut s, &ids[..2]);
         let outer = group(&mut s, &[inner, ids[2]]);
         (s, ids[..3].to_vec(), outer, ids[3])
+    }
+
+    #[test]
+    fn pattern_fill_with_an_invalid_color_is_an_error() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 80, 200, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let over_cap = json!({"preset": "red", "mods": vec![json!({"op": "inv"}); super::super::MAX_COLOR_MODS + 1]});
+        for cmd in ["shape.fill", "design.background"] {
+            for pattern in
+                [json!({"fg": "notAColor"}), json!({"bg": {"preset": "red", "mods": [{"op": "sparkle"}]}}), json!({"fg": over_cap.clone()})]
+            {
+                let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+                let err = s.execute(cmd, &json!({"pattern": pattern})).unwrap_err();
+                assert!(err.to_string().contains("pattern"), "{cmd}: {err}");
+                assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before, "{cmd}: {pattern}");
+            }
+            // Omitted colors still take the defaults.
+            s.execute(cmd, &json!({"pattern": {"preset": "pct25"}})).unwrap();
+        }
+        let fill = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().fill.clone();
+        let want = PatternFill { preset: "pct25".into(), fg: ColorRef::scheme(SchemeSlot::Accent1), bg: ColorRef::scheme(SchemeSlot::Bg1) };
+        assert_eq!(fill, Some(Fill::Pattern(want)));
     }
 
     #[test]

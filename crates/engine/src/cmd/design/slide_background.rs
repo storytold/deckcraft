@@ -1,6 +1,6 @@
 use super::{
-    Arc, BTreeSet, Background, Fill, NO_ID_SPACE, Presentation, Result, Session, Target, Value, bad, bool_or, bool_param, color_param, color_value,
-    f64_param, ok, opt_usize_param, usize_param, with_param,
+    Arc, BTreeSet, Background, Fill, NO_ID_SPACE, Presentation, Result, Session, Target, Value, bad, bool_or, bool_param, color_param, f64_param, ok,
+    opt_usize_param, usize_param, with_param,
 };
 
 pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
@@ -35,13 +35,7 @@ pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
         g.rotate_with_shape = false;
         BgOp::Set(Some(Background::Fill { fill: Fill::Gradient(g) }))
     } else if let Some(pt) = p.get("pattern") {
-        BgOp::Set(Some(Background::Fill {
-            fill: Fill::Pattern(deckcraft_model::style::PatternFill {
-                preset: pt.get("preset").and_then(Value::as_str).unwrap_or("pct50").to_string(),
-                fg: pt.get("fg").and_then(color_value).unwrap_or(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Accent1)),
-                bg: pt.get("bg").and_then(color_value).unwrap_or(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Bg1)),
-            }),
-        }))
+        BgOp::Set(Some(Background::Fill { fill: Fill::Pattern(crate::cmd::shape::pattern_param(pt, "design.background")?) }))
     } else if p.get("picture").is_some() {
         let (name, bytes) =
             crate::cmd::insert::media_bytes(&with_param(p, "data", p.get("picture").cloned().unwrap_or_default()), "design.background")?;
