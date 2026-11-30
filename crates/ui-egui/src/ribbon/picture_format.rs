@@ -9,15 +9,15 @@ use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
 };
 use craft::ui::controls::disclosure::DisclosureGlyph;
-use craft::ui::display::Divider;
+use craft::ui::display::{Divider, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::{ContentPainterCx, DataWidth, IconMark, IconSpec, PaintShape, StrokePlace};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, resolve};
-use craft::ui::style::DataColor;
+use craft::ui::style::{DataColor, TypeRole};
 use craft::ui::tile_grid::{CaptionPlace, ColumnRule, Tile, TileGrid};
 use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let presets = deckcraft_engine::cmd::recolor::presets();
             if let Some(preset) = style_grid(
                 ui,
-                TileGrid::new("Recolor").natural_height(true).card_columns(7),
+                TileGrid::new("Recolor").natural_height(true).card_columns(7).thumb_size(ThumbSize::Large).aspect(40.0 / 30.0),
                 &presets,
                 None,
                 ThumbAspect::new(40, 30),
@@ -153,7 +153,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .collect();
         let mut more_pick = None;
         let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let grid = TileGrid::new("Picture Styles").card_columns(6).column_rule(ColumnRule::Exactly(6));
+            let grid = TileGrid::new("Picture Styles").card_columns(6).column_rule(ColumnRule::Exactly(6)).thumb_size(ThumbSize::Large);
             if let Some(style) = style_grid(ui, grid, &styles, None, ThumbAspect::new(56, 44), |cx, rect, id| paint_picture_style(cx, rect, look(id)))
             {
                 more_pick = Some(style);
@@ -364,12 +364,15 @@ impl Default for CompressChoices {
 
 fn compress_options(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let choices = cx.keep::<CompressChoices>();
+    Text::new("Compression options").role(TypeRole::BodyStrong).show(ui);
     Checkbox::new(Bind::bound(&mut choices.only_selected)).label("Apply only to this picture").show(ui);
     Checkbox::new(Bind::bound(&mut choices.delete_cropped)).label("Delete cropped areas of pictures").show(ui);
     Divider::horizontal().show(ui);
+    Text::new("Resolution").role(TypeRole::BodyStrong).show(ui);
     RadioGroup::new("Resolution", Bind::bound(&mut choices.ppi)).show(ui, |ui, _| {
+        // Typed as the group's value: a radio of another type finds no group and is never selected.
         for (value, label) in [
-            (330, "HD (330 ppi): good quality for high-definition displays"),
+            (330_u32, "HD (330 ppi): good quality for high-definition displays"),
             (220, "Print (220 ppi): excellent quality on most printers and screens"),
             (150, "Web (150 ppi): good for web pages and projectors"),
             (96, "E-mail (96 ppi): minimise document size for sharing"),

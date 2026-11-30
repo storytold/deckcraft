@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 /// A blank slide with one selected picture, on the Picture Format tab, in a `width` px window.
-fn picture_format(width: f32) -> Harness<'static, SlideApp> {
+pub(super) fn picture_format(width: f32) -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     // This fixture's pixels are generated here and belong to this test.

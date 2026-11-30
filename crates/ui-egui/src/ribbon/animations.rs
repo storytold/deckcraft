@@ -136,7 +136,8 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 ] {
                     MenuItem::heading(label).show(ui);
                     for a in deckcraft_model::anim::ANIMATIONS.iter().filter(|a| a.2 == class) {
-                        if MenuItem::new(a.1).show(ui).ran {
+                        // An effect's name shows as written: `&&` keeps its ampersand from marking a mnemonic.
+                        if MenuItem::new(a.1.replace('&', "&&")).show(ui).ran {
                             let _ = app.run("animation.add", json!({"effect": a.0, "class": a.2.xml()}));
                         }
                     }
