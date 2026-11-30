@@ -150,10 +150,13 @@ pub(crate) struct BreakParams<'a> {
     pub(crate) default_tab: f64,
     pub(crate) x0_first: f64,
     pub(crate) x0_rest: f64,
+    /// Absolute position of the first-line hanging-indent stop (`marL`), when the first
+    /// line starts left of the margin. An exactly coincident explicit stop keeps its alignment.
+    pub(crate) hang: Option<f64>,
 }
 
 pub(crate) fn break_lines(p: &ParaShaped, params: &BreakParams) -> Vec<RawLine> {
-    let BreakParams { first_w, rest_w, wrap, tab_stops, default_tab, x0_first, x0_rest } = *params;
+    let BreakParams { first_w, rest_w, wrap, tab_stops, default_tab, x0_first, x0_rest, hang: hang_stop } = *params;
     let text: String = p.cells.iter().map(|c| c.ch).collect();
     let (allowed, _) = break_opportunities(&text, p.props.latin_line_break.unwrap_or(false));
     let hang = p.props.hanging_punct.unwrap_or(false);
@@ -179,7 +182,8 @@ pub(crate) fn break_lines(p: &ParaShaped, params: &BreakParams) -> Vec<RawLine> 
                 break;
             }
             let adv = if c == '\t' {
-                tab_advance(x0 + x, tab_stops, default_tab, tab_segment(&p.cells, i))
+                // The implicit stop is for the first line only: later lines start at the margin.
+                tab_advance(x0 + x, tab_stops, default_tab, tab_segment(&p.cells, i), if lines.is_empty() { hang_stop } else { None }, x0 + avail)
             } else {
                 p.cells.get(i).map(|c| c.adv).unwrap_or(0.0)
             };
@@ -260,6 +264,7 @@ struct Tab {
     align: TabAlign,
 }
 
+/// Explicit tab stops and the optional hanging-indent stop, with independent eligibility.
 pub(crate) struct Tabs {
     explicit: Vec<Tab>,
     implicit: Option<Tab>,
@@ -318,17 +323,31 @@ pub(crate) fn tab_segment(cells: &[Cell], i: usize) -> (f64, f64) {
 /// Advance of a tab at `x` (from the start edge) to the next stop, placing the text after it
 /// (`seg`: its width, and its width before the decimal point) as the stop aligns it but never
 /// moving back, as PowerPoint does; past the last stop, to the next default stop.
-pub(crate) fn tab_advance(x: f64, stops: &Tabs, default_tab: f64, seg: (f64, f64)) -> f64 {
+/// `hang` enables the hanging-indent stop on the first line only. It uses a 0.01 pt
+/// eligibility threshold, rather than the explicit stops' 0.5 pt threshold, so even a
+/// small negative indent reaches `marL`. An explicit stop at exactly `marL` supplies
+/// its alignment; nearby stops remain distinct.
+///
+/// `right` is the line's absolute right edge: explicit stops beyond it act at that edge.
+/// The nearer eligible stop wins; without an explicit stop, a default stop before the
+/// hanging-indent stop still takes precedence.
+pub(crate) fn tab_advance(x: f64, stops: &Tabs, default_tab: f64, seg: (f64, f64), hang: Option<f64>, right: f64) -> f64 {
+    let d = if default_tab > 1.0 { default_tab } else { 72.0 };
+    let default_next = ((x / d).floor() + 1.0) * d;
+    // A NaN position skips both lookups and takes the finite default-stop path.
     if !x.is_nan() {
         let index = stops.explicit.partition_point(|s| s.pos <= x + 0.5);
-        let explicit = stops.explicit.get(index);
-        let implicit = stops.implicit.as_ref().filter(|s| s.pos > x + 0.01);
+        let explicit =
+            stops.explicit.get(index).map(|s| Tab { pos: if right.is_finite() && right > 0.0 { s.pos.min(right) } else { s.pos }, align: s.align });
+        let implicit = stops.implicit.filter(|s| hang.is_some() && s.pos > x + 0.01);
         let next = match (explicit, implicit) {
             (Some(a), Some(b)) => Some(if a.pos < b.pos { a } else { b }),
-            (a, b) => a.or(b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => (b.pos < default_next).then_some(b),
+            (None, None) => None,
         };
         if let Some(s) = next {
-            let to = s.pos - x;
+            let to = (s.pos - x).max(0.0);
             return match s.align {
                 TabAlign::Left => to,
                 TabAlign::Right => (to - seg.0).max(0.0),
@@ -337,9 +356,7 @@ pub(crate) fn tab_advance(x: f64, stops: &Tabs, default_tab: f64, seg: (f64, f64
             };
         }
     }
-    let d = if default_tab > 1.0 { default_tab } else { 72.0 };
-    let next = ((x / d).floor() + 1.0) * d;
-    (next - x).max(1.0)
+    (default_next - x).max(1.0)
 }
 
 #[cfg(test)]
@@ -349,8 +366,37 @@ mod tab_tests {
     #[test]
     fn a_nan_position_takes_the_finite_default_stop() {
         let stops = Tabs { explicit: vec![Tab { pos: 100.0, align: TabAlign::Left }], implicit: None };
-        assert!(tab_advance(f64::NAN, &stops, 72.0, (0.0, 0.0)).is_finite());
-        assert_eq!(tab_advance(10.0, &stops, 72.0, (0.0, 0.0)), 90.0);
+        assert!(tab_advance(f64::NAN, &stops, 72.0, (0.0, 0.0), None, 600.0).is_finite());
+        assert_eq!(tab_advance(10.0, &stops, 72.0, (0.0, 0.0), None, 600.0), 90.0);
+    }
+
+    #[test]
+    fn a_stop_past_the_edge_is_compared_with_the_hang_at_the_edge() {
+        // The 700 pt stop takes effect at the 60 pt edge, before the 80 pt hang.
+        let props = ParaProps {
+            margin_left: Some(80.0),
+            indent: Some(-80.0),
+            tabs: Some(vec![deckcraft_model::text::TabStop { pos: 700.0, align: "r".into() }]),
+            ..Default::default()
+        };
+        let stops = tabs_of(&props);
+        assert_eq!(tab_advance(0.0, &stops, 72.0, (20.0, 20.0), Some(80.0), 60.0), 40.0);
+    }
+
+    #[test]
+    fn a_stop_past_the_line_ends_at_its_edge() {
+        let stops = Tabs { explicit: vec![Tab { pos: 700.0, align: TabAlign::Right }], implicit: None };
+        // Right-aligned text ends at the line's right edge; an inside stop keeps its position.
+        assert_eq!(tab_advance(0.0, &stops, 72.0, (100.0, 100.0), None, 600.0), 500.0);
+        assert_eq!(tab_advance(0.0, &stops, 72.0, (100.0, 100.0), None, 800.0), 600.0);
+    }
+
+    #[test]
+    fn an_offset_line_clamps_to_its_absolute_right_edge() {
+        let inside = Tabs { explicit: vec![Tab { pos: 550.0, align: TabAlign::Right }], implicit: None };
+        assert_eq!(tab_advance(100.0, &inside, 72.0, (100.0, 100.0), None, 600.0), 350.0);
+        let past = Tabs { explicit: vec![Tab { pos: 700.0, align: TabAlign::Right }], implicit: None };
+        assert_eq!(tab_advance(100.0, &past, 72.0, (100.0, 100.0), None, 600.0), 400.0);
     }
 
     #[test]
@@ -363,8 +409,8 @@ mod tab_tests {
                 ..Default::default()
             };
             let stops = tabs_of(&props);
-            assert!((tab_advance(26.75, &stops, 72.0, (0.2, 0.05)) - expected).abs() < 1.0e-9);
-            assert_eq!(tab_advance(27.0, &stops, 72.0, (0.0, 0.0)), 45.0);
+            assert!((tab_advance(26.75, &stops, 72.0, (0.2, 0.05), Some(27.0), 600.0) - expected).abs() < 1.0e-9);
+            assert_eq!(tab_advance(27.0, &stops, 72.0, (0.0, 0.0), Some(27.0), 600.0), 45.0);
         }
     }
 
@@ -381,8 +427,39 @@ mod tab_tests {
             ..Default::default()
         };
         let stops = tabs_of(&props);
-        assert!((tab_advance(26.3, &stops, 72.0, (0.0, 0.0)) - 0.7).abs() < 1.0e-9);
-        assert_eq!(tab_advance(27.0, &stops, 72.0, (0.0, 0.0)), 73.0);
-        assert_eq!(tab_advance(100.0, &stops, 72.0, (0.0, 0.0)), 44.0);
+        assert!((tab_advance(26.3, &stops, 72.0, (0.0, 0.0), Some(27.0), 600.0) - 0.7).abs() < 1.0e-9);
+        assert_eq!(tab_advance(27.0, &stops, 72.0, (0.0, 0.0), Some(27.0), 600.0), 73.0);
+        assert_eq!(tab_advance(100.0, &stops, 72.0, (0.0, 0.0), Some(27.0), 600.0), 44.0);
+    }
+
+    #[test]
+    fn implicit_stop_requires_a_finite_positive_margin_and_negative_indent() {
+        for (margin, indent) in [(27.0, 0.0), (27.0, 1.0), (0.0, -27.0), (-27.0, -27.0), (f64::INFINITY, -27.0), (f64::NAN, -27.0)] {
+            let props = ParaProps { margin_left: Some(margin), indent: Some(indent), ..Default::default() };
+            let stops = tabs_of(&props);
+            assert!(stops.implicit.is_none(), "no hanging-indent stop for margin {margin}, indent {indent}");
+            assert_eq!(tab_advance(0.0, &stops, 72.0, (0.0, 0.0), Some(margin), 600.0), 72.0);
+        }
+    }
+
+    #[test]
+    fn a_nearby_explicit_stop_does_not_supply_the_implicit_alignment() {
+        let props = ParaProps {
+            margin_left: Some(27.0),
+            indent: Some(-0.25),
+            tabs: Some(vec![deckcraft_model::text::TabStop { pos: 27.1, align: "r".into() }]),
+            ..Default::default()
+        };
+        let stops = tabs_of(&props);
+        assert!((tab_advance(26.75, &stops, 72.0, (0.2, 0.05), Some(27.0), 600.0) - 0.25).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn an_earlier_default_stop_and_later_line_keep_main_behavior() {
+        let props = ParaProps { margin_left: Some(80.0), indent: Some(-80.0), ..Default::default() };
+        let stops = tabs_of(&props);
+        assert_eq!(tab_advance(0.0, &stops, 72.0, (0.0, 0.0), Some(80.0), 600.0), 72.0);
+        assert_eq!(tab_advance(70.0, &stops, 72.0, (0.0, 0.0), Some(80.0), 600.0), 2.0);
+        assert_eq!(tab_advance(75.0, &stops, 72.0, (0.0, 0.0), None, 600.0), 69.0);
     }
 }
