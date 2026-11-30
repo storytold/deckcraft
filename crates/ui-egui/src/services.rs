@@ -4,6 +4,9 @@ pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
 pub type PickFn = Box<dyn FnMut(&str) -> Option<String>>;
 
+/// Open dialog for a purpose that accepts several files → their paths, empty when cancelled.
+pub type PickManyFn = Box<dyn FnMut(&str) -> Vec<String>>;
+
 /// `(purpose, request id)`. The host shows a picker and later pushes an [`InboxEvent`]
 /// carrying that same id. Completing a cancelled or unknown id does nothing: the file is
 /// not applied to whichever document happens to be active.
@@ -44,6 +47,9 @@ pub struct Services {
     pub presenter: Option<Box<dyn crate::presenter::Host>>,
     /// Open-file dialog for a purpose (`open`, `picture`, `audio`, `video`) → path.
     pub pick_open: Option<PickFn>,
+    /// The same dialog allowing several files (Photo Album). Without it, callers fall back to
+    /// [`Services::pick_open`] and take one file at a time.
+    pub pick_open_many: Option<PickManyFn>,
     /// Save dialog with a suggested name → path.
     pub pick_save: Option<PickFn>,
     pub read: Option<ReadFn>,

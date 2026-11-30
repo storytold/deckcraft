@@ -19,49 +19,178 @@ fn album_item_label(v: &Value) -> String {
     }
 }
 
-fn pick_album_picture(app: &mut SlideApp) -> Option<Value> {
-    let path = if let Some(pick) = app.services.pick_open.as_mut() {
-        pick("picture")
-    } else {
-        app.set_status("Pass pictures to insert.photoAlbum");
+/// The most pictures and text boxes one album holds; the engine refuses more.
+const ALBUM_MAX: usize = 48;
+
+/// The largest picture file the dialog reads.
+const PICTURE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// The most picture bytes one album holds, all pictures together; the engine refuses more.
+const ALBUM_MAX_TOTAL: usize = 64 * 1024 * 1024;
+
+/// The bytes a picture adds to the album, counted as the engine counts them: its decoded data.
+fn album_item_bytes(v: &Value) -> usize {
+    v.get("data").and_then(Value::as_str).map_or(0, |b64| {
+        let b64 = b64.trim_end();
+        let pad = b64.bytes().rev().take_while(|&c| c == b'=').count();
+        (b64.len() / 4 * 3).saturating_sub(pad)
+    })
+}
+
+fn album_total_bytes(items: &[Value]) -> usize {
+    items.iter().map(album_item_bytes).sum()
+}
+
+/// The files the user chose: several at once where the host allows it, otherwise one.
+fn pick_album_paths(app: &mut SlideApp) -> Vec<String> {
+    if let Some(pick) = app.services.pick_open_many.as_mut() {
+        return pick("picture");
+    }
+    if let Some(pick) = app.services.pick_open.as_mut() {
+        return pick("picture").into_iter().collect();
+    }
+    app.set_status("Pass pictures to insert.photoAlbum");
+    Vec::new()
+}
+
+fn album_file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).filter(|s| !s.is_empty()).unwrap_or("picture").to_string()
+}
+
+/// The size of a file on disk, without reading it. `None` when it can't be told (the web build,
+/// or a path only the host's `read` service knows); the size is then checked after reading.
+fn album_file_size(path: &str) -> Option<usize> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
         None
-    };
-    let path = path?;
-    let loaded = if let Some(read) = app.services.read.as_ref() {
-        match read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                app.set_status(e);
-                return None;
-            }
-        }
+    }
+}
+
+/// Read one chosen file into an album item and its size, or say why it can't be one.
+fn read_album_picture(app: &SlideApp, path: &str) -> Result<(Value, usize), String> {
+    let name = album_file_name(path);
+    let bytes = if let Some(read) = app.services.read.as_ref() {
+        read(path)?
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    app.set_status(format!("{path}: {e}"));
-                    return None;
-                }
-            }
+            std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
         }
         #[cfg(target_arch = "wasm32")]
         {
-            app.set_status("The web build inserts album pictures from data passed to insert.photoAlbum");
-            return None;
+            return Err("The web build inserts album pictures from data passed to insert.photoAlbum".into());
         }
     };
-    if loaded.is_empty() {
-        app.set_status("That file is empty");
-        return None;
+    if bytes.is_empty() {
+        return Err(format!("{name} is empty"));
     }
-    if loaded.len() > 32 * 1024 * 1024 {
-        app.set_status("That picture is larger than 32 MB");
-        return None;
+    if bytes.len() > PICTURE_MAX_BYTES {
+        return Err(format!("{name} is larger than 32 MB"));
     }
-    let name = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).filter(|s| !s.is_empty()).unwrap_or("picture").to_string();
-    Some(json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&loaded)}))
+    Ok((json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&bytes)}), bytes.len()))
+}
+
+/// Add Pictures…: append every chosen file that fits, select the last one added, and say in the
+/// status bar what was left out.
+fn add_album_pictures(app: &mut SlideApp, d: &mut Dialog) {
+    let Some(mut list) = album_items(d) else {
+        app.set_status("The picture list is invalid");
+        return;
+    };
+    d.fields.remove("notice");
+    if list.len() >= ALBUM_MAX {
+        let full = "A photo album holds at most 48 pictures or text boxes";
+        app.set_status(full);
+        show_album_notice(d, full.to_string());
+        return;
+    }
+    let paths = pick_album_paths(app);
+    let mut total = album_total_bytes(&list);
+    let mut errors: Vec<String> = Vec::new();
+    let mut left_out = 0usize;
+    let mut too_large = 0usize;
+    let mut added = 0usize;
+    for path in &paths {
+        if list.len() >= ALBUM_MAX {
+            left_out += 1;
+            continue;
+        }
+        // Files that can't fit are left out by their size on disk, before reading them: a large
+        // selection past the budget would otherwise be read and encoded only to be dropped.
+        match album_file_size(path) {
+            Some(size) if size > PICTURE_MAX_BYTES => {
+                errors.push(format!("{} is larger than 32 MB", album_file_name(path)));
+                continue;
+            }
+            Some(size) if total.saturating_add(size) > ALBUM_MAX_TOTAL => {
+                too_large += 1;
+                continue;
+            }
+            _ => {}
+        }
+        match read_album_picture(app, path) {
+            // A smaller file later in the selection may still fit, so keep going.
+            Ok((_, size)) if total.saturating_add(size) > ALBUM_MAX_TOTAL => too_large += 1,
+            Ok((item, size)) => {
+                total += size;
+                list.push(item);
+                added += 1;
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if added > 0 {
+        store_album_items(d, &list);
+        d.fields.insert("sel".into(), list.len().saturating_sub(1).to_string());
+    }
+    let mut notes: Vec<String> = Vec::new();
+    if too_large > 0 {
+        notes.push(format!("A photo album holds at most 64 MB of pictures: {too_large} not added"));
+    }
+    if left_out > 0 {
+        notes.push(format!("A photo album holds at most 48 pictures or text boxes: {left_out} not added"));
+    }
+    if let [only] = errors.as_slice() {
+        notes.push(only.clone());
+    } else if let Some(first) = errors.first() {
+        notes.push(format!("{} pictures were not added. {first}", errors.len()));
+    }
+    if !notes.is_empty() {
+        let text = notes.join(". ");
+        app.set_status(text.clone());
+        show_album_notice(d, text);
+    }
+}
+
+/// Keep `text` in the dialog until the next Add Pictures…, and announce it once: the status bar
+/// alone is easy to miss behind the dialog.
+fn show_album_notice(d: &mut Dialog, text: String) {
+    d.fields.insert("notice".into(), text);
+    d.fields.insert("noticeNew".into(), "1".into());
+}
+
+/// The notice [`show_album_notice`] left, framed so it stands out from the list.
+fn album_notice(ui: &mut Ui, d: &mut Dialog) {
+    let Some(text) = d.fields.get("notice").cloned() else { return };
+    if d.fields.remove("noticeNew").is_some() {
+        craft_ui::runtime::access::announce(ui.ctx(), format!("Not all pictures were added. {text}"), craft_ui::runtime::access::Politeness::Polite);
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .fill(t.selected)
+        .stroke(egui::Stroke::new(1.0, t.accent))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new("Not all pictures were added").strong().color(t.text));
+            ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+        });
 }
 
 /// Draw an accessible album combo box, preserving its current/default selection and storing a
@@ -170,19 +299,8 @@ pub(super) fn photo_album_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog
         });
         d.fields.insert("sel".into(), sel.to_string());
         ui.horizontal(|ui| {
-            if ui.button("Add Pictures…").clicked()
-                && let Some(item) = pick_album_picture(app)
-            {
-                match album_items(d) {
-                    Some(mut list) if list.len() < 48 => {
-                        list.push(item);
-                        let next = list.len().saturating_sub(1);
-                        store_album_items(d, &list);
-                        d.fields.insert("sel".into(), next.to_string());
-                    }
-                    Some(_) => app.set_status("A photo album holds at most 48 pictures or text boxes"),
-                    None => app.set_status("The picture list is invalid"),
-                }
+            if ui.button("Add Pictures…").clicked() {
+                add_album_pictures(app, d);
             }
             if ui.button("New Text Box").clicked() {
                 let text = d.get("boxText", "Text Box");
@@ -213,6 +331,7 @@ pub(super) fn photo_album_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog
                 d.fields.insert("sel".into(), next.to_string());
             }
         });
+        album_notice(ui, d);
         field(ui, d, "Text box:", "boxText", "Text Box");
         let picture = selected_album_picture(d, &items);
         ui.label(album_picture_status(&items, sel));
