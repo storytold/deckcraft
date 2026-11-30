@@ -1,4 +1,5 @@
 use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
+use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
@@ -32,14 +33,19 @@ impl SlideApp {
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
             match self.session.active() {
                 Some(d) => {
+                    let uid = d.uid;
                     let name = d
                         .path
                         .as_deref()
                         .and_then(|path| std::path::Path::new(path).file_name())
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
-                    self.save();
-                    Ok(json!({"path": name}))
+                    match self.save_document(uid) {
+                        SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
+                        SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
+                        SaveOutcome::Cancelled => Err("The save was cancelled".into()),
+                        SaveOutcome::Failed(reason) => Err(reason),
+                    }
                 }
                 None => Err("no presentation is open".into()),
             }

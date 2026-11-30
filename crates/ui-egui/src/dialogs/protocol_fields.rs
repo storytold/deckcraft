@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 /// The opener parameters of dialog `id`, with the fields that choose how it opens taken out of `fields`: the tab
-/// Bullets and Action Settings open on.
+/// Bullets and Action Settings open on. The opening fields the earlier dialogs took become the hosted dialogs' own.
 pub(super) fn opener(id: &str, params: &Value, fields: &mut Vec<(String, Value)>) -> Value {
     let mut params = if params.is_object() { params.clone() } else { json!({}) };
     if matches!(id, "bullets" | "action")
@@ -15,7 +15,48 @@ pub(super) fn opener(id: &str, params: &Value, fields: &mut Vec<(String, Value)>
     {
         params["tab"] = fields.remove(at).1;
     }
+    for (field, value) in fields.iter_mut() {
+        let (name, translated) = opening_field(id, field, value.take());
+        *field = name;
+        *value = translated;
+    }
     params
+}
+
+/// An opening field as the earlier dialogs named it, in the hosted dialog's name and unit: Columns' `spacing` and
+/// Paragraph's `before`, `after` and `by` in inches, Paragraph's `align`, `special`, `spaceBefore` and `spaceAfter`.
+/// A value that cannot be read goes as it is, for the dialog to refuse.
+fn opening_field(id: &str, field: &str, value: Value) -> (String, Value) {
+    let inches = |value: Value| number(&value).map_or(value, |inches| json!(inches * 72.0));
+    let named = |value: Value, names: &[(&str, &str)]| match names.iter().find(|(old, _)| value.as_str() == Some(*old)) {
+        Some((_, name)) => json!(name),
+        None => value,
+    };
+    let (name, value) = match (id, field) {
+        ("columns", "spacing") => (field, inches(value)),
+        ("paragraph", "before") => ("before_text", inches(value)),
+        ("paragraph", "after") => ("after_text", inches(value)),
+        ("paragraph", "by") => (field, inches(value)),
+        ("paragraph", "spaceBefore") => ("space_before", value),
+        ("paragraph", "spaceAfter") => ("space_after", value),
+        ("paragraph", "align") => (
+            field,
+            named(
+                value,
+                &[
+                    ("left", "Left"),
+                    ("center", "Center"),
+                    ("right", "Right"),
+                    ("justify", "Justify"),
+                    ("justLow", "JustifyLow"),
+                    ("distributed", "Distributed"),
+                ],
+            ),
+        ),
+        ("paragraph", "special") => (field, named(value, &[("none", "None"), ("first", "FirstLine"), ("hanging", "Hanging")])),
+        _ => (field, value),
+    };
+    (name.to_owned(), value)
 }
 
 /// `fields` as dialog `key` takes them, read against its current fields `current`; `tab` is the Action Settings tab

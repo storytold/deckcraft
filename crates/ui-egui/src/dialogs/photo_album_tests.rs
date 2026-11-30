@@ -151,6 +151,38 @@ fn update_reflows_the_open_album() {
     assert_eq!(slides(&h), expanded, "the last undo restores the original album");
 }
 
+/// The bug this prevents: Update on an album made before albums had ids (a run of slides named Photo Album) inserted a
+/// second album and left the first in place.
+#[test]
+fn update_reflows_an_album_without_an_id() {
+    let data = deckcraft_engine::cmd::base64_encode(&png());
+    let pictures = json!([{"name": "hill.png", "data": data}, {"name": "lake.png", "data": data}]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    h.state_mut().run("insert.photoAlbum", json!({"pictures": pictures, "layout": "1"})).expect("create");
+    h.state_mut()
+        .session
+        .edit(|doc, _| {
+            for slide in &mut doc.slides {
+                std::sync::Arc::make_mut(slide).raw_ext = None;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let expanded = slides(&h);
+    h.state_mut().run("insert.photoAlbumEdit", json!({})).expect("edit");
+    h.run_steps(3);
+    control(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "layout", "value": "2"}));
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+    assert!(slides(&h) < expanded, "the album reflowed in place");
+}
+
 #[test]
 fn a_pick_left_open_by_a_closed_album_does_not_reach_the_next_album() {
     for queued_before_cancel in [false, true] {

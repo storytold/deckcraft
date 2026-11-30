@@ -114,6 +114,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     let album = params.get("album").and_then(album_json_id).and_then(|id| i64::try_from(id).ok()).unwrap_or(0);
     fields.set("album", album);
     let editing = params.get("items").is_some();
+    fields.set("editing", editing);
     HostedParamDialog::new(ctx, "photoAlbum", fields, move |fields| {
         let list = Param::custom("items", "Pictures in album", |ui, fields, context| {
             Stack::new()
@@ -263,6 +264,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             Param::new("grayscale", "ALL pictures black and white", ParamKind::bool(false)),
             choice("theme", "Album theme", "DeckCraft", &ALBUM_THEMES.iter().map(|name| (*name, *name)).collect::<Vec<_>>()),
             Param::new("album", "Album", ParamKind::int(None, None, 0)).shown(false),
+            Param::new("editing", "Editing an album", ParamKind::bool(false)).shown(false),
             Param::new("themeWas", "Opening theme", ParamKind::text("")).shown(false),
         ];
         ParamDialog::new("photoAlbum", "Photo Album", rows)
@@ -371,9 +373,12 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     if Some(theme) != fields.text("themeWas") {
         payload["theme"] = json!(theme);
     }
-    let album = fields.int("album").filter(|id| *id > 0);
-    if let Some(album) = album {
+    if !fields.bool("editing").unwrap_or(false) {
+        return app.run("insert.photoAlbum", payload).map(|_| ());
+    }
+    // An album from before albums had ids has none: the engine finds the selected run of album slides.
+    if let Some(album) = fields.int("album").filter(|id| *id > 0) {
         payload["album"] = json!(album);
     }
-    app.run(if album.is_some() { "insert.photoAlbumEdit" } else { "insert.photoAlbum" }, payload).map(|_| ())
+    app.run("insert.photoAlbumEdit", payload).map(|_| ())
 }

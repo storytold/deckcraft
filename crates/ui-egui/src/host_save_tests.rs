@@ -173,6 +173,18 @@ fn palette_save_goes_to_the_page() {
     assert!(!app.session.active().unwrap().is_dirty());
 }
 
+/// The bug this prevents: `file.save` by id reported the file's name as saved when the page refused it, so an
+/// automation client could not tell the presentation still had unsaved changes.
+#[test]
+fn palette_save_the_page_refuses_is_an_error() {
+    let (mut h, _) = host_app(true);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    assert!(app.run("file.save", json!({})).is_err());
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
 /// A file the page sent without a name, or with a name that isn't a presentation's, has no file
 /// of its own: Save is a new `.deckcraft`, never an overwrite of an invented `Presentation.pptx`.
 #[test]

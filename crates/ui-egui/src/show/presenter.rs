@@ -193,6 +193,7 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             let action = show.state.goto(doc, slide);
             return show.apply(action, doc, now);
         }
+        Command::Resync => show.remote_images.resend(),
         _ => {}
     }
     true
@@ -254,8 +255,9 @@ fn remote_pass(
             slides: show.presenter_grid.then(|| show.remote_grid.clone()),
         };
         let refresh = link.take_ready();
+        let seq = show.remote_images.seq();
         if let Err(error) = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
-            link.post(&SnapshotDelta { snapshot, current_changed, next_changed }.to_payload())
+            link.post(&SnapshotDelta { snapshot, current_changed, next_changed, seq }.to_payload())
         }) {
             message = Some(link_message(ui, error));
         }
