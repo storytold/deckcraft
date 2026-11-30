@@ -1,5 +1,7 @@
 # Slide show and presenter view: parity with PowerPoint
 
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (reading-preview completion repaint regression documented; no behavior or parity-score change)
+
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-09 · **Change:** minor (transition previews close independently of pending animation steps, #1655) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-14 · **Change:** minor (a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -42,6 +44,9 @@ ready** (estimated), **10–16 h** to parity.
 Transition previews close when the transition finishes, even if the slide has pending On Click
 animations or a longer automatic animation. They neither advance to another slide nor change the
 editor's slide selection; normal shows retain their animation click sequence.
+Reading mode requests a new frame when drawing clears the completed transition, so the next
+clock check closes the preview without waiting for mouse movement or other input. Transition-only
+previews have no extra idle deadline; autoplay animation previews retain their separate timing.
 
 ## Presenter view
 
@@ -85,6 +90,7 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-30 | trivial | Preserved the existing repaint on transition completion and added a reading-mode frame/output regression for autonomous exit; no behavior change |
 | 2026-11-09 | minor | Transition previews close after the transition without waiting for pending or playing slide animations; automatic previews preserve multi-slide selection (#1655) |
 | 2026-11-02 | minor | On Linux and the BSDs, Presenter View stays off when winit lists exactly one display; if it lists none, the setting is kept (#1156) |
 | 2026-10-27 | minor | Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows keep a still pointer, so clickable choices stay targetable; Reading View unchanged (#1445) |
