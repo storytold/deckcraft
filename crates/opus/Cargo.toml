@@ -4,6 +4,7 @@ description = "Clean-room pure-Rust Opus decoder (RFC 6716 / RFC 8251; OpusHead,
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]

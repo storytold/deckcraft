@@ -4,6 +4,7 @@ description = "Clean-room pure-Rust VP9 decoder (VP9 Bitstream & Decoding Proces
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]

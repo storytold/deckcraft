@@ -4,6 +4,7 @@ description = "Clean-room Matroska (MKV) and WebM demuxer and muxer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]

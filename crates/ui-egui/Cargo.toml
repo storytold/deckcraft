@@ -3,6 +3,7 @@ name = "deckcraft-ui-egui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft egui frontend (PowerPoint-style UI); swappable — nothing below depends on it"
 
 [lints]

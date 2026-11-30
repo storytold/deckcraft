@@ -4,6 +4,7 @@ description = "Clean-room Ogg (RFC 3533) demuxer with Ogg Opus (RFC 7845) and Og
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]

@@ -107,6 +107,9 @@ Today it can:
 PDF export uses the shared `craft-pdf` writer with import features disabled. See
 [`crates/pdf/README.md`](crates/pdf/README.md) for the dependency and validation requirements.
 
+Workspace packages inherit the official homepage from `[workspace.package]` through
+`homepage.workspace = true`. This Cargo metadata does not change GitHub's About website setting.
+
 ```sh
 git clone https://github.com/storytold/deckcraft
 cd deckcraft
