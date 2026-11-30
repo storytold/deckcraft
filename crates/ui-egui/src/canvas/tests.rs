@@ -330,6 +330,33 @@ fn table_borders_resize_with_the_pointer() {
     assert!((t.cols[0] - 240.0).abs() < 0.5 && (t.cols[1] - 160.0).abs() < 0.5, "{:?}", t.cols);
 }
 
+/// Escape over a held line press cancels the drag: no line is inserted, then or at the release, and no undo step.
+#[test]
+fn escape_during_a_line_drag_inserts_no_line() {
+    let (mut harness, _) = app_with_table();
+    let shapes = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().shapes().len();
+    let undo = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().history.undo.len();
+    let (before, undone) = (shapes(&harness), undo(&harness));
+    harness.state_mut().session.set_tool(deckcraft_engine::ToolKind::Shape { preset: "line".into() });
+    let (p, q) = (screen(harness.state(), 450.0, 250.0), screen(harness.state(), 600.0, 330.0));
+    harness.hover_at(p);
+    harness.step();
+    harness.drag_at(p);
+    harness.step();
+    for k in 1..=4 {
+        harness.hover_at(p + (q - p) * k as f32 / 4.0);
+        harness.step();
+    }
+    assert!(harness.state().session.tool.preview.is_some(), "the line shows its preview while drawn");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    harness.drop_at(q);
+    harness.run_steps(2);
+    assert!(harness.state().session.tool.preview.is_none(), "the cancelled line leaves no preview");
+    assert_eq!(shapes(&harness), before, "no line is inserted");
+    assert_eq!(undo(&harness), undone, "and no undo step is added");
+}
+
 fn right_click(h: &mut Harness<'_, SlideApp>, pos: Pos2) {
     h.event(Event::PointerMoved(pos));
     h.step();

@@ -1292,6 +1292,36 @@ fn pointer_draw_move_resize() {
     assert_eq!(v["box"]["w"], 150.0);
 }
 
+/// A cancelled press (Escape over it, a lost capture) abandons its drag: a line being drawn is not inserted and leaves
+/// no preview, and a resize is put back, neither adding an undo step.
+#[test]
+fn a_cancelled_drag_inserts_nothing_and_puts_a_resize_back() {
+    let mut s = session();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let shapes = |s: &Session| s.doc().unwrap().shapes().len();
+    let (before, undo) = (shapes(&s), s.doc().unwrap().history.undo.len());
+    s.set_tool(ToolKind::Shape { preset: "line".into() });
+    s.pointer(ev(PointerKind::Down, 100.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 300.0, 200.0)).unwrap();
+    assert!(s.tool.preview.is_some(), "the line shows its preview while drawn");
+    s.cancel_drag();
+    assert!(s.tool.preview.is_none() && !s.tool.dragging(), "the cancelled line leaves no preview");
+    assert_eq!(shapes(&s), before, "the cancelled line is not inserted");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
+
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 100.0, 80.0]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let undo = s.doc().unwrap().history.undo.len();
+    s.pointer(ev(PointerKind::Down, 200.0, 180.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 250.0, 200.0)).unwrap();
+    let width = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"]["w"].as_f64().unwrap();
+    let resized = width(&mut s);
+    s.cancel_drag();
+    assert!(width(&mut s) < resized, "the cancelled resize is put back");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
+}
+
 #[test]
 fn click_into_placeholder_starts_editing() {
     let mut s = session();

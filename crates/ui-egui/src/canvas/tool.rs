@@ -260,8 +260,12 @@ impl CanvasTool for EngineTool<'_> {
         self.pointer(pointer, cx, PointerKind::Move);
     }
 
+    /// A cancelled press abandons its drag: a half-drawn shape or line is not inserted and a move or resize is put
+    /// back. A freeform path spans several presses, so its press ends as a release and the path goes on.
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
-        if let Some(pointer) = cx.pointer {
+        if !self.app.session.tool.drawing_freeform() {
+            self.app.session.cancel_drag();
+        } else if let Some(pointer) = cx.pointer {
             self.pointer(&pointer, cx, PointerKind::Up);
         }
     }
