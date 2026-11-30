@@ -1163,6 +1163,16 @@ fn input_state_tracks_the_modes_that_move_show_click_targets() {
     assert_ne!(show.input_state(), base, "a blank screen has no slide click targets");
 }
 
+/// Steps the app, at most two seconds of frames, until `done`.
+fn step_until(h: &mut egui_kittest::Harness<'static, SlideApp>, done: impl Fn() -> bool) {
+    for _ in 0..120 {
+        h.step();
+        if done() {
+            break;
+        }
+    }
+}
+
 #[test]
 fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
@@ -1250,13 +1260,16 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     let posted = bridge.borrow().posts.len();
     // Every accepted ready handshake is emitted by WindowLink, including a popup reload.
     bridge.borrow_mut().ready = true;
-    for _ in 0..120 {
-        h.step();
-        if bridge.borrow().posts.len() > posted {
-            break;
-        }
-    }
+    step_until(&mut h, || bridge.borrow().posts.len() > posted);
     assert_eq!(bridge.borrow().posts.get(posted), Some(&(false, true, true, true, true)), "the first post after reload resends both previews");
+    // A popup whose full inbox dropped a delta asks again; the images it may have lost come back.
+    let posted = bridge.borrow().posts.len();
+    step_until(&mut h, || bridge.borrow().posts.len() > posted);
+    assert_eq!(bridge.borrow().posts.last(), Some(&(false, false, false, false, false)), "unchanged previews are left out");
+    let posted = bridge.borrow().posts.len();
+    bridge.borrow_mut().commands.push(Command::Resync);
+    step_until(&mut h, || bridge.borrow().posts.len() > posted);
+    assert_eq!(bridge.borrow().posts.get(posted), Some(&(false, true, true, true, true)), "a resync resends both previews");
     // #1866: All slides opens in the web Presenter View, as on desktop; the audience keeps its slide.
     let posted = bridge.borrow().posts.len();
     bridge.borrow_mut().commands.push(run(ShowCommands::Grid));

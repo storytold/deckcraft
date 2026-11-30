@@ -74,8 +74,19 @@ pub struct DeltaCache {
     next: Option<Preview>,
     slides: Option<Vec<Preview>>,
     acknowledged: bool,
+    sent: u64,
 }
 impl DeltaCache {
+    /// The sequence number the next successful send carries.
+    pub fn seq(&self) -> u64 {
+        self.sent
+    }
+
+    /// The window missed a delta, and with it maybe an image: the next send carries every image again.
+    pub fn resend(&mut self) {
+        self.acknowledged = false;
+    }
+
     /// Sends changed images, acknowledging them only after the transport succeeds.
     pub fn send<E>(&mut self, mut snapshot: Snapshot, refresh: bool, send: impl FnOnce(Snapshot, bool, bool) -> Result<(), E>) -> Result<(), E> {
         if refresh {
@@ -103,6 +114,7 @@ impl DeltaCache {
         self.next = next;
         self.slides = slides;
         self.acknowledged = true;
+        self.sent = self.sent.wrapping_add(1);
         Ok(())
     }
 }
@@ -126,6 +138,8 @@ pub enum Command {
         /// Zero-based slide index.
         slide: usize,
     },
+    /// The window missed a snapshot (its inbox was full): the audience sends every image again.
+    Resync,
 }
 impl Command {
     /// Reads an action, refusing malformed messages and nonfinite zoom coordinates.
@@ -153,6 +167,10 @@ pub struct SnapshotDelta {
     pub current_changed: bool,
     /// Whether to replace the next preview, including replacement with no image.
     pub next_changed: bool,
+    /// The send's number ([`DeltaCache::seq`]); a number that does not follow the last one received means a delta
+    /// was lost.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 impl SnapshotDelta {
@@ -170,7 +188,7 @@ impl SnapshotDelta {
 
 /// Keeps omitted images and grid thumbnails from the previous accepted snapshot.
 pub fn merge(previous: Option<&Snapshot>, delta: SnapshotDelta) -> Snapshot {
-    let SnapshotDelta { mut snapshot, current_changed, next_changed } = delta;
+    let SnapshotDelta { mut snapshot, current_changed, next_changed, .. } = delta;
     if let Some(previous) = previous {
         if !current_changed {
             snapshot.current = previous.current.clone();
@@ -463,7 +481,7 @@ mod tests {
         incoming.next = None;
         incoming.elapsed += 1.0;
         let decode = |snapshot: Snapshot, current_changed, next_changed| {
-            let delta = SnapshotDelta { snapshot, current_changed, next_changed };
+            let delta = SnapshotDelta { snapshot, current_changed, next_changed, seq: 0 };
             SnapshotDelta::from_payload(&delta.to_payload()).unwrap()
         };
         let kept = merge(Some(&previous), decode(incoming.clone(), false, false));
@@ -518,7 +536,7 @@ mod tests {
         ] {
             assert_eq!(Command::from_payload(&command.to_payload()), Some(command));
         }
-        let envelope = SnapshotDelta { snapshot: snapshot(), current_changed: true, next_changed: false };
+        let envelope = SnapshotDelta { snapshot: snapshot(), current_changed: true, next_changed: false, seq: 0 };
         let wire = envelope.to_payload();
         let decoded = SnapshotDelta::from_payload(&wire).unwrap();
         assert_eq!(decoded.snapshot.current, envelope.snapshot.current);
