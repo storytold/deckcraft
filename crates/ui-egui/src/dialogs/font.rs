@@ -14,11 +14,19 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-/// The colour box's text for the engine's colour value: a scheme name or an RGB string.
+/// The colour box's text for the engine's colour value: a scheme name, an RGB string, a preset
+/// color name or a system color's last value.
 fn color_label(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Object(object) => object.get("scheme").or_else(|| object.get("rgb")).and_then(Value::as_str).unwrap_or("").to_owned(),
+        Value::Object(object) => object
+            .get("scheme")
+            .or_else(|| object.get("rgb"))
+            .or_else(|| object.get("preset"))
+            .or_else(|| object.get("last"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         _ => String::new(),
     }
 }
