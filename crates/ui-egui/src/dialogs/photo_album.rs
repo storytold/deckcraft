@@ -1,5 +1,23 @@
-use super::{Dialog, SlideApp, Tokens, Ui, Value, buttons, check, json};
-use crate::theme;
+use super::{Dialog, SlideApp, Tokens, Ui, Value, buttons, check, field, json};
+
+fn album_items(d: &Dialog) -> Option<Vec<Value>> {
+    let raw = d.fields.get("items").map(String::as_str).unwrap_or("[]");
+    serde_json::from_str::<Value>(raw).ok().and_then(|v| v.as_array().cloned())
+}
+
+fn store_album_items(d: &mut Dialog, items: &[Value]) {
+    let raw = serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
+    d.fields.insert("items".into(), raw);
+}
+
+fn album_item_label(v: &Value) -> String {
+    if let Some(text) = v.get("text").and_then(Value::as_str) {
+        let text = text.trim();
+        if text.is_empty() { "Text Box".to_string() } else { format!("Text: {text}") }
+    } else {
+        v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("Picture").to_string()
+    }
+}
 
 /// The most pictures and text boxes one album holds; the engine refuses more.
 const ALBUM_MAX: usize = 48;
@@ -21,33 +39,6 @@ fn album_item_bytes(v: &Value) -> usize {
 
 fn album_total_bytes(items: &[Value]) -> usize {
     items.iter().map(album_item_bytes).sum()
-}
-
-fn megabytes(bytes: usize) -> f64 {
-    bytes as f64 / (1024.0 * 1024.0)
-}
-
-fn album_items(d: &Dialog) -> Option<Vec<Value>> {
-    let raw = d.fields.get("items").map(String::as_str).unwrap_or("[]");
-    serde_json::from_str::<Value>(raw).ok().and_then(|v| v.as_array().cloned())
-}
-
-fn store_album_items(d: &mut Dialog, items: &[Value]) {
-    let raw = serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
-    d.fields.insert("items".into(), raw);
-}
-
-fn album_item_label(v: &Value) -> String {
-    if let Some(text) = v.get("text").and_then(Value::as_str) {
-        let text = text.trim();
-        if text.is_empty() { "Text Box".to_string() } else { format!("Text: {text}") }
-    } else {
-        v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("Picture").to_string()
-    }
-}
-
-fn is_album_picture(v: &Value) -> bool {
-    v.get("data").is_some() || v.get("path").is_some()
 }
 
 /// The files the user chose: several at once where the host allows it, otherwise one.
@@ -140,38 +131,6 @@ fn add_album_pictures(app: &mut SlideApp, d: &mut Dialog) {
     }
 }
 
-/// New Text Box: append a text box holding the text typed beside the button.
-fn add_album_text_box(app: &mut SlideApp, d: &mut Dialog) {
-    let text = d.get("boxText", "Text Box");
-    let text = text.trim();
-    if text.is_empty() {
-        app.set_status("Type the text for the new text box");
-    } else if text.chars().count() > 400 {
-        app.set_status("Text is longer than 400 characters");
-    } else if let Some(mut list) = album_items(d) {
-        if list.len() >= ALBUM_MAX {
-            app.set_status("A photo album holds at most 48 pictures or text boxes");
-        } else {
-            list.push(json!({"text": text}));
-            let next = list.len().saturating_sub(1);
-            store_album_items(d, &list);
-            d.fields.insert("sel".into(), next.to_string());
-        }
-    }
-}
-
-fn remove_album_item(d: &mut Dialog) {
-    if let Some(mut list) = album_items(d)
-        && let Some(i) = d.get("sel", "0").parse::<usize>().ok()
-        && i < list.len()
-    {
-        list.remove(i);
-        store_album_items(d, &list);
-        let next = i.min(list.len().saturating_sub(1));
-        d.fields.insert("sel".into(), next.to_string());
-    }
-}
-
 /// Draw an accessible album combo box, preserving its current/default selection and storing a
 /// newly chosen key; the caller supplies the visible label.
 fn album_choice(ui: &mut Ui, d: &mut Dialog, id: &str, name: &str, key: &str, default: &str, choices: &[(&str, &str)]) {
@@ -239,11 +198,16 @@ fn seed_photo_album(app: &SlideApp, d: &mut Dialog) {
     d.fields.entry("themeWas".into()).or_insert(theme_was);
 }
 
+fn selected_album_picture(d: &Dialog, items: &[Value]) -> bool {
+    let i = d.fields.get("sel").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+    items.get(i).is_some_and(|item| item.get("data").is_some() || item.get("path").is_some())
+}
+
 fn with_selected_picture(d: &mut Dialog, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     let Some(mut list) = album_items(d) else { return };
     let i = d.fields.get("sel").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     let Some(item) = list.get_mut(i) else { return };
-    if !is_album_picture(item) {
+    if item.get("data").is_none() && item.get("path").is_none() {
         return;
     }
     let Some(obj) = item.as_object_mut() else { return };
@@ -251,26 +215,126 @@ fn with_selected_picture(d: &mut Dialog, f: impl FnOnce(&mut serde_json::Map<Str
     store_album_items(d, &list);
 }
 
-fn section_title(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(theme::bold(13.0)));
-}
-
-fn dim(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.add(egui::Label::new(egui::RichText::new(text).color(t.text_dim)).wrap());
-}
-
 /// Photo Album. Returns true when the dialog should close.
 pub(super) fn photo_album_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     seed_photo_album(app, d);
-    ui.set_min_width(600.0);
-    egui::ScrollArea::vertical().max_height(560.0).id_salt("album_body").show(ui, |ui| {
-        ui.set_min_width(580.0);
-        album_content(app, ui, d);
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(6.0);
-        album_layout(ui, d);
+    ui.set_min_width(440.0);
+    egui::ScrollArea::vertical().max_height(520.0).id_salt("album_body").show(ui, |ui| {
+        ui.set_min_width(420.0);
+        ui.label("Pictures in album");
+        let items = album_items(d).unwrap_or_default();
+        let mut sel = d.get("sel", "0").parse::<usize>().unwrap_or(0);
+        // Fixed height so adding pictures does not push Create past the window.
+        egui::ScrollArea::vertical().max_height(120.0).min_scrolled_height(120.0).auto_shrink([false, false]).id_salt("album_list").show(ui, |ui| {
+            if items.is_empty() {
+                ui.label(egui::RichText::new("No pictures yet").color(Tokens::get(ui.ctx()).text_dim));
+            }
+            for (i, item) in items.iter().enumerate() {
+                if ui.selectable_label(sel == i, album_item_label(item)).clicked() {
+                    sel = i;
+                }
+            }
+        });
+        d.fields.insert("sel".into(), sel.to_string());
+        ui.horizontal(|ui| {
+            if ui.button("Add Pictures…").clicked() {
+                add_album_pictures(app, d);
+            }
+            if ui.button("New Text Box").clicked() {
+                let text = d.get("boxText", "Text Box");
+                let text = text.trim();
+                if text.is_empty() {
+                    app.set_status("Type the text for the new text box");
+                } else if text.chars().count() > 400 {
+                    app.set_status("Text is longer than 400 characters");
+                } else if let Some(mut list) = album_items(d) {
+                    if list.len() >= 48 {
+                        app.set_status("A photo album holds at most 48 pictures or text boxes");
+                    } else {
+                        list.push(json!({"text": text}));
+                        let next = list.len().saturating_sub(1);
+                        store_album_items(d, &list);
+                        d.fields.insert("sel".into(), next.to_string());
+                    }
+                }
+            }
+            if ui.button("Remove").clicked()
+                && let Some(mut list) = album_items(d)
+                && let Some(i) = d.get("sel", "0").parse::<usize>().ok()
+                && i < list.len()
+            {
+                list.remove(i);
+                store_album_items(d, &list);
+                let next = i.min(list.len().saturating_sub(1));
+                d.fields.insert("sel".into(), next.to_string());
+            }
+        });
+        field(ui, d, "Text box:", "boxText", "Text Box");
+        let picture = selected_album_picture(d, &items);
+        ui.label(album_picture_status(&items, sel));
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(picture, |ui| {
+                if ui.button("Rotate Left").clicked() {
+                    with_selected_picture(d, |obj| {
+                        let cur = obj.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
+                        let next = ((cur - 90.0) % 360.0 + 360.0) % 360.0;
+                        obj.insert("rot".into(), json!(next));
+                    });
+                }
+                if ui.button("Rotate Right").clicked() {
+                    with_selected_picture(d, |obj| {
+                        let cur = obj.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
+                        let next = ((cur + 90.0) % 360.0 + 360.0) % 360.0;
+                        obj.insert("rot".into(), json!(next));
+                    });
+                }
+                if ui.button("More Brightness").clicked() {
+                    nudge_picture(d, "brightness", 0.1);
+                }
+                if ui.button("Less Brightness").clicked() {
+                    nudge_picture(d, "brightness", -0.1);
+                }
+                if ui.button("More Contrast").clicked() {
+                    nudge_picture(d, "contrast", 0.1);
+                }
+                if ui.button("Less Contrast").clicked() {
+                    nudge_picture(d, "contrast", -0.1);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.label("Picture layout");
+        album_choice(
+            ui,
+            d,
+            "album_layout",
+            "Picture layout",
+            "layout",
+            "1",
+            &[
+                ("fit", "Fit to slide"),
+                ("1", "1 picture"),
+                ("2", "2 pictures"),
+                ("4", "4 pictures"),
+                ("1title", "1 picture with title"),
+                ("2title", "2 pictures with title"),
+                ("4title", "4 pictures with title"),
+            ],
+        );
+        ui.label("Frame shape");
+        album_choice(
+            ui,
+            d,
+            "album_frame",
+            "Frame shape",
+            "frame",
+            "rect",
+            &[("none", "None"), ("rect", "Rectangle"), ("rounded", "Rounded"), ("simple", "Simple, white")],
+        );
+        check(ui, d, "Captions under pictures", "captions", false);
+        check(ui, d, "ALL pictures black and white", "grayscale", false);
+        ui.label("Album theme");
+        album_choice(ui, d, "album_theme", "Album theme", "theme", "DeckCraft", &ALBUM_THEMES.iter().map(|n| (*n, *n)).collect::<Vec<_>>());
     });
     let captions = d.fields.get("captions").is_some_and(|v| v == "1");
     let grayscale = d.fields.get("grayscale").is_some_and(|v| v == "1");
@@ -309,189 +373,17 @@ pub(super) fn photo_album_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog
     cancel
 }
 
-/// What goes in the album: the add buttons, the ordered list, and the selected item's options
-/// beside it.
-fn album_content(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) {
-    let (count, bytes) = album_items(d).map_or((0, 0), |l| (l.len(), album_total_bytes(&l)));
-    ui.horizontal(|ui| {
-        section_title(ui, "Pictures in album");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let t = Tokens::get(ui.ctx());
-            let usage = format!("{count} of {ALBUM_MAX} · {:.1} of {:.0} MB", megabytes(bytes), megabytes(ALBUM_MAX_TOTAL));
-            ui.label(egui::RichText::new(usage).color(t.text_dim));
-        });
-    });
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui.button("Add Pictures…").clicked() {
-            add_album_pictures(app, d);
-        }
-        ui.add_space(12.0);
-        let mut text = d.get("boxText", "Text Box");
-        let l = ui.label("Text box:");
-        ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0)).labelled_by(l.id);
-        d.fields.insert("boxText".into(), text);
-        if ui.button("New Text Box").clicked() {
-            add_album_text_box(app, d);
-        }
-    });
-    ui.add_space(6.0);
-    // Read after the buttons so a picture added this frame is listed and selected at once.
-    let items = album_items(d).unwrap_or_default();
-    let mut sel = d.get("sel", "0").parse::<usize>().unwrap_or(0);
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(250.0);
-            album_list(ui, &items, &mut sel);
-            ui.add_space(4.0);
-            if ui.add_enabled(!items.is_empty(), egui::Button::new("Remove")).clicked() {
-                d.fields.insert("sel".into(), sel.to_string());
-                remove_album_item(d);
-                sel = d.get("sel", "0").parse::<usize>().unwrap_or(0);
-            }
-        });
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-            selected_item_options(ui, d, items.get(sel));
-        });
-    });
-    d.fields.insert("sel".into(), sel.to_string());
-}
-
-/// The album's items in order, numbered as they will appear. Its height is fixed so adding
-/// pictures does not push Create past the window.
-fn album_list(ui: &mut Ui, items: &[Value], sel: &mut usize) {
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE
-        .fill(t.text_field)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::same(4))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(180.0).min_scrolled_height(180.0).auto_shrink([false, false]).id_salt("album_list").show(
-                ui,
-                |ui| {
-                    if items.is_empty() {
-                        ui.add_space(4.0);
-                        dim(ui, "No pictures yet");
-                        dim(ui, "Add pictures or a text box to start the album.");
-                    }
-                    for (i, item) in items.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add_sized(egui::vec2(22.0, 18.0), egui::Label::new(egui::RichText::new(format!("{}", i + 1)).color(t.text_dim)));
-                            if ui.selectable_label(*sel == i, album_item_label(item)).clicked() {
-                                *sel = i;
-                            }
-                        });
-                    }
-                },
-            );
-        });
-}
-
-/// Rotation, brightness and contrast of the selected picture, each with its current value.
-fn selected_item_options(ui: &mut Ui, d: &mut Dialog, item: Option<&Value>) {
-    section_title(ui, "Selected picture");
-    ui.add_space(4.0);
-    let Some(item) = item else {
-        dim(ui, "Select a picture to rotate it or change brightness and contrast");
-        return;
+fn album_picture_status(items: &[Value], sel: usize) -> String {
+    let Some(item) = items.get(sel) else {
+        return "Select a picture to rotate it or change brightness and contrast".into();
     };
-    if !is_album_picture(item) {
-        dim(ui, "Text boxes have no picture options");
-        return;
+    if item.get("data").is_none() && item.get("path").is_none() {
+        return "Text boxes have no picture options".into();
     }
     let rot = item.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
     let brightness = item.get("brightness").and_then(Value::as_f64).unwrap_or(0.0);
     let contrast = item.get("contrast").and_then(Value::as_f64).unwrap_or(0.0);
-    egui::Grid::new("album_picture_options").num_columns(3).spacing(egui::vec2(8.0, 6.0)).show(ui, |ui| {
-        ui.label("Rotation");
-        ui.label(format!("{rot:.0}°"));
-        ui.horizontal(|ui| {
-            if ui.button("Rotate Left").clicked() {
-                rotate_picture(d, -90.0);
-            }
-            if ui.button("Rotate Right").clicked() {
-                rotate_picture(d, 90.0);
-            }
-        });
-        ui.end_row();
-        ui.label("Brightness");
-        ui.label(format!("{brightness:+.1}"));
-        ui.horizontal(|ui| {
-            if ui.button("Less Brightness").clicked() {
-                nudge_picture(d, "brightness", -0.1);
-            }
-            if ui.button("More Brightness").clicked() {
-                nudge_picture(d, "brightness", 0.1);
-            }
-        });
-        ui.end_row();
-        ui.label("Contrast");
-        ui.label(format!("{contrast:+.1}"));
-        ui.horizontal(|ui| {
-            if ui.button("Less Contrast").clicked() {
-                nudge_picture(d, "contrast", -0.1);
-            }
-            if ui.button("More Contrast").clicked() {
-                nudge_picture(d, "contrast", 0.1);
-            }
-        });
-        ui.end_row();
-    });
-}
-
-/// How the album is laid out: layout, frame and theme aligned in a grid, then the options that
-/// apply to every picture.
-fn album_layout(ui: &mut Ui, d: &mut Dialog) {
-    section_title(ui, "Album layout");
-    ui.add_space(4.0);
-    egui::Grid::new("album_layout_grid").num_columns(2).spacing(egui::vec2(12.0, 8.0)).show(ui, |ui| {
-        ui.label("Picture layout");
-        album_choice(
-            ui,
-            d,
-            "album_layout",
-            "Picture layout",
-            "layout",
-            "1",
-            &[
-                ("fit", "Fit to slide"),
-                ("1", "1 picture"),
-                ("2", "2 pictures"),
-                ("4", "4 pictures"),
-                ("1title", "1 picture with title"),
-                ("2title", "2 pictures with title"),
-                ("4title", "4 pictures with title"),
-            ],
-        );
-        ui.end_row();
-        ui.label("Frame shape");
-        album_choice(
-            ui,
-            d,
-            "album_frame",
-            "Frame shape",
-            "frame",
-            "rect",
-            &[("none", "None"), ("rect", "Rectangle"), ("rounded", "Rounded"), ("simple", "Simple, white")],
-        );
-        ui.end_row();
-        ui.label("Album theme");
-        album_choice(ui, d, "album_theme", "Album theme", "theme", "DeckCraft", &ALBUM_THEMES.iter().map(|n| (*n, *n)).collect::<Vec<_>>());
-        ui.end_row();
-    });
-    ui.add_space(8.0);
-    check(ui, d, "Captions under pictures", "captions", false);
-    check(ui, d, "ALL pictures black and white", "grayscale", false);
-}
-
-fn rotate_picture(d: &mut Dialog, delta: f64) {
-    with_selected_picture(d, |obj| {
-        let cur = obj.get("rot").and_then(Value::as_f64).unwrap_or(0.0);
-        let next = ((cur + delta) % 360.0 + 360.0) % 360.0;
-        obj.insert("rot".into(), json!(next));
-    });
+    format!("Rotation {rot:.0}°, brightness {brightness:.1}, contrast {contrast:.1}")
 }
 
 fn nudge_picture(d: &mut Dialog, key: &str, delta: f64) {
