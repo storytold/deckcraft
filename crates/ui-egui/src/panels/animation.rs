@@ -18,7 +18,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     // shape; with nothing selected it is Play All. Reordering or removing forgets the click: the
     // index would point at another effect.
     let pick_id = egui::Id::unique(("anim_pane_pick", st.uid, st.selection.slide));
-    let pick = ui.data(|m| m.get_temp::<usize>(pick_id));
+    let pick = ui.data(|m| m.get_temp::<usize>(pick_id)).filter(|&i| anims.get(i).is_some_and(|a| selected.contains(&a.shape.0)));
     // A triggered effect is not on the click sequence, so it can't be played from.
     let eligible = |i: usize| anims.get(i).is_some_and(|a| selected.contains(&a.shape.0)) && tl.start_of(i).is_some();
     let from = pick.filter(|&i| eligible(i)).or_else(|| (0..anims.len()).find(|&i| eligible(i)));
@@ -53,6 +53,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         }
         let name = names.iter().find(|(id, _)| *id == a.shape.0).map(|(_, n)| n.clone()).unwrap_or_else(|| format!("Shape {}", a.shape));
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        let item_selected = pick == Some(i);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, item_selected, &name));
         let sel = selected.contains(&a.shape.0);
         if sel || resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(4), if sel { t.selected } else { t.hover });
