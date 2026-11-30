@@ -298,6 +298,45 @@ fn translucent_highlight_keeps_the_theme_hyperlink_colour() {
 }
 
 #[test]
+fn automatic_hyperlink_ink_rejects_transparent_theme_colours() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    for alpha in [0, 128] {
+        for transparent_hlink in [false, true] {
+            let mut p = Presentation::default();
+            let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+            colors.set(SchemeSlot::Dk1, Rgba::BLACK.with_alpha(alpha));
+            colors.set(SchemeSlot::Lt1, Rgba::WHITE);
+            colors.set(SchemeSlot::Hlink, if transparent_hlink { Rgba::BLACK.with_alpha(alpha) } else { Rgba::rgb(119, 119, 119) });
+            let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+            let shape = Shape::default();
+            let mut link = RunProps {
+                highlight: Some(ColorRef::rgb(Rgba::WHITE)),
+                link: Some(Hyperlink {
+                    action: Action::Url { url: "https://example.org".into() },
+                    tooltip: String::new(),
+                    highlight_click: false,
+                    sound: None,
+                    stop_sound: false,
+                    zoom_return: None,
+                }),
+                ..Default::default()
+            };
+            let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+            let ink = resolve::text_color(&ctx, &resolved);
+            assert_eq!(ink.a, 255, "automatic link ink must be opaque");
+            assert!(ink.contrast(Rgba::WHITE) >= 4.5);
+
+            // Explicit run ink is an author decision, even when it is translucent.
+            link.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK.with_alpha(alpha))));
+            let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+            assert_eq!(resolved.fill, link.fill);
+        }
+    }
+}
+
+#[test]
 fn a_layout_colour_map_override_applies_to_its_slides() {
     // A dark "section" layout maps bg1→dk1 and tx1→lt1; a slide on it that keeps the master
     // mapping (`masterClrMapping`) follows the layout, as PowerPoint draws it.

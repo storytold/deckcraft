@@ -391,16 +391,21 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
             };
             if let Some(bg) = background
                 && bg.a == 255
-                && ctx.color(&link_color, None).contrast(bg) < 4.5
+                && {
+                    let color = ctx.color(&link_color, None);
+                    color.a != 255 || color.contrast(bg) < 4.5
+                }
             {
                 let candidates = [SchemeSlot::Tx1, SchemeSlot::Bg1];
-                let best = candidates.into_iter().max_by(|a, b| {
+                // Contrast ignores alpha: a transparent dark candidate is not readable ink.
+                let best = candidates.into_iter().filter(|slot| ctx.color(&ColorRef::scheme(*slot), None).a == 255).max_by(|a, b| {
                     ctx.color(&ColorRef::scheme(*a), None).contrast(bg).total_cmp(&ctx.color(&ColorRef::scheme(*b), None).contrast(bg))
                 });
                 if let Some(slot) = best {
                     link_color = ColorRef::scheme(slot);
                 }
-                if ctx.color(&link_color, None).contrast(bg) < 4.5 {
+                let color = ctx.color(&link_color, None);
+                if color.a != 255 || color.contrast(bg) < 4.5 {
                     let black = Rgba::BLACK;
                     let white = Rgba::WHITE;
                     link_color = ColorRef::rgb(if black.contrast(bg) >= white.contrast(bg) { black } else { white });
