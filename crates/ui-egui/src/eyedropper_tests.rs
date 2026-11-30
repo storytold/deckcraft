@@ -164,3 +164,34 @@ fn set_transparent_color_takes_the_colour_clicked_in_the_picture() {
     let [r, g, b, _] = blue;
     assert_eq!(clear, Some(Some(deckcraft_color::Rgba::rgb(r, g, b))));
 }
+
+/// An arming belongs to the presentation it was armed in: after a switch to another window, a click
+/// there must not set the transparent colour of that presentation's selected picture.
+#[test]
+fn a_document_switch_ends_set_transparent_color() {
+    let png = deckcraft_render::Image { width: 1, height: 1, pixels: vec![0, 0, 255, 255] }.to_png();
+    let picture = json!({"data": deckcraft_engine::cmd::base64_encode(&png), "name": "a.png", "rect": [100, 100, 400, 200]});
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("insert.picture", &picture).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("insert.picture", &picture).unwrap();
+    session.execute("window.next", &json!({"index": 0})).unwrap();
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 1200.0)), |_| {});
+    rerun_input_passes(&h);
+    h.run_steps(4);
+    eyedropper::arm(h.state_mut(), Target::TransparentColor);
+    h.run_steps(3);
+    assert!(h.state().eyedropper.is_some(), "the command arms the pointer");
+    h.state_mut().session.execute("window.next", &json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    let inside = at(&h, 300.0, 200.0);
+    click(&mut h, inside);
+    assert!(h.state().eyedropper.is_none(), "the switch ends the arming");
+    let transparent = h.state().session.documents().iter().flat_map(|d| d.shapes()).any(|sh| match &sh.kind {
+        deckcraft_model::ShapeKind::Picture { fill, .. } => fill.adjust.clear_color.is_some(),
+        _ => false,
+    });
+    assert!(!transparent, "no picture took a transparent colour");
+}

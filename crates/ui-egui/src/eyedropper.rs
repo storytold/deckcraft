@@ -17,7 +17,8 @@ const SCALE: f64 = 2.0;
 /// The target and the single dropper tool retained until picking or cancellation ends the arming.
 pub struct Armed {
     target: Target,
-    // PLAN: plan error: Armed.slide is unused; the sample carries its point and the engine uses current targets.
+    /// The presentation the snapshot shows: the pick applies to the active presentation, so a switch ends it.
+    doc: u64,
     tool: Option<DropperTool<'static>>,
     /// No canvas pass has settled since arming: the press in that pass is the one that armed it.
     fresh: bool,
@@ -38,7 +39,7 @@ pub fn arm(app: &mut SlideApp, target: Target) {
         app.set_status("The Eyedropper takes colours from a slide");
         return;
     }
-    let slide = d.selection.slide;
+    let (doc, slide) = (d.uid, d.selection.slide);
     let image = Arc::new(deckcraft_render::render_slide(&d.doc, slide, &deckcraft_render::RenderOpts { scale: SCALE, ..Default::default() }));
     let tool = DropperTool::new(move |[x, y]| {
         let (x, y) = (x * SCALE, y * SCALE);
@@ -53,12 +54,18 @@ pub fn arm(app: &mut SlideApp, target: Target) {
         Target::Menu(_) => "Eyedropper: click the slide (Esc cancels)",
         Target::TransparentColor => "Set Transparent Color: click the colour in the picture (Esc cancels)",
     };
-    app.eyedropper = Some(Armed { target, tool: Some(tool), fresh: true });
+    app.eyedropper = Some(Armed { target, doc, tool: Some(tool), fresh: true });
     app.set_status(status);
 }
 
 /// Takes the arming's tool for the canvas pass without rebuilding its sampler or gesture state.
+/// An arming from a presentation that is no longer active ends here.
 pub fn tool(app: &mut SlideApp) -> Option<DropperTool<'static>> {
+    let active = app.session.active().map(|d| d.uid);
+    if app.eyedropper.as_ref().is_some_and(|armed| Some(armed.doc) != active) {
+        app.eyedropper = None;
+        return None;
+    }
     app.eyedropper.as_mut()?.tool.take()
 }
 
