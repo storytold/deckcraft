@@ -115,6 +115,7 @@ pub enum Nav {
     Page(Page),
     Save,
     Close,
+    MissingFonts,
     Options,
 }
 
@@ -124,6 +125,7 @@ impl Nav {
             Nav::Page(p) => p.label(),
             Nav::Save => "Save",
             Nav::Close => "Close",
+            Nav::MissingFonts => "Missing Fonts",
             Nav::Options => "Options",
         }
     }
@@ -132,6 +134,7 @@ impl Nav {
             Nav::Page(p) => p.icon(),
             Nav::Save => Icon::Save,
             Nav::Close => Icon::File,
+            Nav::MissingFonts => Icon::Info,
             Nav::Options => Icon::Settings,
         }
     }
@@ -142,7 +145,15 @@ impl Nav {
 pub fn entries(has_doc: bool) -> (Vec<Nav>, Vec<Nav>) {
     let mut top = vec![Nav::Page(Page::Home), Nav::Page(Page::New), Nav::Page(Page::Open)];
     if has_doc {
-        top.extend([Nav::Page(Page::Info), Nav::Save, Nav::Page(Page::SaveAs), Nav::Page(Page::Print), Nav::Page(Page::Export), Nav::Close]);
+        top.extend([
+            Nav::Page(Page::Info),
+            Nav::Save,
+            Nav::Page(Page::SaveAs),
+            Nav::Page(Page::Print),
+            Nav::Page(Page::Export),
+            Nav::MissingFonts,
+            Nav::Close,
+        ]);
     }
     (top, vec![Nav::Page(Page::About), Nav::Options])
 }
@@ -259,6 +270,10 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
             app.save();
             let saved = app.session.active().is_some_and(|d| !d.is_dirty());
             if saved || web { None } else { Some(current) }
+        }
+        Nav::MissingFonts => {
+            let _ = app.run("app.missingFonts", json!({}));
+            Some(current)
         }
         Nav::Close => {
             app.close_presentation();
