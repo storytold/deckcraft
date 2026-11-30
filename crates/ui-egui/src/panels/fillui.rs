@@ -509,7 +509,10 @@ pub(crate) fn from_stops(stops: &GradientStops, g: &Gradient) -> Gradient {
                 g.stops.iter().min_by(|a, b| (a.pos - f64::from(stop.location)).abs().total_cmp(&(b.pos - f64::from(stop.location)).abs()))
             });
             let color = source.map_or_else(|| ColorRef::scheme(SchemeSlot::Accent1), |s| s.color.clone());
-            GradientStop { pos: f64::from(stop.location), color: with_alpha(color, f64::from(stop.color.a)) }
+            // An original stop whose opacity was not edited keeps its transforms in their original order.
+            let unchanged = source_stop(stop.tag, g).is_some() && (alpha_of(&color) as f32 - stop.color.a).abs() < 1e-6;
+            let color = if unchanged { color } else { with_alpha(color, f64::from(stop.color.a)) };
+            GradientStop { pos: f64::from(stop.location), color }
         })
         .collect();
     Gradient { stops, ..g.clone() }
@@ -736,5 +739,23 @@ mod tests {
         assert_eq!(result.stops[2].color, with_alpha(scheme_color, 0.25));
         assert_eq!(result.stops[1].color, with_alpha(g.stops[1].color.clone(), f64::from(added.color.a)));
         assert_eq!(Gradient { stops: g.stops.clone(), ..result }, g);
+    }
+
+    #[test]
+    fn gradient_stops_round_trip_keeps_the_order_of_alpha_transforms() {
+        let mut color = ColorRef::scheme(SchemeSlot::Accent1);
+        color.mods = vec![ColorTransform::Alpha(50_000), ColorTransform::AlphaMod(80_000), ColorTransform::LumMod(60_000)];
+        let g = Gradient {
+            stops: vec![
+                GradientStop { pos: 0.0, color: color.clone() },
+                GradientStop { pos: 1.0, color: ColorRef::rgb(deckcraft_color::Rgba::rgb(10, 40, 80)) },
+            ],
+            shape: GradientShape::Linear { angle: 0.0, scaled: false },
+            flip: None,
+            tile: [0.0, 0.0, 0.0, 0.0],
+            rotate_with_shape: true,
+        };
+        let stops = to_stops(&g, &deckcraft_model::Theme::default().colors);
+        assert_eq!(from_stops(&stops, &g), g);
     }
 }
