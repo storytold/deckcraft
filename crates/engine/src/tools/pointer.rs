@@ -210,15 +210,28 @@ impl Session {
         }
     }
 
-    /// Cancels a point or handle drag in Edit Points when Esc is pressed: ends the drag, puts back the
-    /// document and selection saved at the press, and adds no undo step. Returns whether a drag was cancelled.
+    /// Cancels a point or handle drag in Edit Points when Esc is pressed (`cancel_drag`). Returns whether a drag was
+    /// cancelled.
     pub(crate) fn cancel_point_drag(&mut self) -> bool {
         if !matches!(self.tool.drag, Some(Drag::Vertex { .. } | Drag::Handle { .. })) {
             return false;
         }
-        self.tool.drag = None;
+        self.cancel_drag();
+        true
+    }
+
+    /// Abandons the pointer drag in progress, as a cancelled press does: ends the drag without committing it, clears
+    /// its previews, puts back the document and selection saved at the press, and adds no undo step.
+    pub fn cancel_drag(&mut self) {
+        if self.tool.drag.take().is_none() {
+            return;
+        }
+        self.tool.preview = None;
+        self.tool.marquee = None;
+        self.tool.path_preview.clear();
+        self.tool.path_closing = false;
+        self.tool.ink_preview.clear();
         if let Some(st) = self.active_mut()
-            && st.interaction.as_ref().is_some_and(|i| i.label == "Edit Points")
             && let Some(i) = st.interaction.take()
         {
             // A modifier held during the drag may have set a point type; the drag is undone, so is that.
@@ -230,7 +243,6 @@ impl Session {
             }
             self.tool.vertex_kind = kind;
         }
-        true
     }
 
     /// End the interaction only when it is the one `label` started. A twist must not commit a drag.
