@@ -1,5 +1,6 @@
 # UI parity with PowerPoint
 
+> **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** minor (native rich slide clipboard publication, metadata minimization and command entry points, #1372; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-10 · **Change:** trivial (File › Export › Change File Type and Save As export every slide as PNG or JPEG, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-01 · **Change:** trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-26 · **Change:** trivial (dragging several selected slides moves them all; previous: trivial, Edit Points: Shift, Ctrl/Cmd or Alt/Option on a handle drag sets the point type; previous: trivial, scroll bars on the zoomed slide pane, #1157; previous: major, community PR wave 2026-10-14: 14 new dialogs (41 in all), Eyedropper, Export button, New Window, Grid Options, WordArt gallery and handles, Slide Sorter sections, Quick Access Toolbar, Format Background and Format Shape depth, rich-text clipboard; duplicated rows and headers folded; previous: minor, File tab / Backstage, #76) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -108,6 +109,34 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Slide Sorter sections: a bar per section, add, rename in place, collapse, drag the whole section (its slides move with it) | yes | yes |
 | Image paste from the clipboard | yes | macOS pastes a picture when the paste carries no text (TIFF), and rich text copies and pastes as HTML (bold, italic, underline). Windows image paste stays open (#1414) |
 | Font menu: every installed family with its faces | yes | families yes; only Regular/Bold/Italic faces (#69) |
+
+## Slide clipboard
+
+On desktop hosts with HTML clipboard services (X11, macOS and Windows), slide Copy and Cut
+offer the selected slides as a native package in HTML, alongside their titles as plain text.
+Keyboard, ribbon, menu and context-menu commands publish the same formats. Native Paste from
+the ribbon, menus and context menus requests the host's clipboard events, as the shortcut does;
+automation can instead supply `edit.paste` with explicit `text` and `html`. Copy publication and
+Paste requests do not depend on a painted UI frame.
+The current native host services Paste while processing a UI frame: a request made to a hidden
+window can remain pending until it is painted/focused. Headless callers should supply the
+clipboard data explicitly rather than depend on an OS Paste request.
+
+The package contains the selected slides and their directly referenced media, including picture
+bullets, sounds and chart sidecars. Selected slides' own notes, comments and embedded content
+remain part of the copy: this is not a sanitizer for selected content. Unrelated presentation
+properties, retained custom XML/sensitivity/custom-property parts, presentation tags, sections,
+custom shows, raw presentation extensions and notes/handout masters are not exported.
+Only neutral layout-id shells accompany the slides; paste retains its existing destination-layout
+and theme behavior, without importing source masters, embedded-font mappings or table-style
+definitions.
+
+Payloads over 16 MiB of base64 stay in the copying session. Incoming packages use
+`load_clipboard_checked`: at most 8 MiB of manifest, 32 MiB of media/chart payloads combined and
+4,096 payload items, rejecting damaged content and falling back to text. Native file limits are
+unchanged. Native Wayland still offers text/PNG but no HTML; the browser host has no rich HTML
+services and its menu Paste remains session-local. Neither currently supports cross-process rich
+slide transfer.
 
 ## Keyboard shortcuts
 

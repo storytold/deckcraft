@@ -930,6 +930,92 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
     assert!(harness.state().session.active().unwrap().doc.slides[0].shapes.iter().all(|s| s.id.0 != title), "and removes the shape");
 }
 
+/// The clipboard is the only shared state between these independent application sessions.
+/// Exercise real ribbon buttons and keyboard events, not a copy of their engine wiring.
+#[test]
+fn slide_clipboard_crosses_apps_from_ribbon_and_shortcuts() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for keyboard in [false, true] {
+        for cut in [false, true] {
+            let clipboard = Rc::new(RefCell::new(None::<(String, String)>));
+            let published = clipboard.clone();
+            let mut source = step_app(Services {
+                clipboard_set_html: Some(Box::new(move |html, text| {
+                    *published.borrow_mut() = Some((html.to_string(), text.to_string()));
+                    true
+                })),
+                ..Default::default()
+            });
+            source.state_mut().session.execute("slide.new", &json!({"title": "Shared slide"})).unwrap();
+            {
+                let state = source.state_mut().session.doc_mut().unwrap();
+                let doc = std::sync::Arc::make_mut(&mut state.doc);
+                let slide = std::sync::Arc::make_mut(doc.slides.last_mut().unwrap());
+                slide.notes = deckcraft_model::text::TextBody::from_text("Copied slide notes");
+                state.selection.slides = vec![slide.id];
+                state.selection.shapes.clear();
+                state.selection.text = None;
+            }
+            source.run_steps(2);
+            let before = source.state().session.doc().unwrap().doc.slides.len();
+            if keyboard {
+                source.event(if cut { egui::Event::Cut } else { egui::Event::Copy });
+            } else {
+                source.get_by_label(if cut { "Cut" } else { "Copy" }).click();
+            }
+            source.run_steps(1);
+            let (html, text) = clipboard.borrow().clone().expect("rich clipboard offered");
+            assert!(html.contains("<!--deckcraft-slides:"), "slide payload, keyboard={keyboard}, cut={cut}");
+            assert_eq!(source.state().session.doc().unwrap().doc.slides.len(), before - usize::from(cut));
+            let reader = clipboard.clone();
+            let mut destination = step_app(Services {
+                clipboard_html: Some(Box::new(move || reader.borrow().as_ref().map(|(html, _)| html.clone()))),
+                ..Default::default()
+            });
+            destination.get_by_label("Paste").click();
+            destination.run_steps(1);
+            assert!(
+                destination.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::RequestPaste))),
+                "the ribbon asks the host for its clipboard, not the destination's empty internal copy"
+            );
+            // A native/browser host answers RequestPaste with the same event as Ctrl+V.
+            destination.event(egui::Event::Paste(text));
+            destination.run_steps(1);
+            let doc = &destination.state().session.doc().unwrap().doc;
+            assert_eq!(doc.slides.len(), 2);
+            assert_eq!(doc.slides[1].title(), "Shared slide");
+            assert_eq!(doc.slides[1].notes_text(), "Copied slide notes");
+        }
+    }
+}
+
+#[test]
+fn clipboard_commands_publish_without_a_painted_frame() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let clipboard = Rc::new(RefCell::new(None::<(String, String)>));
+    let published = clipboard.clone();
+    let mut app = SlideApp::new(
+        Session::with_new(),
+        Services {
+            clipboard_set_html: Some(Box::new(move |html, text| {
+                *published.borrow_mut() = Some((html.to_string(), text.to_string()));
+                true
+            })),
+            ..Default::default()
+        },
+    );
+    let ctx = egui::Context::default();
+    app.run("edit.copy", json!({"scope": "slides"})).unwrap();
+    let _ = ctx.run_logic(&Default::default(), |ctx| app.logic(ctx));
+    assert!(clipboard.borrow().as_ref().unwrap().0.contains("<!--deckcraft-slides:"), "copy publishes even when the window is not drawn");
+    app.run("edit.paste", json!({})).unwrap();
+    let output = ctx.run_logic(&Default::default(), |ctx| app.logic(ctx));
+    assert!(output.viewport_commands.values().any(|commands| commands.iter().any(|c| matches!(c, egui::ViewportCommand::RequestPaste))));
+}
+
 /// #182: Ctrl+C then Ctrl+V did nothing for objects without text (a rectangle), because
 /// egui-winit drops Ctrl+V when the system clipboard is empty; the context menu worked.
 #[test]

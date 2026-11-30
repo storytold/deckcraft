@@ -58,21 +58,38 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
+    /// Clipboard effects do not require a painted frame: automation and background windows can
+    /// run commands in a logic-only tick. Also flush after widgets run commands in a UI pass.
+    pub(super) fn flush_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some((text, html)) = self.pending_copy.take() {
+            self.publish_copied(ctx, &text, &html);
+        }
+        if std::mem::take(&mut self.pending_paste) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.request_repaint();
+        }
+    }
+
     /// Offer the copy or cut on the system clipboard.
     ///
-    /// Slides go out as plain text. Text goes out as HTML plus the same plain words, so a paste
-    /// back into DeckCraft still uses the internal clipboard. A textless shape leaves the
+    /// Text and slides go out as HTML plus the same plain words, so a paste back into DeckCraft
+    /// still uses the internal clipboard, and slides also paste into another DeckCraft process. A textless shape leaves the
     /// invisible [`OBJECTS_MARKER`] rather than a picture: with only an image on the clipboard
     /// egui-winit drops Ctrl+V, and the shortcut could no longer paste the shape here (#182).
     pub(super) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let cmd = if cut { "edit.cut" } else { "edit.copy" };
         let Ok(v) = self.session.execute(cmd, &json!({})) else { return };
-        let text = v.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-        let html = v.get("html").and_then(Value::as_str).unwrap_or("").to_string();
-        if self.session.clipboard.slides.is_empty() && !html.is_empty() && self.services.clipboard_set_html.as_mut().is_some_and(|f| f(&html, &text))
-        {
+        let text = v.get("text").and_then(Value::as_str).unwrap_or("");
+        let html = v.get("html").and_then(Value::as_str).unwrap_or("");
+        self.publish_copied(ctx, text, html);
+    }
+
+    /// Publish all copy entry points identically, including the marker for untitled slides.
+    pub(super) fn publish_copied(&mut self, ctx: &egui::Context, text: &str, html: &str) {
+        let text = system_clipboard_text(text);
+        if !html.is_empty() && self.services.clipboard_set_html.as_mut().is_some_and(|f| f(html, &text)) {
             return;
         }
-        ctx.copy_text(system_clipboard_text(&text));
+        ctx.copy_text(text);
     }
 }

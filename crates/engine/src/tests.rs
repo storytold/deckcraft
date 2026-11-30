@@ -3047,6 +3047,289 @@ mod copy_remap {
         assert_eq!(table_pictures(&b, &shape(&b, 0, tb)), deck_pictures("b"));
     }
 
+    /// Slides copied in one DeckCraft process paste in another (a deck opened from the file
+    /// manager starts its own process): only the system clipboard's text and HTML get there.
+    #[test]
+    fn slides_copied_in_another_process_paste_from_the_clipboard_html() {
+        let mut a = Session::with_new();
+        picture_table(&mut a, "a");
+        let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        // An untitled slide: the UI hands over empty text with the HTML.
+        let (text, html) = (copied["text"].as_str().unwrap(), copied["html"].as_str().unwrap());
+        let mut b = Session::with_new();
+        b.execute("edit.paste", &json!({"text": text, "html": html})).unwrap();
+        let d = b.doc().unwrap();
+        assert_eq!(d.doc.slides.len(), 2, "the slide is pasted, not its title as text");
+        let pasted = &d.doc.slides[1];
+        let table = pasted.shapes.iter().find(|x| matches!(x.kind, ShapeKind::Table(_))).cloned().unwrap();
+        assert_eq!(table_pictures(&b, &table), deck_pictures("a"));
+        // Damaged or foreign HTML pastes as text, as before.
+        let mut c = Session::with_new();
+        c.execute("edit.paste", &json!({"text": "Hello", "html": "<!--deckcraft-slides:!!!-->Hello"})).unwrap();
+        assert_eq!(c.doc().unwrap().doc.slides.len(), 1);
+    }
+
+    /// Contributor-authored document data: unrelated presentation/package content never leaves
+    /// the source window, while the selected slide's own content and referenced bytes do.
+    #[test]
+    fn slide_clipboard_exports_only_selected_content_and_direct_resources() {
+        use deckcraft_model::{CustomShow, EmbeddedFont, KeptPart, Master, Section};
+        use std::io::Read;
+
+        let mut source = Session::with_new();
+        picture_table(&mut source, "selected");
+        source.execute("slide.new", &json!({"title": "PRIVATE-UNSELECTED"})).unwrap();
+        {
+            let state = source.doc_mut().unwrap();
+            let doc = Arc::make_mut(&mut state.doc);
+            let unused = doc.add_media("PRIVATE-UNUSED.bin", "application/octet-stream", b"PRIVATE-UNUSED".to_vec()).unwrap();
+            let chart = |bytes: &[u8]| {
+                let mut chart = deckcraft_model::chart::Chart::default();
+                chart.kept.parts.push(deckcraft_model::chart::ChartPart {
+                    name: "ppt/embeddings/owned.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    bytes: bytes.to_vec(),
+                    native_entry: None,
+                });
+                chart
+            };
+            for (index, bytes) in [(0, b"selected chart resource".as_slice()), (1, b"PRIVATE-CHART-RESOURCE".as_slice())] {
+                let id = ShapeId(doc.alloc_id().unwrap());
+                Arc::make_mut(&mut doc.slides[index]).shapes.push(Shape {
+                    id,
+                    kind: ShapeKind::Chart(Box::new(chart(bytes))),
+                    xfrm: Some(Xfrm::new(20.0, 20.0, 100.0, 80.0)),
+                    ..Default::default()
+                });
+            }
+            doc.props.author = "PRIVATE-AUTHOR".into();
+            doc.props.company = "PRIVATE-COMPANY".into();
+            doc.props.comments = "PRIVATE-COMMENTS".into();
+            doc.tags.push(("PRIVATE-TAG".into(), "PRIVATE-VALUE".into()));
+            doc.kept_parts.push(KeptPart { name: "customXml/item1.xml".into(), xml: "PRIVATE-XML".into(), ..Default::default() });
+            doc.sections.push(Section { name: "PRIVATE-SECTION".into(), slides: vec![doc.slides[1].id] });
+            doc.custom_shows.push(CustomShow { name: "PRIVATE-SHOW".into(), slides: vec![doc.slides[1].id] });
+            doc.show.custom_show = Some("PRIVATE-SHOW".into());
+            doc.header_footer.footer_text = "PRIVATE-FOOTER".into();
+            doc.raw_ext = Some("PRIVATE-EXTENSION".into());
+            doc.embedded_fonts.push(EmbeddedFont { typeface: "PRIVATE-FONT".into(), regular: Some(unused), ..Default::default() });
+            doc.table_styles.push(deckcraft_model::table::TableStyleDef { name: "PRIVATE-STYLE".into(), ..Default::default() });
+            doc.notes_master = Some(Arc::new(Master { name: "PRIVATE-NOTES-MASTER".into(), ..Default::default() }));
+            doc.handout_master = Some(Arc::new(Master { name: "PRIVATE-HANDOUT-MASTER".into(), ..Default::default() }));
+            let master = Arc::make_mut(&mut doc.masters[0]);
+            master.name = "PRIVATE-MASTER".into();
+            master.raw_ext = Some("PRIVATE-MASTER-XML".into());
+            for layout in &mut master.layouts {
+                layout.name = "PRIVATE-LAYOUT".into();
+                layout.raw_ext = Some("PRIVATE-LAYOUT-XML".into());
+            }
+            let selected = Arc::make_mut(&mut doc.slides[0]);
+            selected.notes = TextBody::from_text("Selected speaker notes");
+            selected.has_notes_slide = true;
+            state.selection.slide = 0;
+            state.selection.slides = vec![selected.id];
+            state.selection.shapes.clear();
+        }
+        let before = source.doc().unwrap().doc.clone();
+        let copied = source.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        let html = copied["html"].as_str().unwrap();
+        let encoded = html.split("<!--deckcraft-slides:").nth(1).unwrap().split_once(':').unwrap().1.split("-->").next().unwrap();
+        let bytes = cmd::base64_decode(encoded).unwrap();
+        let mut package = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        for index in 0..package.len() {
+            let mut member = package.by_index(index).unwrap();
+            let mut data = vec![];
+            member.read_to_end(&mut data).unwrap();
+            assert!(!String::from_utf8_lossy(&data).contains("PRIVATE-"), "unrelated content in {}", member.name());
+        }
+        let (exported, damaged) = deckcraft_format::load_clipboard_checked(&bytes).unwrap();
+        assert!(damaged.is_empty());
+        assert_eq!(exported.slides.len(), 1);
+        assert_eq!(exported.slides[0].as_ref(), before.slides[0].as_ref(), "selected notes and content survive");
+        let needed = crate::media_refs::slide_media(&before.slides[0]);
+        assert_eq!(exported.media.len(), needed.len());
+        for id in needed {
+            assert_eq!(exported.media(id), before.media(id), "referenced resources retain their bytes");
+        }
+        assert_eq!(source.doc().unwrap().doc, before, "copy never scrubs the source document");
+
+        let mut destination = Session::with_new();
+        destination.execute("edit.paste", &copied).unwrap();
+        let slide = &destination.doc().unwrap().doc.slides[1];
+        assert_eq!(slide.notes_text(), "Selected speaker notes");
+        let table = slide.shapes.iter().find(|s| matches!(s.kind, ShapeKind::Table(_))).unwrap();
+        assert_eq!(table_pictures(&destination, table), deck_pictures("selected"));
+        let sound = slide.transition.as_ref().unwrap().sound.unwrap();
+        assert_eq!(destination.doc().unwrap().doc.media(sound).unwrap().data.as_ref(), b"selected sound");
+        let chart = slide.shapes.iter().find_map(|s| if let ShapeKind::Chart(c) = &s.kind { Some(c) } else { None }).unwrap();
+        assert_eq!(chart.kept.parts[0].bytes, b"selected chart resource");
+    }
+
+    /// Another process's slides with the same (empty) title text still paste: the payload's
+    /// identity, not the plain text, says whose copy it is.
+    #[test]
+    fn slides_from_another_process_win_over_a_local_copy_with_the_same_text() {
+        let mut a = Session::with_new();
+        picture_table(&mut a, "a");
+        let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        let mut b = Session::with_new();
+        b.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        assert_eq!(b.clipboard.plain, copied["text"].as_str().unwrap(), "both untitled");
+        b.execute("edit.paste", &json!({"text": copied["text"], "html": copied["html"]})).unwrap();
+        let d = b.doc().unwrap();
+        assert!(d.doc.slides[1].shapes.iter().any(|x| matches!(x.kind, ShapeKind::Table(_))), "a's slide, not b's own");
+    }
+
+    /// The session's own copy pastes from its clipboard; a slide marker left on the clipboard by
+    /// an older copy, under other text, is not pasted.
+    #[test]
+    fn own_and_stale_slide_payloads() {
+        let mut a = Session::with_new();
+        a.execute("slide.new", &json!({"title": "Hello"})).unwrap();
+        let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        assert!(a.clipboard.slides_payload.is_some());
+        a.execute("edit.paste", &json!({"text": copied["text"], "html": copied["html"]})).unwrap();
+        assert_eq!(a.doc().unwrap().doc.slides.len(), 3);
+        let mut b = Session::with_new();
+        b.execute("edit.paste", &json!({"text": "Other words", "html": copied["html"]})).unwrap();
+        assert_eq!(b.doc().unwrap().doc.slides.len(), 1, "the newer text is pasted, not the old slides");
+        // Two titles with a CRLF line end (Windows) still paste as slides, here and in another deck.
+        a.execute("slide.new", &json!({"title": "World"})).unwrap();
+        let ids: Vec<_> = a.doc().unwrap().doc.slides.iter().rev().take(2).map(|x| x.id).collect();
+        a.doc_mut().unwrap().selection.slides = ids;
+        let two = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        let crlf = two["text"].as_str().unwrap().replace('\n', "\r\n");
+        assert!(crlf.contains("\r\n"));
+        let mut c = Session::with_new();
+        c.execute("edit.paste", &json!({"text": crlf, "html": two["html"]})).unwrap();
+        assert_eq!(c.doc().unwrap().doc.slides.len(), 3, "both slides, not their titles as text");
+        let before = a.doc().unwrap().doc.slides.len();
+        a.execute("edit.paste", &json!({"text": crlf, "html": two["html"]})).unwrap();
+        assert_eq!(a.doc().unwrap().doc.slides.len(), before + 2);
+    }
+
+    /// A payload that loads with a part missing (a picture's bytes) is refused, not pasted with
+    /// an empty picture: the paste falls back to the text.
+    #[test]
+    fn a_damaged_slide_payload_pastes_as_text() {
+        use std::io::{Read, Write};
+        let mut a = Session::with_new();
+        picture_table(&mut a, "a");
+        a.execute("slide.new", &json!({"title": "Hello"})).unwrap();
+        let ids = vec![a.doc().unwrap().doc.slides[0].id];
+        a.doc_mut().unwrap().selection.slides = ids;
+        let html = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap()["html"].as_str().unwrap().to_string();
+        let start = html.find(':').unwrap() + 1;
+        let (id, rest) = html[start..].split_once(':').unwrap();
+        let b64 = &rest[..rest.find("-->").unwrap()];
+        let bytes = crate::cmd::base64_decode(b64).unwrap();
+        // The same file without its media members.
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            if f.name().starts_with("media/") {
+                continue;
+            }
+            let name = f.name().to_string();
+            let mut data = vec![];
+            f.read_to_end(&mut data).unwrap();
+            out.start_file(&name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        let damaged = crate::cmd::base64_encode(&out.finish().unwrap().into_inner());
+        let html = format!("<!--deckcraft-slides:{id}:{damaged}-->");
+        let mut b = Session::with_new();
+        b.execute("edit.paste", &json!({"text": "", "html": html})).unwrap();
+        assert_eq!(b.doc().unwrap().doc.slides.len(), 1, "no slide with missing pictures");
+    }
+
+    #[test]
+    fn an_oversized_inflated_slide_payload_pastes_as_text() {
+        let mut deck = deckcraft_model::Presentation::default();
+        deck.add_media("large.bin", "application/octet-stream", vec![0; (32 << 20) + 1]).unwrap();
+        let bytes = deckcraft_format::save(&deck).unwrap();
+        let b64 = crate::cmd::base64_encode(&bytes);
+        assert!(b64.len() < 16 << 20, "the compressed payload fits the transport limit");
+        let html = format!("<!--deckcraft-slides:1:{b64}-->");
+        let mut b = Session::with_new();
+        b.execute("edit.paste", &json!({"text": "Safe fallback", "html": html})).unwrap();
+        let d = b.doc().unwrap();
+        assert_eq!(d.doc.slides.len(), 1, "no oversized foreign slide is pasted");
+        assert!(d.doc.media.is_empty());
+        assert!(b.clipboard.slides.is_empty(), "rejected payloads do not replace the local clipboard");
+    }
+
+    /// Media saved as is that can't fit the payload isn't serialized only to be dropped.
+    #[test]
+    fn slides_with_too_much_stored_media_stay_in_this_window() {
+        let mut a = Session::with_new();
+        {
+            let st = a.doc_mut().unwrap();
+            let doc = Arc::make_mut(&mut st.doc);
+            let id = doc.add_media("big.jpg", "image/jpeg", vec![0u8; 13 << 20]).expect("media");
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.background = Some(deckcraft_model::Background::Fill { fill: Fill::Picture(PictureFill { media: id, ..Default::default() }) });
+        }
+        let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        assert!(!copied["html"].as_str().unwrap().contains("deckcraft-slides"));
+        assert!(a.clipboard.slides_payload.is_none());
+    }
+
+    /// Slides sharing a media item copied across processes add the media only once to the
+    /// destination deck, and unrecognised layouts fall back to the target's master.
+    #[test]
+    fn slides_sharing_media_copied_across_processes_add_the_media_once() {
+        let mut a = Session::with_new();
+        a.execute("slide.new", &json!({})).unwrap();
+        let _mid = {
+            let st = a.doc_mut().unwrap();
+            let doc = Arc::make_mut(&mut st.doc);
+            let id = doc.add_media("shared.png", "image/png", b"shared-bytes".to_vec()).unwrap();
+            let mut add_pic = |idx: usize| {
+                let sid = ShapeId(doc.alloc_id().unwrap());
+                let slide = Arc::make_mut(&mut doc.slides[idx]);
+                slide.layout = deckcraft_model::LayoutId(999_999);
+                slide.shapes.push(Shape {
+                    id: sid,
+                    kind: ShapeKind::Picture { fill: PictureFill { media: id, ..Default::default() } },
+                    ..Default::default()
+                });
+            };
+            add_pic(0);
+            add_pic(1);
+            id
+        };
+        let ids: Vec<_> = a.doc().unwrap().doc.slides.iter().map(|s| s.id).collect();
+        a.doc_mut().unwrap().selection.slides = ids;
+        let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        let (text, html) = (copied["text"].as_str().unwrap(), copied["html"].as_str().unwrap());
+
+        let mut b = Session::with_new();
+        let fallback_layout = b.doc().unwrap().doc.masters[0].layouts[0].id;
+        assert_eq!(b.doc().unwrap().doc.media.len(), 0);
+        b.execute("edit.paste", &json!({"text": text, "html": html})).unwrap();
+
+        let d = b.doc().unwrap();
+        assert_eq!(d.doc.slides.len(), 3, "two slides pasted");
+        assert_eq!(d.doc.media.len(), 1, "shared media copied only once");
+        let dest_mid = d.doc.media[0].id;
+        assert_eq!(d.doc.media[0].data.as_ref(), b"shared-bytes");
+
+        for slide in &d.doc.slides[1..3] {
+            assert_eq!(slide.layout, fallback_layout, "foreign layout falls back to destination default");
+            let pic = slide
+                .shapes
+                .iter()
+                .find_map(|s| match &s.kind {
+                    ShapeKind::Picture { fill } => Some(fill.media),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(pic, dest_mid);
+        }
+    }
+
     #[test]
     fn copied_connectors_follow_copied_ends_and_detach_from_the_rest() {
         let mut s = Session::with_new();
