@@ -192,6 +192,7 @@ fn add_pictures_stops_at_the_album_limit_and_reports_the_rest() {
     assert!(!names.iter().any(|n| n == "broken.png"));
     let status = h.state().status.as_ref().map(|s| s.0.as_str()).unwrap_or("");
     assert!(status.contains("not added"), "{status}");
+    assert!(h.query_by_label("Not all pictures were added").is_some(), "the dialog itself says pictures were left out");
 }
 
 /// Updating photo-album data reflows the already-open album without requiring it to be

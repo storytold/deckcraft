@@ -102,8 +102,11 @@ fn add_album_pictures(app: &mut SlideApp, d: &mut Dialog) {
         app.set_status("The picture list is invalid");
         return;
     };
+    d.fields.remove("notice");
     if list.len() >= ALBUM_MAX {
-        app.set_status("A photo album holds at most 48 pictures or text boxes");
+        let full = "A photo album holds at most 48 pictures or text boxes";
+        app.set_status(full);
+        show_album_notice(d, full.to_string());
         return;
     }
     let paths = pick_album_paths(app);
@@ -158,8 +161,36 @@ fn add_album_pictures(app: &mut SlideApp, d: &mut Dialog) {
         notes.push(format!("{} pictures were not added. {first}", errors.len()));
     }
     if !notes.is_empty() {
-        app.set_status(notes.join(". "));
+        let text = notes.join(". ");
+        app.set_status(text.clone());
+        show_album_notice(d, text);
     }
+}
+
+/// Keep `text` in the dialog until the next Add Pictures…, and announce it once: the status bar
+/// alone is easy to miss behind the dialog.
+fn show_album_notice(d: &mut Dialog, text: String) {
+    d.fields.insert("notice".into(), text);
+    d.fields.insert("noticeNew".into(), "1".into());
+}
+
+/// The notice [`show_album_notice`] left, framed so it stands out from the list.
+fn album_notice(ui: &mut Ui, d: &mut Dialog) {
+    let Some(text) = d.fields.get("notice").cloned() else { return };
+    if d.fields.remove("noticeNew").is_some() {
+        craft_ui::runtime::access::announce(ui.ctx(), format!("Not all pictures were added. {text}"), craft_ui::runtime::access::Politeness::Polite);
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .fill(t.selected)
+        .stroke(egui::Stroke::new(1.0, t.accent))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new("Not all pictures were added").strong().color(t.text));
+            ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+        });
 }
 
 /// Draw an accessible album combo box, preserving its current/default selection and storing a
@@ -300,6 +331,7 @@ pub(super) fn photo_album_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog
                 d.fields.insert("sel".into(), next.to_string());
             }
         });
+        album_notice(ui, d);
         field(ui, d, "Text box:", "boxText", "Text Box");
         let picture = selected_album_picture(d, &items);
         ui.label(album_picture_status(&items, sel));
