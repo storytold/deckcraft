@@ -60,7 +60,7 @@ mod state;
 
 pub use app::key_name;
 #[cfg(test)]
-use app::{OBJECTS_MARKER, system_clipboard_text, web_image_files};
+use app::web_image_files;
 use canvas::preview;
 pub use canvas::squiggles;
 pub use clock::{monotonic_secs, now_ms};
@@ -311,6 +311,8 @@ pub struct SlideApp {
     framework_host: std::sync::Arc<craft_host::Host>,
     /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.
     pending_copy: Option<String>,
+    /// Identity of the latest textless copy published by this window, never a foreign copy.
+    objects_marker: Option<String>,
     /// Bounded screenshot completion slots for the control channel (egui 0.37 callbacks).
     capture: capture::Capture,
     styled: bool,

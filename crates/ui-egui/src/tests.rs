@@ -948,11 +948,11 @@ fn copy_then_paste_shortcut_duplicates_an_object_without_text() {
     let before = count(&harness);
 
     // What the copy leaves on the system clipboard is what egui-winit hands back on Ctrl+V.
-    assert_eq!(system_clipboard_text(""), OBJECTS_MARKER);
-    assert_eq!(system_clipboard_text("hello"), "hello");
     harness.event(egui::Event::Copy);
-    harness.run_steps(2);
-    harness.event(egui::Event::Paste(OBJECTS_MARKER.to_string()));
+    harness.run_steps(1);
+    let marker = copied_text(&harness);
+    assert!(!marker.is_empty(), "egui-winit must have text to deliver Ctrl+V");
+    harness.event(egui::Event::Paste(marker));
     harness.run_steps(2);
     assert_eq!(count(&harness), before + 1, "the shortcut pastes a copy of the rectangle");
     let d = harness.state().session.active().unwrap();
@@ -1380,16 +1380,73 @@ fn copy_offers_html_and_paste_keeps_bold() {
     assert_eq!(body.paragraphs[0].runs[0].props.bold, Some(true), "{body:?}");
 }
 
-/// A shape with no text copies out as the objects marker (not a picture), so Ctrl+V can
-/// still paste it here (#182).
+/// A foreign textless-object marker must not replay this window's earlier textless copy.
+/// Exercise both command publication paths as well as another window's actual Copy output.
 #[test]
-fn a_textless_shape_copies_as_the_objects_marker() {
-    let mut h = step_app(Services::default());
-    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 120.0, 80.0]})).unwrap();
-    h.event(egui::Event::Copy);
-    h.run_steps(1);
-    let cmds = &h.output().platform_output.commands;
-    assert!(cmds.iter().any(|c| matches!(c, egui::output::OutputCommand::CopyText(t) if t == OBJECTS_MARKER)), "{cmds:?}");
+fn foreign_objects_marker_never_pastes_the_older_local_clipboard() {
+    for command in ["edit.copy", "edit.cut"] {
+        let mut local = step_app(Services::default());
+        local.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 120.0, 80.0]})).unwrap();
+        local.state_mut().run(command, json!({})).unwrap();
+        local.run_steps(1);
+        let local_marker = copied_text(&local);
+
+        let mut foreign = step_app(Services::default());
+        foreign.state_mut().session.execute("shape.insert", &json!({"preset": "ellipse", "rect": [40.0, 40.0, 60.0, 60.0]})).unwrap();
+        foreign.event(egui::Event::Copy);
+        foreign.run_steps(1);
+        let foreign_marker = copied_text(&foreign);
+        let before = local.state().session.doc().unwrap().doc.clone();
+        let revision = local.state().session.doc().unwrap().revision;
+        for marker in [foreign_marker, "\u{2060}".to_string()] {
+            local.event(egui::Event::Paste(marker));
+            local.run_steps(1);
+            assert_eq!(local.state().session.doc().unwrap().revision, revision, "{command}: foreign or legacy markers must not edit");
+            assert_eq!(local.state().session.doc().unwrap().doc, before, "no stale object or marker text box");
+        }
+
+        local.event(egui::Event::Paste(local_marker.clone()));
+        local.run_steps(1);
+        let shapes = &local.state().session.doc().unwrap().doc.slides[0].shapes;
+        assert_eq!(shapes.len(), before.slides[0].shapes.len() + 1, "{command}: the valid local marker still pastes");
+        let pasted = shapes.last().unwrap();
+        assert!(pasted.text.as_ref().is_none_or(|t| t.text().is_empty()), "not a marker text box");
+        assert_eq!(std::mem::discriminant(&pasted.kind), std::mem::discriminant(&local.state().session.clipboard.shapes[0].kind));
+
+        // A subsequent copy retires the earlier identity, even within the same window.
+        local.event(egui::Event::Copy);
+        local.run_steps(1);
+        let revision = local.state().session.doc().unwrap().revision;
+        local.event(egui::Event::Paste(local_marker));
+        local.run_steps(1);
+        assert_eq!(local.state().session.doc().unwrap().revision, revision, "an older local identity cannot select a newer copy");
+        local.event(egui::Event::Paste("external words".into()));
+        local.run_steps(1);
+        assert!(
+            local
+                .state()
+                .session
+                .doc()
+                .unwrap()
+                .current_slide()
+                .unwrap()
+                .shapes
+                .iter()
+                .any(|s| s.text.as_ref().is_some_and(|t| t.text() == "external words"))
+        );
+    }
+}
+
+fn copied_text(h: &egui_kittest::Harness<'_, SlideApp>) -> String {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("copy publishes text for egui-winit")
 }
 
 fn redder(px: [u8; 4]) -> i32 {

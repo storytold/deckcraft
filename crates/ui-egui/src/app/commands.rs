@@ -33,7 +33,7 @@ impl SlideApp {
             // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => {
                 if let Some(t) = v.get("text").and_then(Value::as_str) {
-                    self.pending_copy = Some(t.to_string());
+                    self.pending_copy = Some(self.system_clipboard_text(t));
                 }
             }
             Ok(_) => {}
