@@ -1,5 +1,7 @@
 # DeckCraft architecture
 
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (read-only template saving and resize-release text fitting follow the session policy; scores unchanged)
+
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-11 · **Change:** trivial (containers and the Opus decoder come from craft-libs; previous: minor, `ppt` crate for PowerPoint 97–2003 import; previous: minor, native chart payloads stored in bounded ZIP members; previous: minor, community PR wave 2026-10-14: 320 engine commands, 41 dialogs, the `metafile` crate, 1,641 tests; duplicated L2/L5/L6 rows and headers folded; previous: minor, transition frames) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 How DeckCraft is built today. The binding rules (layering, everything is a command, thin UI, never
@@ -46,6 +48,12 @@ channel (`deckcraft --control PORT`, [control-protocol.md](control-protocol.md))
 Programmatic calls never open dialogs. Pointer gestures go through `Session::pointer`, keys through
 `Session::key`.
 
+A host-controlled `Session::read_only` refuses undoable commands and non-undoable Undo, Redo,
+Save, Save As, Save as Template and Revert through the same policy used by command availability.
+`Session::edit` refuses direct tool edits too. Text refitting has its own guard because resize
+release may call it outside `edit`, including when a host enables read-only during a drag.
+Viewing, selection and navigation remain available; this flag is session-only.
+
 ## Rendering and the show
 
 The renderer draws a slide to an RGBA pixmap on the CPU; the UI uploads it as an egui texture.
@@ -86,6 +94,7 @@ macOS, Windows, Linux, FreeBSD and web artifacts.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-30 | trivial | Read-only blocks Save as Template through shared eligibility/execution policy, and text fitting before either shrink-scale or box mutation; resize release preserves the document when the host changes mode mid-drag |
 | 2026-11-12 | trivial | The `metafile` crate is gone: `render` reads EMF/WMF with craft-metafile from craft-libs |
 | 2026-11-12 | trivial | The `bitstream`, `h264`, `hevc`, `vp9` and `av1` crates are gone: `media` decodes video with craft-video from craft-libs |
 | 2026-11-11 | trivial | The `opus`, `ogg`, `isobmff` and `matroska` crates are gone: `media` uses craft-audio and craft-media from craft-libs |
