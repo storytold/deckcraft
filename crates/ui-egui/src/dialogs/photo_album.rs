@@ -53,9 +53,27 @@ fn pick_album_paths(app: &mut SlideApp) -> Vec<String> {
     Vec::new()
 }
 
+fn album_file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).filter(|s| !s.is_empty()).unwrap_or("picture").to_string()
+}
+
+/// The size of a file on disk, without reading it. `None` when it can't be told (the web build,
+/// or a path only the host's `read` service knows); the size is then checked after reading.
+fn album_file_size(path: &str) -> Option<usize> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Read one chosen file into an album item and its size, or say why it can't be one.
 fn read_album_picture(app: &SlideApp, path: &str) -> Result<(Value, usize), String> {
-    let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).filter(|s| !s.is_empty()).unwrap_or("picture").to_string();
+    let name = album_file_name(path);
     let bytes = if let Some(read) = app.services.read.as_ref() {
         read(path)?
     } else {
@@ -98,6 +116,19 @@ fn add_album_pictures(app: &mut SlideApp, d: &mut Dialog) {
         if list.len() >= ALBUM_MAX {
             left_out += 1;
             continue;
+        }
+        // Files that can't fit are left out by their size on disk, before reading them: a large
+        // selection past the budget would otherwise be read and encoded only to be dropped.
+        match album_file_size(path) {
+            Some(size) if size > PICTURE_MAX_BYTES => {
+                errors.push(format!("{} is larger than 32 MB", album_file_name(path)));
+                continue;
+            }
+            Some(size) if total.saturating_add(size) > ALBUM_MAX_TOTAL => {
+                too_large += 1;
+                continue;
+            }
+            _ => {}
         }
         match read_album_picture(app, path) {
             // A smaller file later in the selection may still fit, so keep going.
