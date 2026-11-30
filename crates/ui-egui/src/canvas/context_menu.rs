@@ -100,8 +100,9 @@ fn edit_points_menu(app: &SlideApp, ui: &mut Ui, shape: &deckcraft_model::Shape)
 
 fn spelling_menu(app: &mut SlideApp, ui: &mut Ui, word: &MenuWord) {
     if let Some(from) = word.delete_from {
-        // Read the actual gap so tabs and nonbreaking spaces remain part of the checked range.
-        let cut = app
+        // Read the actual gap so tabs and nonbreaking spaces remain part of the checked range. The word
+        // stays the one the menu opened on, so the command refuses a paragraph that has changed since.
+        let gap = app
             .session
             .active()
             .and_then(|st| match word.tag {
@@ -112,8 +113,9 @@ fn spelling_menu(app: &mut SlideApp, ui: &mut Ui, word: &MenuWord) {
                 },
                 Tag::Notes { .. } => None,
             })
-            .map(|text| text.chars().skip(from).take(word.start + word.word.chars().count() - from).collect::<String>())
-            .unwrap_or_else(|| format!("{}{}", " ".repeat(word.start - from), word.word));
+            .map(|text| text.chars().skip(from).take(word.start - from).collect::<String>())
+            .unwrap_or_else(|| " ".repeat(word.start - from));
+        let cut = format!("{gap}{}", word.word);
         MenuItem::command(CommandRef::with_params("review.spellingChange", spelling_params(word, from, &cut, "")))
             .label("Delete Repeated Word")
             .show(ui);

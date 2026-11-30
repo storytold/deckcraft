@@ -17,7 +17,9 @@ use egui::{Color32, Ui};
 use serde_json::{Value, json};
 
 use super::arrange::arrange_menu;
-use super::galleries::{self, LayoutPick, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
+use super::galleries::{
+    self, LayoutPick, apply_fill, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery,
+};
 use super::{fmt_state, fonts};
 use crate::SlideApp;
 use crate::icons::Icon;
@@ -429,18 +431,6 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
             .show(ui);
         Menu::new(Word::plain("Shape Effects")).opened_by(&effects.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
     });
-}
-
-fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
-    let params = match pick {
-        Some(color) => {
-            let color = cref_param(&color);
-            app.last_fill = color.clone();
-            json!({"color": color})
-        }
-        None => json!({"none": true}),
-    };
-    let _ = app.run("shape.fill", params);
 }
 
 /// Opens the Home tab's groups in document-editing order.

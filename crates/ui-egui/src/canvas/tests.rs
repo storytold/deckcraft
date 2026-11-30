@@ -608,6 +608,33 @@ fn canvas_menu_rows_follow_the_selection() {
     }
 }
 
+/// Delete Repeated Word removes only the word the menu opened on: when the paragraph changes under
+/// the open menu, the same offsets would cut whatever text now sits there.
+#[test]
+fn delete_repeated_word_leaves_text_that_changed_under_the_menu() {
+    let mut h = harness();
+    h.state_mut().run("slide.layout", json!({"layout": "blank"})).unwrap();
+    let id = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [200, 150, 300, 200]})).unwrap()["id"].clone();
+    let id = deckcraft_model::ShapeId(id.as_u64().unwrap() as u32);
+    h.state_mut().run("text.set", json!({"id": id, "text": "go go now"})).unwrap();
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap().clone();
+    h.state_mut().squiggles.disabled = false;
+    h.state_mut().squiggles.settle(&st);
+    let para = &st.shape(id).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let repeated = deckcraft_engine::spell::repeated(para, "en-US").into_iter().next().unwrap();
+    let (a, b) = deckcraft_engine::cmd::text::range_underlines(&st, id, &[(0, repeated.start, repeated.end)])[0];
+    let word = screen(h.state(), (a.x + b.x) / 2.0, a.y - 2.0);
+    right_click(&mut h, word);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete Repeated Word").is_some());
+    h.state_mut().run("text.set", json!({"id": id, "text": "go up now"})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MenuItem, "Delete Repeated Word").click();
+    h.run_steps(3);
+    let after = h.state().session.active().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs[0].text();
+    assert_eq!(after, "go up now", "the changed text is not the repeated word");
+}
+
 /// The panes of a deck with no slides each show their egui panel once per pass: egui drew "First/Second use of Panel ID"
 /// over the canvas and the notes pane.
 #[test]
