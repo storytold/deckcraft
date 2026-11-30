@@ -1,4 +1,16 @@
 impl crate::SlideApp {
+    /// The color scheme of the current slide, whose background the Format Background pane shows:
+    /// its master's theme with the slide's color map. Falls back to the first master's.
+    pub(crate) fn background_color_scheme(&self) -> crate::panels::fillui::EditedScheme {
+        use crate::panels::fillui::EditedScheme;
+        use deckcraft_model::resolve::Ctx;
+        self.session
+            .active()
+            .and_then(|d| d.current_slide().and_then(|s| Ctx::for_slide(&d.doc, s)))
+            .map(|c| EditedScheme { shown: c.scheme, raw: c.master.theme.colors.clone(), map: c.color_map })
+            .unwrap_or_else(|| EditedScheme::plain(self.color_scheme()))
+    }
+
     /// Returns the current presentation colour scheme.
     pub(crate) fn color_scheme(&self) -> deckcraft_color::ColorScheme {
         self.session.active().and_then(|d| d.doc.masters.first().map(|m| m.scheme())).unwrap_or_else(|| deckcraft_model::Theme::default().colors)

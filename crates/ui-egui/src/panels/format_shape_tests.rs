@@ -152,7 +152,7 @@ fn fill_transparency_slider_shows_every_alpha_the_fill_draws_with() -> TestResul
             failures.push(format!("{name}: shows {shown:?}, not 50%"));
         }
         // 0% is then an edit that leaves the fill opaque.
-        h.get_by_role_and_label(Role::SpinButton, "Transparency").click();
+        h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("0");
@@ -181,6 +181,75 @@ fn an_inherited_picture_fill_has_no_transparency_slider() {
     assert!(fill_transparency_editable(Some(&pic), None));
     assert!(fill_transparency_editable(Some(&solid), Some(&pic)));
     assert!(!fill_transparency_editable(Some(&Fill::None), None));
+}
+
+/// Committing the transparency the slider shows applies it when the selected shapes do not all
+/// draw with it, and changes nothing when they do.
+#[test]
+fn committing_an_exact_seed_updates_only_a_mixed_selection() -> TestResult {
+    for mixed in [false, true] {
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let a = rectangle(&mut session)?;
+        let b = rectangle(&mut session)?;
+        session.execute("shape.fill", &json!({"id": a, "color": "accent1", "transparency": 0.5}))?;
+        session.execute("shape.fill", &json!({"id": b, "color": "accent2", "transparency": if mixed { 0.0 } else { 0.5 }}))?;
+        session.execute("edit.select", &json!({"ids": [a, b]}))?;
+        let mut h = pane(session);
+        assert_eq!(transparency(&h)?, 50.0);
+        let before = shape_fill(&h, b)?;
+        let undo = undo_len(&h)?;
+        h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("50");
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(solid_fill_transparency_percent(shape_fill(&h, b)?.as_ref()), 50.0);
+        assert_eq!(undo_len(&h)?, undo + usize::from(mixed));
+        assert_eq!(shape_fill(&h, b)? != before, mixed);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_group_with_an_inherited_picture_can_edit_its_solid_descendants_transparency() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    let b = rectangle(&mut session)?;
+    session.execute("shape.fill", &json!({"id": a, "color": "accent1"}))?;
+    session.execute("shape.fill", &json!({"id": b, "none": true}))?;
+    session.execute("edit.select", &json!({"ids": [a, b]}))?;
+    session.execute("arrange.group", &json!({}))?;
+    session.edit(|doc, sel| {
+        let picture = Fill::Picture(deckcraft_model::style::PictureFill::default());
+        std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.fills[0] = picture;
+        let group = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(sel.shapes[0]).expect("group is present");
+        group.fill = None;
+        group.style = Some(deckcraft_model::style::ShapeStyle::accent(SchemeSlot::Accent1));
+        Ok(())
+    })?;
+    let mut h = pane(session);
+    assert_eq!(transparency(&h)?, 0.0);
+    assert_eq!(selected_fill(&h)?, None);
+    let before = shape_fill(&h, a)?;
+    let undo = undo_len(&h)?;
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("40");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!((solid_fill_transparency_percent(shape_fill(&h, a)?.as_ref()) - 40.0).abs() < 0.01);
+    assert_eq!(shape_fill(&h, b)?, Some(Fill::None));
+    assert_eq!(selected_fill(&h)?, None);
+    assert_eq!(undo_len(&h)?, undo + 1);
+    h.state_mut().session.execute("edit.undo", &json!({}))?;
+    assert_eq!(shape_fill(&h, a)?, before);
+    Ok(())
 }
 
 /// The fill panels resolve colors in the scheme of the master the edited slide uses, not the

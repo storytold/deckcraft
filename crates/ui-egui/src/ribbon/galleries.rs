@@ -15,10 +15,11 @@ fn hex_param(rgb: &deckcraft_color::Rgba) -> String {
     if rgb.a < 255 { format!("#{}{:02X}", rgb.hex(), rgb.a) } else { format!("#{}", rgb.hex()) }
 }
 
-/// Adds `mods` to a colour parameter: one key per transform, or, when a transform repeats or has
-/// no value, the ordered `"mods"` list, which keeps every transform in its place.
+/// Adds `mods` to a colour parameter: one key per transform when the keys, read back in name
+/// order, give the same transforms in the same order; otherwise the ordered `"mods"` list (a
+/// repeated transform, one without a value, or transforms out of name order).
 fn insert_mods(o: &mut serde_json::Map<String, Value>, mods: &[deckcraft_color::ColorTransform]) {
-    let keyed = mods.iter().enumerate().all(|(i, m)| m.value().is_some() && mods[..i].iter().all(|n| n.xml_name() != m.xml_name()));
+    let keyed = mods.iter().all(|m| m.value().is_some()) && mods.windows(2).all(|pair| pair[0].xml_name() < pair[1].xml_name());
     if keyed {
         for m in mods {
             if let Some(v) = m.value() {

@@ -206,7 +206,11 @@ fn directions(ui: &mut Ui, glyphs: &'static [DirectionGlyph], names: &[Label], s
 /// The editor for `g`; returns the new gradient when the user changed something.
 pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient) -> Option<Gradient> {
     let scheme = app.edited_color_scheme();
-    let sc = &scheme;
+    gradient_editor_in_scheme(app, ui, label, g, &scheme)
+}
+
+/// Like [`gradient_editor`], resolving the stops in `sc`.
+pub(crate) fn gradient_editor_in_scheme(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, sc: &EditedScheme) -> Option<Gradient> {
     let mut out: Option<Gradient> = None;
 
     // Preset variations of the first stop's colour.
@@ -612,7 +616,7 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     /// `c` with its `alpha` transforms replaced by one for `a`, none when `a` is opaque.
     fn with_alpha(mut c: ColorRef, a: f64) -> ColorRef {
@@ -850,5 +854,74 @@ mod tests {
         assert_eq!(moved.stops[0].color, c, "an unchanged transparency keeps the transforms");
         let param = &gradient_json(&moved)["stops"][0][1];
         assert_eq!(param["mods"], json!([["alpha", 100_000], ["alphaMod", 50_000], ["alpha", 50_000]]));
+    }
+
+    #[test]
+    fn moving_a_stop_round_trips_distinct_transforms_in_document_order() {
+        use deckcraft_color::Rgba;
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        for mods in [
+            vec![ColorTransform::Alpha(100_000), ColorTransform::AlphaOff(50_000), ColorTransform::AlphaMod(50_000)],
+            vec![ColorTransform::Alpha(100_000), ColorTransform::AlphaMod(50_000), ColorTransform::AlphaOff(50_000)],
+            vec![ColorTransform::LumOff(20_000), ColorTransform::LumMod(50_000)],
+            vec![ColorTransform::LumMod(50_000), ColorTransform::LumOff(20_000)],
+        ] {
+            let c = ColorRef { base: deckcraft_model::ColorBase::Rgb { rgb: Rgba::rgba(255, 0, 0, 0) }, mods };
+            let mut g = default_gradient(c.clone(), 90.0);
+            let mut stops = to_stops(&g, &sc);
+            stops.color[0].location = 0.25;
+            g = from_stops(&stops, &g, &sc);
+            let params = gradient_json(&g);
+            let keyed = c.mods.windows(2).all(|pair| pair[0].xml_name() < pair[1].xml_name());
+            assert_eq!(params["stops"][0][1].get("mods").is_none(), keyed);
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            let id = session.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].clone();
+            session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+            session.execute("shape.fill", &json!({"gradient": params})).unwrap();
+            let state = session.active().unwrap();
+            let shapes = state.selected_shapes();
+            let Some(deckcraft_model::Fill::Gradient(actual)) = &shapes[0].fill else { panic!("the fill is a gradient") };
+            assert_eq!(actual.stops[0].pos, 0.25);
+            assert_eq!(actual.stops[0].color, c);
+            assert_eq!(sc.resolve(&actual.stops[0].color), sc.resolve(&c));
+        }
+    }
+
+    #[test]
+    fn background_gradient_uses_the_current_slides_scheme_in_master_view() {
+        use deckcraft_color::Rgba;
+        for layout in [false, true] {
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            session.execute("design.background", &json!({"gradient": {"stops": [[0, "bg1"], [1, "accent2"]]}})).unwrap();
+            session
+                .edit(|doc, sel| {
+                    let mut master = (*doc.masters[0]).clone();
+                    master.id = deckcraft_model::MasterId(master.id.0 + 1000);
+                    for l in &mut master.layouts {
+                        l.id = deckcraft_model::LayoutId(l.id.0 + 10_000);
+                    }
+                    master.theme.colors.set(SchemeSlot::Accent1, Rgba::rgba(255, 0, 0, 128));
+                    let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                    slide.layout = master.layouts[0].id;
+                    slide.color_map = Some(vec![("bg1".into(), "accent1".into())]);
+                    doc.masters.push(std::sync::Arc::new(master));
+                    Ok(())
+                })
+                .unwrap();
+            let target = if layout { json!({"master": 0, "layout": 0}) } else { json!({"master": 0}) };
+            session.execute("view.slideMaster", &target).unwrap();
+            let mut h =
+                crate::test_harness::harness_with(session, crate::Services::default(), Harness::builder().with_size(vec2(1800.0, 1500.0)), |_| {});
+            h.state_mut().ui.pane = Some("background".into());
+            h.run_steps(3);
+            let app = h.state();
+            let c = ColorRef::scheme(SchemeSlot::Bg1);
+            assert_ne!(app.edited_color_scheme().resolve(&c), app.background_color_scheme().resolve(&c));
+            assert_eq!(app.background_color_scheme().resolve(&c), Rgba::rgba(255, 0, 0, 128));
+            let shown = h.get_by_role_and_label(Role::SpinButton, "Transparency").accesskit_node().numeric_value().unwrap();
+            assert!((shown - 49.8).abs() < 0.1, "the background stop shows {shown}%");
+        }
     }
 }

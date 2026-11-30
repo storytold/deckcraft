@@ -71,7 +71,8 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
                 commands.extend(transparency(ui, color.alpha()));
             }
             Some(Fill::Gradient(g)) => {
-                if let Some(edited) = crate::fillui::gradient_editor(app, ui, "Gradient", g) {
+                let scheme = app.background_color_scheme();
+                if let Some(edited) = crate::fillui::gradient_editor_in_scheme(app, ui, "Gradient", g, &scheme) {
                     commands.push(json!({"gradient": crate::fillui::gradient_json(&edited)}));
                 }
             }

@@ -120,6 +120,17 @@ fn slider(
     unit: UnitKind,
     decimals: FieldDecimals,
 ) -> Option<f64> {
+    slider_committed(ui, label, value, range, unit, decimals).filter(|shown| *shown != value)
+}
+
+fn slider_committed(
+    ui: &mut Ui,
+    label: &'static str,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+    unit: UnitKind,
+    decimals: FieldDecimals,
+) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
         SliderField::new(Word::plain(label), Bind::given(value), range.clone())
             .layout(SliderFieldLayout::Inline)
@@ -127,7 +138,7 @@ fn slider(
             .field_decimals(decimals)
             .show(ui)
     });
-    field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
+    field.settle(|_, output| output.events.committed().copied()).flatten()
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {
@@ -310,24 +321,40 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     }
     let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_fill(&st.doc, &st.selection, s));
     let effective_fill = effective(sh);
-    // A gradient has a transparency per stop. An inherited picture keeps its transparency, so the
-    // slider shows for one only when another selected shape takes the change.
-    let editable = fill_transparency_editable(sh.fill.as_ref(), effective_fill.as_ref())
-        || (sh.fill.is_none()
-            && app
-                .session
-                .active()
-                .is_some_and(|st| st.selected_shapes().iter().skip(1).any(|s| fill_transparency_editable(s.fill.as_ref(), effective(s).as_ref()))));
-    if !members_background && editable {
-        let seed = match &sh.fill {
-            Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-            Some(fill) => solid_fill_transparency_percent(Some(fill)),
-            // An automatic fill shows the transparency of the fill it inherits.
-            None => solid_fill_transparency_percent(effective_fill.as_ref()),
-        };
-        if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
-            && let Some(value) = fill_transparency_to_apply(shown as f32, seed)
-        {
+    let seed = match &sh.fill {
+        Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
+        Some(fill) => solid_fill_transparency_percent(Some(fill)),
+        None => solid_fill_transparency_percent(effective_fill.as_ref()),
+    };
+    let (mut editable, mut mixed) = (false, false);
+    if let Some(st) = app.session.active() {
+        for selected in st.selected_shapes() {
+            deckcraft_model::walk(std::slice::from_ref(selected), &mut |s, _| {
+                let fill = effective(s);
+                if fill_transparency_editable(s.fill.as_ref(), fill.as_ref()) {
+                    editable = true;
+                    let percent = match &s.fill {
+                        Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
+                        _ => solid_fill_transparency_percent(fill.as_ref()),
+                    };
+                    mixed |= match &s.fill {
+                        Some(Fill::Picture(_)) => (percent - seed).abs() > 0.01,
+                        _ => ((100.0 - percent) * 2.55).round() != ((100.0 - seed) * 2.55).round(),
+                    };
+                }
+            });
+        }
+    }
+    // A gradient or a pattern shown first has no fill-wide transparency. An inherited picture
+    // keeps its own, so the slider shows for it only when a selected shape or one in a group
+    // takes the change.
+    if !members_background
+        && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)))
+        && editable
+        && let Some(shown) = slider_committed(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
+    {
+        let value = if mixed && shown.is_finite() { Some(shown.clamp(0.0, 100.0) / 100.0) } else { fill_transparency_to_apply(shown as f32, seed) };
+        if let Some(value) = value {
             run(app, "shape.fill", json!({"transparency": value}));
         }
     }
