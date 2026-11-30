@@ -337,7 +337,8 @@ Detail in [hardware-parity.md](hardware-parity.md).
 Detail in [localization-parity.md](localization-parity.md).
 
 - **English and German only** (#15, #30; Ukrainian PR #34 open). The interface reads the shared
-  craft-i18n catalogs and follows the system language; German covers the ribbon, menus, palette,
+  craft-i18n catalogs and follows the system language; other languages can be installed from a
+  translation file (the template only lists strings that have a catalog row); German covers the ribbon, menus, palette,
   status bar, File tab, dialogs and panes. PowerPoint for Mac ships 26 languages: 3–16 h per
   language plus native review. Beta needs at least Simplified Chinese, Spanish, French and Japanese
   as well (~25–40 h).

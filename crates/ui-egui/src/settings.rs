@@ -26,6 +26,10 @@ pub(crate) struct DeckSettings {
     /// The engine's saved editing preferences.
     #[serde(default)]
     pub(crate) prefs: Prefs,
+    /// Languages installed from translation files: language code → catalog text. Installed again
+    /// before the saved `ui.language` is resolved, so a chosen custom language survives a restart.
+    #[serde(default)]
+    pub(crate) languages: std::collections::BTreeMap<String, String>,
 }
 
 impl Settings for DeckSettings {
@@ -36,7 +40,7 @@ impl Settings for DeckSettings {
 impl DeckSettings {
     /// Returns settings with values brought into range.
     pub(crate) fn sanitized(self) -> DeckSettings {
-        Self { ui: self.ui.sanitized(), prefs: self.prefs.sanitized() }
+        Self { ui: self.ui.sanitized(), prefs: self.prefs.sanitized(), languages: self.languages }
     }
 }
 
@@ -54,7 +58,7 @@ fn parse_legacy(files: &[LegacyInput<'_>]) -> Result<(DeckSettings, Vec<SectionE
     }
     let mut errors = Vec::new();
     // Fixed slots keep a missing UI file from interpreting preferences as interface state.
-    let settings = DeckSettings { ui: parse_section(ui, "ui", &mut errors), prefs: parse_section(prefs, "prefs", &mut errors) };
+    let settings = DeckSettings { ui: parse_section(ui, "ui", &mut errors), prefs: parse_section(prefs, "prefs", &mut errors), ..Default::default() };
     Ok((settings, errors))
 }
 
@@ -115,7 +119,7 @@ mod tests {
         let hostile = settings.clone();
         let sanitized = settings.sanitized();
         assert_eq!(sanitized.clone().sanitized(), sanitized);
-        let DeckSettings { ui, prefs } = sanitized;
+        let DeckSettings { ui, prefs, .. } = sanitized;
         assert!(ui.zoom.is_some_and(|zoom| crate::ZOOM_RANGE.contains(&zoom)));
         assert_ne!(ui.zoom, hostile.ui.zoom);
         for (value, before) in [
@@ -189,7 +193,7 @@ mod tests {
     fn legacy_ui_and_prefs_import_once_and_stay() -> TestResult {
         let ui = UiState { zoom: Some(1.5), recent: vec!["/saved.pptx".into()], ..Default::default() };
         let prefs = Prefs { units: deckcraft_geom::Unit::Centimeters, ..Default::default() };
-        let both = DeckSettings { ui: ui.clone(), prefs: prefs.clone() };
+        let both = DeckSettings { ui: ui.clone(), prefs: prefs.clone(), ..Default::default() };
         let ui_only = DeckSettings { ui, ..Default::default() };
         let prefs_only = DeckSettings { prefs, ..Default::default() };
         let ui_bytes = serde_json::to_vec(&both.ui)?;

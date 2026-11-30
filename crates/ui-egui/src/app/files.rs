@@ -33,6 +33,13 @@ pub(crate) enum FileOperation {
     },
     /// Finish a document save or an exported copy.
     Save(SaveTransfer),
+    /// Hand out the translation template (Preferences › Language).
+    TranslationTemplate {
+        /// The template's bytes.
+        bytes: Vec<u8>,
+        /// Whether the answer is a path to write (desktop) rather than a finished download.
+        write_on_answer: bool,
+    },
 }
 
 /// Serialized files and the completion shared by every copy in an export.
@@ -83,6 +90,7 @@ fn open_request(purpose: &str) -> PickRequest {
         "audio" => request
             .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
+        "translation" => request.filter("JSON translation", &["json"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
         _ => request
             .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
@@ -154,6 +162,7 @@ fn command_for(purpose: FilePurpose, name: &str, bytes: &[u8]) -> Result<&'stati
         FilePurpose::ChangePicture => deckcraft_engine::cmd::insert::content_type(name, bytes).starts_with("image/").then_some("picture.change"),
         FilePurpose::Open => open_command(name),
         FilePurpose::Infer => infer_command(name, bytes),
+        FilePurpose::Translation => None,
     };
     cmd.ok_or_else(|| format!("{name}: DeckCraft can't open this kind of file"))
 }
@@ -435,6 +444,49 @@ impl SlideApp {
         self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides });
     }
 
+    /// Ask for a translation file to install.
+    pub(super) fn pick_translation(&mut self) {
+        self.queue_file_pick("translation", FileOperation::Apply(FilePurpose::Translation));
+    }
+
+    /// Offer the translation template as a file: the browser downloads it, the desktop asks where.
+    pub(super) fn queue_translation_template(&mut self, name: &str, bytes: Vec<u8>) {
+        let target = self.capture_file_target();
+        let request = PickRequest::save("translation").file_name(name).suggested_extension("json").filter("JSON translation", &["json"]);
+        let ticket = if self.host.files().browser_saves() {
+            let ticket = self.host.files().save(request, bytes.clone());
+            self.pending_files.push(PendingFile {
+                ticket,
+                target,
+                operation: FileOperation::TranslationTemplate { bytes: Vec::new(), write_on_answer: false },
+            });
+            ticket
+        } else {
+            let ticket = self.host.files().pick(request);
+            self.pending_files.push(PendingFile { ticket, target, operation: FileOperation::TranslationTemplate { bytes, write_on_answer: true } });
+            ticket
+        };
+        self.take_file_answer(ticket);
+    }
+
+    /// Writes the template to `path`, for the control channel and scripts.
+    pub(super) fn write_translation_template(&mut self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.host.files().write(path, bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn finish_translation_template(&mut self, bytes: &[u8], write_on_answer: bool, picked: Picked) {
+        match picked {
+            Picked::Saved { path, .. } => {
+                let written = if write_on_answer { self.write_translation_template(&path, bytes) } else { Ok(()) };
+                self.translation_template_done(written.map(|()| path.to_string_lossy().to_string()));
+            }
+            Picked::Downloaded(name) => self.translation_template_done(Ok(name)),
+            Picked::Failed(e) | Picked::Unavailable(e) => self.translation_template_done(Err(e)),
+            Picked::Cancelled => {}
+            _ => self.translation_template_done(Err("the picker did not return a save result".into())),
+        }
+    }
+
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
         let target = self.capture_file_target();
         let ticket = self.host.files().pick(open_request(purpose));
@@ -611,6 +663,11 @@ impl SlideApp {
 
     fn apply_external_file(&mut self, operation: FileOperation, target: FileTarget, name: &str, bytes: &[u8]) {
         let (cmd, mut params, picture, slides) = match operation {
+            FileOperation::Apply(FilePurpose::Translation) => {
+                // Failures are reported to Preferences by the installer itself.
+                let _ = self.install_translation(bytes);
+                return;
+            }
             FileOperation::Apply(purpose) => {
                 let cmd = match command_for(purpose, name, bytes) {
                     Ok(cmd) => cmd,
@@ -631,7 +688,7 @@ impl SlideApp {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
             }
-            FileOperation::Save(_) => return,
+            FileOperation::Save(_) | FileOperation::TranslationTemplate { .. } => return,
         };
         if cmd == "picture.change"
             && let Err(e) = command_for(FilePurpose::ChangePicture, name, bytes)
@@ -805,9 +862,16 @@ impl SlideApp {
             return;
         };
         let pending = self.pending_files.remove(at);
-        if let FileOperation::Save(transfer) = pending.operation {
-            self.finish_save(transfer, answer);
-            return;
+        match pending.operation {
+            FileOperation::Save(transfer) => {
+                self.finish_save(transfer, answer);
+                return;
+            }
+            FileOperation::TranslationTemplate { bytes, write_on_answer } => {
+                self.finish_translation_template(&bytes, write_on_answer, answer);
+                return;
+            }
+            _ => {}
         }
         match answer {
             Picked::Paths(paths) => {

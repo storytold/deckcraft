@@ -24,6 +24,7 @@ mod frame;
 mod input;
 mod keys;
 mod playback;
+pub(crate) mod translation;
 
 pub(crate) use commands::GRID_SPACING_RANGE;
 pub(crate) use control::AgentInput;
@@ -127,6 +128,10 @@ impl SlideApp {
         let (store, report) = craft::settings::SettingsStore::open_with(options);
         // PLAN: assumed DeckSettings { ui: UiState, prefs: Prefs } (shell-w12)
         let saved = store.get().clone().sanitized();
+        // Languages installed from translation files come first, so the saved `ui.language` resolves.
+        for (code, catalog) in saved.languages.iter().take(crate::i18n::user::MAX_LANGUAGES) {
+            crate::i18n::user::install_saved(code, catalog);
+        }
         let mut session = Session::default();
         session.prefs = saved.prefs;
         let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
@@ -208,6 +213,7 @@ impl SlideApp {
             sorter: Default::default(),
             recent_checked: HashMap::new(),
             pending_files: Vec::new(),
+            translation_report: None,
             host_start: None,
             store,
             intake,
@@ -262,6 +268,11 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
+    }
+
+    /// Displays a transient message in the status bar, in the interface language.
+    pub(crate) fn set_status_message(&mut self, message: crate::i18n::Message) {
+        self.set_status(message.shown());
     }
 
     /// Enables the desktop's automatic release check.
