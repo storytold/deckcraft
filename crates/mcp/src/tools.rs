@@ -476,15 +476,15 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "key" => {
             let mut p = a.get("mods").cloned().filter(Value::is_object).unwrap_or(json!({}));
             p["key"] = a.get("key").cloned().unwrap_or_default();
-            wrap(b.call("ui.key", p))
+            wrap(b.call("engine.key", p))
         }
-        "type_text" => wrap(b.call("ui.text", a)),
+        "type_text" => wrap(b.call("engine.text", a)),
         "screenshot" => {
             if !b.has_ui() {
                 return ToolResult::error(format!("screenshot: {NEEDS_APP}. Use render_slide to see a slide headlessly."));
             }
-            match b.call("ui.screenshot", json!({"base64": true})) {
-                Ok(v) => match v.get("png").and_then(Value::as_str) {
+            match b.call("ui.screenshot", json!({})) {
+                Ok(v) => match v.get("base64").and_then(Value::as_str) {
                     Some(png) => ToolResult::image(png.to_string(), &json!({"width": v.get("width"), "height": v.get("height")})),
                     None => ToolResult::json(&v),
                 },
