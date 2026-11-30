@@ -606,11 +606,15 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms } => {
+                UiRequest::Media { action, shape, ms, slide } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on the editor's slide, also while a show runs.
-                    if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
+                    // The command resolved `shape` on the editor's slide when it ran, also while a
+                    // show runs; a slide change after it in the same batch doesn't move it.
+                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) {
                         self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
+                        if owner == media::Owner::Editor {
+                            self.note_editor_media(shape, slide);
+                        }
                     }
                 }
             }

@@ -267,6 +267,27 @@ fn a_clip_played_in_the_same_batch_as_a_slide_change_keeps_playing() {
     assert!(h.state().media.is_playing(id), "the clip plays");
 }
 
+/// A script or MCP client that starts a clip and then changes slide before the next frame: the
+/// play is measured from the slide it was issued on, so the clip stops, and a clip with the same
+/// shape id on the new slide isn't started in its place.
+#[test]
+fn a_clip_played_then_left_in_the_same_batch_stops() {
+    let (mut h, id, _) = clip_and_rect();
+    select(&mut h, &[]);
+    h.state_mut().run("media.play", json!({"id": id.0})).unwrap();
+    h.state_mut().run("slide.new", json!({"layout": "blank"})).unwrap();
+    h.state_mut()
+        .session
+        .edit(|doc, sel| {
+            let same = doc.slides[sel.slide - 1].shapes.iter().find(|x| x.id == id).cloned().unwrap();
+            std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shapes.push(same);
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert!(h.state().media.status(id).is_none(), "nothing plays after leaving the clip's slide");
+}
+
 /// A clip played with nothing selected, then selected and deselected, stops at the deselection,
 /// although the selection is back where it was when the clip started.
 #[test]

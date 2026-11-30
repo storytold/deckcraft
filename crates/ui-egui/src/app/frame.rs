@@ -76,14 +76,16 @@ impl SlideApp {
         }
     }
 
-    /// Record where the editor is for the voice of `id` just started from the editor (its media
-    /// bar), so a slide or selection change before the next tick is measured from here.
-    pub(crate) fn note_editor_media(&mut self, id: deckcraft_model::ShapeId) {
+    /// Record where the editor was for the voice of `id` just started from the editor (its media
+    /// bar, or a `media.*` command run on slide index `slide`), so a slide or selection change
+    /// before the next tick is measured from there.
+    pub(crate) fn note_editor_media(&mut self, id: deckcraft_model::ShapeId, slide: usize) {
         let (Some(d), Some(play)) = (self.session.active(), self.media.play_count(id)) else { return };
         if self.media.owner(id) != Some(media::Owner::Editor) || self.media_seen.get(&id).is_some_and(|(p, ..)| *p == play) {
             return;
         }
-        let (slide, selected) = editor_place(d);
+        let (now, selected) = editor_place(d);
+        let slide = now.and(d.doc.slides.get(slide).map(|s| s.id));
         self.media_seen.insert(id, (play, slide, selected));
     }
 
