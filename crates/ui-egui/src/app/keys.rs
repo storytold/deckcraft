@@ -1,4 +1,4 @@
-use super::clipboard::OBJECTS_MARKER;
+use super::clipboard::is_objects_marker;
 use super::{Mods, SlideApp, Value, backstage, json, menus};
 use crate::framework::widget_has_keyboard;
 
@@ -139,15 +139,18 @@ impl SlideApp {
                 egui::Event::Copy => self.publish_clipboard(ctx, false),
                 egui::Event::Cut => self.publish_clipboard(ctx, true),
                 egui::Event::Paste(text) => {
-                    // Our own marker for objects without text: paste what the session copied.
-                    let text = if text == OBJECTS_MARKER { String::new() } else { text };
+                    let local_objects = self.objects_marker.as_deref() == Some(text.as_str());
+                    if is_objects_marker(&text) && !local_objects {
+                        self.set_status("Pasting objects from another window or an older copy is not supported.");
+                        continue;
+                    }
                     // A picture (TIFF from Keynote, a screenshot) lands when the paste has no text.
                     // Text keeps its HTML (bold, italic, underline) when the host can read it.
-                    let html = self.services.clipboard_html.as_mut().and_then(|f| f()).filter(|h| !h.is_empty());
+                    let html = if local_objects { None } else { self.services.clipboard_html.as_mut().and_then(|f| f()).filter(|h| !h.is_empty()) };
                     // egui 0.37 sends `PasteImage` directly; the services fallback stays for
                     // integrations that still send an empty `Paste`, and for a browser's Copy
                     // Image, whose text is only the picture's link. Never insert twice.
-                    let wants_picture = text.is_empty() || super::clipboard::names_a_picture(&text, html.as_deref());
+                    let wants_picture = !local_objects && (text.is_empty() || super::clipboard::names_a_picture(&text, html.as_deref()));
                     let img = if wants_picture && !pasted_image_event { self.services.clipboard_image.as_mut().and_then(|f| f()) } else { None };
                     let revision = self.session.active().map(|d| d.revision);
                     let r = match img {
@@ -155,7 +158,7 @@ impl SlideApp {
                             .session
                             .execute("insert.picture", &json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})),
                         None => {
-                            let mut params = json!({"text": text});
+                            let mut params = if local_objects { json!({}) } else { json!({"text": text}) };
                             if let Some(h) = html {
                                 params["html"] = Value::String(h);
                             }

@@ -160,6 +160,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 
 | Date | What landed |
 |---|---|
+| 2026-11-30 | Clipboard: textless-object copies and cuts carry a fresh invisible identity, keeping Ctrl+V delivered while rejecting another window's or an older copy's marker instead of pasting stale local objects (#1858). The current local marker still pastes its objects; cross-window object transfer remains unsupported. Explicit empty engine paste text continues to use the internal clipboard. Headless regressions and an isolated native two-window Ctrl+C/Ctrl+V check cover the marker paths |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
 | 2026-11-15 | DeckCraft v0.19.0 version preparation (#2134); the SmartArt and WordArt display names become Diagram and Decorative Text in DeckCraft's own feature labels — commands, contextual tab labels and messages — with the neutral labels guarded by tests; the wasm32 build no longer refers to the native-only opening generation (#1954); the control-protocol method reference is corrected (#2132) |

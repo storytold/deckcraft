@@ -241,6 +241,23 @@ fn clipboard_copy_paste_shapes_and_slides() {
     assert!(s.doc().unwrap().doc.validate().is_empty());
 }
 
+/// An explicitly empty host text is not a request to insert an empty text box (#1858).
+#[test]
+fn empty_external_text_pastes_the_copied_shape() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let original = s.clipboard.shapes[0].clone();
+    let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    s.execute("edit.paste", &json!({"text": ""})).unwrap();
+    let shapes = &s.doc().unwrap().current_slide().unwrap().shapes;
+    assert_eq!(shapes.len(), before + 1);
+    let pasted = shapes.last().unwrap();
+    assert_ne!(pasted.id, original.id);
+    assert_eq!(pasted.kind, original.kind);
+    assert_eq!(pasted.text, original.text, "the copied words survive, not an empty text box");
+}
+
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
 /// same place, on its own slide offset as any paste there is. Its box is mapped out through each
 /// group around it, however the groups were moved, stretched, turned or flipped. Before, the

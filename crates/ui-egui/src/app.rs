@@ -21,8 +21,6 @@ mod input;
 mod keys;
 mod playback;
 
-#[cfg(test)]
-pub(crate) use clipboard::{OBJECTS_MARKER, system_clipboard_text};
 pub(crate) use document_focus::DocumentFocus;
 #[cfg(test)]
 pub(crate) use files::web_image_files;
@@ -92,6 +90,7 @@ impl SlideApp {
             framework_dialogs: craft_ui::dialog::DialogHost::new(),
             framework_host: crate::framework::host(),
             pending_copy: None,
+            objects_marker: None,
             capture: capture::Capture::default(),
             styled: false,
             restyle: true,
