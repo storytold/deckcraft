@@ -116,7 +116,7 @@ fn inherited_text_shadow_is_shown_in_text_options() {
     let mut app = SlideApp::new(s, Services::default());
     app.ui.pane = Some("format".into());
     app.ui.format_tab = "text".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -134,4 +134,105 @@ fn inherited_text_shadow_is_shown_in_text_options() {
     h.state_mut().ui.format_tab = "effects".into();
     h.run_steps(2);
     assert_eq!(h.get_by_label("No shadow").accesskit_node().toggled(), Some(Toggled::True));
+}
+
+#[test]
+fn shape_owned_theme_effects_are_editable_and_can_reset_to_theme() {
+    let mut h = harness();
+    h.state_mut()
+        .session
+        .edit(|doc, sel| {
+            std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.effects = vec![Effects { soft_edge: Some(5.0), ..Default::default() }];
+            let sh = std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.iter_mut().find(|s| sel.shapes.contains(&s.id)).unwrap();
+            sh.effects = None;
+            sh.style.get_or_insert_with(|| deckcraft_model::style::ShapeStyle::accent(deckcraft_model::SchemeSlot::Accent1)).effect_ref.0 = 1;
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert!(!h.get_by_label("Reset Effects").accesskit_node().is_disabled());
+    assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().toggled(), Some(Toggled::True));
+    click(&mut h, "10 pt soft edges");
+    assert_eq!(effects(&h).soft_edge, Some(10.0));
+    click(&mut h, "Reset Effects");
+    assert!(h.state().session.active().unwrap().selected_shapes()[0].effects.is_none());
+    assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().toggled(), Some(Toggled::True));
+}
+
+#[test]
+fn text_options_scan_later_runs_and_only_the_selected_span() {
+    use deckcraft_model::text::{Paragraph, Run, TextBody};
+    let mut h = harness();
+    h.state_mut().session.execute("shape.effects", &json!({"shadow": "outer"})).unwrap();
+    let shadow = effects(&h).outer_shadow.unwrap();
+    h.state_mut()
+        .session
+        .edit(|doc, sel| {
+            let sh = std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.iter_mut().find(|s| sel.shapes.contains(&s.id)).unwrap();
+            let plain = Run::new("plain");
+            let mut shaded = Run::new("shadow");
+            shaded.props.shadow = Some(shadow.clone());
+            sh.text = Some(TextBody {
+                paragraphs: vec![
+                    Paragraph { runs: vec![plain.clone()], ..Default::default() },
+                    Paragraph { runs: vec![plain, shaded], ..Default::default() },
+                ],
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    h.state_mut().ui.format_tab = "text".into();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Text shadow").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(!h.get_by_label("Text shadow").accesskit_node().is_disabled());
+    h.state_mut()
+        .session
+        .select(|_, sel| {
+            sel.text = Some(deckcraft_engine::TextSel { shape: sel.shapes[0], anchor: (1, 0), caret: (1, 5), ..Default::default() });
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Text shadow").accesskit_node().toggled(), Some(Toggled::False));
+    h.state_mut()
+        .session
+        .select(|_, sel| {
+            let text = sel.text.as_mut().unwrap();
+            text.anchor = (1, 5);
+            text.caret = (1, 11);
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Text shadow").accesskit_node().toggled(), Some(Toggled::True));
+}
+
+#[test]
+fn layout_owned_shape_effects_remain_read_only() {
+    let mut h = harness();
+    h.state_mut()
+        .session
+        .edit(|doc, sel| {
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let sh = slide.shapes.iter_mut().find(|s| sel.shapes.contains(&s.id)).unwrap();
+            sh.ph = Some(deckcraft_model::Placeholder {
+                kind: deckcraft_model::PhType::Body,
+                idx: 7,
+                vertical: false,
+                size: None,
+                has_custom_prompt: false,
+            });
+            sh.style = None;
+            sh.effects = None;
+            let mut placeholder = sh.clone();
+            placeholder.effects = Some(Effects { soft_edge: Some(5.0), ..Default::default() });
+            let layout_id = slide.layout;
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            master.layouts.iter_mut().find(|l| l.id == layout_id).unwrap().shapes.push(placeholder);
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_label("Reset Effects").accesskit_node().is_disabled());
+    assert!(h.get_by_label("10 pt soft edges").accesskit_node().is_disabled());
+    assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().toggled(), Some(Toggled::True));
 }

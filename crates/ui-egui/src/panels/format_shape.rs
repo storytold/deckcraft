@@ -57,42 +57,48 @@ pub(crate) fn resolved_shape_effects(app: &SlideApp, sh: &deckcraft_model::Shape
         && let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&d.doc, slide)
         && let (Some(inherited_fx), _) = deckcraft_model::resolve::effects(&ctx, sh)
     {
-        return (inherited_fx, true);
+        // A theme reference on this shape is owned here, not inherited from a placeholder.
+        return (inherited_fx, sh.style.is_none());
     }
     (deckcraft_model::style::Effects::default(), false)
 }
 
-/// Text effects for a shape's runs, resolved from the first run or its layout/master list style (#1661).
-/// Returns `(effects, is_inherited)`.
+/// Text effects in the selected formatting span, or all runs when the shape is selected (#1661).
+/// Returns a representative shadow and whether any displayed shadow comes from a text style.
 pub(crate) fn resolved_text_effects(app: &SlideApp, sh: &deckcraft_model::Shape) -> (deckcraft_model::style::Effects, bool) {
     let mut fx = deckcraft_model::style::Effects::default();
+    let Some(t) = &sh.text else { return (fx, false) };
+    let state = app.session.active();
+    let ctx = state.and_then(|d| d.current_slide().and_then(|slide| deckcraft_model::resolve::Ctx::for_slide(&d.doc, slide)));
+    let range = state.and_then(|d| {
+        d.selection
+            .text
+            .as_ref()
+            .filter(|s| s.shape == sh.id && s.cell.is_none() && !s.notes)
+            .map(|s| deckcraft_engine::cmd::text::format_range(d, s))
+    });
     let mut inherited = false;
-    if let Some(t) = &sh.text
-        && let Some(p) = t.paragraphs.first()
-    {
-        if let Some(r) = p.runs.first() {
-            if let Some(s) = &r.props.shadow {
-                fx.outer_shadow = Some(s.clone());
-                return (fx, false);
+    for (pi, p) in t.paragraphs.iter().enumerate() {
+        let mut offset = 0;
+        let default = deckcraft_model::text::RunProps::default();
+        // Empty paragraphs can also paint text-style effects at the insertion point.
+        for (props, len) in p.runs.iter().map(|r| (&r.props, r.char_len())).chain(p.runs.is_empty().then_some((&default, 0))) {
+            let start = (pi, offset);
+            offset += len;
+            let end = (pi, offset);
+            if let Some((a, b)) = range
+                && !((a == b && start <= a && a <= end) || (start < b && end > a))
+            {
+                continue;
             }
-            if let Some(s) = &r.props.inner_shadow {
-                fx.inner_shadow = Some(s.clone());
-                return (fx, false);
-            }
-        }
-        if let Some(d) = app.session.active()
-            && let Some(slide) = d.current_slide()
-            && let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&d.doc, slide)
-        {
-            let def_r = deckcraft_model::text::RunProps::default();
-            let r = p.runs.first().map(|r| &r.props).unwrap_or(&def_r);
-            let resolved = deckcraft_model::resolve::run(&ctx, sh, p, r);
-            if let Some(s) = resolved.shadow {
-                fx.outer_shadow = Some(s);
-                inherited = true;
-            } else if let Some(s) = resolved.inner_shadow {
-                fx.inner_shadow = Some(s);
-                inherited = true;
+            let resolved = ctx.as_ref().map(|ctx| deckcraft_model::resolve::run(ctx, sh, p, props));
+            let r = resolved.as_ref().unwrap_or(props);
+            if r.shadow.is_some() || r.inner_shadow.is_some() {
+                if fx.outer_shadow.is_none() && fx.inner_shadow.is_none() {
+                    fx.outer_shadow = r.shadow.clone();
+                    fx.inner_shadow = r.inner_shadow.clone();
+                }
+                inherited |= props.shadow.is_none() && props.inner_shadow.is_none();
             }
         }
     }
