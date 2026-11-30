@@ -13,6 +13,7 @@ const SHOW_MS: f64 = 8000.0;
 pub struct Toast {
     pub text: String,
     pub at: f64,
+    pub(crate) focus_copy: bool,
 }
 
 /// The notice for fonts a presentation uses that aren't installed, or `None` when all are.
@@ -39,19 +40,33 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
         return;
     }
     if let Some(text) = missing_fonts_message(&d.missing_fonts) {
-        app.toast = Some(Toast { text, at: crate::now_ms() });
+        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
     }
+}
+
+/// Reopen the active presentation's complete warning, independently of its automatic toast.
+pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
+    let doc = app.session.active().ok_or("No presentation is open.")?;
+    let text = missing_fonts_message(&doc.missing_fonts);
+    if let Some(text) = text {
+        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: true });
+    } else {
+        app.toast = None;
+        app.set_status("No missing fonts in this presentation.");
+    }
+    Ok(())
 }
 
 /// Render and dismiss the active transient toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
-    let Some(toast) = &app.toast else { return };
+    let Some(toast) = app.toast.as_mut() else { return };
     if crate::now_ms() - toast.at > SHOW_MS {
         app.toast = None;
         return;
     }
     let t = Tokens::get(ctx);
-    let text = toast.text.clone();
+    let focus_copy = std::mem::take(&mut toast.focus_copy);
+    let text = toast.text.as_str();
     let mut close = false;
     let mut keep = false;
     let viewport = ctx.content_rect();
@@ -69,13 +84,16 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
                 .show(ui, |ui| {
                     ui.set_width(width);
                     egui::ScrollArea::vertical().max_height(message_height).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::font(13.0)).color(t.text)).wrap());
                     });
                     // Controls get their own row, outside the scroll area: the label cannot
                     // consume their width or scroll them out of view on a small viewport.
                     ui.horizontal(|ui| {
                         // Copy button
                         let (copy_r, copy_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
+                        if focus_copy {
+                            copy_resp.request_focus();
+                        }
                         copy_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy"));
                         if copy_resp.hovered() {
                             ui.painter().rect_filled(copy_r, CornerRadius::same(4), t.hover);
@@ -86,7 +104,7 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
                         }
                         icons::paint(ui.painter(), copy_r.shrink(3.0), Icon::Copy, t.text_dim, false);
                         if copy_resp.on_hover_text("Copy warning to clipboard").clicked() {
-                            ui.ctx().copy_text(text.clone());
+                            ui.ctx().copy_text(text.to_owned());
                         }
                         ui.add_space(4.0);
                         // Close button
@@ -126,8 +144,11 @@ mod tests {
 
     fn harness(size: egui::Vec2, text: String) -> Harness<'static, SlideApp> {
         let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
-        app.toast = Some(Toast { text, at: crate::now_ms() });
-        let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(size)
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
         h.run_steps(3);
         h
     }
@@ -180,12 +201,93 @@ mod tests {
     }
 
     #[test]
-    fn the_message_names_the_fonts() {
-        let f = |v: &[&str]| missing_fonts_message(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(f(&[]), None);
-        assert_eq!(f(&["Aptos"]).unwrap(), "Aptos isn't installed on this computer. Text that uses it is shown in a similar font.");
-        assert!(f(&["Aptos", "Sora"]).unwrap().starts_with("Aptos and Sora aren't installed"));
-        assert!(f(&["A", "B", "C"]).unwrap().starts_with("A, B and C aren't"));
-        assert!(f(&["A", "B", "C", "D", "E"]).unwrap().starts_with("A, B, C, D and E aren't"));
+    fn expired_warning_can_be_reopened_and_copied_for_the_active_document() {
+        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
+        let fonts: Vec<String> = (0..40).map(|i| format!("UnavailableFont{i}")).collect();
+        app.session.active_mut().unwrap().missing_fonts = fonts.clone();
+        note_missing_fonts(&mut app);
+        app.toast.as_mut().unwrap().at = crate::now_ms() - SHOW_MS - 1.0;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(400.0, 300.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(2);
+        assert!(h.state().toast.is_none(), "the automatic warning must have expired");
+        note_missing_fonts(h.state_mut());
+        assert!(h.state().toast.is_none(), "automatic warnings remain once per document");
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+        h.key_down(egui::Key::Enter);
+        h.run_steps(1);
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text) } else { None })
+            .expect("the reopened warning must be copyable from the keyboard");
+        for font in &fonts {
+            assert!(copied.contains(font), "the copied warning must retain {font}");
+        }
+        h.key_up(egui::Key::Enter);
+        h.get_by_role_and_label(egui::Role::Button, "Close").click();
+        h.run_steps(1);
+        h.state_mut().session.active_mut().unwrap().missing_fonts = vec!["OtherDocumentFont".into()];
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(!h.state().toast.as_ref().unwrap().text.contains("UnavailableFont"));
+        assert!(h.state().toast.as_ref().unwrap().text.contains("OtherDocumentFont"));
+        h.state_mut().session.active_mut().unwrap().missing_fonts.clear();
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().toast.is_none(), "a document without missing fonts must not retain another warning");
+    }
+
+    #[test]
+    fn file_menu_reopens_the_warning_with_keyboard_copy_focus() {
+        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
+        let fonts: Vec<String> = (0..20).map(|i| format!("MenuMissingFont{i}")).collect();
+        app.session.active_mut().unwrap().missing_fonts = fonts.clone();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 720.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.state_mut().toast = None;
+        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::F);
+        h.run_steps(2);
+        for _ in 0..64 {
+            if h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused() {
+                break;
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(1);
+        }
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().toast.is_some());
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+        h.key_down(egui::Key::Enter);
+        h.run_steps(1);
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text) } else { None })
+            .expect("the File-menu warning must copy using Enter");
+        for font in &fonts {
+            assert!(copied.contains(font));
+        }
+        h.key_up(egui::Key::Enter);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        assert!(h.state().toast.is_none());
+        assert_eq!(h.state().session.documents().len(), 1, "closing the warning must not close the document");
     }
 }

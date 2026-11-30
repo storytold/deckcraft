@@ -227,13 +227,15 @@ impl SlideApp {
             }
             "app.about" => self.dialog = Some(dialogs::Dialog::new("about")),
             "app.checkUpdates" => {
+                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
                 #[cfg(not(target_arch = "wasm32"))]
-                updates_ui::request_check(self);
+                updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
                 return Err("updates are handled by the browser: reload the page".into());
             }
             "app.palette" => self.palette = Some((String::new(), 0)),
             "app.preferences" => self.dialog = Some(dialogs::Dialog::new("preferences")),
+            "app.missingFonts" => crate::toast::reopen_missing_fonts(self)?,
             "app.openDialog" => self.pick_and_open(),
             "app.insertPictureDialog" => self.pick_and_insert("picture", "insert.picture"),
             "app.smartArtPictureDialog" => {
