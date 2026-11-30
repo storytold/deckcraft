@@ -94,6 +94,16 @@ fn a_field_left_as_shown_keeps_each_text_box_s_own_value() {
     assert_eq!(columns_of_each(&h), before);
 }
 
+/// The bug this prevents: opening Columns with the earlier dialog's `spacing` in inches applied that number in points.
+#[test]
+fn an_opening_spacing_is_in_inches() {
+    let mut h = harness();
+    dialog_method(&mut h, "ui.dialog.open", json!({"id": "columns", "fields": {"spacing": 0.5}}));
+    h.run_steps(2);
+    confirm(&mut h);
+    assert_eq!(columns_of(&h).1, Some(0.5 * 72.0));
+}
+
 fn field(h: &Harness<'_, SlideApp>, key: &str) -> Option<Value> {
     super::inspect(&h.ctx).as_array()?.iter().find(|dialog| dialog["key"] == "columns")?.get("fields")?.get(key).cloned()
 }

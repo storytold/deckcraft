@@ -69,6 +69,19 @@ fn paragraph_button_aligns_text_in_one_undo() {
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), undo);
 }
 
+/// The bug this prevents: opening Paragraph with the fields the earlier dialog took (`before` in inches, `align:
+/// right`) was refused or set the indent in points.
+#[test]
+fn opening_fields_as_the_earlier_dialog_took_them_apply() {
+    let mut h = harness();
+    dialog(&mut h, "ui.dialog.open", json!({"id": "paragraph", "fields": {"before": "0.5", "align": "right"}}));
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+    assert_eq!(align_of(&h).as_deref(), Some(deckcraft_model::text::Align::Right.xml()));
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selected_shapes()[0].text.as_ref().unwrap().paragraphs[0].props.margin_left, Some(0.5 * 72.0));
+}
+
 /// Paragraph-dialog tab settings apply the chosen stop and return to the paragraph controls.
 #[test]
 fn tabs_from_paragraph_applies_a_stop_and_returns() {
