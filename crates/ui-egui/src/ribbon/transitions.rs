@@ -9,7 +9,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::ContentPainterCx;
@@ -70,10 +70,16 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .collect();
             let mut more_pick = None;
             let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-                if let Some(i) = grid_pick(ui, TileGrid::new("Transitions").groups(&groups).card_columns(8), all.len(), more_selected, |i| {
-                    let x = all[i];
-                    Tile::new(x.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_transition_tile(cx, r, x.0))
-                }) {
+                if let Some(i) = grid_pick(
+                    ui,
+                    TileGrid::new("Transitions").groups(&groups).card_columns(8).thumb_size(ThumbSize::Large),
+                    all.len(),
+                    more_selected,
+                    |i| {
+                        let x = all[i];
+                        Tile::new(x.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_transition_tile(cx, r, x.0))
+                    },
+                ) {
                     more_pick = Some(all[i].0.to_string());
                     cx.request_close();
                 }

@@ -7,11 +7,11 @@ use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::fonts::FontRef;
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, FacePaint, PaintShape};
 use craft::ui::style::DataColor;
-use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+use craft::ui::tile_grid::{CaptionPlace, PictureEdge, Tile, TileGrid, TileGroup};
 use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -132,7 +132,13 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     deckcraft_color::SchemeSlot::Dk2,
                     deckcraft_color::SchemeSlot::Dk1,
                 ];
-                let grid = TileGrid::new("Background Styles").natural_height(true).card_columns(4).caption(CaptionPlace::None);
+                let grid = TileGrid::new("Background Styles")
+                    .natural_height(true)
+                    .card_columns(4)
+                    .thumb_size(ThumbSize::Large)
+                    .aspect(12.0 / 7.0)
+                    .picture_edge(PictureEdge::Framed)
+                    .caption(CaptionPlace::None);
                 if let Some(index) = grid_pick(ui, grid, 12, None, |i| {
                     let base = theme::to_color32(scheme.get(slots[i % 4]));
                     let shade = match i / 4 {

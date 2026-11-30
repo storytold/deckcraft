@@ -2,7 +2,7 @@ use super::{SlideApp, Ui, Value, json};
 use crate::theme;
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::{Picture, PictureSize};
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{DataColor, TypeRole, UiTokens};
@@ -426,6 +426,7 @@ pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
     let out = TileGrid::new("Quick Styles")
         .natural_height(true)
         .card_columns(slots.len())
+        .thumb_size(ThumbSize::Large)
         .aspect(QUICK_STYLE_ASPECT)
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
