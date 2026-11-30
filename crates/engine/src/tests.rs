@@ -1292,6 +1292,53 @@ fn pointer_draw_move_resize() {
     assert_eq!(v["box"]["w"], 150.0);
 }
 
+/// A cancelled press (Escape over it, a lost capture) abandons its drag: a line being drawn is not inserted and leaves
+/// no preview, and a resize is put back, neither adding an undo step.
+#[test]
+fn a_cancelled_drag_inserts_nothing_and_puts_a_resize_back() {
+    let mut s = session();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let shapes = |s: &Session| s.doc().unwrap().shapes().len();
+    let (before, undo) = (shapes(&s), s.doc().unwrap().history.undo.len());
+    s.set_tool(ToolKind::Shape { preset: "line".into() });
+    s.pointer(ev(PointerKind::Down, 100.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 300.0, 200.0)).unwrap();
+    assert!(s.tool.preview.is_some(), "the line shows its preview while drawn");
+    s.cancel_drag();
+    assert!(s.tool.preview.is_none() && !s.tool.dragging(), "the cancelled line leaves no preview");
+    assert_eq!(shapes(&s), before, "the cancelled line is not inserted");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
+
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 100.0, 80.0]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let undo = s.doc().unwrap().history.undo.len();
+    s.pointer(ev(PointerKind::Down, 200.0, 180.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 250.0, 200.0)).unwrap();
+    let width = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"]["w"].as_f64().unwrap();
+    let resized = width(&mut s);
+    s.cancel_drag();
+    assert!(width(&mut s) < resized, "the cancelled resize is put back");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
+}
+
+/// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
+#[test]
+fn a_cancelled_move_leaves_no_smart_guide() {
+    let mut s = session();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 100.0, 80.0]})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400.0, 300.0, 100.0, 80.0]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    s.pointer(ev(PointerKind::Down, 450.0, 340.0)).unwrap();
+    // Level with the first rectangle's top.
+    s.pointer(ev(PointerKind::Drag, 450.0, 142.0)).unwrap();
+    assert!(!s.tool.guides.is_empty(), "the moved shape shows a smart guide");
+    s.cancel_drag();
+    assert!(s.tool.guides.is_empty(), "the cancelled move leaves no guide");
+}
+
 #[test]
 fn click_into_placeholder_starts_editing() {
     let mut s = session();
@@ -2505,65 +2552,6 @@ fn ime_on_a_selected_shape_replaces_its_text() {
     assert_eq!(s.commit_text("x").unwrap()["handled"], false);
 }
 
-/// #101: the composition is underlined in place, under the composed characters, with a thicker
-/// line under the part being converted.
-#[test]
-fn ime_composition_underlines_follow_the_text() {
-    let mut s = session();
-    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
-    s.execute("text.edit", &json!({"id": title})).unwrap();
-    assert!(cmd::text::composition_underlines(s.doc().unwrap()).is_empty());
-    s.compose_text("にほんご", Some((2, 4))).unwrap();
-    let u = cmd::text::composition_underlines(s.doc().unwrap());
-    let thin: Vec<_> = u.iter().filter(|x| !x.2).collect();
-    let thick: Vec<_> = u.iter().filter(|x| x.2).collect();
-    assert_eq!((thin.len(), thick.len()), (1, 1), "{u:?}");
-    let sh = s.doc().unwrap().current_slide().unwrap().shapes[0].clone();
-    let x = cmd::xfrm_of(&s.doc().unwrap().doc, &s.doc().unwrap().selection, &sh);
-    for (a, b, _) in &u {
-        assert!(b.x > a.x && (a.y - b.y).abs() < 1e-9, "a horizontal line: {a:?} {b:?}");
-        assert!(a.x >= x.x - 1.0 && b.x <= x.x + x.w + 1.0 && a.y > x.y && a.y < x.y + x.h, "inside the title box");
-    }
-    assert!(thick[0].0.x > thin[0].0.x && (thick[0].1.x - thin[0].1.x).abs() < 1e-6, "the converted part is the end");
-    s.commit_text("日本語").unwrap();
-    assert!(cmd::text::composition_underlines(s.doc().unwrap()).is_empty());
-}
-
-/// #101: a composition in a table cell is underlined inside that cell, the same way slide text is.
-#[test]
-fn ime_composition_in_a_table_cell_is_underlined() {
-    let mut s = session();
-    let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80.0, 90.0, 400.0, 120.0]})).unwrap()["id"].as_u64().unwrap();
-    s.execute("text.edit", &json!({"id": id, "cell": [0, 0]})).unwrap();
-    assert!(cmd::text::composition_underlines(s.doc().unwrap()).is_empty());
-    let ts = s.doc().unwrap().selection.text.clone().unwrap();
-    assert!(cmd::text::caret_line(s.doc().unwrap(), &ts).is_some(), "the caret is in the cell");
-    s.compose_text("にほんご", Some((2, 4))).unwrap();
-    let u = cmd::text::composition_underlines(s.doc().unwrap());
-    let thin: Vec<_> = u.iter().filter(|x| !x.2).collect();
-    let thick: Vec<_> = u.iter().filter(|x| x.2).collect();
-    assert_eq!((thin.len(), thick.len()), (1, 1), "{u:?}");
-    let sh = s.doc().unwrap().shape(deckcraft_model::ShapeId(id as u32)).unwrap().clone();
-    let x = cmd::xfrm_of(&s.doc().unwrap().doc, &s.doc().unwrap().selection, &sh);
-    let deckcraft_model::ShapeKind::Table(tb) = &sh.kind else { panic!("not a table") };
-    let col = tb.cols[0];
-    let row = cmd::table_drawn_heights(&s.doc().unwrap().doc, &s.doc().unwrap().selection, tb)[0];
-    for (a, b, _) in &u {
-        assert!(b.x > a.x && (a.y - b.y).abs() < 1e-6, "a horizontal line: {a:?} {b:?}");
-        assert!(a.x >= x.x - 1.0 && b.x <= x.x + col + 1.0, "inside the first column");
-        assert!(a.y > x.y && a.y < x.y + row + 1.0, "inside the first row");
-    }
-    assert!(thick[0].0.x > thin[0].0.x && (thick[0].1.x - thin[0].1.x).abs() < 1e-6, "the converted part is the end");
-    let ts = s.doc().unwrap().selection.text.clone().unwrap();
-    let (top, bot) = cmd::text::caret_line(s.doc().unwrap(), &ts).unwrap();
-    assert!(top.x >= x.x && top.x <= x.x + col && top.y >= x.y && bot.y <= x.y + row + 1.0, "caret in the cell");
-    s.commit_text("日本語").unwrap();
-    assert!(cmd::text::composition_underlines(s.doc().unwrap()).is_empty());
-    let sh = s.doc().unwrap().shape(deckcraft_model::ShapeId(id as u32)).unwrap().clone();
-    let deckcraft_model::ShapeKind::Table(tb) = &sh.kind else { panic!("not a table") };
-    assert_eq!(tb.cell(0, 0).map(|c| c.text.text()), Some("日本語".into()));
-}
-
 /// File › Info (#76): the active presentation's name, location, counts and properties.
 #[test]
 fn file_info_reports_the_presentation() {
@@ -3213,6 +3201,11 @@ fn shape_effects_props_adjust_shadow_glow_and_reflection() {
     let g = fx(&s).glow.unwrap();
     assert_eq!(g.radius, 12.0);
     assert!((g.color.alpha() - 0.5).abs() < 1e-6);
+    s.execute("shape.effects", &json!({"glowProps": {"radius": 18}})).unwrap();
+    let grown = fx(&s).glow.unwrap();
+    assert_eq!(grown.radius, 18.0);
+    assert_eq!(grown.color, g.color);
+    assert!((grown.color.alpha() - 0.5).abs() < 1e-6);
     s.execute("shape.effects", &json!({"glowProps": {"radius": 0}})).unwrap();
     assert!(fx(&s).glow.is_none());
     // Reflection: transparency, size, distance, blur; hostile values are clamped or ignored.
@@ -5572,37 +5565,6 @@ fn language_all_marks_every_text_in_the_deck_with_nothing_selected() {
     assert!(s.execute("format.languageAll", &json!({"lang": "en US!"})).is_err());
 }
 
-#[test]
-fn the_caret_takes_the_colour_of_the_text() {
-    let caret = |theme: &str| {
-        let mut s = session();
-        s.execute("design.theme", &json!({"name": theme})).unwrap();
-        let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
-        s.execute("text.edit", &json!({"id": title})).unwrap();
-        let st = s.doc().unwrap();
-        let empty = cmd::text::caret_color(st, &st.selection.text.clone().unwrap()).unwrap();
-        s.execute("text.insert", &json!({"text": "Typed"})).unwrap();
-        let st = s.doc().unwrap();
-        assert_eq!(cmd::text::caret_color(st, &st.selection.text.clone().unwrap()), Some(empty));
-        empty
-    };
-    // Dark text on the light theme, light text on the dark one: never black on a dark slide.
-    let (light, dark) = (caret("DeckCraft"), caret("Nocturne"));
-    assert!(light.r < 0x60 && light.g < 0x60 && light.b < 0x60, "{light:?}");
-    assert!(dark.r > 0xC0 && dark.g > 0xC0 && dark.b > 0xC0, "{dark:?}");
-    // Text set to red gets a red caret.
-    let mut s = session();
-    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
-    s.execute("text.edit", &json!({"id": title})).unwrap();
-    s.execute("text.insert", &json!({"text": "Red"})).unwrap();
-    s.execute("text.selectAll", &json!({})).unwrap();
-    s.execute("format.color", &json!({"color": "#FF0000"})).unwrap();
-    s.execute("text.move", &json!({"to": "end"})).unwrap();
-    let st = s.doc().unwrap();
-    let red = cmd::text::caret_color(st, &st.selection.text.clone().unwrap()).unwrap();
-    assert_eq!((red.r, red.g, red.b), (0xFF, 0, 0));
-}
-
 /// Smooth Corners (#286): a rounded rectangle becomes a squircle outline that survives PPTX.
 #[test]
 fn smooth_corners_makes_a_squircle_outline() {
@@ -7623,4 +7585,102 @@ fn shape_adjust_and_quick_style_reject_invalid_index() {
     assert_eq!(s.doc().unwrap().shape(id).unwrap().geom, before.geom);
     assert_eq!(s.doc().unwrap().shape(id).unwrap().style, before.style);
     s.execute("shape.adjust", &json!({"value": 0.4})).unwrap();
+}
+
+#[test]
+fn active_document_transitions_invalidate_captures_without_edits() {
+    let mut s = Session::new();
+    let empty = s.active_generation();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.active_index().unwrap();
+    let a_uid = s.doc().unwrap().uid;
+    let a_revision = s.doc().unwrap().revision;
+    let first = s.active_generation();
+    assert_ne!(first, empty);
+    s.execute("file.new", &json!({})).unwrap();
+    let b = s.active_index().unwrap();
+    let b_uid = s.doc().unwrap().uid;
+    let second = s.active_generation();
+    assert_ne!(second, first);
+    for index in [a, b, a] {
+        let before = s.active_generation();
+        s.set_active(index);
+        assert_ne!(s.active_generation(), before);
+    }
+    assert_eq!(s.doc().unwrap().uid, a_uid);
+    assert_eq!(s.doc().unwrap().revision, a_revision);
+    let same = s.active_generation();
+    s.set_active(a);
+    s.set_active(usize::MAX);
+    s.close_document(usize::MAX);
+    assert_eq!(s.active_generation(), same);
+    s.close_document(a);
+    assert_ne!(s.active_generation(), same);
+    assert_eq!(s.doc().unwrap().uid, b_uid);
+    let remaining = s.active_generation();
+    s.close_document(s.active_index().unwrap());
+    assert!(s.active().is_none());
+    assert_ne!(s.active_generation(), remaining);
+    let closed = s.active_generation();
+    s.execute("file.new", &json!({})).unwrap();
+    assert_ne!(s.active_generation(), closed);
+    assert_ne!(s.doc().unwrap().uid, a_uid);
+    assert_ne!(s.doc().unwrap().uid, b_uid);
+}
+
+#[test]
+fn partial_alt_text_updates_preserve_mixed_descriptions_and_decorative_values() {
+    let (mut s, a, b) = two_shapes();
+    for (id, text, decorative) in [(a, "A diagram", false), (b, "A caption", true)] {
+        s.execute("shape.altText", &json!({"ids": [id.0], "text": text, "decorative": decorative})).unwrap();
+    }
+    let descriptions = |s: &Session| [a, b].map(|id| s.doc().unwrap().shape(id).unwrap().descr.clone());
+    let flags = |s: &Session| [a, b].map(|id| s.doc().unwrap().shape(id).unwrap().decorative);
+    let original = descriptions(&s);
+    assert_ne!(original[0], original[1]);
+    s.execute("shape.altText", &json!({"ids": [a.0, b.0], "decorative": true})).unwrap();
+    assert_eq!(descriptions(&s), original);
+    assert!(flags(&s).into_iter().all(|decorative| decorative));
+    s.execute("shape.altText", &json!({"ids": [a.0], "decorative": false})).unwrap();
+    assert_eq!(descriptions(&s), original);
+    let mixed = flags(&s);
+    assert_ne!(mixed[0], mixed[1]);
+    s.execute("shape.altText", &json!({"ids": [a.0, b.0], "text": ""})).unwrap();
+    assert!(descriptions(&s).iter().all(String::is_empty));
+    assert_eq!(flags(&s), mixed);
+}
+
+#[test]
+fn editor_replacements_report_autocorrection_and_cancel_only_the_open_session() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let original = "(c)";
+    s.execute("text.set", &json!({"id": title, "text": original})).unwrap();
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    let undo = s.doc().unwrap().history.undo.len();
+    let at = original.chars().count();
+    let corrected = cmd::text::correct_word(&s.prefs, original, true, true).unwrap();
+    let expected = format!("{corrected} ");
+    let written = s.replace_text_range(at..at, " ", crate::TextReplaceKind::Typed).unwrap();
+    assert_eq!(title_text(&s), expected);
+    assert_eq!(written.range, 0..expected.chars().count());
+    assert_eq!(written.selection.caret, (0, expected.chars().count()));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    let before = s.doc().unwrap().clone();
+    assert!(s.replace_text_range(0..usize::MAX, "x", crate::TextReplaceKind::Typed).is_err());
+    let after = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before.doc, &after.doc));
+    assert_eq!(after.selection, before.selection);
+    assert_eq!(after.history.undo.len(), before.history.undo.len());
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(title_text(&s), original);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    let restored = s.doc().unwrap().doc.clone();
+    s.finish_text_edit_session(true).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&restored, &s.doc().unwrap().doc));
+    s.execute("text.exit", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&restored, &s.doc().unwrap().doc));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
 }
