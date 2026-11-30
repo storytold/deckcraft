@@ -114,6 +114,13 @@ pub(super) fn pointer(app: &mut SlideApp, ui: &Ui, resp: &egui::Response, xf: Xf
         let _ = app.session.pointer(ev(PointerKind::Move));
     }
     let secondary = resp.hovered() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+    if resp.hovered()
+        && (primary || secondary)
+        && let Some(st) = app.session.active()
+    {
+        // The last selection surface owns Delete, even when the canvas selects the same shape.
+        ui.data_mut(|m| m.remove::<usize>(egui::Id::unique(("anim_pane_pick", st.uid, st.selection.slide))));
+    }
     let r = if secondary && !app.session.tool.dragging() {
         // Select what's under the pointer before the context menu opens (on release).
         app.session.pointer(ev(PointerKind::ContextClick))

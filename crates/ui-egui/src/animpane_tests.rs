@@ -21,13 +21,17 @@ fn harness() -> Harness<'static, SlideApp> {
     }
     let mut app = SlideApp::new(s, Services::default());
     app.ui.pane = Some("animation".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     h
 }
@@ -349,29 +353,49 @@ fn releasing_one_delete_key_keeps_the_other_keys_repeats_in_the_pane() {
     }
 }
 
-/// A stale pane pick consumes the entire held press, not just its first event.
+/// An invalid pane pick must not steal a fresh Delete from the canvas selection.
 #[test]
-fn held_delete_with_a_stale_pick_keeps_the_selected_shape() {
+fn stale_animation_pick_does_not_consume_canvas_delete() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {
         let mut h = harness();
         click_row(&mut h, 1, egui::PointerButton::Primary);
         let other = h.state().session.active().unwrap().current_slide().unwrap().animations[1].shape;
         h.state_mut().session.execute("edit.select", &json!({"ids": [other.0]})).unwrap();
-        h.event(delete_event(key, true, false));
-        h.run_steps(1);
-        for _ in 0..4 {
-            h.event(delete_event(key, true, true));
-            h.run_steps(1);
-        }
-        let st = h.state().session.active().unwrap();
-        assert_eq!(st.selection.shapes, vec![other]);
-        assert_eq!(st.current_slide().unwrap().shapes.len(), 2);
-        assert_eq!(st.current_slide().unwrap().animations.len(), 2);
-        h.event(delete_event(key, false, false));
-        h.run_steps(1);
         h.key_press(key);
         h.run_steps(2);
-        assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), 1);
+        let st = h.state().session.active().unwrap();
+        assert!(st.shape(other).is_none(), "the first fresh press deletes the canvas selection");
+        assert_eq!(st.current_slide().unwrap().animations.len(), 1);
+    }
+}
+
+#[test]
+fn clicking_same_shape_on_canvas_returns_delete_ownership_to_canvas() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut h = harness();
+        click_row(&mut h, 1, egui::PointerButton::Primary);
+        let id = h.state().session.active().unwrap().selection.shapes[0];
+        // A text box's frame selects the whole object; its interior intentionally edits text.
+        h.state_mut()
+            .session
+            .edit(|doc, sel| {
+                let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                slide.shapes.iter_mut().find(|shape| shape.id == id).unwrap().text_box = true;
+                Ok(())
+            })
+            .unwrap();
+        let p = h.state().slide_rect.unwrap().min + egui::vec2(70.0, 80.0) * h.state().canvas_scale;
+        h.hover_at(p);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().session.active().unwrap().selection.shapes, vec![id]);
+        assert!(h.state().session.active().unwrap().selection.text.is_none(), "the frame selects the object without editing");
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(h.state().session.active().unwrap().shape(id).is_none());
     }
 }
 
@@ -400,6 +424,7 @@ fn selecting_none_in_animations_gallery_removes_animation_and_keeps_shape() {
 
     // Select the first shape which has an animation.
     let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    let other = h.state().session.active().unwrap().current_slide().unwrap().animations[1].clone();
     h.state_mut().session.execute("edit.select", &json!({"ids": [first]})).unwrap();
     h.run_steps(2);
 
@@ -416,6 +441,7 @@ fn selecting_none_in_animations_gallery_removes_animation_and_keeps_shape() {
     assert_eq!(slide.shapes.len(), shape_count_before);
     // Shape's animation is removed.
     assert!(!slide.animations.iter().any(|a| a.shape.0 == first));
+    assert_eq!(slide.animations, vec![other], "None preserves effects on unselected shapes");
 }
 
 #[test]

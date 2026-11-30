@@ -1,5 +1,6 @@
 use super::clipboard::OBJECTS_MARKER;
 use super::{Mods, SlideApp, Value, backstage, json, menus};
+use crate::framework::widget_has_keyboard;
 
 impl SlideApp {
     /// The app shortcuts that still make sense on the empty File/start screen: create, open,
@@ -47,9 +48,12 @@ impl SlideApp {
         }
     }
 
-    /// Keyboard and clipboard for the slide (when no text field has focus).
+    /// Keyboard and clipboard for the slide (with nothing or the document window focused).
     pub(super) fn keyboard(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|i| i.events.clone());
+        let mut events = ctx.input(|i| i.events.clone());
+        if crate::framework::window_escape(ctx) {
+            events.push(crate::framework::ESCAPE_PRESS);
+        }
         // Ctrl+V with only an image on the clipboard: egui-winit sends no Paste event and swallows the
         // key press, so the release of a V press never seen is the paste. Tracked even while a text
         // field has focus, so that a V typed there is not taken for one.
@@ -77,26 +81,15 @@ impl SlideApp {
             // File-tab navigation and document-free shortcuts remain available.
             self.suspend_ime_reset(viewport);
             self.route_ime_controls_only(ctx, &events);
-            if self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) && ctx.memory(|m| m.focused().is_none()) {
+            if self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) && !widget_has_keyboard(ctx) {
                 self.route_backstage_keys(events);
             }
             self.drain_requests();
             return;
         }
         let modal = self.dialog.as_ref().is_some_and(|d| d.modal()) || self.palette.is_some();
-        // While slide text is being edited, the text owns the keyboard (#93). Tab and the arrow
-        // keys move egui's keyboard focus onto ordinary widgets (the window's drag handle, ribbon
-        // buttons), and that stray focus would swallow every later key and end text entry. Let it
-        // go; a real text field or an open menu keeps its keys.
-        if !modal
-            && self.session.active().is_some_and(|d| d.selection.text.is_some())
-            && !ctx.text_edit_focused()
-            && !ctx.any_popup_open()
-            && let Some(id) = ctx.memory(|m| m.focused())
-        {
-            ctx.memory_mut(|m| m.surrender_focus(id));
-        }
-        if ctx.memory(|m| m.focused().is_some()) || modal {
+        self.edited_text_takes_focus(ctx);
+        if widget_has_keyboard(ctx) || modal {
             release_anim_delete_latches(ctx, &events);
             // A stock field/modal/palette owns input now. Retire the custom fence, then visit
             // controls in raw order; stock text/key events are left for the stock widgets.
@@ -180,12 +173,6 @@ impl SlideApp {
                     }
                 }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    if key == egui::Key::Tab {
-                        // The slide has the keyboard, so Tab is ours (indent, tab character, next
-                        // shape). Left to egui it would also focus the first ribbon widget, and
-                        // every key after it would go there instead of the slide (#78).
-                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-                    }
                     if key == egui::Key::Escape && self.anim_preview.is_some() && !modifiers.command && !modifiers.ctrl && !modifiers.alt {
                         self.anim_preview = None;
                         continue;
@@ -226,7 +213,7 @@ impl SlideApp {
 
     /// Delete/Backspace with an effect picked in the Animation Pane: removes that effect and
     /// answers true. Not while slide text is being edited (the key edits the text, as in
-    /// PowerPoint) and not without a pick. A handled pick, including a stale one, arms
+    /// PowerPoint) and not without a current pick. A handled pick arms
     /// [`anim_delete_latch`] for this key until release.
     fn handle_anim_pane_delete(&mut self, ctx: &egui::Context, key: egui::Key) -> bool {
         if self.ui.pane.as_deref() != Some("animation") {
@@ -250,7 +237,7 @@ impl SlideApp {
                     None
                 } else {
                     let new_idx = i.min(sl.animations.len() - 1);
-                    let sh_id = sl.animations[new_idx].shape;
+                    let sh_id = sl.animations.get(new_idx)?.shape;
                     Some((new_idx, sh_id))
                 }
             });
@@ -262,6 +249,7 @@ impl SlideApp {
             }
         } else {
             ctx.data_mut(|m| m.remove::<usize>(pick_id));
+            return false;
         }
         ctx.data_mut(|m| m.insert_temp(anim_delete_latch(key), true));
         true
