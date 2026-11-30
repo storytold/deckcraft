@@ -1,5 +1,5 @@
 use super::arrange::{arrange_group, size_group};
-use super::galleries::{apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
+use super::galleries::{apply_fill, apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
 use super::{Icon, SlideApp, Ui, json};
 use crate::panels::color_row::{color_menu, take_color_answer};
 use craft::behavior::{Selection, SelectionChange};
@@ -238,17 +238,6 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-}
-
-fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
-    let params = match pick {
-        Some(color) => {
-            app.last_fill = cref_param(&color);
-            json!({"color": app.last_fill.clone()})
-        }
-        None => json!({"none": true}),
-    };
-    let _ = app.run("shape.fill", params);
 }
 
 fn apply_text_color(app: &mut SlideApp, command: &str, pick: Option<deckcraft_model::ColorRef>) {

@@ -279,6 +279,19 @@ pub(super) fn kurbo_flatten(path: &deckcraft_geom::BezPath, mut f: impl FnMut(Fl
     });
 }
 
+/// Applies a Shape Fill pick (Home and Shape Format), remembering a colour for the split button.
+pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
+    let params = match pick {
+        Some(color) => {
+            let color = cref_param(&color);
+            app.last_fill = color.clone();
+            json!({"color": color})
+        }
+        None => json!({"none": true}),
+    };
+    let _ = app.run("shape.fill", params);
+}
+
 fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
     let params = match pick {
         Some(color) => {
