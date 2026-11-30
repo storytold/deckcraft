@@ -20,6 +20,17 @@ impl SlideApp {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
             self.run_ui(id, &params)
+        } else if id == "edit.paste"
+            && params.get("text").is_none()
+            && params.get("html").is_none()
+            && self.session.active().is_some()
+            && !cfg!(target_arch = "wasm32")
+        {
+            // Native menus, ribbon and context menus need the host clipboard too, not merely
+            // this session's last copy. RequestPaste feeds the keyboard paste/image path.
+            // eframe's web host does not implement RequestPaste; keep its local paste there.
+            self.pending_paste = true;
+            Ok(json!({"requested": true}))
         } else if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
             // A page that keeps the files (`?host=parent`): Save by id (the command palette) goes
             // to the page like Ctrl+S. The engine would write to the presentation's path, which a
@@ -30,10 +41,11 @@ impl SlideApp {
         };
         match &r {
             // Copy and Cut from the ribbon, menus, the slide's context menu or the control channel
-            // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
+            // publish both formats on the next frame, just like Ctrl+C and Ctrl+X.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => {
                 if let Some(t) = v.get("text").and_then(Value::as_str) {
-                    self.pending_copy = Some(t.to_string());
+                    let html = v.get("html").and_then(Value::as_str).unwrap_or("");
+                    self.pending_copy = Some((t.to_string(), html.to_string()));
                 }
             }
             Ok(_) => {}

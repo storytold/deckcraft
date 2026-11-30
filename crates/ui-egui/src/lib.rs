@@ -309,8 +309,10 @@ pub struct SlideApp {
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who DeckCraft is to the framework's dialogs.
     framework_host: std::sync::Arc<craft_host::Host>,
-    /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.
-    pending_copy: Option<String>,
+    /// Plain text and HTML from Copy/Cut, published together on the next frame.
+    pending_copy: Option<(String, String)>,
+    /// Ask the host for the same clipboard events as the paste shortcut on the next frame.
+    pending_paste: bool,
     /// Bounded screenshot completion slots for the control channel (egui 0.37 callbacks).
     capture: capture::Capture,
     styled: bool,

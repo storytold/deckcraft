@@ -92,6 +92,7 @@ impl SlideApp {
             framework_dialogs: craft_ui::dialog::DialogHost::new(),
             framework_host: crate::framework::host(),
             pending_copy: None,
+            pending_paste: false,
             capture: capture::Capture::default(),
             styled: false,
             restyle: true,
@@ -241,6 +242,7 @@ impl SlideApp {
             // window that starts hidden must still apply a file picked before its first UI pass.
             self.drain_inbox();
         }
+        self.flush_clipboard(ctx);
         self.drain_screenshots();
         // `raw_input_hook` ran before this logic pass. This is normally a no-op now that
         // target-changing work is deferred for a live batch; it still covers a target change
@@ -365,9 +367,7 @@ impl SlideApp {
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
-        if let Some(t) = self.pending_copy.take() {
-            ctx.copy_text(t);
-        }
+        self.flush_clipboard(&ctx);
         self.drain_requests();
         doc_window::show(self, &ctx);
         self.perf.frame_ms = now_ms() - t0;

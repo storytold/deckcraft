@@ -350,9 +350,48 @@ fn slides_html(s: &Session) -> (String, Option<u64>) {
         return (visible, None);
     }
     let Ok(st) = s.doc() else { return (visible, None) };
-    let mut deck = (*st.doc).clone();
-    deck.slides = c.slides.iter().cloned().map(Arc::new).collect();
-    deck.media = c.media.clone();
+    // Paste consumes only slides and their direct media references. Keep neutral layout ids so
+    // checked loading does not repair them to a different id, not the source masters' content.
+    // Build an allowlist, never a clone: properties, kept package parts, tags, shows, raw XML,
+    // notes/handout masters and unused layouts must not become public clipboard HTML.
+    let masters = st
+        .doc
+        .masters
+        .iter()
+        .filter_map(|m| {
+            let layouts: Vec<_> = m
+                .layouts
+                .iter()
+                .filter(|l| c.slides.iter().any(|s| s.layout == l.id))
+                .map(|l| deckcraft_model::Layout { id: l.id, ..Default::default() })
+                .collect();
+            (!layouts.is_empty()).then(|| Arc::new(deckcraft_model::Master { id: m.id, layouts, ..Default::default() }))
+        })
+        .collect();
+    let mut deck = deckcraft_model::Presentation {
+        slide_size: st.doc.slide_size,
+        notes_size: st.doc.notes_size,
+        slides: c.slides.iter().cloned().map(Arc::new).collect(),
+        masters,
+        media: c.media.clone(),
+        notes_master: None,
+        handout_master: None,
+        sections: vec![],
+        custom_shows: vec![],
+        show: Default::default(),
+        header_footer: Default::default(),
+        props: Default::default(),
+        default_text_style: Default::default(),
+        first_slide_number: 1,
+        next_id: 0,
+        embedded_fonts: vec![],
+        table_styles: vec![],
+        tags: vec![],
+        kept_parts: vec![],
+        guides: vec![],
+        raw_ext: None,
+    };
+    deck.fix_next_id();
     match deckcraft_format::save(&deck) {
         Ok(bytes) if bytes.len().div_ceil(3) * 4 <= MAX_SLIDES_B64 => {
             let id = {
