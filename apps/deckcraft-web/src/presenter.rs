@@ -186,6 +186,6 @@ impl eframe::App for PopupApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive(ui.ctx());
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        AppShell::new(WindowKey::main()).page(true, SHOW_SCOPE, |ui, cx, app: &mut Self| app.page(ui, cx)).show(ui, self);
+        AppShell::new(WindowKey::main()).page(true, SHOW_SCOPE, |_| None, |ui, cx, app: &mut Self| app.page(ui, cx)).show(ui, self);
     }
 }
