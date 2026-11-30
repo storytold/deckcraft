@@ -1,5 +1,6 @@
 # File-format parity with PowerPoint
 
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (PR #1962: native Linux Save As / PDF export collision and fully typed retry evidence; documentation-only merge conflict resolution, no behavior or parity-score change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-09 · **Last updated:** 2026-11-09 · **Change:** minor (Save As and Export append the chosen extension to bare names and atomically refuse replacement of extension-adjusted destinations; parity scores unchanged; previous: trivial, a slide whose relationship is missing is reported in `lostSlides`; previous: minor (cell anchorCtr, vertOverflow/horzOverflow, compatLnSpc, normalizeH, thaiDist, table rtl, run altLang and reflection transforms round-trip; Reuse Slides brings referenced custom table styles; previous: minor (native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: seven owned PPTX corpus files, embedded fonts, EMF/WMF clip regions, threaded comments (#70), chart trendlines and workbooks (#335), SmartArt written as a diagram, tags and custom XML kept, picture export DPI; duplicated rows and headers folded; previous: trivial, lines in scaled groups, #233))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-20 · **Change:** trivial (WMF scale and offset mapping records place sub-pictures, #2069; previous: minor, empty notes slides are preserved on save and reopen, #2025; previous: minor, PowerPoint 97–2003 `.ppt`/`.pot`/`.pps` import; previous: trivial, a slide whose relationship is missing is reported in `lostSlides`; previous: minor (cell anchorCtr, vertOverflow/horzOverflow, compatLnSpc, normalizeH, thaiDist, table rtl, run altLang and reflection transforms round-trip; Reuse Slides brings referenced custom table styles; previous: minor (native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: seven owned PPTX corpus files, embedded fonts, EMF/WMF clip regions, threaded comments (#70), chart trendlines and workbooks (#335), SmartArt written as a diagram, tags and custom XML kept, picture export DPI; duplicated rows and headers folded; previous: trivial, lines in scaled groups, #233))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -43,6 +44,34 @@ without hard-link support refuse these adjusted saves safely. For numbered image
 fully typed name can replace numbered files without confirmation; use an empty directory for
 these exports. Engine path writes expose the same opt-in policy as `createNew: true`
 on `file.save`, `file.saveAs`, `file.saveTemplate` and `file.export`.
+
+### Native save-extension evidence (PR #1962, 2026-11-30)
+
+An actual Linux desktop build was exercised on a private X11 display (Xvfb, Mesa llvmpipe),
+using rfd's native Zenity/GTK fallback because no desktop portal was available in the isolated
+session. The picker's filename field was typed into; no picker service was mocked. The deck was
+created by `deckcraft-cli run` from an empty title slide and an original rectangle, with no
+imported media. The screenshot shows only DeckCraft's UI with its bundled open fallback fonts.
+
+- Save As, PowerPoint: typing `Quarterly` created `Quarterly.pptx`, not a bare file.
+  After adding a slide, selecting the same bare name refused the collision, left the existing
+  file's SHA-256 unchanged and kept the presentation dirty.
+- Retrying with `Quarterly.pptx` opened the native replacement prompt. The file remained
+  unchanged until Replace was accepted, then changed and the presentation became clean.
+- Create PDF: typing `QuarterlyExport` produced `QuarterlyExport.pdf` with a `%PDF-1.7`
+  header. After another edit, the same bare name was refused without changing the PDF.
+  Typing `QuarterlyExport.pdf` and accepting the native replacement prompt updated it;
+  export retained the presentation's own `.pptx` path and unsaved edits.
+- Focused regressions passed: three `save_extension_tests`, the backstage bare-name
+  Save As/export test, the engine late-destination policy test and the concurrent-writer test.
+  The actual CLI also saved a native deck and exported a PNG.
+
+![Native Linux Save As collision, existing destination preserved](images/save-collision.png)
+
+The screenshot's provenance is recorded in [ATTRIBUTION.md](../ATTRIBUTION.md).
+This is Linux evidence, not Windows validation. No native Windows runtime, Windows VM or Wine
+was available; the Windows bare-name Save As/export and fully typed retry check remains unrun.
+The hard-link and fully typed numbered-image limitations above remain unchanged.
 
 ## Pictures and media inside decks
 
@@ -131,6 +160,7 @@ the round trip even though DeckCraft doesn't model it.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-30 | trivial | PR #1962: preserve both documentation histories when merging frozen main; add actual native Linux collision screenshot and Save As/PDF export retry evidence. No behavior or parity-score change; native Windows remains unverified |
 | 2026-11-20 | trivial | WMF scale and offset mapping records place sub-pictures in their part of the frame: craft-metafile pinned past craft-libs #1816 (#2069) |
 | 2026-11-09 | minor | PowerPoint 97–2003 `.ppt`/`.pot`/`.pps` open (import only): masters, layouts from title masters, slides, text and styles, shapes, pictures, notes. Saving asks for a new name |
 | 2026-11-07 | trivial | A slide-list entry whose relationship is missing is reported in `lostSlides` like an unreadable slide part, so the deck opens as a repaired copy; slide lists over 10,000 entries are refused with an import-limit error rather than silently truncated (#1910) |
