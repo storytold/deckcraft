@@ -14,6 +14,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod animations;
 mod app_dirs;
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -409,6 +410,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             deckcraft_ui_egui::framework::install(&cc.egui_ctx, x11)?;
             deckcraft_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
+            let mut services = services;
+            services.animations_enabled = Some(animations::hook(&cc.egui_ctx));
             let mut app = SlideApp::new(Session::new(), services);
             // Presenter View asks winit how many displays there are when a show starts.
             #[cfg(all(unix, not(target_os = "macos")))]

@@ -1788,12 +1788,15 @@ dependencies = [
  "fmv-macos-events",
  "image",
  "log",
+ "objc2-app-kit 0.3.2",
  "rfd",
  "serde_json",
  "thiserror 2.0.21",
+ "windows 0.62.2",
  "winit",
  "winresource",
  "winsafe",
+ "zbus",
 ]
 
 [[package]]
