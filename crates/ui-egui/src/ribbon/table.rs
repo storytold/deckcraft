@@ -72,7 +72,8 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let mut more_pick = None;
         let mut body = |ui: &mut egui::Ui, cx: &mut BodyCx<'_>| {
             // Every style as a grid of swatches the size of the ribbon's, six to a row.
-            let grid = TileGrid::new("Table Styles").card_columns(6).column_rule(ColumnRule::Exactly(6)).thumb_size(ThumbSize::Large).natural_height(true);
+            let grid =
+                TileGrid::new("Table Styles").card_columns(6).column_rule(ColumnRule::Exactly(6)).thumb_size(ThumbSize::Large).natural_height(true);
             if let Some(style) =
                 style_grid(ui, grid, &styles, Some(&current), ThumbAspect::new(48, 36), |cx, rect, id| paint_table_style(cx, rect, id, &sc))
             {
