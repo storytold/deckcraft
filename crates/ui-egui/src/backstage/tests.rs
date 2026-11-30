@@ -400,6 +400,7 @@ fn host_save_as_under_the_same_name_returns_to_the_slide() {
         h.state().backstage.as_ref().is_some_and(|view| Arc::ptr_eq(&view.instance, &replacement)),
         "an old success cannot close a new File view"
     );
+    assert!(h.state().session.active().unwrap().path.is_some(), "the old save still completed");
 }
 
 #[test]
