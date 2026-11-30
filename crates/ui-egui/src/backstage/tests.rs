@@ -20,17 +20,21 @@ fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
 }
 
 fn harness_with_dt(app: SlideApp, dt: f32) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(dt).build_ui_state(
-        move |ui, app: &mut SlideApp| {
-            // Kittest disables animation after context setup; enable it in the timed fixture.
-            if dt < 0.1 {
-                ui.ctx().all_styles_mut(|style| style.animation_time = 0.15);
-            }
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(dt)
+        .build_ui_state(
+            move |ui, app: &mut SlideApp| {
+                // Kittest disables animation after context setup; enable it in the timed fixture.
+                if dt < 0.1 {
+                    ui.ctx().all_styles_mut(|style| style.animation_time = 0.15);
+                }
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     // The app keeps asking for frames, so step instead of run().
     h.run_steps(3);
     h
@@ -192,7 +196,7 @@ fn every_page_renders() {
 /// In a window narrower than the page's maximum width the New tiles stay inside the right margin (#1421).
 #[test]
 fn new_tiles_keep_the_right_margin_in_a_narrow_window() {
-    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 900.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1000.0, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -855,7 +859,7 @@ fn about_has_product_links_and_credits_without_account_controls() {
 /// At the 900-point minimum window width the About columns stack and Appearance stays on the page.
 #[test]
 fn about_appearance_stays_on_the_page_at_minimum_width() {
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 900.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
             app.ui(ui);
