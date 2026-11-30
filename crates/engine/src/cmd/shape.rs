@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shape Fill",
             ["Shape Format", "Shape Styles"],
             None,
-            "{color? | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]], kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} | transparency?: 0..1 | reset?: true, ids?}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
+            "{color? | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]] (one unreadable stop rejects the gradient), kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} | transparency?: 0..1 | reset?: true, ids?}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
             has_selection,
             fill
         ),
@@ -290,7 +290,9 @@ fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
         return Ok(Some(Some(Fill::solid(c))));
     }
     if let Some(g) = p.get("gradient") {
-        let gradient = gradient_param(g).ok_or_else(|| bad("shape.fill", "gradient needs at least two `stops`: [[0, \"#fff\"], [1, \"#000\"]]"))?;
+        let gradient = gradient_param(g).ok_or_else(|| {
+            bad("shape.fill", "gradient needs at least two `stops`, each a position and a valid color: [[0, \"#fff\"], [1, \"#000\"]]")
+        })?;
         return Ok(Some(Some(Fill::Gradient(gradient))));
     }
     if let Some(pt) = p.get("pattern") {
@@ -494,6 +496,23 @@ mod tests {
         let fill = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().fill.clone();
         let want = PatternFill { preset: "pct25".into(), fg: ColorRef::scheme(SchemeSlot::Accent1), bg: ColorRef::scheme(SchemeSlot::Bg1) };
         assert_eq!(fill, Some(Fill::Pattern(want)));
+    }
+
+    #[test]
+    fn gradient_with_an_invalid_stop_color_is_an_error() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 80, 200, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let over_cap = json!({"preset": "red", "mods": vec![json!({"op": "inv"}); super::super::MAX_COLOR_MODS + 1]});
+        for cmd in ["shape.fill", "design.background"] {
+            for bad_stop in [over_cap.clone(), json!("notAColor")] {
+                let gradient = json!({"stops": [[0, "#ff0000"], [0.5, bad_stop], [1, "#0000ff"]]});
+                let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+                let err = s.execute(cmd, &json!({"gradient": gradient})).unwrap_err();
+                assert!(err.to_string().contains("a valid color"), "{cmd}: {err}");
+                assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before, "{cmd}: {gradient}");
+            }
+        }
     }
 
     #[test]
