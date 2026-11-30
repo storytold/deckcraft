@@ -308,10 +308,22 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             run(app, "shape.fill", params);
         });
     }
-    if !members_background && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_))) {
+    let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_fill(&st.doc, &st.selection, s));
+    let effective_fill = effective(sh);
+    // A gradient has a transparency per stop. An inherited picture keeps its transparency, so the
+    // slider shows for one only when another selected shape takes the change.
+    let editable = fill_transparency_editable(sh.fill.as_ref(), effective_fill.as_ref())
+        || (sh.fill.is_none()
+            && app
+                .session
+                .active()
+                .is_some_and(|st| st.selected_shapes().iter().skip(1).any(|s| fill_transparency_editable(s.fill.as_ref(), effective(s).as_ref()))));
+    if !members_background && editable {
         let seed = match &sh.fill {
             Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-            fill => solid_fill_transparency_percent(fill.as_ref()),
+            Some(fill) => solid_fill_transparency_percent(Some(fill)),
+            // An automatic fill shows the transparency of the fill it inherits.
+            None => solid_fill_transparency_percent(effective_fill.as_ref()),
         };
         if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
             && let Some(value) = fill_transparency_to_apply(shown as f32, seed)

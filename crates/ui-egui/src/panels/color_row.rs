@@ -35,7 +35,19 @@ fn color_ref(pick: ColorPick) -> Option<Option<ColorRef>> {
 /// Shows the shared menu body and arms its keyed eyedropper request.
 pub(crate) fn color_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, none: Option<&str>) -> Option<Option<ColorRef>> {
     let scheme = app.color_scheme();
-    let mut menu = ThemeColorMenu::new(Word::plain("Color"), &scheme).key(key);
+    color_menu_in(app, ui, cx, key, none, &scheme)
+}
+
+/// Like [`color_menu`], with the swatches of `scheme` in place of the first master's.
+pub(crate) fn color_menu_in(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    key: &str,
+    none: Option<&str>,
+    scheme: &deckcraft_color::ColorScheme,
+) -> Option<Option<ColorRef>> {
+    let mut menu = ThemeColorMenu::new(Word::plain("Color"), scheme).key(key);
     if let Some(label) = none {
         menu = menu.none(label.to_owned());
     }

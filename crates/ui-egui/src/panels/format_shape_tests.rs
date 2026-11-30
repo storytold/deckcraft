@@ -124,6 +124,92 @@ fn fill_transparency_slider_follows_the_selection() -> TestResult {
     Ok(())
 }
 
+/// The Fill slider shows every alpha a fill draws with: an RGB color's alpha byte, `alphaMod`
+/// and `alphaOff`, and the alpha of the color an automatic fill inherits. A move to 0% is then a
+/// change that the pane sends to `shape.fill`.
+#[test]
+fn fill_transparency_slider_shows_every_alpha_the_fill_draws_with() -> TestResult {
+    let mut failures = vec![];
+    for (name, fill) in [
+        ("alpha byte", Some(json!({"color": "#ff000080"}))),
+        ("alphaMod", Some(json!({"color": {"rgb": "#ff0000", "alphaMod": 50_000}}))),
+        ("alphaOff", Some(json!({"color": {"rgb": "#ff0000", "alphaOff": -50_000}}))),
+        ("inherited", None),
+    ] {
+        let mut h = fill_pane(fill.clone())?;
+        if fill.is_none() {
+            h.state_mut().session.edit(|doc, sel| {
+                let id = sel.shapes[0];
+                if let Some(style) = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(id).and_then(|sh| sh.style.as_mut()) {
+                    style.fill_ref.1 = ColorRef::scheme(SchemeSlot::Accent1).with(ColorTransform::Alpha(50_000));
+                }
+                Ok(())
+            })?;
+            h.run_steps(3);
+        }
+        let shown: Vec<f64> = h.query_all_by_role(Role::Slider).filter_map(|n| n.accesskit_node().numeric_value()).collect();
+        if !shown.iter().any(|v| (*v - 50.0).abs() < 0.6) {
+            failures.push(format!("{name}: shows {shown:?}, not 50%"));
+        }
+        // 0% is then an edit that leaves the fill opaque.
+        h.get_by_role_and_label(Role::SpinButton, "Transparency").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("0");
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        match selected_fill(&h)? {
+            Some(Fill::Solid { color }) if color.alpha() == 1.0 => {}
+            other => failures.push(format!("{name}: 0% leaves {other:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+/// `shape.fill {transparency}` does not change a picture that an automatic fill inherits, so
+/// no Transparency slider shows for one.
+#[test]
+fn an_inherited_picture_fill_has_no_transparency_slider() {
+    use super::format_shape::fill_transparency_editable;
+    let pic = Fill::Picture(deckcraft_model::style::PictureFill { alpha: Some(0.6), ..Default::default() });
+    let solid = Fill::solid(ColorRef::scheme(SchemeSlot::Accent1));
+    assert!(!fill_transparency_editable(None, Some(&pic)));
+    assert!(fill_transparency_editable(None, Some(&solid)));
+    assert!(fill_transparency_editable(None, None));
+    assert!(fill_transparency_editable(Some(&pic), None));
+    assert!(fill_transparency_editable(Some(&solid), Some(&pic)));
+    assert!(!fill_transparency_editable(Some(&Fill::None), None));
+}
+
+/// The fill panels resolve colors in the scheme of the master the edited slide uses, not the
+/// first master's.
+#[test]
+fn edited_scheme_is_the_scheme_of_the_slides_master() -> TestResult {
+    use deckcraft_color::Rgba;
+    let half_red = Rgba::rgba(255, 0, 0, 128);
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"}))?;
+    s.edit(|doc, sel| {
+        let mut m = (*doc.masters[0]).clone();
+        m.id = deckcraft_model::MasterId(m.id.0 + 1000);
+        for l in &mut m.layouts {
+            l.id = deckcraft_model::LayoutId(l.id.0 + 10_000);
+        }
+        m.theme.colors.set(SchemeSlot::Accent1, half_red);
+        let layout = m.layouts[0].id;
+        doc.masters.push(std::sync::Arc::new(m));
+        std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).layout = layout;
+        Ok(())
+    })?;
+    let h = pane(s);
+    let app = h.state();
+    assert_ne!(app.color_scheme().get(SchemeSlot::Accent1), half_red);
+    assert_eq!(app.edited_color_scheme().raw.get(SchemeSlot::Accent1), half_red);
+    Ok(())
+}
+
 #[test]
 fn fill_color_and_transparency_show_only_where_they_change_the_fill() -> TestResult {
     let baseline = fill_pane(Some(json!({"none": true})))?;
