@@ -214,6 +214,33 @@ fn committing_an_exact_seed_updates_only_a_mixed_selection() -> TestResult {
 }
 
 #[test]
+fn committing_an_unchanged_theme_solid_transparency_preserves_the_fill() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let id = rectangle(&mut session)?;
+    session.execute("shape.fill", &json!({"id": id, "color": "accent1"}))?;
+    session.edit(|doc, _| {
+        std::sync::Arc::make_mut(&mut doc.masters[0]).theme.colors.set(SchemeSlot::Accent1, deckcraft_color::Rgba::rgba(255, 0, 0, 128));
+        Ok(())
+    })?;
+    session.execute("edit.select", &json!({"ids": [id]}))?;
+    let mut h = pane(session);
+    assert_eq!(transparency(&h)?, 0.0);
+    let before = selected_fill(&h)?;
+    let undo = undo_len(&h)?;
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("0");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(selected_fill(&h)?, before);
+    assert_eq!(undo_len(&h)?, undo);
+    Ok(())
+}
+
+#[test]
 fn a_group_with_an_inherited_picture_can_edit_its_solid_descendants_transparency() -> TestResult {
     let mut session = Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"}))?;
@@ -249,6 +276,56 @@ fn a_group_with_an_inherited_picture_can_edit_its_solid_descendants_transparency
     assert_eq!(undo_len(&h)?, undo + 1);
     h.state_mut().session.execute("edit.undo", &json!({}))?;
     assert_eq!(shape_fill(&h, a)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_group_with_an_inherited_picture_and_no_editable_descendants_hides_transparency() -> TestResult {
+    for gradient in [false, true] {
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let a = rectangle(&mut session)?;
+        let b = rectangle(&mut session)?;
+        session.execute("shape.fill", &json!({"id": a, "gradient": {"stops": [[0, "accent1"], [1, "accent2"]]}}))?;
+        session.execute("edit.select", &json!({"ids": [a, b]}))?;
+        session.execute("arrange.group", &json!({}))?;
+        session.edit(|doc, sel| {
+            let fill = doc.slides[sel.slide].shape(ShapeId(a)).and_then(|shape| shape.fill.clone()).expect("gradient is present");
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            master.theme.format.fills[0] = Fill::Picture(deckcraft_model::style::PictureFill::default());
+            master.theme.format.fills.push(fill);
+            let index = u32::try_from(master.theme.format.fills.len()).expect("fill index fits in u32");
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            for id in [a, b] {
+                let child = slide.shape_mut(ShapeId(id)).expect("child is present");
+                child.fill = None;
+                child.style = if gradient {
+                    let mut style = deckcraft_model::style::ShapeStyle::accent(SchemeSlot::Accent1);
+                    style.fill_ref.0 = index;
+                    Some(style)
+                } else {
+                    None
+                };
+            }
+            let group = slide.shape_mut(sel.shapes[0]).expect("group is present");
+            group.fill = None;
+            group.style = Some(deckcraft_model::style::ShapeStyle::accent(SchemeSlot::Accent1));
+            Ok(())
+        })?;
+        let h = pane(session);
+        let state = h.state().session.active().ok_or("no active document")?;
+        let group = state.selected_shapes().first().copied().ok_or("group is absent")?;
+        assert!(matches!(deckcraft_engine::cmd::shape::effective_fill(&state.doc, &state.selection, group), Some(Fill::Picture(_))));
+        for id in [a, b] {
+            let child = state.shape(ShapeId(id)).ok_or("child is absent")?;
+            let fill = deckcraft_engine::cmd::shape::effective_fill(&state.doc, &state.selection, child);
+            assert_eq!(matches!(fill, Some(Fill::Gradient(_))), gradient);
+            assert_eq!(fill.is_none(), !gradient);
+            assert!(child.fill.is_none());
+        }
+        assert!(h.query_by_role_and_label(Role::Slider, "Transparency").is_none());
+        assert!(h.query_by_role_and_label(Role::SpinButton, "Transparency").is_none());
+    }
     Ok(())
 }
 

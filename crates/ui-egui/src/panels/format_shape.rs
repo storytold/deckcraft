@@ -331,11 +331,12 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         for selected in st.selected_shapes() {
             deckcraft_model::walk(std::slice::from_ref(selected), &mut |s, _| {
                 let fill = effective(s);
-                if fill_transparency_editable(s.fill.as_ref(), fill.as_ref()) {
+                if fill_transparency_editable(s.fill.as_ref(), fill.as_ref()) && (s.fill.is_some() || matches!(fill, Some(Fill::Solid { .. }))) {
                     editable = true;
                     let percent = match &s.fill {
                         Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-                        _ => solid_fill_transparency_percent(fill.as_ref()),
+                        Some(fill) => solid_fill_transparency_percent(Some(fill)),
+                        None => solid_fill_transparency_percent(fill.as_ref()),
                     };
                     mixed |= match &s.fill {
                         Some(Fill::Picture(_)) => (percent - seed).abs() > 0.01,
