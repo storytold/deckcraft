@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-/// The colour box's text for the engine's colour value: a scheme name or an RGB string.
+/// The colour box's text for the engine's colour value: a scheme, preset or system name, or an RGB string.
 fn color_label(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Object(object) => object.get("scheme").or_else(|| object.get("rgb")).and_then(Value::as_str).unwrap_or("").to_owned(),
+        Value::Object(object) => {
+            ["scheme", "rgb", "preset", "last"].iter().find_map(|key| object.get(*key)).and_then(Value::as_str).unwrap_or("").to_owned()
+        }
         _ => String::new(),
     }
 }
@@ -158,11 +160,8 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
         Some(FieldValue::Json(value)) => value,
         _ => &Value::Null,
     };
-    if color == color_label(original) {
-        if !original.is_null() {
-            params["color"] = original.clone();
-        }
-    } else if !color.trim().is_empty() {
+    // An untouched Color field sends no `color`, so the text keeps its color reference as stored.
+    if color != color_label(original) && !color.trim().is_empty() {
         params["color"] = json!(color.trim());
     }
     app.run("format.fontDialog", params).map(|_| ())
