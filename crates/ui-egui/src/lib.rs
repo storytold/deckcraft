@@ -265,6 +265,8 @@ mod host_save_tests;
 #[cfg(test)]
 mod huge_deck_tests;
 #[cfg(test)]
+mod i18n_tests;
+#[cfg(test)]
 mod ime_tests;
 #[cfg(test)]
 mod inbox_tests;

@@ -2,6 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
+> **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-01 · **Change:** minor (Traditional Chinese (Taiwan) interface on the framework catalogs: 773 ribbon, Quick Access Toolbar, Backstage, dialog, Preferences, status-bar and command labels in `crates/ui-egui/i18n/zh-hant/deckcraft.tsv`; `app.language` and Preferences › General › Interface language take Automatic, English and 繁體中文; a zh-TW, zh-HK, zh-MO or zh-Hant system follows it; desktop borrows installed fonts for Han text again; the web build stays English; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-20 · **Change:** trivial (progress log: WMF scale and offset mapping records place sub-pictures, #2069; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-16 · **Change:** trivial (progress log: every slide as PNG or JPEG from File › Export › Change File Type and Save As, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-15 · **Change:** trivial (DeckCraft v0.19.0 version preparation (#2134); the SmartArt and WordArt display names become Diagram and Decorative Text (#1981) in DeckCraft's own feature labels — commands, contextual tab labels and messages — with the neutral labels guarded by tests (the PowerPoint-matching empty-diagram placeholder prompt still reads "Click icon to add SmartArt graphic", and saved control-channel identifiers such as the tab id "SmartArt Design" keep their keys); the wasm32 build no longer refers to the native-only opening generation (#1954); the control-protocol method reference is corrected (#2132); parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -113,12 +114,17 @@ EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the b
 
 ## Languages
 
-English only today; no string catalog yet (Ukrainian is in review as PR #34). Detail:
-[docs/localization-parity.md](docs/localization-parity.md).
+English is complete. The desktop app translates through the framework's catalogs (craft-i18n):
+Traditional Chinese (Taiwan) covers the ribbon, Quick Access Toolbar, Backstage, dialogs,
+Preferences, status bar and command labels (773 strings); messages, panels and presentation text
+stay English. The web build is English only. Detail:
+[docs/localization-parity.md](docs/localization-parity.md) and
+[docs/localization-zh-hant.md](docs/localization-zh-hant.md).
 
 | Language | Code | UI strings | Status | Hours to full |
 |---|---|---:|---|---|
 | English | en | 100% | full | 0 |
+| Traditional Chinese (Taiwan) | zh-hant | ~70% (773 strings) | interface labels; native review pending | 3–6 |
 | Simplified Chinese | zh-Hans | 0% | none | 6–10 |
 | Spanish | es | 0% | none | 3–5 |
 | Hindi | hi | 0% | none | 4–7 |
@@ -131,8 +137,8 @@ English only today; no string catalog yet (Ukrainian is in review as PR #34). De
 | Korean | ko | 0% | none | 4–7 |
 | Vietnamese | vi | 0% | none | 3–5 |
 
-Plus 8–14 h once for the catalog infrastructure. Other languages shipped: none. PowerPoint for Mac
-ships 26.
+The catalog infrastructure is the framework's (craft-i18n); each language adds a catalog. Other
+languages shipped: Traditional Chinese (Taiwan), desktop. PowerPoint for Mac ships 26.
 
 ## Upcoming
 
