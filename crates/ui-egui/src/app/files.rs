@@ -272,6 +272,13 @@ impl SlideApp {
         self.export_as("pdf", params)
     }
 
+    /// The Print page's "Open as PDF instead": the print PDF in the system's PDF viewer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn print_pdf_viewer(&mut self, params: Value) -> bool {
+        let params = if params.is_object() { params } else { json!({}) };
+        self.print_preview(params)
+    }
+
     /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
     #[cfg(not(target_arch = "wasm32"))]
     fn print_preview(&mut self, mut params: Value) -> bool {
