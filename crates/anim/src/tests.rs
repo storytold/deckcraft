@@ -781,10 +781,10 @@ fn morph_frame_morphs_the_outline_of_a_changed_geometry() {
 
     // A moved child inside a nested group causes cross-fade.
     let mut moved_nested = nested(3, 4, 20, 21);
-    if let deckcraft_model::ShapeKind::Group { children, .. } = &mut moved_nested.kind {
-        if let deckcraft_model::ShapeKind::Group { children: sub, .. } = &mut children[1].kind {
-            sub[0].xfrm = Some(deckcraft_model::Xfrm::new(5.0, 5.0, 10.0, 10.0));
-        }
+    if let deckcraft_model::ShapeKind::Group { children, .. } = &mut moved_nested.kind
+        && let deckcraft_model::ShapeKind::Group { children: sub, .. } = &mut children[1].kind
+    {
+        sub[0].xfrm = Some(deckcraft_model::Xfrm::new(5.0, 5.0, 10.0, 10.0));
     }
     b.shapes = vec![moved_nested];
     assert_eq!(morph_frame(&p, &a, &b, 0.5, &|_| false).shapes.len(), 2, "a moved nested child cross-fades");

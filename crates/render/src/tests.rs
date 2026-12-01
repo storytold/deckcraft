@@ -1395,12 +1395,8 @@ fn table_cell_text_effects_need_filters() {
     assert!(needs_filters(&p_field, &p_field.slides[0]), "dynamic field in cell inherits master glow");
 
     // Chart shape without text body inherits default_text_style glow for its labels.
-    let chart_shape = Shape {
-        id: ShapeId(748),
-        xfrm: Some(Xfrm::new(10.0, 10.0, 200.0, 150.0)),
-        kind: ShapeKind::Chart(Box::new(Chart::default())),
-        ..Default::default()
-    };
+    let chart_shape =
+        Shape { id: ShapeId(748), xfrm: Some(Xfrm::new(10.0, 10.0, 200.0, 150.0)), kind: ShapeKind::Chart(Box::default()), ..Default::default() };
     let mut p_chart = deck_with(vec![chart_shape]);
     let m_chart = std::sync::Arc::make_mut(&mut p_chart.masters[0]);
     m_chart.shapes.clear();
