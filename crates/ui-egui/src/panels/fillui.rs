@@ -853,7 +853,7 @@ mod tests {
         let moved = from_stops(&stops, &g, &sc);
         assert_eq!(moved.stops[0].color, c, "an unchanged transparency keeps the transforms");
         let param = &gradient_json(&moved)["stops"][0][1];
-        assert_eq!(param["mods"], json!([["alpha", 100_000], ["alphaMod", 50_000], ["alpha", 50_000]]));
+        assert_eq!(param["mods"], json!([{"op": "alpha", "val": 100_000}, {"op": "alphaMod", "val": 50_000}, {"op": "alpha", "val": 50_000}]));
     }
 
     #[test]

@@ -440,22 +440,21 @@ fn font_edits(p: &Value) -> Result<FontEdits> {
 fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
     use deckcraft_model::ColorBase;
     let mut o = serde_json::Map::new();
-    for m in &c.mods {
-        if let Some(v) = m.value() {
-            o.insert(m.xml_name().to_string(), json!(v));
-        }
+    // An ordered list, so the order of the transforms and repeated ones such as `[inv, inv]` are kept.
+    if !c.mods.is_empty() {
+        o.insert("mods".into(), json!(c.mods));
     }
-    // One key per transform reads back in key order. When that would change the transforms (a
-    // repeated or valueless transform, or a different order), `mods` lists each one in order.
-    let keyed: Vec<_> =
-        o.iter().filter_map(|(k, v)| deckcraft_color::ColorTransform::from_xml(k, v.as_i64().and_then(|x| i32::try_from(x).ok()))).collect();
-    if keyed != c.mods {
-        o.clear();
-        o.insert("mods".into(), c.mods.iter().map(|m| json!([m.xml_name(), m.value()])).collect());
-    }
-    // `#RRGGBB`, or `#RRGGBBAA` when the color is not opaque.
-    let hex = |rgb: &deckcraft_color::Rgba| if rgb.a < 255 { format!("#{}{:02X}", rgb.hex(), rgb.a) } else { format!("#{}", rgb.hex()) };
-    match &c.base {
+    // `#RRGGBB`, or `#RRGGBBAA` for a color that is not opaque.
+    let hex = |c: &deckcraft_color::Rgba| if c.a == 255 { format!("#{}", c.hex()) } else { format!("#{}{:02X}", c.hex(), c.a) };
+    // A preset or system name that `color_value` does not know (kept from an opened file) is given as
+    // the color it is drawn with, so a caller that sends this `color` back gets a valid color. The
+    // Font dialog sends no `color` when its Color field is untouched, so the run keeps the stored name.
+    let base = match &c.base {
+        ColorBase::Preset { name } if !deckcraft_color::is_preset_name(name) => ColorBase::Rgb { rgb: deckcraft_color::Rgba::BLACK },
+        ColorBase::System { name, last } if !deckcraft_color::is_system_name(name) => ColorBase::Rgb { rgb: *last },
+        b => b.clone(),
+    };
+    match &base {
         ColorBase::Rgb { rgb } if o.is_empty() => json!(hex(rgb)),
         ColorBase::Rgb { rgb } => {
             o.insert("rgb".into(), json!(hex(rgb)));
@@ -465,28 +464,13 @@ fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
             o.insert("scheme".into(), json!(slot.xml_name()));
             Value::Object(o)
         }
-        ColorBase::Preset { name } if deckcraft_color::is_preset_name(name) => {
+        ColorBase::Preset { name } => {
             o.insert("preset".into(), json!(name));
             Value::Object(o)
         }
-        // A preset name the color parser does not know goes as the RGB color it draws with, so OK still accepts it.
-        ColorBase::Preset { name } => {
-            let drawn = hex(&deckcraft_color::preset(name).unwrap_or(deckcraft_color::Rgba::BLACK));
-            if o.is_empty() {
-                return json!(drawn);
-            }
-            o.insert("rgb".into(), json!(drawn));
-            Value::Object(o)
-        }
-        ColorBase::System { name, last } if deckcraft_color::is_system_name(name) => {
+        ColorBase::System { name, last } => {
             o.insert("system".into(), json!(name));
             o.insert("last".into(), json!(hex(last)));
-            Value::Object(o)
-        }
-        // A system name the color parser does not know goes as the RGB color it draws with, so OK still accepts it.
-        ColorBase::System { last, .. } if o.is_empty() => json!(hex(last)),
-        ColorBase::System { last, .. } => {
-            o.insert("rgb".into(), json!(hex(last)));
             Value::Object(o)
         }
     }

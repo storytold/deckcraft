@@ -27,7 +27,7 @@ fn insert_mods(o: &mut serde_json::Map<String, Value>, mods: &[deckcraft_color::
             }
         }
     } else {
-        o.insert("mods".into(), mods.iter().map(|m| json!([m.xml_name(), m.value()])).collect());
+        o.insert("mods".into(), json!(mods));
     }
 }
 
