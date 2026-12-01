@@ -262,10 +262,7 @@ impl Session {
                 self.tool.drag = Some(Drag::Freeform { mode, points, pressed: false });
                 return self.finish_freeform(true);
             }
-            let point_cap = super::MAX_GESTURE_POINTS;
-            #[cfg(test)]
-            let point_cap = self.tool.freeform_press_point_cap.unwrap_or(point_cap);
-            self.tool.press_added_vertex = points.len() < point_cap;
+            self.tool.press_added_vertex = points.len() < self.tool.press_point_cap();
             if self.tool.press_added_vertex {
                 points.push(p);
             }

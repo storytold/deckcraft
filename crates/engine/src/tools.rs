@@ -313,6 +313,15 @@ impl ToolState {
     pub fn drawing_freeform(&self) -> bool {
         matches!(self.drag, Some(Drag::Freeform { .. }))
     }
+
+    /// Most vertices freeform presses place: [`MAX_GESTURE_POINTS`], or a smaller cap a test sets.
+    pub(crate) fn press_point_cap(&self) -> usize {
+        #[cfg(test)]
+        if let Some(cap) = self.freeform_press_point_cap {
+            return cap;
+        }
+        MAX_GESTURE_POINTS
+    }
 }
 
 /// Handle positions in slide coordinates for a box (8 resize + rotate).

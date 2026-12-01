@@ -5803,6 +5803,7 @@ fn double_clicking_a_capped_freeform_keeps_its_vertices() {
     let ev = |kind, x: f64, y: f64| tools::PointerEvent { kind, x, y, mods: Default::default(), tol: 3.0, pressure: None };
     let point_cap = 16;
     s.set_tool(tools::ToolKind::Shape { preset: "freeform".into() });
+    assert_eq!(s.tool.press_point_cap(), tools::MAX_GESTURE_POINTS);
     s.tool.freeform_press_point_cap = Some(point_cap);
     s.pointer(ev(tools::PointerKind::Down, 100.0, 100.0)).unwrap();
     // Densely clicked vertices, each within the double-click tolerance of the last.
