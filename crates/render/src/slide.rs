@@ -16,16 +16,6 @@ pub fn panics_caught() -> u64 {
 
 /// Does anything on this slide (or its layout/master graphics) use blur-based effects?
 pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
-    uses_filters(pres, slide, false)
-}
-
-/// [`needs_filters`] for a Morph frame in between, which skips the blur of shape effects and so
-/// only needs filters for blurred text.
-pub(crate) fn needs_text_filters(pres: &Presentation, slide: &Slide) -> bool {
-    uses_filters(pres, slide, true)
-}
-
-fn uses_filters(pres: &Presentation, slide: &Slide, text_only: bool) -> bool {
     let Some(rctx) = Ctx::for_slide(pres, slide) else { return false };
     let mut any = false;
     let mut check = |shapes: &[Shape]| {
@@ -34,7 +24,7 @@ fn uses_filters(pres: &Presentation, slide: &Slide, text_only: bool) -> bool {
                 return;
             }
             let (e, _) = resolve::effects(&rctx, s);
-            if (!text_only && e.is_some_and(|e| !e.is_empty())) || text_has_effects(&rctx, s) {
+            if e.is_some_and(|e| !e.is_empty()) || text_has_effects(&rctx, s) {
                 any = true;
             }
         });
@@ -47,8 +37,9 @@ fn uses_filters(pres: &Presentation, slide: &Slide, text_only: bool) -> bool {
     any
 }
 
-/// Does the shape's text have a shadow or glow (on a run, in its list style, or in the master's
-/// text styles it inherits)? Such text is blurred, which needs filters.
+/// Does the shape's text have a shadow or glow (on a run, in its paragraph's `defRPr`, in its list
+/// style, or in the master's or presentation's text styles it inherits)? Such text is blurred,
+/// which needs filters.
 fn text_has_effects(rctx: &Ctx, s: &Shape) -> bool {
     use deckcraft_model::text::{ListStyle, RunProps};
     let fx = |r: &RunProps| r.shadow.as_ref().is_some_and(|s| !s.inner) || r.glow.as_ref().is_some_and(|g| g.radius > 0.0);
