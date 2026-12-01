@@ -91,6 +91,19 @@ fn solid_fill_transparency_reads_the_alpha_shape_fill_writes() -> TestResult {
     Ok(())
 }
 
+/// A theme color one alpha byte short of opaque reads as translucent, while an own alpha
+/// transform that rounds to the drawn byte keeps its exact value.
+#[test]
+fn drawn_solid_transparency_tells_theme_alpha_from_rounding() {
+    use super::format_shape::drawn_solid_transparency_percent;
+    let theme = Fill::solid(ColorRef::scheme(SchemeSlot::Accent1));
+    let drawn = Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgba(255, 0, 0, 254)));
+    assert!(drawn_solid_transparency_percent(Some(&theme), Some(&drawn)) > 0.3);
+    let half = Fill::solid(ColorRef::scheme(SchemeSlot::Accent1).with(ColorTransform::Alpha(50_000)));
+    let drawn = Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgba(255, 0, 0, 128)));
+    assert_eq!(drawn_solid_transparency_percent(Some(&half), Some(&drawn)), 50.0);
+}
+
 #[test]
 fn fill_transparency_slider_follows_the_selection() -> TestResult {
     let mut session = Session::with_new();
@@ -213,8 +226,17 @@ fn committing_an_exact_seed_updates_only_a_mixed_selection() -> TestResult {
     Ok(())
 }
 
+/// The resolved fill (theme colors and alpha included) of shape `id`.
+fn drawn_fill(h: &Harness<'_, SlideApp>, id: u32) -> TestResult<Option<Fill>> {
+    let state = h.state().session.active().ok_or("no active document")?;
+    let shape = state.shape(ShapeId(id)).ok_or("shape is absent")?;
+    Ok(deckcraft_engine::cmd::shape::effective_fill(&state.doc, &state.selection, shape))
+}
+
+/// A theme color whose RGBA is translucent seeds the slider with that transparency, so 0% makes
+/// the fill opaque.
 #[test]
-fn committing_an_unchanged_theme_solid_transparency_preserves_the_fill() -> TestResult {
+fn committing_zero_on_a_translucent_theme_solid_makes_it_opaque() -> TestResult {
     let mut session = Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"}))?;
     let id = rectangle(&mut session)?;
@@ -223,6 +245,65 @@ fn committing_an_unchanged_theme_solid_transparency_preserves_the_fill() -> Test
         std::sync::Arc::make_mut(&mut doc.masters[0]).theme.colors.set(SchemeSlot::Accent1, deckcraft_color::Rgba::rgba(255, 0, 0, 128));
         Ok(())
     })?;
+    session.execute("edit.select", &json!({"ids": [id]}))?;
+    let mut h = pane(session);
+    assert!((transparency(&h)? - 49.8).abs() < 0.06);
+    let undo = undo_len(&h)?;
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("0");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let drawn = drawn_fill(&h, id)?;
+    assert!(matches!(&drawn, Some(Fill::Solid { color }) if color.alpha() == 1.0), "0% leaves {drawn:?}");
+    assert_eq!(undo_len(&h)?, undo + 1);
+    Ok(())
+}
+
+/// The slider seeds from the first shape it edits, not from a shown shape whose inherited picture
+/// it leaves alone.
+#[test]
+fn an_inherited_picture_beside_a_solid_seeds_from_the_solid() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    let b = rectangle(&mut session)?;
+    session.execute("shape.fill", &json!({"id": b, "color": "accent2", "transparency": 0.5}))?;
+    session.edit(|doc, sel| {
+        let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+        master.theme.format.fills[0] = Fill::Picture(deckcraft_model::style::PictureFill::default());
+        let shape = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(ShapeId(a)).expect("shape is present");
+        shape.fill = None;
+        shape.style = Some(deckcraft_model::style::ShapeStyle::accent(SchemeSlot::Accent1));
+        Ok(())
+    })?;
+    session.execute("edit.select", &json!({"ids": [a, b]}))?;
+    let mut h = pane(session);
+    assert!(matches!(drawn_fill(&h, a)?, Some(Fill::Picture(_))));
+    assert_eq!(transparency(&h)?, 50.0);
+    let before = shape_fill(&h, b)?;
+    let undo = undo_len(&h)?;
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Transparency").type_text("50");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(shape_fill(&h, b)?, before);
+    assert_eq!(undo_len(&h)?, undo);
+    Ok(())
+}
+
+/// Committing the transparency an opaque theme color already shows leaves the fill as it is.
+#[test]
+fn committing_an_unchanged_theme_solid_transparency_preserves_the_fill() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let id = rectangle(&mut session)?;
+    session.execute("shape.fill", &json!({"id": id, "color": "accent1"}))?;
     session.execute("edit.select", &json!({"ids": [id]}))?;
     let mut h = pane(session);
     assert_eq!(transparency(&h)?, 0.0);

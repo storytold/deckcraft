@@ -45,6 +45,21 @@ pub(super) fn solid_fill_transparency_percent(fill: Option<&Fill>) -> f32 {
     ((1.0 - color.alpha()) * 100.0) as f32
 }
 
+/// Percent transparency of a solid fill as drawn. `drawn` is the resolved fill, which counts a
+/// theme color's own alpha but holds it to 8 bits. When the shape's own color rounds to the same
+/// alpha byte, its exact value is used, so 50% reads as 50% and not 49.8%.
+pub(super) fn drawn_solid_transparency_percent(own: Option<&Fill>, drawn: Option<&Fill>) -> f32 {
+    let resolved = solid_fill_transparency_percent(drawn);
+    match own {
+        Some(own @ Fill::Solid { .. }) => {
+            let exact = solid_fill_transparency_percent(Some(own));
+            let byte = |percent: f32| ((100.0 - percent) * 2.55).round();
+            if !matches!(drawn, Some(Fill::Solid { .. })) || byte(exact) == byte(resolved) { exact } else { resolved }
+        }
+        _ => resolved,
+    }
+}
+
 /// Whether the Transparency slider shows. `shape.fill {transparency}` changes a solid fill (an
 /// automatic one through its effective color) and the shape's own picture fill. It leaves a
 /// picture that an automatic fill inherits as it is, so no slider shows for that.
@@ -320,24 +335,19 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         });
     }
     let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_fill(&st.doc, &st.selection, s));
-    let effective_fill = effective(sh);
-    let seed = match &sh.fill {
-        Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-        Some(fill) => solid_fill_transparency_percent(Some(fill)),
-        None => solid_fill_transparency_percent(effective_fill.as_ref()),
-    };
-    let (mut editable, mut mixed) = (false, false);
+    // The slider seeds from the first shape the change edits. A solid fill reads its resolved
+    // color, so a theme color's own alpha counts.
+    let (mut seed, mut mixed) = (None::<f32>, false);
     if let Some(st) = app.session.active() {
         for selected in st.selected_shapes() {
             deckcraft_model::walk(std::slice::from_ref(selected), &mut |s, _| {
                 let fill = effective(s);
                 if fill_transparency_editable(s.fill.as_ref(), fill.as_ref()) && (s.fill.is_some() || matches!(fill, Some(Fill::Solid { .. }))) {
-                    editable = true;
                     let percent = match &s.fill {
                         Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-                        Some(fill) => solid_fill_transparency_percent(Some(fill)),
-                        None => solid_fill_transparency_percent(fill.as_ref()),
+                        own => drawn_solid_transparency_percent(own.as_ref(), fill.as_ref()),
                     };
+                    let seed = *seed.get_or_insert(percent);
                     mixed |= match &s.fill {
                         Some(Fill::Picture(_)) => (percent - seed).abs() > 0.01,
                         _ => ((100.0 - percent) * 2.55).round() != ((100.0 - seed) * 2.55).round(),
@@ -351,7 +361,7 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     // takes the change.
     if !members_background
         && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)))
-        && editable
+        && let Some(seed) = seed
         && let Some(shown) = slider_committed(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
     {
         let value = if mixed && shown.is_finite() { Some(shown.clamp(0.0, 100.0) / 100.0) } else { fill_transparency_to_apply(shown as f32, seed) };
