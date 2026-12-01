@@ -55,7 +55,8 @@ backgrounds and contents rendered apart (Dynamic Content), from `anim::transitio
 effects project cards through a perspective camera and `anim::layer_mesh` subdivides them so
 textures stay straight; soft edges are per-corner opacities. The show renders the slides once per
 transition and only composites cached textures each frame; `render::composite_transition` is the
-CPU twin used by `deckcraft-cli render-transition` and the tests. The show window and the presenter view are egui viewports; animation state per shape
+CPU twin used by `deckcraft-cli render-transition` and the tests. The show and native presenter windows
+use the framework's `WindowHost`; the web presenter popup is a `WindowLink` peer. Animation state per shape
 comes from `anim::timeline` each frame. Animations ▸ Preview plays that same state on the editor
 canvas for the current slide, then draws the slide at rest. PDF export renders each slide at print resolution and
 overlays an invisible real-text layer with embedded font subsets.

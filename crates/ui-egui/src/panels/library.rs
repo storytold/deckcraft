@@ -44,8 +44,15 @@ impl Host for DeckHost<'_> {
     fn folders(&self) -> Vec<String> {
         self.0.session.prefs.library_folders.clone()
     }
+    /// The picker answers on a later frame, and the app adds the folder then
+    /// ([`SlideApp::pick_library_folder`]). Without a picker that answers paths the pane takes a
+    /// typed path instead.
     fn pick_folder(&mut self) -> Option<Option<String>> {
-        self.0.services.pick_open.as_mut().map(|pick| pick("folder"))
+        if !self.0.host.files().can_pick() {
+            return None;
+        }
+        self.0.pick_library_folder();
+        Some(None)
     }
     fn can_place(&self) -> bool {
         self.0.session.active().is_some_and(|d| d.current_slide().is_some())

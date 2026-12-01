@@ -14,19 +14,30 @@ fn tmpdir(tag: &str) -> PathBuf {
     dir
 }
 
-/// The binary with its per-user settings folder inside `home`, holding a `prefs.json` that lists
-/// `folders`.
-fn cli(home: &Path, folders: &[&Path]) -> Command {
-    let settings = if cfg!(target_os = "macos") {
+/// The app's per-user settings folder inside `home`.
+fn settings_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
         home.join("Library/Application Support/DeckCraft")
     } else if cfg!(windows) {
         home.join("AppData").join("DeckCraft")
     } else {
         home.join(".config").join("deckcraft")
-    };
+    }
+}
+
+/// The binary with its per-user settings folder inside `home`, holding the app's `config.toml`
+/// whose preferences list `folders`.
+fn cli(home: &Path, folders: &[&Path]) -> Command {
+    let settings = settings_dir(home);
     std::fs::create_dir_all(&settings).unwrap();
-    let list: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-    std::fs::write(settings.join("prefs.json"), json!({"libraryFolders": list, "author": "Someone Else"}).to_string()).unwrap();
+    // A JSON string is a TOML basic string.
+    let list: Vec<String> = folders.iter().map(|f| json!(f.to_string_lossy()).to_string()).collect();
+    let config = format!("[prefs]\nlibraryFolders = [{}]\nauthor = \"Someone Else\"\n", list.join(", "));
+    std::fs::write(settings.join("config.toml"), config).unwrap();
+    command(home)
+}
+
+fn command(home: &Path) -> Command {
     let mut c = Command::new(crate::deckcraft_cli());
     c.env("HOME", home).env("XDG_CONFIG_HOME", home.join(".config")).env("APPDATA", home.join("AppData")).env_remove("DECKCRAFT_NO_PREFS");
     c
@@ -55,6 +66,20 @@ fn run_browses_the_apps_library_folders_and_no_other_preference() {
     // DECKCRAFT_NO_PREFS leaves them out, as it does for the app.
     let none = folders_from_run(cli(&home, &[&lib]).env("DECKCRAFT_NO_PREFS", "1"));
     assert_eq!(none, json!([]));
+    // The `prefs.json` of an app that has not written `config.toml` yet is read as the app
+    // imports it, and only then.
+    let other = base.join("older");
+    std::fs::create_dir_all(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    let legacy = json!({"libraryFolders": [other.to_string_lossy()]}).to_string();
+    std::fs::write(settings_dir(&home).join("prefs.json"), &legacy).unwrap();
+    let still = folders_from_run(&mut command(&home));
+    assert_eq!(still[0]["path"], json!(lib.to_string_lossy()), "config.toml wins: {still}");
+    let older = base.join("home-older");
+    std::fs::create_dir_all(settings_dir(&older)).unwrap();
+    std::fs::write(settings_dir(&older).join("prefs.json"), &legacy).unwrap();
+    let imported = folders_from_run(&mut command(&older));
+    assert_eq!(imported[0]["path"], json!(other.to_string_lossy()), "{imported}");
     let _ = std::fs::remove_dir_all(base);
 }
 

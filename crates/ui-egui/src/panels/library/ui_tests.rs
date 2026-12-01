@@ -1,7 +1,9 @@
 //! The Library pane driven like a person would, over a folder of decks built here in code.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use craft::host::{Picked, ScriptedFiles};
 use deckcraft_engine::Session;
 use egui::{Event, Modifiers, Pos2};
 use egui_kittest::Harness;
@@ -30,29 +32,31 @@ fn write_deck(path: &Path, titles: &[&str]) {
     std::fs::write(path, deckcraft_engine::cmd::file::save_bytes(&d.doc().unwrap().doc, "pptx").unwrap()).unwrap();
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+/// The app's window on `session`, whose file picks `files` answers, with the Library pane open
+/// when `pane`.
+fn harness_with(session: Session, files: Arc<ScriptedFiles>, pane: bool) -> Harness<'static, SlideApp> {
+    let mut h = crate::test_harness::harness_with(
+        session,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |platform| platform.host = platform.host.with_files(files),
+    );
+    if pane {
+        h.state_mut().ui.pane = Some("library".into());
+    }
     h.run_steps(3);
     h
+}
+
+fn harness(session: Session, pane: bool) -> Harness<'static, SlideApp> {
+    harness_with(session, Arc::new(ScriptedFiles::new()), pane)
 }
 
 /// The pane open on `dir`, every file read and the thumbnails drawn.
 fn open_on(dir: &Path) -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("library.addFolder", &json!({"path": dir.to_string_lossy()})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("library".into());
-    let mut h = harness(app);
+    let mut h = harness(s, true);
     h.run_steps(20);
     assert!(h.state().library.ready());
     h
@@ -74,26 +78,24 @@ fn right_click(h: &mut Harness<'_, SlideApp>, pos: Pos2) {
 
 #[test]
 fn insert_library_opens_the_pane_on_its_slides_tab() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.ui.tab = "Insert".into();
-    let mut h = harness(app);
-    h.get_by_label("Library").click();
+    let dir = folder("add");
+    write_deck(&dir.join("deck.pptx"), &["Agenda"]);
+    // The folder picker answers with `dir` on a later frame.
+    let mut h = harness_with(Session::with_new(), Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.clone()])])), false);
+    h.state_mut().ui.tab = "Insert".into();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Library").click();
     h.run_steps(3);
     assert_eq!(h.state().ui.pane.as_deref(), Some("library"));
     assert_eq!(h.state().library.tab, super::ITEMS);
-    assert!(h.query_by_label("Slides").is_some(), "the tab strip");
-    // No folders yet: the pane says what to do, and Add Folder… (no picker here) takes a path.
+    // The thumbnail pane is also called Slides: the tab is the button.
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Slides").is_some(), "the tab strip");
+    // No folders yet: the pane says what to do, and Add Folder… asks for one.
     assert!(h.query_by_label_contains("Add a folder of .pptx").is_some());
-    let dir = folder("add");
-    write_deck(&dir.join("deck.pptx"), &["Agenda"]);
     h.get_by_label("Add Folder…").click();
-    h.run_steps(2);
-    assert!(h.state().library.adding);
-    h.state_mut().library.new_folder = dir.to_string_lossy().into_owned();
-    h.run_steps(1);
-    h.get_by_label("Add").click();
     h.run_steps(20);
     assert_eq!(h.state().session.prefs.library_folders.len(), 1);
+    assert!(h.state().library.folder.is_some(), "the pane shows the folder added");
     assert!(h.query_by_label("Slide 1: Agenda").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -154,9 +156,7 @@ fn the_folder_drop_down_shows_one_folder_then_all_again() {
     for dir in [&one, &two] {
         s.execute("library.addFolder", &json!({"path": dir.to_string_lossy()})).unwrap();
     }
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("library".into());
-    let mut h = harness(app);
+    let mut h = harness(s, true);
     h.run_steps(20);
     assert!(h.query_by_label("Slide 1: Agenda").is_some() && h.query_by_label("Slide 1: Pricing").is_some());
     let name = |dir: &Path| dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -196,9 +196,7 @@ fn a_very_large_library_shows_its_first_300_files_and_says_so() {
     }
     let mut s = Session::with_new();
     s.execute("library.addFolder", &json!({"path": dir.to_string_lossy()})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("library".into());
-    let mut h = harness(app);
+    let mut h = harness(s, true);
     for _ in 0..400 {
         if h.state().library.ready() {
             break;

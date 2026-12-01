@@ -9,6 +9,8 @@ mod help;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
 use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -57,6 +59,10 @@ fn main() -> ExitCode {
         outln!("{page}");
         return ExitCode::SUCCESS;
     }
+    craft::font_catalog::app::configure(craft::font_catalog::app::AppFonts {
+        dirs: craft::font_catalog::office_font_dirs(&craft::font_catalog::FontEnv::from_process()),
+        ..Default::default()
+    });
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => match rest.first() {
             None => {
@@ -151,28 +157,40 @@ fn open(s: &mut Session, input: Option<&str>, sample: bool) -> Result<(), String
     }
 }
 
-/// Say on stderr what a file lost on opening, so a saved copy doesn't silently miss it (#203).
 /// The Library folders the desktop app keeps in its preferences, so `run` and `mcp` browse the
 /// same Library. Only those: the app's other preferences don't change what the CLI does.
-/// `DECKCRAFT_NO_PREFS` (as for the app) leaves them out. The file is the app's own, read before
-/// any automation root is in force; the folders are checked against the roots when they are read.
+/// `DECKCRAFT_NO_PREFS` (as for the app) leaves them out. They come from the app's `config.toml`
+/// (its `[prefs]` table), or from the `prefs.json` the app imports while it has none. The files
+/// are the app's own, only read, before any automation root is in force; the folders are checked
+/// against the roots when they are read.
 fn saved_library_folders() -> Vec<String> {
     if std::env::var_os("DECKCRAFT_NO_PREFS").is_some() {
         return vec![];
     }
-    let Some(path) = deckcraft_engine::settings_dir().map(|d| d.join(deckcraft_engine::PREFS_FILE)) else { return vec![] };
-    // Larger files are not preferences (the app's limit).
-    let sane = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 4 << 20);
-    if !sane {
-        return vec![];
-    }
-    std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<deckcraft_engine::Prefs>(&b).ok())
-        .map(|p| p.sanitized().library_folders)
-        .unwrap_or_default()
+    let Some(dir) = deckcraft_engine::settings_dir() else { return vec![] };
+    let folders = match settings_text(&dir.join(craft::settings::store::CONFIG_FILE)) {
+        Some(text) => text.parse::<craft::settings::DocumentMut>().ok().map(|doc| {
+            let list = doc.get("prefs").and_then(|prefs| prefs.get("libraryFolders")).and_then(|list| list.as_array());
+            list.map(|list| list.iter().filter_map(|folder| folder.as_str().map(String::from)).collect()).unwrap_or_default()
+        }),
+        None => settings_text(&dir.join(deckcraft_engine::PREFS_FILE))
+            .and_then(|text| serde_json::from_str::<deckcraft_engine::Prefs>(&text).ok())
+            .map(|prefs| prefs.library_folders),
+    };
+    deckcraft_engine::Prefs { library_folders: folders.unwrap_or_default(), ..Default::default() }.sanitized().library_folders
 }
 
+/// The text of one of the app's settings files; `None` when there is none. Larger files are not
+/// settings (the app's limit).
+fn settings_text(path: &std::path::Path) -> Option<String> {
+    let sane = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 4 << 20);
+    if !sane {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Say on stderr what a file lost on opening, so a saved copy doesn't silently miss it (#203).
 fn warn_if_damaged(path: &str, opened: &serde_json::Value) {
     let count = |key: &str| opened.get(key).and_then(|v| v.as_array()).map_or(0, |a| a.len());
     let (slides, media) = (count("lostSlides"), count("damagedMedia"));
@@ -688,16 +706,35 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn control_token(flags: ControlOptions) -> Result<String, String> {
+    let names = EnvNames::for_app("DECKCRAFT");
+    let options = ControlOptions::resolve_tokens(flags, &names).map_err(|error| error.to_string())?;
+    craft::automation::security::client_token(options.token.as_deref(), options.token_file.as_deref(), &FlagNames::default(), &names)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn app(_args: &[String]) -> Result<(), String> {
+    Err("app: connecting to a desktop app requires a native build of deckcraft-cli".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn app(args: &[String]) -> Result<(), String> {
     use deckcraft_mcp::{Backend, Remote, control_addr};
     let mut port = deckcraft_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
     let mut rest = vec![];
-    let mut it = args.iter();
+    let mut tokens = ControlOptions::default();
+    let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
-            "--port" => port = it.next().cloned().ok_or("--port needs a value")?,
-            "--method" => method = Some(it.next().cloned().ok_or("--method needs a name")?),
+            "--port" => port = it.next().ok_or("--port needs a value")?,
+            "--method" => method = Some(it.next().ok_or("--method needs a name")?),
             "--help" | "-h" => {
                 outln!("{}", help_page("app"));
                 return Ok(());
@@ -705,8 +742,14 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let mut r = Remote::connect(&control_addr(&port))
-        .map_err(|e| format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}`"))?;
+    let token = control_token(tokens)?;
+    let mut r = Remote::connect(&control_addr(&port), &token).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!("DeckCraft app on port {port} refused the control token: {e}")
+        } else {
+            format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN")
+        }
+    })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -723,13 +766,22 @@ fn app(args: &[String]) -> Result<(), String> {
 
 fn mcp(args: &[String]) -> Result<(), String> {
     use deckcraft_engine::file_access::{self, AutomationRoots};
-    use deckcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use deckcraft_mcp::{Backend, Headless, Server};
+    #[cfg(not(target_arch = "wasm32"))]
+    use deckcraft_mcp::{Remote, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut tokens = ControlOptions::default();
     let mut roots_args = automation_args::AutomationArgs::new(None, None);
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
         if roots_args.consume(&a, &mut it)? {
+            continue;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
             continue;
         }
         match a.as_str() {
@@ -749,7 +801,15 @@ so drop --connect (or use --connect without the roots)"
             .into());
     }
     let backend: Box<dyn Backend> = match connect {
-        Some(c) => Box::new(Remote::connect(&control_addr(&c)).map_err(|e| format!("can't reach the app at {c}: {e}"))?),
+        Some(c) => {
+            #[cfg(target_arch = "wasm32")]
+            return Err(format!("can't connect to the app at {c}: connected MCP requires a native build of deckcraft-cli"));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let token = control_token(tokens)?;
+                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
+            }
+        }
         None => {
             let mut h = Headless::new();
             h.session.prefs.library_folders = saved_library_folders();
