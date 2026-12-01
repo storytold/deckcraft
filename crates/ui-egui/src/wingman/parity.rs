@@ -44,6 +44,20 @@ fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
 }
 
 #[test]
+fn deleting_the_last_slide_keeps_presentation_context() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.delete", &json!({"index":0})).unwrap();
+    let h = crate::test_harness::harness(session, crate::Services::default());
+    let app = h.state();
+    let context = app.reference("presentation").unwrap();
+    assert_eq!(context["slideCount"], 0);
+    assert!(context["slideIndex"].is_null());
+    assert_eq!(app.reference("attachment"), Some(Value::Null));
+    assert!(app.reference("slide").is_none());
+    assert!(!app.supports_visual());
+}
+
+#[test]
 fn command_index_matches_the_advertised_host_contract() {
     let h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
     let tools = h.state().tools();

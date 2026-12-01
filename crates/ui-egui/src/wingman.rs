@@ -60,7 +60,7 @@ impl Host for SlideApp {
     }
 
     fn supports_visual(&self) -> bool {
-        self.session.active().is_some()
+        self.session.active().is_some_and(|d| d.selection.slide < d.doc.slides.len())
     }
 
     fn visual_png(&self) -> Result<Vec<u8>, String> {
@@ -90,15 +90,20 @@ impl Host for SlideApp {
 
     fn reference(&self, name: &str) -> Option<Value> {
         let d = self.session.active()?;
-        let slide = d.doc.slides.get(d.selection.slide)?;
+        let selected = d.doc.slides.get(d.selection.slide);
         match name {
             "attachment" => Some(self.attachment_info().unwrap_or(Value::Null)),
-            "presentation" | "document" => Some(json!({"title":d.title(),"slideCount":d.doc.slides.len(),"slideIndex":d.selection.slide})),
+            "presentation" | "document" => {
+                Some(json!({"title":d.title(),"slideCount":d.doc.slides.len(),"slideIndex":selected.map(|_|d.selection.slide)}))
+            }
             "slide" => {
+                let slide = selected?;
                 Some(json!({"index":d.selection.slide,"title":slide.title(),"notes":slide.notes_text().chars().take(4096).collect::<String>(),
                 "shapes":slide.shapes.iter().take(128).map(|s| json!({"id":s.id,"name":s.name})).collect::<Vec<_>>()}))
             }
-            "selection" => Some(json!({"slide":d.selection.slide,"shapes":d.selection.shapes,"text":d.selection.text,"cells":d.selection.cells})),
+            "selection" => {
+                selected.map(|_| json!({"slide":d.selection.slide,"shapes":d.selection.shapes,"text":d.selection.text,"cells":d.selection.cells}))
+            }
             _ => None,
         }
     }

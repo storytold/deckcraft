@@ -81,6 +81,7 @@ enum Kind {
     Number,
     NullableNumber,
     Index,
+    Layout,
     Bool,
     Text,
     Ids,
@@ -97,6 +98,7 @@ impl Kind {
             ("guide.set", "guides") => Guides,
             ("shape.effects", "softEdges") => NullableNumber,
             ("design.applyIdea", "id") => Text,
+            ("slide.new" | "slide.layout", "layout") => Layout,
             ("master.renameLayout" | "master.deleteLayout" | "view.slideMaster", "layout") | (_, "master") => Index,
             (_, "id" | "index" | "rows" | "cols") => Index,
             (_, "ids") => Ids,
@@ -132,6 +134,7 @@ impl Kind {
             Self::Number => json!({"type":"number"}),
             Self::NullableNumber => json!({"type":["number","null"]}),
             Self::Index => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
+            Self::Layout => json!({"anyOf":[Self::Index.schema(),Self::Text.schema()]}),
             Self::Ids => json!({"type":"array","maxItems":512,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             Self::Rect => json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}),
             Self::Guides => {
@@ -139,7 +142,7 @@ impl Kind {
             }
             Self::Strings => json!({"type":"array","maxItems":256,"items":{"type":"string","maxLength":1024}}),
             Self::Series => {
-                json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","maxItems":256,"items":{"type":"number"}}},"required":["name","values"]}})
+                json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","maxItems":256,"items":Self::NullableNumber.schema()}},"required":["name","values"]}})
             }
         }
     }
@@ -152,6 +155,7 @@ impl Kind {
             Self::Number => v.is_number(),
             Self::NullableNumber => v.is_number() || v.is_null(),
             Self::Index => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
+            Self::Layout => Self::Index.accepts(v) || Self::Text.accepts(v),
             Self::Ids => v.as_array().is_some_and(|a| a.len() <= 512 && a.iter().all(|x| Self::Index.accepts(x))),
             Self::Rect => v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
             Self::Guides => v.as_array().is_some_and(|guides| {
@@ -163,8 +167,10 @@ impl Kind {
             Self::Strings => v.as_array().is_some_and(|a| a.len() <= 256 && a.iter().all(|x| x.as_str().is_some_and(|s| s.len() <= 1024))),
             Self::Series => v.as_array().is_some_and(|a| {
                 a.len() <= 32
-                    && a.iter()
-                        .all(|s| s["name"].is_string() && s["values"].as_array().is_some_and(|v| v.len() <= 256 && v.iter().all(Value::is_number)))
+                    && a.iter().all(|s| {
+                        s["name"].is_string()
+                            && s["values"].as_array().is_some_and(|v| v.len() <= 256 && v.iter().all(|n| Self::NullableNumber.accepts(n)))
+                    })
             }),
         }
     }
@@ -275,6 +281,18 @@ mod tests {
         assert!(command("shape_effects", &json!({"softEdges":"none"})).is_err());
         assert_eq!(command("format_paragraph", &json!({"lineSpacingPt":14.5})), Ok("format.paragraph"));
         assert!(command("format_paragraph", &json!({"lineSpacingPt":"14.5"})).is_err());
+    }
+    #[test]
+    fn inspected_layouts_and_missing_chart_observations_round_trip() {
+        for tool in ["slide_new", "slide_layout"] {
+            for layout in [json!(42), json!("Title and Content")] {
+                assert!(command(tool, &json!({"layout":layout})).is_ok());
+            }
+            assert!(command(tool, &json!({"layout":-1})).is_err());
+        }
+        let series = |gap: Value| json!({"series":[{"name":"Renamed","values":[1,gap,3]}]});
+        assert_eq!(command("chart_data", &series(Value::Null)), Ok("chart.data"));
+        assert!(command("chart_data", &series(json!("missing"))).is_err());
     }
     #[test]
     fn every_admitted_control_has_a_callable_schema() {

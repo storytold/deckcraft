@@ -54,7 +54,7 @@ impl SlideApp {
             }
             if let Some(pic) = &self.wingman_picture {
                 ui.label(&pic.name);
-                if ui.button("Remove attachment").clicked() {
+                if ui.add_enabled(self.wingman_pick.is_none(), egui::Button::new("Remove attachment")).clicked() {
                     self.wingman_picture = None;
                     self.picture_revision = self.picture_revision.wrapping_add(1);
                 }
