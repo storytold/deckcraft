@@ -79,6 +79,7 @@ fn section(id: &str) -> &'static str {
 enum Kind {
     Any,
     Number,
+    NullableNumber,
     Index,
     Bool,
     Text,
@@ -94,6 +95,7 @@ impl Kind {
         use Kind::*;
         match (id, name) {
             ("guide.set", "guides") => Guides,
+            ("shape.effects", "softEdges") => NullableNumber,
             ("design.applyIdea", "id") => Text,
             ("master.renameLayout" | "master.deleteLayout" | "view.slideMaster", "layout") | (_, "master") => Index,
             (_, "id" | "index" | "rows" | "cols") => Index,
@@ -128,6 +130,7 @@ impl Kind {
             Self::Object => json!({"type":"object"}),
             Self::Bool => json!({"type":"boolean"}),
             Self::Number => json!({"type":"number"}),
+            Self::NullableNumber => json!({"type":["number","null"]}),
             Self::Index => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
             Self::Ids => json!({"type":"array","maxItems":512,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             Self::Rect => json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}),
@@ -147,6 +150,7 @@ impl Kind {
             Self::Bool => v.is_boolean(),
             Self::Object => v.is_object(),
             Self::Number => v.is_number(),
+            Self::NullableNumber => v.is_number() || v.is_null(),
             Self::Index => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
             Self::Ids => v.as_array().is_some_and(|a| a.len() <= 512 && a.iter().all(|x| Self::Index.accepts(x))),
             Self::Rect => v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
@@ -263,6 +267,15 @@ pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_style_controls_keep_their_native_value_types() {
+        for value in [json!(null), json!(8.5)] {
+            assert_eq!(command("shape_effects", &json!({"softEdges":value})), Ok("shape.effects"));
+        }
+        assert!(command("shape_effects", &json!({"softEdges":"none"})).is_err());
+        assert_eq!(command("format_paragraph", &json!({"lineSpacingPt":14.5})), Ok("format.paragraph"));
+        assert!(command("format_paragraph", &json!({"lineSpacingPt":"14.5"})).is_err());
+    }
     #[test]
     fn every_admitted_control_has_a_callable_schema() {
         for (group, actions) in GROUPS {
