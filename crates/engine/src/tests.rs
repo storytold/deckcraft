@@ -669,6 +669,32 @@ fn sample_placeholders_paste_with_their_look() {
 }
 
 #[test]
+fn copied_shapes_paste_as_shapes_while_a_text_box_is_being_edited() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let r = s.execute("insert.textBox", &json!({"text": "Hello"})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), before + 1);
+    assert!(s.doc().unwrap().selection.text.is_none());
+}
+
+#[test]
+fn copied_shapes_are_not_pasted_while_the_notes_are_being_edited() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
+    let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), before);
+    assert!(s.doc().unwrap().selection.text.as_ref().is_some_and(|t| t.notes));
+}
+
+#[test]
 fn pasted_shapes_get_the_next_automatic_name() {
     let mut s = session();
     let names = |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
@@ -2751,6 +2777,64 @@ fn plain_outlines_are_unchanged() {
     }
     let p = crate::cmd::file::open_presentation("outline.txt", MD_OUTLINE.as_bytes()).unwrap();
     assert_eq!(p.slides.first().map(|s| s.title()).as_deref(), Some("# Intro"));
+}
+
+#[test]
+fn txt_outline_decodes_utf16_boms() {
+    let source = "Intro — café\r\n\tPoint one\r\n\t\tSub point 🚀\r\nSecond\r\n\tMore\r\n";
+    let want = vec![
+        ("Intro — café".to_string(), vec![(0, "Point one".to_string()), (1, "Sub point 🚀".to_string())]),
+        ("Second".to_string(), vec![(0, "More".to_string())]),
+    ];
+
+    let mut utf16_le = vec![0xFF, 0xFE];
+    utf16_le.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+
+    let mut utf16_be = vec![0xFE, 0xFF];
+    utf16_be.extend(source.encode_utf16().flat_map(u16::to_be_bytes));
+
+    for (label, bytes) in [("utf-16le bom", utf16_le.as_slice()), ("utf-16be bom", utf16_be.as_slice())] {
+        let p = crate::cmd::file::open_presentation("outline.txt", bytes).unwrap();
+        assert_eq!(outline_of(&p), want, "open_presentation ({label})");
+        assert_eq!(crate::cmd::file::outline_text(bytes), source, "outline_text ({label})");
+    }
+
+    // Truncated trailing byte and unpaired surrogate in UTF-16LE replace rather than panic.
+    let truncated_le = [0xFF, 0xFE, b'O', 0x00, b'k', 0x00, 0x00, 0xD8, 0x42];
+    let p = crate::cmd::file::open_presentation("truncated.txt", &truncated_le).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(p.slides[0].title(), "Ok\u{FFFD}\u{FFFD}");
+    assert_eq!(crate::cmd::file::outline_text(&truncated_le), "Ok\u{FFFD}\u{FFFD}");
+
+    // BOM-only UTF-16 files open as one blank slide.
+    for bom in [&[0xFF, 0xFE][..], &[0xFE, 0xFF][..]] {
+        let p = crate::cmd::file::open_presentation("empty.txt", bom).unwrap();
+        assert_eq!(p.slides.len(), 1);
+        assert_eq!(p.slides[0].title(), "");
+    }
+}
+
+#[test]
+fn txt_outline_strips_utf8_bom_and_keeps_plain_utf8() {
+    let source = "Intro — café\r\n\tPoint one\r\n\t\tSub point 🚀\r\nSecond\r\n\tMore\r\n";
+    let want = vec![
+        ("Intro — café".to_string(), vec![(0, "Point one".to_string()), (1, "Sub point 🚀".to_string())]),
+        ("Second".to_string(), vec![(0, "More".to_string())]),
+    ];
+
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice(source.as_bytes());
+
+    for (label, bytes) in [("utf-8 bom", utf8_bom.as_slice()), ("utf-8 no bom", source.as_bytes())] {
+        let p = crate::cmd::file::open_presentation("outline.txt", bytes).unwrap();
+        assert_eq!(outline_of(&p), want, "open_presentation ({label})");
+        assert!(!p.slides[0].title().starts_with('\u{feff}'), "leading BOM kept ({label})");
+        assert_eq!(crate::cmd::file::outline_text(bytes), source, "outline_text ({label})");
+    }
+
+    let p = crate::cmd::file::open_presentation("empty.txt", &[0xEF, 0xBB, 0xBF]).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(p.slides[0].title(), "");
 }
 
 #[test]
@@ -6023,15 +6107,47 @@ fn table_cell_commands_reject_an_invalid_cell_and_name_the_registered_command() 
     assert!(e.contains("table.insertColumnLeft"), "error should name the registered command: {e}");
 }
 
+/// #2260 (the follow-up #1189's review named): a resize of a row or column the table doesn't
+/// have is an error, and leaves the presentation and the undo and redo history as they were.
 #[test]
-fn table_column_width_of_a_huge_column_is_ignored() {
+fn table_resize_rejects_a_row_or_column_past_the_table() {
     let mut s = session();
     let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
-    for keep_total in [true, false] {
-        let r = s.execute("table.columnWidth", &json!({"id": id.0, "col": u64::MAX, "width": 50.0, "keepTotal": keep_total}));
-        assert!(r.is_ok(), "columnWidth must ignore a huge col (keepTotal {keep_total}), got {r:?}");
-        assert_eq!(table_of(&s, id).cols, vec![100.0, 100.0], "no column changes");
+    // A row height undone, so there is a redo step for the rejected resizes to keep.
+    s.execute("table.rowHeight", &json!({"id": id.0, "row": 0, "height": 30.0})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    for (cmd, params) in [
+        ("table.rowHeight", json!({"id": id.0, "row": 2, "height": 50.0})),
+        ("table.rowHeight", json!({"id": id.0, "row": 99, "height": 50.0})),
+        ("table.columnWidth", json!({"id": id.0, "col": 2, "width": 50.0})),
+        ("table.columnWidth", json!({"id": id.0, "col": 99, "width": 50.0})),
+        ("table.columnWidth", json!({"id": id.0, "col": 99, "width": 50.0, "keepTotal": true})),
+        ("table.columnWidth", json!({"id": id.0, "col": u64::MAX, "width": 50.0, "keepTotal": true})),
+    ] {
+        let doc = s.doc().unwrap().doc.clone();
+        let (undo, redo) = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+        let e = s.execute(cmd, &params).expect_err(&format!("{cmd} {params} should be rejected"));
+        assert!(e.to_string().contains(cmd), "the error should name {cmd}: {e}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "{cmd} {params} must leave the presentation unchanged");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo, "{cmd} {params} must not add an undo step");
+        assert_eq!(s.doc().unwrap().history.redo.len(), redo, "{cmd} {params} must keep the redo step");
     }
+    // The history behaves as if they never ran: redo still brings back the row height.
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, id).rows.first().map(|r| r.height), Some(30.0), "the redo step is still the row height");
+}
+
+#[test]
+fn table_resize_in_range_still_works() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let undo = s.doc().unwrap().history.undo.len();
+    s.execute("table.rowHeight", &json!({"id": id.0, "row": 1, "height": 50.0})).unwrap();
+    s.execute("table.columnWidth", &json!({"id": id.0, "col": 1, "width": 150.0})).unwrap();
+    let t = table_of(&s, id);
+    assert_eq!(t.rows.get(1).map(|r| r.height), Some(50.0));
+    assert_eq!(t.cols, vec![100.0, 150.0]);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 2, "one undo step each");
 }
 
 /// Slides imported from an outline join the section of the slide they follow, like `slide.new`.
@@ -7231,6 +7347,81 @@ fn connector_default_sites_follow_the_dominant_direction() {
     assert_eq!((r["fromSite"].as_u64(), r["toSite"].as_u64()), (Some(2), Some(1)), "toSite only: {r}");
     let r = s.execute("shape.connect", &json!({"from": a, "to": diag, "fromSite": 2, "toSite": 3})).unwrap();
     assert_eq!((r["fromSite"].as_u64(), r["toSite"].as_u64()), (Some(2), Some(3)), "both given: {r}");
+}
+
+#[test]
+fn style_commands_given_nothing_to_set_are_refused() {
+    let mut s = session();
+    s.execute("insert.textBox", &json!({"text": "Hi", "rect": [50.0, 50.0, 200.0, 100.0]})).unwrap();
+    for cmd in ["shape.line", "shape.effects", "picture.adjust", "format.paragraph", "format.margins"] {
+        let rev = s.doc().unwrap().revision;
+        let e = s.execute(cmd, &json!({})).unwrap_err().to_string();
+        assert!(e.contains("given nothing to set") && e.contains(cmd), "{cmd}: {e}");
+        assert_eq!(s.doc().unwrap().revision, rev, "{cmd} changed the deck");
+    }
+    let e = s.execute("shape.line", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("pass color, none, width, dash"), "{e}");
+    // A key, even one that changes nothing visible, is something to set.
+    s.execute("shape.line", &json!({"width": 2})).unwrap();
+    s.execute("format.margins", &json!({"left": 5})).unwrap();
+    // A null glow or soft edge clears it (No Glow, No Soft Edges): that is something to set.
+    let fx = |s: &Session| s.doc().unwrap().selected_shapes()[0].effects.clone().unwrap_or_default();
+    s.execute("shape.effects", &json!({"glow": 8, "softEdges": 5})).unwrap();
+    assert!(fx(&s).glow.is_some() && fx(&s).soft_edge.is_some());
+    s.execute("shape.effects", &json!({"glow": null})).unwrap();
+    assert!(fx(&s).glow.is_none() && fx(&s).soft_edge.is_some());
+    s.execute("shape.effects", &json!({"softEdges": null})).unwrap();
+    assert!(fx(&s).soft_edge.is_none());
+    // The Paragraph dialog's own fields are format.paragraphDialog's, and the refusal says so.
+    for (k, v) in [("special", json!("hanging")), ("spaceBeforeKind", json!("pct")), ("indentRight", json!(10))] {
+        let e = s.execute("format.paragraph", &json!({ k: v })).unwrap_err().to_string();
+        assert!(e.contains("format.paragraphDialog") && e.contains(k), "{k}: {e}");
+    }
+    let e = s.execute("format.paragraph", &json!({"spaceBeforeKind": "pct"})).unwrap_err().to_string();
+    assert!(e.contains("together with `spaceBefore`"), "{e}");
+    // The palette lists only commands that run without arguments; these need one key.
+    for cmd in ["shape.line", "shape.effects", "picture.adjust", "format.paragraph", "format.margins"] {
+        let spec = crate::command_specs().iter().find(|c| c.id == cmd).unwrap();
+        assert!(crate::cmd::needs_arguments(spec.params), "{cmd}: {}", spec.params);
+    }
+    s.execute("format.paragraphDialog", &json!({"special": "hanging", "specialBy": 18})).unwrap();
+}
+
+/// A call whose keys are all null sets nothing and is refused like an empty one, changing
+/// nothing; one valid key is enough, nulls beside it ignored.
+#[test]
+fn style_commands_refuse_only_nulls_and_take_one_key() {
+    let mut png = vec![];
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 30, 30, 255])))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut s = session();
+    let pic =
+        s.execute("insert.picture", &json!({"data": cmd::base64_encode(&png), "name": "a.png", "rect": [100, 100, 40, 20]})).unwrap()["id"].clone();
+    let text = s.execute("insert.textBox", &json!({"text": "Hi", "rect": [50, 300, 200, 100]})).unwrap()["id"].clone();
+    let nulls = |keys: &[&str]| serde_json::Value::Object(keys.iter().map(|k| ((*k).to_string(), serde_json::Value::Null)).collect());
+    for (cmd, id, keys, one) in [
+        (
+            "picture.adjust",
+            &pic,
+            &["brightness", "contrast", "saturation", "grayscale", "transparency", "reset"][..],
+            json!({"brightness": 0.3, "contrast": null}),
+        ),
+        (
+            "format.paragraph",
+            &text,
+            &["align", "indentLeft", "indentFirst", "spaceBefore", "spaceAfter", "lineSpacing", "lineSpacingPt"][..],
+            json!({"align": "center", "spaceBefore": null}),
+        ),
+    ] {
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let rev = s.doc().unwrap().revision;
+        let e = s.execute(cmd, &nulls(keys)).unwrap_err().to_string();
+        assert!(e.contains("given nothing to set") && e.contains(cmd), "{cmd}: {e}");
+        assert_eq!(s.doc().unwrap().revision, rev, "{cmd}: only nulls changed the deck");
+        s.execute(cmd, &one).unwrap_or_else(|e| panic!("{cmd} {one}: {e}"));
+        assert_ne!(s.doc().unwrap().revision, rev, "{cmd}: one key set something");
+    }
 }
 
 #[test]

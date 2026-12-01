@@ -297,6 +297,16 @@ pub fn parse_params(doc: &str) -> std::result::Result<Vec<Param<'_>>, String> {
 /// growing would duplicate ids (#407).
 pub(crate) const NO_ID_SPACE: &str = "the presentation has used every object id and can hold no more";
 
+/// A style command whose keys are all optional is refused when it is given none of them, rather
+/// than answering `changed` for a call that sets nothing.
+pub(crate) fn require_any(p: &Value, cmd: &str, keys: &[&str]) -> Result<()> {
+    if keys.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Ok(());
+    }
+    let (last, rest) = keys.split_last().map_or(("", &[][..]), |(l, r)| (*l, r));
+    Err(bad(cmd, format!("`{cmd}` was given nothing to set: pass {} or {last}", rest.join(", "))))
+}
+
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -418,8 +428,12 @@ pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
                 ColorRef::rgb(deckcraft_color::Rgba::from_hex(o.get("rgb").and_then(Value::as_str)?)?)
             };
             for (k, val) in o {
-                if let Some(t) = deckcraft_color::ColorTransform::from_xml(k, val.as_i64().and_then(|x| i32::try_from(x).ok())) {
-                    c.mods.push(t);
+                let n = val.as_i64().and_then(|x| i32::try_from(x).ok());
+                if let Some(t) = deckcraft_color::ColorTransform::from_xml(k, n) {
+                    // A value-bearing transform without a usable integer is skipped, not zeroed.
+                    if n.is_some() || t.value().is_none() {
+                        c.mods.push(t);
+                    }
                 }
             }
             // `mods` lists transforms in order, repeats included: `[{"op":"inv"},{"op":"lumMod","val":50000}]`.
@@ -605,6 +619,10 @@ pub(crate) fn current_names(doc: &deckcraft_model::Presentation, sel: &crate::Se
 /// A name ending in `?` is optional. Text after `→` is the result, not an input.
 pub fn needs_arguments(params: &str) -> bool {
     let input = params.split('→').next().unwrap_or(params);
+    // Every key optional, but the command refuses a call that gives none of them.
+    if input.contains("(at least one key)") {
+        return true;
+    }
     let Some(start) = input.find('{') else { return false };
     let inside = input.get(start + 1..).unwrap_or("");
     let inside = inside.split('}').next().unwrap_or(inside);
@@ -802,6 +820,16 @@ mod tests {
     }
 
     #[test]
+    fn a_non_integer_colour_transform_is_skipped_not_zeroed() {
+        for bad in [serde_json::json!("75000"), serde_json::json!(75000.0), serde_json::json!(0.75), serde_json::json!(3_000_000_000i64)] {
+            let c = color_value(&serde_json::json!({"scheme": "accent1", "lumMod": bad})).unwrap();
+            assert!(c.mods.is_empty(), "{bad}: {:?}", c.mods);
+        }
+        let c = color_value(&serde_json::json!({"scheme": "accent1", "lumMod": 75000})).unwrap();
+        assert_eq!(c.mods, vec![deckcraft_color::ColorTransform::LumMod(75000)]);
+    }
+
+    #[test]
     fn the_palette_skips_a_command_that_needs_a_value() {
         assert!(needs_arguments("{path}"));
         assert!(needs_arguments("{path, format: png|jpeg|pptx, slide?: index}"));
@@ -810,6 +838,7 @@ mod tests {
         assert!(needs_arguments("{axis: horizontal|vertical, ids?}"));
         assert!(needs_arguments("{percent}"));
         assert!(!needs_arguments("{}"));
+        assert!(needs_arguments("{left?: pt, top?: pt} (at least one key)"));
         assert!(!needs_arguments("{on?: bool}"));
         assert!(!needs_arguments("{theme?: name, size?: [w,h] pt, blank?: bool}"));
         assert!(!needs_arguments("{uid?: one entry, else all}"));
