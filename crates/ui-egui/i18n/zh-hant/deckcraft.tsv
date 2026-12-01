@@ -1,0 +1,795 @@
+# 繁體中文（台灣） (zh-hant) interface catalog for DeckCraft.
+# Columns, separated by a TAB:  context <TAB> English source text <TAB> translation
+#   context  usually empty. `@plural`, `@id` and `@msg` mean something to the apps; any other
+#            word is a label that tells apart two meanings of the same English.
+#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns (in any
+#            order), and a trailing "…" in one needs one in the other.
+#   @plural  English `one|other`; the translation lists this language's plural forms, `|`-separated.
+#   Lines starting with # and blank lines are ignored. A missing entry shows in English.
+#
+# Clean room: every entry was written from the plain meaning of the English text in ordinary
+# computing vocabulary. No other product's localisation, string table or translated UI was
+# consulted or copied; add entries the same way.
+#
+# Vocabulary as used in Taiwan: 投影片 (slide), 簡報 (presentation), 備註 (speaker notes),
+# 母片 (master), 版面配置 (layout), 預留位置 (placeholder), 佈景主題 (theme), 轉場 (transition),
+# 圖案 (shape), 圖解 (diagram), 影片 (video), 列 (row) and 欄 (column). Rows that repeat
+# craft-i18n's shared common.tsv keep this catalog usable in a build without CRAFT_I18N_DIR.
+
+@id	language.name	繁體中文（台灣）
+
+# Ribbon tabs: their own context, since "Home" names a tab here and a page in File.
+tab	Animations	動畫
+tab	Chart Design	圖表設計
+tab	Design	設計
+tab	Diagram Design	圖解設計
+tab	Draw	繪圖
+tab	File	檔案
+tab	Handout Master	講義母片
+tab	Home	常用
+tab	Insert	插入
+tab	Layout	版面配置
+tab	Notes Master	備註母片
+tab	Picture Format	圖片格式
+tab	Playback	播放
+tab	Record	錄製
+tab	Review	校閱
+tab	Shape Format	圖案格式
+tab	Slide Master	投影片母片
+tab	Slide Show	投影片放映
+tab	Table Design	表格設計
+tab	Transitions	轉場
+tab	View	檢視
+
+	(no spelling suggestions)	（沒有拼字建議）
+	(no title)	（無標題）
+	({n} slides)	（{n} 張投影片）
+	+ New Comment	+ 新增註解
+	+ New Slide	+ 新增投影片
+	+ Row	+ 列
+	+ Series	+ 數列
+	3-D Format	立體格式
+	3-D Rotation	立體旋轉
+	a dictionaries folder	字典資料夾
+	About DeckCraft	關於 DeckCraft
+	Accept All	全部接受
+	Accept Revision	接受修訂
+	Accessibility	無障礙支援
+	Action	動作
+	Action Buttons	動作按鈕
+	Action options	動作選項
+	Action Settings	動作設定
+	Action Settings…	動作設定…
+	Add	新增
+	Add a title with a picture or some text to get layout ideas.	加入標題並搭配圖片或文字，即可取得版面配置構想。
+	Add Animation	新增動畫
+	Add Font	新增字型
+	Add Guide	新增參考線
+	Add Pictures…	新增圖片…
+	Add Point	新增端點
+	Add Section	新增章節
+	Add Shape	新增圖案
+	Add to Dictionary	加入字典
+	Add\nAnimation	新增\n動畫
+	Adjust	調整
+	Adjust Shape	調整圖案
+	Advanced Animation	進階動畫
+	After:	經過：
+	Album	相簿
+	Align	對齊
+	Align Cell Text	對齊儲存格文字
+	Align Left	靠左對齊
+	Align options	對齊選項
+	Align Right	靠右對齊
+	Align Text	對齊文字
+	Alignment	對齊
+	All	全部
+	ALL pictures black and white	所有圖片轉為黑白
+	All slides	所有投影片
+	Alt Text	替代文字
+	Alt text	替代文字
+	Alt\nText	替代\n文字
+	Angle	角度
+	Animation	動畫
+	Animation Gallery	動畫庫
+	Animation Painter	複製動畫
+	Animation Pane	動畫窗格
+	Animation Styles	動畫樣式
+	Animation\nPane	動畫\n窗格
+	Animations on Slide	投影片上的動畫
+	Appearance	外觀
+	Apply	套用
+	Apply Animation	套用動畫
+	Apply Design Idea	套用設計構想
+	Apply only to this picture	只套用到這張圖片
+	Apply to All	全部套用
+	Apply To All	全部套用
+	Apply\nTo All	全部\n套用
+	Arrange	排列順序
+	Artistic Effects	美術效果
+	Artistic\nEffects	美術\n效果
+	As:	格式：
+	Audio	音訊
+	Audio from File…	檔案中的音訊…
+	AutoCorrect	自動校正
+	AutoCorrect as you type	輸入時自動校正
+	AutoCorrect Options	自動校正選項
+	AutoCorrect Options…	自動校正選項…
+	Autofit	自動調整
+	Automatic (system language)	自動（系統語言）
+	Available formats:	可用的格式：
+	Background	背景
+	Background fill	背景填滿
+	Background Styles	背景樣式
+	Background\nStyles	背景\n樣式
+	Black	黑色
+	Bold	粗體
+	Borders	框線
+	Bring Forward	前移
+	Bring to Front	移至最前
+	Browse for Themes…	瀏覽佈景主題…
+	Bullet	項目符號
+	Bullets	項目符號
+	Bullets and Numbering	項目符號及編號
+	Bullets and Numbering…	項目符號及編號…
+	Cameo	鏡頭影像
+	Canvas scroll bars	畫布捲軸
+	Caps	大寫
+	Captions under pictures	圖片下方加上標題
+	Cell Margins	儲存格邊界
+	Cell Size	儲存格大小
+	Center	置中
+	Centimeters	公分
+	Change Case	變更大小寫
+	Change Chart Type	變更圖表類型
+	Change Colors	變更色彩
+	Change Layout	變更版面配置
+	Change Picture	變更圖片
+	Change Picture…	變更圖片…
+	Change Shape	變更圖案
+	Change Spelling	變更拼字
+	Character Spacing	字元間距
+	Chart	圖表
+	Chart Data	圖表資料
+	Chart data	圖表資料
+	Chart Elements	圖表項目
+	Chart types	圖表類型
+	Chart…	圖表…
+	Check Accessibility	檢查無障礙
+	Check for Updates…	檢查更新…
+	Choosing a presentation to reuse needs the desktop app	要選擇重複使用的簡報，需要使用桌面版應用程式
+	Clear All Formatting	清除所有格式設定
+	Click a colour in the picture to make it transparent	按一下圖片中的某個色彩，讓它變透明
+	Click the slide to zoom in. Esc cancels.	按一下投影片即可放大，按 Esc 取消。
+	Click to add first slide	按一下以新增第一張投影片
+	Clipboard	剪貼簿
+	Close	關閉
+	Close Master View	關閉母片檢視
+	Close Path	封閉路徑
+	Collapse the Ribbon	摺疊功能區
+	Color	色彩
+	Color At	取得指定位置的色彩
+	Colors	顏色
+	Columns	欄
+	Columns…	欄…
+	Command Palette	指令面板
+	Comment	註解
+	Comments	註解
+	Commit Composition	確認組字
+	Community Links	社群連結
+	Compare	比較
+	Compare this presentation with a revised copy from Review › Compare.	可從「校閱 › 比較」將這份簡報與修訂過的複本比較。
+	Compare…	比較…
+	Compose Text	組字輸入
+	Compress	壓縮
+	Compress Pictures	壓縮圖片
+	Connect Shapes	連接圖案
+	Connection Sites	連接點
+	Convert	轉換
+	Convert to Diagram	轉換成圖解
+	Convert to Shapes	轉換成圖案
+	Convert to Text	轉換成文字
+	Copy	複製
+	Copy path	複製路徑
+	Corrections	校正
+	Create	建立
+	Create Graphic	建立圖形
+	Create Handouts	建立講義
+	Create New Theme Colors	建立新的佈景主題色彩
+	Create PDF	建立 PDF
+	Crop	裁切
+	Custom	自訂
+	Custom character	自訂字元
+	Custom Show	自訂放映
+	Custom Show 1	自訂放映 1
+	Custom Shows	自訂放映
+	Custom Slide Show	自訂投影片放映
+	Customize	自訂
+	Customize Colors…	自訂色彩…
+	Customize Fonts…	自訂字型…
+	Customize Quick Access Toolbar	自訂快速存取工具列
+	Cut	剪下
+	Dark appearance	深色外觀
+	Dark Mode	深色模式
+	Dash	虛線
+	Date & Time	日期及時間
+	Date and time	日期和時間
+	Date and Time	日期和時間
+	Decorative Text	裝飾文字
+	Decorative Text Styles	裝飾文字樣式
+	Decorative Text styles	裝飾文字樣式
+	Decrease Font Size	縮小字型
+	Decrease List Level	降低清單階層
+	Delete	刪除
+	Delete Columns	刪除欄
+	Delete Comment	刪除註解
+	Delete cropped areas of pictures	刪除圖片的裁切區域
+	Delete Guide	刪除參考線
+	Delete Layout	刪除版面配置
+	Delete Point	刪除端點
+	Delete Repeated Word	刪除重複的字詞
+	Delete Rows	刪除列
+	Delete Segment	刪除線段
+	Delete Slide	刪除投影片
+	Delete Surrounding Text	刪除周圍文字
+	Delete Text	刪除文字
+	Demote	降階
+	Deselect	取消選取
+	Design Ideas	設計構想
+	Design\nIdeas	設計\n構想
+	Diagram	圖解
+	Diagram items	圖解項目
+	Diagram Styles	圖解樣式
+	Dictionary: {dictionary}	字典：{dictionary}
+	Direction	方向
+	Discard Recovered Presentations	捨棄回復的簡報
+	Display	顯示
+	Display drawing guides on screen	在螢幕上顯示繪圖參考線
+	Display grid on screen	在螢幕上顯示格線
+	Distribute	均分
+	Distribute Columns	平均分配欄寬
+	Distribute Rows	平均分配列高
+	Do not check spelling or grammar	不要檢查拼字或文法
+	Don't show on title slide	標題投影片中不顯示
+	Draw Borders	繪製框線
+	Draw Table	繪製表格
+	Drawing	繪圖
+	Duplicate	製作複本
+	Duplicate Selected Slides	複製選取的投影片
+	Duplicate Slide	複製投影片
+	Edit Data	編輯資料
+	Edit Diagram Text	編輯圖解文字
+	Edit Master	編輯母片
+	Edit Photo Album…	編輯相簿…
+	Edit Points	編輯端點
+	Edit Shape	編輯圖案
+	Edit Text	編輯文字
+	Edit the data: first row = series names, first column = categories.	編輯資料：第一列為數列名稱，第一欄為類別。
+	Editing	編輯
+	Editing an album	正在編輯相簿
+	Editor	編輯器
+	Effect Options	效果選項
+	Effect\nOptions	效果\n選項
+	Effects	效果
+	End	結束
+	End of slide show	投影片放映結束
+	End of slide show, click to exit.	投影片放映結束，按一下即可離開。
+	End Review	結束校閱
+	End Show	結束放映
+	Equation	方程式
+	Export	匯出
+	Export…	匯出…
+	File	檔案
+	Fill	填滿
+	Find	尋找
+	Find…	尋找…
+	First Slide	第一張投影片
+	First {n} slides	前 {n} 張投影片
+	Fit slide to current window	投影片符合目前視窗大小
+	Fit to Window	符合視窗大小
+	Fixed date (empty = update automatically):	固定日期（留白則自動更新）：
+	Flip	翻轉
+	Flip Horizontal	水平翻轉
+	Flip Vertical	垂直翻轉
+	Font	字型
+	Font Color	字型色彩
+	Font size	字型大小
+	Font Size	字型大小
+	Fonts	字型
+	Fonts in Presentation	簡報中的字型
+	Font…	字型…
+	Footer	頁尾
+	Footer text:	頁尾文字：
+	Format	格式
+	Format Background	設定背景格式
+	Format Background…	設定背景格式…
+	Format options	格式選項
+	Format Painter	複製格式
+	Format Painter (double-click to keep it on)	複製格式（按兩下可持續使用）
+	Format Pane	格式窗格
+	Format Shape	設定圖案格式
+	Format Shape…	設定圖案格式…
+	Format:	格式：
+	Format\nBackground	設定背景\n格式
+	Formatting State	格式狀態
+	Frame Slides	投影片加框
+	Freeform	手繪多邊形
+	From	從
+	From Beginning	從頭開始
+	From Current Slide	從目前投影片
+	From slide:	從投影片：
+	Full	完全
+	General	一般
+	Get Text	取得文字
+	Glow	光暈
+	Go to slide	跳至投影片
+	Go to Slide	跳至投影片
+	Gradient…	漸層…
+	Graphic	圖形
+	Grayscale	灰階
+	Grid Options	格線選項
+	Grid Options…	格線選項…
+	Gridlines	格線
+	Group	群組
+	Guides	參考線
+	Half	一半
+	Handout Master	講義母片
+	Handout Placeholders	講義預留位置
+	Has animation or transition	含有動畫或轉場
+	Header & Footer	頁首及頁尾
+	Header and Footer	頁首及頁尾
+	Header and Footer…	頁首及頁尾…
+	Height	高度
+	Hide All	全部隱藏
+	Hide background graphics	隱藏背景圖形
+	Hide Background Graphics	隱藏背景圖形
+	Hide Slide	隱藏投影片
+	Home	首頁
+	Horizontal	水平
+	Icon Gallery	圖示庫
+	Icons	圖示
+	Ignore All	全部略過
+	Illustrations	圖例
+	Images	影像
+	Inches	英吋
+	Include hidden slides	包含隱藏投影片
+	Increase Font Size	放大字型
+	Increase List Level	提高清單階層
+	Info	資訊
+	Ink to Shape	筆跡轉圖案
+	Insert	插入
+	Insert Above	插入上方列
+	Insert Below	插入下方列
+	Insert Layout	插入版面配置
+	Insert Left	插入左方欄
+	Insert Picture	插入圖片
+	Insert picture from file…	從檔案插入圖片…
+	Insert Picture in Diagram	在圖解中插入圖片
+	Insert Picture in Diagram…	在圖解中插入圖片…
+	Insert Placeholder	插入預留位置
+	Insert Right	插入右方欄
+	Insert Shapes	插入圖案
+	Insert slides from {name} after the current slide:	把 {name} 中的投影片插入目前投影片之後：
+	Insert Synonym	插入同義字
+	Insert Table…	插入表格…
+	Insert…	插入…
+	Inspect Presentation	檢查簡報
+	Inspect Shape	檢查圖案
+	Inspect Slide	檢查投影片
+	Inspect Slide Actions	檢查投影片動作
+	Interface Language	介面語言
+	Interface language	介面語言
+	Interface size	介面大小
+	Italic	斜體
+	Justify	兩端對齊
+	Keep mouse cursor visible	一律顯示滑鼠游標
+	Keep Mouse Cursor Visible	一律顯示滑鼠游標
+	Keep source formatting	保留來源格式設定
+	Landscape	橫向
+	Language	語言
+	Language for All Text	所有文字的語言
+	Last Slide	最後一張投影片
+	Layout	版面配置
+	Layout ideas	版面配置構想
+	Layout Placeholders	版面配置預留位置
+	Layouts	版面配置
+	Learn More	深入了解
+	Leave the slide background out: only what is on the slide is drawn	不含投影片背景：只繪出投影片上的內容
+	Light/Dark appearance	淺色／深色外觀
+	Line	直線
+	Line Spacing	行距
+	Line Spacing Options…	行距選項…
+	Link	連結
+	Links	連結
+	List Commands	列出指令
+	List Slides to Reuse	列出可重複使用的投影片
+	Lock	鎖定
+	Lock aspect ratio	鎖定長寬比
+	Loop continuously until 'Esc'	連續循環直到按 Esc
+	Loop forever	無限循環
+	Margins (pt)	邊界（點）
+	Mark as decorative	標示為裝飾用
+	Master Layout	母片版面配置
+	Master Views	母片檢視
+	Masters	母片
+	Maximize content (else ensure fit)	內容放到最大（否則確保容納）
+	Measurement units	度量單位
+	Media	媒體
+	Media controls	媒體控制項
+	Media Info	媒體資訊
+	Media Options	媒體選項
+	Merge	合併
+	Merge Cells	合併儲存格
+	Merge Shapes	合併圖案
+	More Columns…	其他欄…
+	Move	移動
+	Move Guide	移動參考線
+	Move Handle	移動控點
+	Move Insertion Point	移動插入點
+	Move Point	移動端點
+	Move Section	移動章節
+	Move Section Down	章節下移
+	Move Section Up	章節上移
+	Move Slide	移動投影片
+	Name	名稱
+	Name:	名稱：
+	New Comment	新增註解
+	New Presentation	新增簡報
+	New show name:	新放映名稱：
+	New Slide	新增投影片
+	New Text Box	新增文字方塊
+	New Window	新增視窗
+	Next	下一個
+	Next Comment	下一個註解
+	Next slide	下一張投影片
+	Next Slide	下一張投影片
+	Next Window	下一個視窗
+	Next ▶	下一張 ▶
+	No Glow	無光暈
+	No synonyms for "{word}".	找不到「{word}」的同義字。
+	None	無
+	Normal	標準
+	Notes	備註
+	Notes Master	備註母片
+	Notes Page	備註頁
+	Notes Placeholders	備註預留位置
+	Nudge	微移
+	Number of columns:	欄數：
+	Number of rows:	列數：
+	Number:	數量：
+	Numbering	編號
+	On Click of… (none)	按一下…時（無）
+	On Mouse Click	按一下滑鼠時
+	Open	開啟
+	Open Data	開啟資料
+	Open Dialog	開啟對話方塊
+	Open file location	開啟檔案位置
+	Open Path	開放路徑
+	Open presenter window	開啟簡報者視窗
+	Open Recovered Presentations	開啟回復的簡報
+	Opening theme	開啟佈景主題
+	Open…	開啟…
+	Orientation:	方向：
+	Outline	大綱
+	Outline View	大綱檢視
+	Page Layout	頁面配置
+	Page Setup…	版面設定…
+	Pane	窗格
+	Paragraph	段落
+	Paragraph…	段落…
+	Paste	貼上
+	Paste and Match Formatting	貼上並符合格式
+	Paste Formatting	貼上格式
+	Paste Special	特殊貼上
+	Paste Special…	選擇性貼上…
+	Pattern	圖樣
+	Pause	暫停
+	Pens	畫筆
+	Percent:	百分比：
+	Photo Album	相簿
+	Photo Album…	相簿…
+	Pick a design for this slide. Ideas are generated on your device.	為這張投影片挑選設計。構想是在您的裝置上產生的。
+	Picture	圖片
+	Picture Border	圖片框線
+	Picture Corrections	圖片校正
+	Picture from File…	檔案中的圖片…
+	Picture options	圖片選項
+	Picture source	圖片來源
+	Picture Style Gallery	圖片樣式庫
+	Picture Styles	圖片樣式
+	Pictures	圖片
+	Pictures in album	相簿中的圖片
+	Placeholders	預留位置
+	Play	播放
+	Play from Current Slide	從目前投影片播放
+	Play from Start	從頭播放
+	Play Narrations	播放旁白
+	Play this slide's animations on the canvas	在畫布上播放這張投影片的動畫
+	Play this slide's transition	播放這張投影片的轉場
+	Play/Pause	播放/暫停
+	Play/Pause GIF	播放/暫停 GIF
+	Playback	播放
+	Point Type	端點類型
+	Points	點
+	Popup blocked. Allow popups, then click to retry.	快顯視窗遭到封鎖。請允許快顯視窗，再按一下重試。
+	Portrait	縱向
+	Position	位置
+	Position and Size	位置和大小
+	Poster Frame	預覽畫面
+	Preferences	偏好設定
+	Preferences…	偏好設定…
+	Present	簡報
+	Presentation themes	簡報佈景主題
+	Presentation Views	簡報檢視
+	Presenter View	簡報者檢視畫面
+	Presenter View — DeckCraft	簡報者檢視畫面 — DeckCraft
+	Preserve	保留
+	Preset gradients	預設漸層
+	Preview	預覽
+	Preview Animations	預覽動畫
+	Previous	上一個
+	Previous Comment	上一個註解
+	Previous Slide	上一張投影片
+	Print	列印
+	Print Hidden Slides	列印隱藏投影片
+	Promote	升階
+	Proofing	校訂
+	Properties	內容
+	Put a picture in the selected node's picture placeholder	在選取節點的圖片預留位置放入圖片
+	Quick Access Toolbar	快速存取工具列
+	Quick Styles	快速樣式
+	Reading View	閱讀檢視
+	Recolor	重新著色
+	Recolor Gallery	重新著色樣式庫
+	Record	錄製
+	Recover Unsaved Presentations	回復未儲存的簡報
+	Recovered Presentations	回復的簡報
+	Redo	重做
+	Reflection	反射
+	Regroup	重新組成群組
+	Rehearse	排練
+	Rehearse Timings	排練時間
+	Reject Revision	拒絕修訂
+	Remove	刪除
+	Remove All Animations	移除所有動畫
+	Remove All Sections	移除所有章節
+	Remove Animation	移除動畫
+	Remove Background	移除背景
+	Remove from Quick Access Toolbar	從快速存取工具列移除
+	Remove from Recent	從最近使用的檔案中移除
+	Remove Section	移除章節
+	Remove Section && Slides	移除章節與投影片
+	Remove Shape	移除圖案
+	Remove the picture style	移除圖片樣式
+	Remove\nBackground	移除\n背景
+	Rename	重新命名
+	Rename Layout	重新命名版面配置
+	Rename Section	重新命名章節
+	Rename Section…	重新命名章節…
+	Rename Slide	重新命名投影片
+	Render Slide	轉譯投影片
+	Reorder Animation	重新排列動畫
+	Reorder Objects	重新排列物件
+	Replace	取代
+	Replace Fonts	取代字型
+	Replace Fonts…	取代字型…
+	Replace straight quotes with smart quotes	以彎引號取代直引號
+	Replacements	取代清單
+	Replace…	取代…
+	Reply	回覆
+	Rescan Installed Fonts	重新掃描已安裝的字型
+	Reset	重設
+	Reset 3-D	重設立體效果
+	Reset Background	重設背景
+	Reset Effects	重設效果
+	Reset Picture	重設圖片
+	Reset Slide	重設投影片
+	Reset Slide Background	重設投影片背景
+	Reset Style	重設樣式
+	Reset to Defaults	重設為預設值
+	Resolve Thread	解決對話串
+	Reuse Slides	重複使用投影片
+	Reuse Slides (Keep Source Formatting)…	重複使用投影片（保留來源格式設定）…
+	Reuse Slides…	重複使用投影片…
+	Revert	回復
+	Revisions	修訂
+	Ribbon Tab	功能區索引標籤
+	Right-to-Left Text Direction	從右至左文字方向
+	Rotate Left 90°	向左旋轉 90°
+	Rotate Right 90°	向右旋轉 90°
+	Rotation	旋轉
+	Rotation {rot}°, brightness {brightness}, contrast {contrast}	旋轉 {rot}°，亮度 {brightness}，對比 {contrast}
+	Rows & Columns	列與欄
+	Ruler	尺規
+	Save	儲存
+	Save As	另存新檔
+	Save as Template…	另存範本…
+	Save As…	另存新檔…
+	Save AutoRecover Information	儲存自動回復資訊
+	Save to Data	儲存為資料
+	Screenshot	螢幕擷取畫面
+	Search commands	搜尋指令
+	Search for a word	搜尋字詞
+	Seconds per slide:	每張投影片秒數：
+	Section	章節
+	Seek	跳至時間點
+	Segment Type	線段類型
+	Select	選取
+	Select a chart first.	請先選取圖表。
+	Select a shape to format it.	請選取圖案以設定格式。
+	Select a word on the slide, or type one above.	請在投影片上選取字詞，或在上方輸入。
+	Select All	全選
+	Select All Text	選取所有文字
+	Select Cells	選取儲存格
+	Select None	全部不選
+	Select Objects	選取物件
+	Select Paragraph	選取段落
+	Select Slide Range	選取投影片範圍
+	Select Slides	選取投影片
+	Select Text	選取文字
+	Select Word	選取字詞
+	Selection	所選內容
+	Selection Pane	選取窗格
+	Selection Pane…	選取窗格…
+	Send Backward	後移
+	Send to Back	移至最後
+	Set as Default Shape	設定為預設圖案
+	Set Guides	設定參考線
+	Set Text	設定文字
+	Set Transparent Color	設定透明色彩
+	Set Up	設定
+	Set Up Slide Show	設定投影片放映
+	Set Up Slide Show…	設定投影片放映…
+	Set Zoom	設定縮放
+	Shading	網底
+	Shadow	陰影
+	Shape Effects	圖案效果
+	Shape Fill	圖案填滿
+	Shape Gallery	圖案庫
+	Shape Outline	圖案外框
+	Shape Styles	圖案樣式
+	Shapes	圖案
+	Show	顯示
+	Show All	全部顯示
+	Show Comments	顯示註解
+	Show Media Controls	顯示媒體控制項
+	Show Options	放映選項
+	Show Slide	顯示投影片
+	Show smart guides	顯示智慧型參考線
+	Show without animation	放映時不加動畫
+	Show without narration	放映時不加旁白
+	Show/Hide	顯示/隱藏
+	Size	尺寸
+	Size (% of text)	大小（文字的百分比）
+	Size and Position…	大小及位置…
+	Size:	大小：
+	Slide	投影片
+	Slide canvas	投影片畫布
+	Slide inserted after {slide}	已在第 {slide} 張後插入投影片
+	Slide Master	投影片母片
+	Slide number	投影片編號
+	Slide Number	投影片編號
+	Slide pasteboard	投影片周邊工作區
+	Slide Show	投影片放映
+	Slide show	投影片放映
+	Slide show controls	投影片放映控制項
+	Slide show pasteboard	投影片放映周邊區
+	Slide Size	投影片大小
+	Slide Sorter	投影片瀏覽
+	Slide text	投影片文字
+	Slide title	投影片標題
+	Slide {number}	投影片 {number}
+	Slide {n} of {N}	第 {n} 張，共 {N} 張
+	Slide {slide}   Total {total}	投影片 {slide}   共 {total} 張
+	Slide {slide} changed	第 {slide} 張投影片已變更
+	Slide {slide} deleted	已刪除第 {slide} 張投影片
+	Slide {slide} of {count}	第 {slide} 張，共 {count} 張
+	Slide\nSize	投影片\n大小
+	Slides	投影片
+	Slides (e.g. 1,3,5):	投影片（例如 1,3,5）：
+	Slides from Outline…	從大綱建立投影片…
+	Slides per Handout Page	每頁講義投影片數
+	Slides Per Page	每頁投影片數
+	Slides sized for:	投影片大小：
+	Smooth Corners	平滑轉角
+	Snap	貼齊
+	Snap objects to grid	物件貼齊格線
+	Snap objects to other objects	物件貼齊其他物件
+	Soft Edges	柔化邊緣
+	Sound	音效
+	Spacing	間距
+	Spacing (in):	間距（英吋）：
+	Spacing (pt):	間距（點）：
+	Spelling	拼字
+	Spelling Dictionary	拼字字典
+	Split Cells	分割儲存格
+	Start	開始
+	Start at	起始值
+	Starter Templates	入門範本
+	Status Bar	狀態列
+	Stop	停止
+	Stop color	停駐點色彩
+	Stop Editing Text	停止編輯文字
+	Strikethrough	刪除線
+	Subscript	下標
+	Superscript	上標
+	Symbol	符號
+	Symbols	符號
+	Synonyms	同義字
+	Table	表格
+	Table Eraser	表格橡皮擦
+	Table options	表格選項
+	Table Style Options	表格樣式選項
+	Table Styles	表格樣式
+	Tables	表格
+	Table…	表格…
+	Tabs…	定位點…
+	Task Pane	工作窗格
+	Text	文字
+	Text Box	文字方塊
+	Text Box Margins	文字方塊邊界
+	Text Direction	文字方向
+	Text Effects	文字效果
+	Text Fill	文字填滿
+	Text Highlight Color	文字醒目提示色彩
+	Text Outline	文字外框
+	Text Pane	文字窗格
+	Text Shadow	文字陰影
+	Text Transform	文字變形
+	Text Transparency	文字透明度
+	Theme Gallery	佈景主題庫
+	Themes	佈景主題
+	Themes (whole presentation)	佈景主題（整份簡報）
+	Thesaurus	同義字典
+	This slide has no title placeholder.	這張投影片沒有標題預留位置。
+	Tight	緊密
+	Tile picture as texture	將圖片並排為材質
+	Timing	時間
+	To slide:	到投影片：
+	Tool	工具
+	Tools	工具
+	Top Left Corner	左上角
+	Transition	轉場
+	Transition Gallery	轉場效果庫
+	Transition to This Slide	切換到此投影片的轉場
+	Translate	翻譯
+	Transparency	透明度
+	Transparent background	透明背景
+	Trigger	觸發條件
+	Trim	修剪
+	Trim Media	修剪媒體
+	Type	類型
+	Type and organise the diagram's text	輸入並整理圖解的文字
+	Type Text	輸入文字
+	Underline	底線
+	Undo	復原
+	Ungroup	解散群組
+	Update automatically	自動更新
+	Use Timings	使用排練時間
+	Use timings, if present	使用排練時間（如果有）
+	Variant Gallery	變化庫
+	Variants	變化
+	Vertical	垂直
+	Video	影片
+	Video from File…	檔案中的影片…
+	Volume	音量
+	White	白色
+	Width	寬度
+	Width (pixels):	寬度（像素）：
+	Window	視窗
+	With	取代為
+	Word	字詞
+	Wrap Text in Shape	圖案中的文字自動換行
+	Your name (comments)	您的名稱（註解用）
+	Zoom	縮放
+	Zoom In	放大顯示
+	Zoom level	縮放比例
+	Zoom Out	縮小顯示
+	Zoom to	縮放至
+	Zoom…	縮放…
+	{label} color	{label}色彩
+	{language} (not checked)	{language}（未檢查）
+	{name} Slide Master	{name} 投影片母片
+	{radius} pt glow	{radius} 點光暈
+	{radius} pt soft edges	{radius} 點柔化邊緣
+	◀ Previous	◀ 上一張
