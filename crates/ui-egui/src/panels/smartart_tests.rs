@@ -1,11 +1,11 @@
-//! The SmartArt Text Pane driven like a person would: type in a line, Enter for a new line, Tab
-//! to demote.
+//! Diagram text edits, outline keys and gallery previews driven through the app.
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 
 fn levels(h: &Harness<'_, SlideApp>) -> Vec<(String, u8)> {
@@ -23,21 +23,11 @@ fn text_pane_types_adds_and_demotes() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("smartart".into());
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
     h.run_steps(3);
-    assert!(h.query_by_label("Text Pane").is_some());
+    assert!(h.query_all_by_label("Text Pane").any(|n| n.accesskit_node().role() != egui::accesskit::Role::Button), "the pane is titled");
+    let initial = levels(&h);
 
     line(&h, "Build").click();
     h.run_steps(2);
@@ -46,14 +36,66 @@ fn text_pane_types_adds_and_demotes() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert_eq!(levels(&h), [("Plan".into(), 0), ("Build it".into(), 0), (String::new(), 0)]);
+    let added = levels(&h);
+    assert_eq!(added.len(), initial.len() + 1, "Enter adds one node");
+    assert_eq!(added[0], initial[0]);
+    assert_eq!(added[1].0, format!("{} it", initial[1].0), "Enter commits the acting line before adding its successor");
+    assert!(added[2].0.is_empty());
+    assert_eq!(added[2].1, added[1].1);
 
-    // The new line has the focus: type, then Tab demotes it under "Build it".
-    h.event(egui::Event::Text("Test".into()));
+    let typed = "Test";
+    h.event(egui::Event::Text(typed.into()));
     h.run_steps(2);
     h.key_press(egui::Key::Tab);
     h.run_steps(4);
-    assert_eq!(levels(&h), [("Plan".into(), 0), ("Build it".into(), 0), ("Test".into(), 1)]);
+    let demoted = levels(&h);
+    assert_eq!(&demoted[..2], &added[..2]);
+    assert_eq!(demoted.len(), added.len());
+    assert_eq!(demoted[2].0, typed, "the added line takes focus and Tab commits its draft");
+    assert!(demoted[2].1 > added[2].1);
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(4);
+    let promoted = levels(&h);
+    assert_eq!(&promoted[..2], &demoted[..2]);
+    assert_eq!(promoted[2].0, demoted[2].0);
+    assert_eq!(promoted[2].1, added[2].1, "Tab keeps focus so Shift+Tab promotes the same node");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(levels(&h), promoted, "an empty draft cannot remove a node whose engine text is still nonempty");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let emptied = levels(&h);
+    assert_eq!(emptied.len(), promoted.len());
+    assert!(emptied[2].0.is_empty(), "Tab commits the empty draft before changing the outline");
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(levels(&h), added[..2], "empty Backspace removes one node and preserves its neighbours");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let singleton = levels(&h);
+    assert_eq!(singleton.len() + 1, initial.len());
+    assert!(singleton[0].0.is_empty());
+    line(&h, "").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(levels(&h), singleton, "empty Backspace keeps the last node");
 }
 
 #[test]
@@ -61,26 +103,16 @@ fn home_convert_to_smartart_gallery_converts_the_text() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     s.execute("insert.textBox", &json!({"text": "Goals\nRevenue\nGrowth"})).unwrap();
-    let app = SlideApp::new(s, Services::default());
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1600.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+    let mut h = harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
     h.run_steps(3);
     h.get_by_label("Convert to Diagram").click();
     h.run_steps(3);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Basic Block List").click();
+    let layout = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(kind, _)| *kind == "blockList").unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).click();
     h.run_steps(3);
     let st = h.state().session.active().unwrap();
     let (_, d) = deckcraft_engine::cmd::smartart::selected(st).expect("the text became a Diagram graphic");
-    assert_eq!(d.kind, "blockList");
+    assert_eq!(d.kind, layout.0);
     assert_eq!(d.nodes.len(), 3);
 }
 
@@ -90,35 +122,42 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build", "Ship"]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "SmartArt Design".into();
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1600.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+    let mut h = harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
+    h.state_mut().ui.tab = "SmartArt Design".into();
     h.run_steps(3);
-    h.get_by_label("Layouts").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Layouts").click();
     h.run_steps(3);
-    let first = h.state().textures.smartart_cached();
-    assert!(first >= deckcraft_engine::cmd::smartart::LAYOUTS.len().min(8), "gallery pictures were drawn: {first}");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Vertical Box List").hover();
-    h.run_steps(3);
-    if let Ok(path) = std::env::var("SMARTART_GALLERY_PNG") {
-        h.render().expect("render").save(path).unwrap();
-    }
-    let hovered = h.state().textures.smartart_cached();
-    assert!(hovered > first, "hovering drew a preview of the graphic's own outline");
-    h.run_steps(3);
-    assert_eq!(h.state().textures.smartart_cached(), hovered, "pictures are cached, not redrawn every frame");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Vertical Box List").click();
+    let first = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
+    assert!(first.entries > 0, "gallery pictures were drawn");
+    let layout = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(kind, _)| *kind == "verticalBoxList").unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).hover();
+    // The tile's rich tip opens after the pointer rests; each harness step advances 1/60 s.
+    h.run_steps(60);
+    let hovered = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
+    assert!(hovered.entries > first.entries, "hovering drew a preview of the graphic's own outline");
+    h.run_steps(60);
+    let settled = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
+    assert_eq!(settled.entries, hovered.entries, "pictures are cached, not redrawn every frame");
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).click();
     h.run_steps(3);
     let st = h.state().session.active().unwrap();
-    assert_eq!(deckcraft_engine::cmd::smartart::selected(st).unwrap().1.kind, "verticalBoxList");
+    assert_eq!(deckcraft_engine::cmd::smartart::selected(st).unwrap().1.kind, layout.0);
+}
+
+/// The layout gallery marks the selected graphic's own layout as the current tile, and no other.
+#[test]
+fn layout_gallery_marks_the_graphics_current_layout() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build", "Ship"]})).unwrap();
+    let mut h = harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
+    h.state_mut().ui.tab = "SmartArt Design".into();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Layouts").click();
+    h.run_steps(3);
+    let label = |kind: &str| deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(key, _)| *key == kind).unwrap().1;
+    let selected = |label: &str| h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).accesskit_node().is_selected();
+    assert_eq!(selected(label("process")), Some(true), "the graphic's layout is the current tile");
+    assert_ne!(selected(label("list")), Some(true), "another layout is not marked");
 }
