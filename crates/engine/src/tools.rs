@@ -274,6 +274,9 @@ pub struct ToolState {
     pub path_closing: bool,
     /// Whether the last freeform press added a vertex (it adds none at the point cap).
     pub press_added_vertex: bool,
+    /// A smaller cap for tests that exercise freeform presses.
+    #[cfg(test)]
+    pub(crate) freeform_press_point_cap: Option<usize>,
     /// The shape in Edit Points: its vertices are handles instead of the box's.
     pub edit_points: Option<ShapeId>,
     /// The vertex (path, index) whose control handles show in Edit Points.
