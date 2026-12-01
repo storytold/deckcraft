@@ -5,6 +5,7 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, ParamTab,
 };
+use craft::ui::runtime::env::Word;
 use deckcraft_model::text::{Action, Hyperlink};
 use egui::Context;
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     ];
     let opening = Param::custom("opening", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false);
     HostedParamDialog::new(ctx, "action", fields, move |fields| {
-        ParamDialog::new("action", "Action Settings", vec![opening.clone()])
+        ParamDialog::new("action", Word::plain("Action Settings"), vec![opening.clone()])
             .tabs(tabs.clone())
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)

@@ -33,6 +33,7 @@ use craft::ui::dialog::DialogHost;
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -67,7 +68,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         let rows = rows.clone();
         let params = vec![
             scope,
-            Param::custom("lang", "Language", move |ui, fields, _| {
+            Param::custom("lang", Word::plain("Language"), move |ui, fields, _| {
                 let heading =
                     Text::new(if fields.text("scope") == Some("all") { "Mark all text in the presentation as:" } else { "Mark selected text as:" })
                         .show(ui);
@@ -98,9 +99,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             .full_width(),
             // PLAN: plan error: no secondary-text note row in ParamKind
             Param::read_only_text("dictionary_note", "", "Spelling is checked for languages marked (dictionary).").full_width(),
-            Param::new("noProof", "Do not check spelling or grammar", ParamKind::bool(no_proof)),
+            Param::new("noProof", Word::plain("Do not check spelling or grammar"), ParamKind::bool(no_proof)),
         ];
-        ParamDialog::new("language", "Language", params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
+        ParamDialog::new("language", Word::plain("Language"), params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })
 }
 

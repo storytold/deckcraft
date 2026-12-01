@@ -6,6 +6,11 @@
 //!   JSON says the entry was verified (`people_entry`).
 //!
 //! A missing or malformed file gives empty tables (or no names) and a warning.
+//!
+//! The interface catalogs go into `craft_i18n.rs` (`crate::i18n`): DeckCraft's own,
+//! `i18n/<locale>/deckcraft.tsv`, always; with `CRAFT_I18N_DIR` set to a storytold/craft-i18n
+//! checkout, also its shared `common.tsv` for each of those locales. `CRAFT_I18N_REQUIRED=1`
+//! (release builds) makes a missing checkout an error.
 
 use std::fmt::Write as _;
 
@@ -41,6 +46,11 @@ fn main() {
         std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
     };
     println!("cargo::rustc-env=DECKCRAFT_BUILT_VERSION={version}");
+
+    // The catalog files are tracked by craft-i18n-build's own rerun lines.
+    if let Err(e) = craft_i18n_build::Catalogs::new("deckcraft").app_dir("i18n").write("craft_i18n.rs") {
+        println!("cargo::error={e}");
+    }
 
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| {

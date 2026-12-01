@@ -2,6 +2,7 @@ use craft::font_manager::picker::FontPicker;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
 use serde_json::{Value, json};
 
 use crate::SlideApp;
@@ -25,8 +26,8 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
             "replaceFonts",
             "Replace Font",
             vec![
-                Param::new("from", "Replace", ParamKind::choice(options, Some(String::new()))),
-                Param::custom("to", "With", |ui, fields, custom| {
+                Param::new("from", Word::plain("Replace"), ParamKind::choice(options, Some(String::new()))),
+                Param::custom("to", Word::plain("With"), |ui, fields, custom| {
                     let mut family = fields.text("to").unwrap_or_default().to_owned();
                     let output = FontPicker::new("With", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).show(ui);
                     custom.gesture(&output.edit.events);

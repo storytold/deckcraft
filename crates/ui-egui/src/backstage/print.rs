@@ -18,6 +18,7 @@ use craft::ui::list::{List, ListRow, ThumbAspect};
 use craft::ui::patterns::form_dialogs::{PagerStep, PagerUnit, PanePager};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, PaintShape};
+use craft::ui::runtime::env::Word;
 use craft::ui::style::{Corners, DataColor, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use egui::{Color32, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
@@ -134,8 +135,8 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
                     Select::new("Orientation", Bind::bound(&mut bs.print_landscape), &orientations).enabled(bs.print_layout != "slides").show(ui);
                 });
             });
-            range_changed |= Checkbox::new(Bind::bound(&mut bs.print_hidden)).label("Print Hidden Slides").show(ui).value().is_some();
-            Checkbox::new(Bind::bound(&mut bs.print_frame)).label("Frame Slides").show(ui);
+            range_changed |= Checkbox::new(Bind::bound(&mut bs.print_hidden)).label(Word::plain("Print Hidden Slides")).show(ui).value().is_some();
+            Checkbox::new(Bind::bound(&mut bs.print_frame)).label(Word::plain("Frame Slides")).show(ui);
             if Link::new("Edit Header & Footer").show(ui).clicked() {
                 let _ = app.run("app.dialog", json!({"id": "headerFooter"}));
             }
@@ -336,8 +337,8 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Text::new("• Keeps the layout, fonts and pictures").show(ui);
                 Text::new("• Opens on any device with a PDF viewer").show(ui);
                 Text::new("• The presentation keeps its own file").show(ui);
-                Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label("Include hidden slides").show(ui);
-                if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(Word::plain("Include hidden slides")).show(ui);
+                if Button::new(Word::plain("Create PDF")).icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
                     app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
                 }
             }
@@ -358,7 +359,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Field::new("Slides per page").show(ui, |ui, _| {
                     Select::new("Slides per page", Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
-                if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                if Button::new(Word::plain("Create Handouts")).icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
                     app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
                 }
             }
@@ -370,11 +371,11 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 let png = matches!(bs.file_type, "png" | "pngAll");
                 if png {
                     Checkbox::new(Bind::bound(&mut bs.png_transparent))
-                        .label("Transparent background")
-                        .tooltip("Leave the slide background out: only what is on the slide is drawn")
+                        .label(Word::plain("Transparent background"))
+                        .tooltip(Word::plain("Leave the slide background out: only what is on the slide is drawn"))
                         .show(ui);
                 }
-                if Button::new("Save As")
+                if Button::new(Word::plain("Save As"))
                     .icon(Icon::SaveAs.id())
                     .arrangement(Arrangement::Stacked)
                     .enabled(types.iter().any(|entry| entry.0 == bs.file_type))

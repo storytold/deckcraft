@@ -19,6 +19,7 @@ pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
 pub mod flavor;
+pub mod i18n;
 pub mod icons;
 pub mod media;
 pub mod menus;
@@ -129,6 +130,9 @@ struct InputTarget {
 pub struct SlideApp {
     /// Shared services also installed on the window context.
     pub(crate) host: craft::host::Host,
+    /// `app.language` gave [`SlideApp::host`] another language; the next frame installs it, the
+    /// fonts for it and the command labels in it ([`SlideApp::apply_language`]).
+    language_changed: bool,
     control: Option<craft::automation::control::ControlChannel>,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,

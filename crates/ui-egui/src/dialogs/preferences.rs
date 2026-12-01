@@ -30,6 +30,8 @@ use crate::state::Brightness;
 pub(crate) struct PrefDraft {
     dark: bool,
     ui_scale: f64,
+    /// The interface language: `auto` or an offered code (`crate::i18n`).
+    language: String,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
     smart_guides: bool,
@@ -81,6 +83,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
         ui_scale: f64::from(app.ui.ui_scale),
+        language: app.ui.language.clone(),
         units: prefs.units,
         smart_guides: prefs.smart_guides,
         snap_to_grid: prefs.snap_to_grid,
@@ -101,6 +104,11 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
 pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     if draft.dark != (app.ui.brightness == Brightness::Dark)
         && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
+    {
+        app.set_status(error);
+    }
+    if draft.language != app.ui.language
+        && let Err(error) = app.run("app.language", json!({ "lang": draft.language }))
     {
         app.set_status(error);
     }
@@ -197,7 +205,59 @@ impl AutoCorrectForm {
     }
 }
 
+/// The English of every label Preferences gives the window as text, which the window shows as
+/// given: [`Texts`] holds them in the interface language.
+const TEXTS: &[&str] = &[
+    "Preferences",
+    "General",
+    "Interface language",
+    "Automatic (system language)",
+    "Dark appearance",
+    "Interface size",
+    "Measurement units",
+    "Inches",
+    "Centimeters",
+    "Editing",
+    "Show smart guides",
+    "Snap objects to grid",
+    "Replace straight quotes with smart quotes",
+    "AutoCorrect as you type",
+    "Your name (comments)",
+];
+
+/// [`TEXTS`] in the language of the installed host, rebuilt when another host is installed.
+#[derive(Default)]
+struct Texts {
+    generation: Option<u64>,
+    shown: std::collections::HashMap<&'static str, String>,
+    /// The interface languages to choose from: none when the host has no catalogs (the web build,
+    /// tests), so the row is left out.
+    languages: Vec<(&'static str, &'static str)>,
+}
+
+impl Texts {
+    fn refresh(&mut self, ctx: &Context) {
+        let host = craft::host::Host::try_of_ctx(ctx);
+        let generation = host.as_ref().map(|host| host.generation());
+        if self.generation == generation && !self.shown.is_empty() {
+            return;
+        }
+        self.languages = if host.as_ref().is_some_and(|host| host.i18n().is_some()) { crate::i18n::offered() } else { Vec::new() };
+        let words = host.map_or_else(craft::i18n::Words::english, |host| host.words());
+        self.shown = TEXTS
+            .iter()
+            .map(|english| (*english, words.translated_label(Word::plain(english)).map_or_else(|| (*english).to_owned(), |text| text.to_string())))
+            .collect();
+        self.generation = generation;
+    }
+
+    fn get<'a>(&'a self, english: &'a str) -> &'a str {
+        self.shown.get(english).map_or(english, String::as_str)
+    }
+}
+
 struct PreferencesDialog {
+    texts: Texts,
     state: PreferencesState,
     draft: PrefDraft,
     saved: PrefDraft,
@@ -210,38 +270,47 @@ struct PreferencesDialog {
 impl PreferencesModel for PreferencesDialog {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let d = &self.draft;
-        let general = GroupSpec::new(
-            Some("General"),
-            vec![
-                RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
-                RowSpec::new("uiScale", "Interface size", RowKind::Custom),
-                RowSpec::new(
-                    "units",
-                    "Measurement units",
-                    RowKind::choice(
-                        match d.units {
-                            Unit::Inches => "inches",
-                            Unit::Centimeters => "centimeters",
-                            Unit::Points => "points",
-                            Unit::Pixels => "pixels",
-                        },
-                        vec![Entry::new("inches", "Inches"), Entry::new("centimeters", "Centimeters")],
-                    ),
-                )
-                .pills(true),
-            ],
-        );
+        let t = |english| self.texts.get(english);
+        let mut general_rows = Vec::new();
+        let languages = self.texts.languages.clone();
+        // A host that can show one language has nothing to choose.
+        if languages.len() > 1 {
+            let options = std::iter::once(Entry::new(crate::i18n::AUTO, t("Automatic (system language)").to_owned()))
+                .chain(languages.into_iter().map(|(code, name)| Entry::new(code, name)))
+                .collect();
+            general_rows
+                .push(RowSpec::new("language", t("Interface language"), RowKind::choice(&d.language, options)).keywords("Interface language"));
+        }
+        general_rows.extend([
+            RowSpec::new("dark", t("Dark appearance"), RowKind::Bool(d.dark)),
+            RowSpec::new("uiScale", t("Interface size"), RowKind::Custom),
+            RowSpec::new(
+                "units",
+                t("Measurement units"),
+                RowKind::choice(
+                    match d.units {
+                        Unit::Inches => "inches",
+                        Unit::Centimeters => "centimeters",
+                        Unit::Points => "points",
+                        Unit::Pixels => "pixels",
+                    },
+                    vec![Entry::new("inches", t("Inches").to_owned()), Entry::new("centimeters", t("Centimeters").to_owned())],
+                ),
+            )
+            .pills(true),
+        ]);
+        let general = GroupSpec::new(Some(t("General")), general_rows);
         let editing = GroupSpec::new(
-            Some("Editing"),
+            Some(t("Editing")),
             vec![
-                RowSpec::new("smartGuides", "Show smart guides", RowKind::Bool(d.smart_guides)),
-                RowSpec::new("snapToGrid", "Snap objects to grid", RowKind::Bool(d.snap_to_grid)),
-                RowSpec::new("smartQuotes", "Replace straight quotes with smart quotes", RowKind::Bool(d.smart_quotes)),
-                RowSpec::new("autocorrect", "AutoCorrect as you type", RowKind::CustomRows).keywords("AutoCorrect Options"),
-                RowSpec::new("author", "Your name (comments)", RowKind::Text(&d.author)),
+                RowSpec::new("smartGuides", t("Show smart guides"), RowKind::Bool(d.smart_guides)),
+                RowSpec::new("snapToGrid", t("Snap objects to grid"), RowKind::Bool(d.snap_to_grid)),
+                RowSpec::new("smartQuotes", t("Replace straight quotes with smart quotes"), RowKind::Bool(d.smart_quotes)),
+                RowSpec::new("autocorrect", t("AutoCorrect as you type"), RowKind::CustomRows).keywords("AutoCorrect Options"),
+                RowSpec::new("author", t("Your name (comments)"), RowKind::Text(&d.author)),
             ],
         );
-        let mut page = PageSpec::new("preferences", "Preferences", Vec::new()).resettable(false);
+        let mut page = PageSpec::new("preferences", t("Preferences"), Vec::new()).resettable(false);
         page.groups = vec![general, editing];
         vec![page]
     }
@@ -338,6 +407,7 @@ impl StackDialog for PreferencesDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        self.texts.refresh(ui.ctx());
         let mut state = std::mem::take(&mut self.state);
         let output = PreferencesWindow::new(Bind::bound(&mut state))
             .embedded()
@@ -404,7 +474,10 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
     if host.get_mut::<PreferencesDialog>().is_none() {
         let draft = of(app);
         app.dialogs.preferences_opening = Some(draft.clone());
+        let mut texts = Texts::default();
+        texts.refresh(ctx);
         host.open(PreferencesDialog {
+            texts,
             state: PreferencesState::default(),
             saved: draft.clone(),
             applied: None,

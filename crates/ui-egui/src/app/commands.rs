@@ -22,6 +22,23 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 }
 
 impl SlideApp {
+    /// `app.language {lang}`: `auto` follows the system; any tag of an offered language picks it
+    /// (`zh-TW` → `zh-hant`). Saved with the interface state; the next frame shows it.
+    fn set_language(&mut self, p: &Value) -> Result<Value, String> {
+        let requested = p.get("lang").and_then(Value::as_str).ok_or("missing `lang`")?;
+        let Some(choice) = crate::i18n::choice(requested) else {
+            let codes: Vec<&str> = crate::i18n::offered().into_iter().map(|(code, _)| code).collect();
+            return Err(format!("this build can't show the interface in `{requested}`; use auto or {}", codes.join(", ")));
+        };
+        self.ui.language = choice;
+        let host = super::with_language(self.host.clone(), &self.ui.language);
+        if host.generation() != self.host.generation() {
+            self.host = host;
+            self.language_changed = true;
+        }
+        Ok(json!({"language": self.ui.language, "shown": self.host.language_code()}))
+    }
+
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -292,6 +309,7 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.language" => return self.set_language(p),
             "app.openDialog" => self.pick_and_open(),
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;

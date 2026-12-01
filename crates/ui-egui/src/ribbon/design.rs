@@ -10,6 +10,7 @@ use craft::ui::fonts::FontRef;
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, FacePaint, PaintShape};
+use craft::ui::runtime::env::Word;
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::{CaptionPlace, PictureEdge, Tile, TileGrid, TileGroup};
 use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
@@ -31,7 +32,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .map(|(i, (name, paint))| GalleryItem { key: i, label: name.clone().into(), face: GalleryFace::Paint(&**paint) })
         .collect();
     let selected = names.iter().position(|n| *n == current);
-    row.group(RibbonGroup::new("themes", "Themes", Icon::Themes.id().into()), |ui| {
+    row.group(RibbonGroup::new("themes", Word::plain("Themes"), Icon::Themes.id().into()), |ui| {
         let mut more_pick = None;
         let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             if let Some(i) = grid_pick(ui, TileGrid::new("Themes").card_columns(4), themes.len(), selected, |i| {
@@ -52,7 +53,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let _ = app.run("design.theme", json!({"name": name}));
         }
         // PLAN: plan error: design.browseTheme requires import data; the picker command is app.browseThemeDialog.
-        Button::command("app.browseThemeDialog").label("Browse for Themes…").icon(Icon::Themes.id()).show(ui);
+        Button::command("app.browseThemeDialog").label(Word::plain("Browse for Themes…")).icon(Icon::Themes.id()).show(ui);
     });
     if let Some(th) = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.clone())) {
         let variants = deckcraft_model::theme::theme_variants(&th);
@@ -68,7 +69,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enumerate()
             .map(|(i, (th, paint))| GalleryItem { key: i, label: th.colors.name.clone().into(), face: GalleryFace::Paint(&**paint) })
             .collect();
-        row.group(RibbonGroup::new("variants", "Variants", Icon::Themes.id().into()), |ui| {
+        row.group(RibbonGroup::new("variants", Word::plain("Variants"), Icon::Themes.id().into()), |ui| {
             if let Some(index) = Gallery::new("Variants", &items, current.as_ref())
                 .tiles(4, 2)
                 .aspect(ThumbAspect::new(3, 2))
@@ -80,10 +81,10 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     }
-    row.group(RibbonGroup::new("theme-options", "Customize", Icon::Colors.id().into()), |ui| {
+    row.group(RibbonGroup::new("theme-options", Word::plain("Customize"), Icon::Colors.id().into()), |ui| {
         ui.horizontal(|ui| {
-            let button = Button::new("Colors").icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Colors").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            let button = Button::new(Word::plain("Colors")).icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new(Word::plain("Colors")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for (i, cs) in deckcraft_model::theme::builtin_color_schemes().into_iter().enumerate() {
                     let colors = cs.colors;
                     let sample = FacePaint::new(i as u64, move |cx, r| {
@@ -99,32 +100,36 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         let _ = app.run("design.colors", json!({"name": cs.name}));
                     }
                 }
-                if MenuItem::new("Customize Colors…").show(ui).ran {
+                if MenuItem::new(Word::plain("Customize Colors…")).show(ui).ran {
                     let _ = app.run("design.colors", json!({}));
                 }
             });
-            let button = Button::new("Fonts").icon(Icon::Fonts.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Fonts").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            let button = Button::new(Word::plain("Fonts")).icon(Icon::Fonts.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new(Word::plain("Fonts")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for fs in deckcraft_model::theme::builtin_font_schemes() {
                     if MenuItem::new(fs.name.clone()).detail(format!("{} / {}", fs.major.latin, fs.minor.latin)).show(ui).ran {
                         let _ = app.run("design.fonts", json!({"name": fs.name}));
                     }
                 }
-                if MenuItem::new("Customize Fonts…").show(ui).ran {
+                if MenuItem::new(Word::plain("Customize Fonts…")).show(ui).ran {
                     let _ = app.run("design.fonts", json!({}));
                 }
             });
-            let button = Button::new("Effects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Effects").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            let button =
+                Button::new(Word::plain("Effects")).icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new(Word::plain("Effects")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for fs in deckcraft_model::theme::builtin_format_schemes() {
                     if MenuItem::new(fs.name.clone()).show(ui).ran {
                         let _ = app.run("design.effects", json!({"name": fs.name}));
                     }
                 }
             });
-            let button =
-                Button::new("Background\nStyles").icon(Icon::BackgroundStyles.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Background Styles").opened_by(&button.response, Trigger::Click).show(ui, |ui, cx| {
+            let button = Button::new(Word::plain("Background\nStyles"))
+                .icon(Icon::BackgroundStyles.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(Word::plain("Background Styles")).opened_by(&button.response, Trigger::Click).show(ui, |ui, cx| {
                 let scheme = app.color_scheme();
                 let slots = [
                     deckcraft_color::SchemeSlot::Lt1,
@@ -153,35 +158,36 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
                     cx.request_close();
                 }
-                if MenuItem::new("Reset Slide Background").show(ui).ran {
+                if MenuItem::new(Word::plain("Reset Slide Background")).show(ui).ran {
                     let _ = app.run("design.background", json!({"reset": true}));
                 }
             });
         });
     });
-    row.group(RibbonGroup::new("slide-size", "Slide Size", Icon::SlideSize.id().into()), |ui| {
+    row.group(RibbonGroup::new("slide-size", Word::plain("Slide Size"), Icon::SlideSize.id().into()), |ui| {
         ui.horizontal(|ui| {
-            let button = Button::new("Slide\nSize").icon(Icon::SlideSize.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Slide Size").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            let button =
+                Button::new(Word::plain("Slide\nSize")).icon(Icon::SlideSize.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new(Word::plain("Slide Size")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for (label, preset) in [("Standard (4:3)", "standard"), ("Widescreen (16:9)", "widescreen")] {
                     if MenuItem::new(label).show(ui).ran {
                         let _ = app.run("design.slideSize", json!({"preset": preset}));
                     }
                 }
-                if MenuItem::new("Page Setup…").show(ui).ran {
+                if MenuItem::new(Word::plain("Page Setup…")).show(ui).ran {
                     app.open_dialog("slideSize", json!({}));
                 }
             });
             Button::command(CommandRef::with_params("view.pane", json!({"pane": "background"})))
-                .label("Format\nBackground")
+                .label(Word::plain("Format\nBackground"))
                 .icon(Icon::FormatBackground.id())
                 .arrangement(Arrangement::Stacked)
                 .show(ui);
         });
     });
-    row.group(RibbonGroup::new("designer", "Design Ideas", Icon::DesignIdeas.id().into()), |ui| {
+    row.group(RibbonGroup::new("designer", Word::plain("Design Ideas"), Icon::DesignIdeas.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "designer"})))
-            .label("Design\nIdeas")
+            .label(Word::plain("Design\nIdeas"))
             .icon(Icon::DesignIdeas.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);

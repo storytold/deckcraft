@@ -5,6 +5,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
 use craft::ui::style::TypeRole;
 use serde_json::{Value, json};
 
@@ -50,7 +51,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
             vec![
                 font_row("major", "Heading font", Arc::clone(&rows)),
                 font_row("minor", "Body font", Arc::clone(&rows)),
-                Param::new("schemeName", "Name", ParamKind::text("Custom")),
+                Param::new("schemeName", Word::plain("Name"), ParamKind::text("Custom")),
             ],
         )
         .layout(ParamLayout::Document)

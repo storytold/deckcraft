@@ -9,6 +9,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{self, CommandRef};
+use craft::ui::runtime::env::Word;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{NumberField, StepArrows};
 use deckcraft_model::ShapeId;
@@ -55,7 +56,7 @@ pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
     MenuItem::heading("Position Objects").show(ui);
     Menu::submenu_row(ui, "Align", |ui, cx| align_menu(app, ui, cx));
     Menu::submenu_row(ui, "Rotate", |ui, _| command_rows(ui, &ROTATE));
-    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label("Selection Pane…").show(ui);
+    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label(Word::plain("Selection Pane…")).show(ui);
 }
 
 /// Shows alignment commands and the target choice retained for this selection.
@@ -99,7 +100,7 @@ fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) 
 
 /// Render ordering, align, group/ungroup, and rotate controls for the current selection.
 pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("arrange", "Arrange", IconSpec::from(Icon::AlignObjects.id())), |ui| {
+    row.group(RibbonGroup::new("arrange", Word::plain("Arrange"), IconSpec::from(Icon::AlignObjects.id())), |ui| {
         for (id, label, icon, options) in [
             (
                 "arrange.bringForward",
@@ -126,19 +127,19 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         }
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "selection"})))
-            .label("Selection Pane")
+            .label(Word::plain("Selection Pane"))
             .icon(Icon::SelectionPane.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
         let enabled = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
-        let align = Button::new("Align")
+        let align = Button::new(Word::plain("Align"))
             .icon(Icon::AlignObjects.id())
             .arrangement(Arrangement::Stacked)
             .enabled(enabled)
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
-        Menu::new("Align options").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
+        Menu::new(Word::plain("Align options")).opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
             // The arrow follows its entries: Ungroup stays reachable while Group is disabled for one selected group.
             for (id, label, icon, options) in
@@ -172,7 +173,7 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         deckcraft_geom::Unit::Pixels => UnitKind::Pixels,
     };
     let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
-    row.group(RibbonGroup::new("size", "Size", IconSpec::from(Icon::SlideSize.id())), |ui| {
+    row.group(RibbonGroup::new("size", Word::plain("Size"), IconSpec::from(Icon::SlideSize.id())), |ui| {
         Stack::new().show(ui, |ui, _| {
             for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
                 let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {

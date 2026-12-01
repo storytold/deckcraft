@@ -8,6 +8,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::env::Word;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -144,14 +145,14 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         && let Some(q) = saved.iter().find(|q| q.same(&request.key.id, &request.key.params))
     {
         Menu::context("Quick Access Toolbar", &output.response).show(ui, |ui, _| {
-            if MenuItem::new("Remove from Quick Access Toolbar").show(ui).ran {
+            if MenuItem::new(Word::plain("Remove from Quick Access Toolbar")).show(ui).ran {
                 let _ = command(app, &json!({"remove": q.id, "params": q.params}));
             }
         });
     }
 
-    let button = IconButton::new(Icon::ChevronDown.id()).label("Customize Quick Access Toolbar").popup(PopupKind::Menu).show(ui);
-    Menu::new("Customize Quick Access Toolbar").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+    let button = IconButton::new(Icon::ChevronDown.id()).label(Word::plain("Customize Quick Access Toolbar")).popup(PopupKind::Menu).show(ui);
+    Menu::new(Word::plain("Customize Quick Access Toolbar")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         MenuItem::heading("Customize Quick Access Toolbar").show(ui);
         let common = common();
         for c in &common {
@@ -172,7 +173,7 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         }
         Divider::horizontal().show(ui);
         MenuItem::heading("Right-click any ribbon button to add it.").show(ui);
-        if MenuItem::new("Reset to Defaults").show(ui).ran {
+        if MenuItem::new(Word::plain("Reset to Defaults")).show(ui).ran {
             let _ = command(app, &json!({"reset": true}));
         }
     });

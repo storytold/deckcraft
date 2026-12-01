@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{Session, SlideApp};
+use craft::i18n::Lang;
 use craft::keymap::{Binding, CommandDef, CommandRef, Scope};
 use craft::ui::runtime::commands::{AppCatalog, CommandState, CommandStates};
 use serde_json::Value;
@@ -64,6 +65,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.checkUpdates", label: "Check for Updates…", params: "{}" },
     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
+    UiCommand { id: "app.language", label: "Interface Language", params: "{lang: auto|en|zh-hant} → {language, shown}" },
     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
     UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },
     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
@@ -166,17 +168,18 @@ fn merge(defs: &mut BTreeMap<String, CommandDef>, def: CommandDef) {
     }
 }
 
-/// Builds the app command catalogue and its defaults.
-pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, String> {
+/// Builds the app command catalogue and its defaults, labelled in `lang`.
+pub(crate) fn build(session: &Session, generation: u64, lang: Lang) -> Result<AppCatalog, String> {
+    let label = |id: &str, english: &'static str| crate::i18n::command_label(lang, id, english);
     let mut defs = BTreeMap::new();
     for row in UI_COMMANDS {
-        merge(&mut defs, CommandDef::new(CommandRef::new(row.id), row.label, Scope::app()));
+        merge(&mut defs, CommandDef::new(CommandRef::new(row.id), label(row.id, row.label), Scope::app()));
     }
     let mut taken = Vec::new();
     for row in DEFAULT_CHORDS {
         let params =
             if row.params.is_empty() { Value::Null } else { serde_json::from_str(row.params).map_err(|e| format!("{} parameters: {e}", row.id))? };
-        let mut def = CommandDef::new(CommandRef::with_params(row.id, params), row.label, Scope::app());
+        let mut def = CommandDef::new(CommandRef::with_params(row.id, params), label(row.id, row.label), Scope::app());
         for key in row.keys {
             let binding = Binding::parse(key).map_err(|e| format!("{} binding: {e}", row.id))?;
             taken.push(binding.clone());
@@ -187,7 +190,8 @@ pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, St
     let mut replacements = Vec::new();
     for row in session.commands() {
         let id = framework_id_of(row.id);
-        let mut def = CommandDef::new(CommandRef::new(row.id), row.label, Scope::app()).with_path(row.menu.iter().map(|s| s.to_string()).collect());
+        let mut def = CommandDef::new(CommandRef::new(row.id), label(row.id, row.label), Scope::app())
+            .with_path(row.menu.iter().map(|s| s.to_string()).collect());
         if let Some(key) = row.shortcut {
             let binding = Binding::parse(key).map_err(|e| format!("{} binding: {e}", row.id))?;
             if !taken.contains(&binding) {

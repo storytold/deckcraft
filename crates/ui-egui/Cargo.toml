@@ -40,5 +40,6 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 
 [build-dependencies]
+craft-i18n-build = { workspace = true }
 serde_json = { workspace = true }
 toml = "1"

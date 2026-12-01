@@ -81,6 +81,9 @@ pub struct UiState {
     /// The Text Pane's current SmartArt line (Add Shape, Promote and Demote act on it).
     pub smartart_row: usize,
     pub grayscale: bool,
+    /// Interface language: `auto` follows the system, otherwise a lowercase code from
+    /// [`crate::i18n::LANGUAGES`] (`en`, `zh-hant`). Older settings without it stay on `auto`.
+    pub language: String,
     /// Comment the Review Previous/Next buttons last landed on: `(slide, index)`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_focus: Option<(usize, usize)>,
@@ -115,6 +118,7 @@ impl Default for UiState {
             format_tab: "fill".into(),
             smartart_row: 0,
             grayscale: false,
+            language: crate::i18n::AUTO.into(),
             comment_focus: None,
             qat: qat::defaults(),
         }
@@ -156,6 +160,9 @@ impl UiState {
         }
         if !short(&self.format_tab) {
             self.format_tab = d.format_tab;
+        }
+        if !short(&self.language) || self.language.is_empty() {
+            self.language = d.language;
         }
         self.pane = self.pane.filter(short);
         self.recent.retain(|p| !p.is_empty() && p.len() <= 4096 && !p.contains('\0'));

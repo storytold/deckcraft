@@ -79,9 +79,9 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                 "Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time.",
             )
             .full_width(),
-            Param::new("update", "Update automatically", ParamKind::bool(true)),
+            Param::new("update", Word::plain("Update automatically"), ParamKind::bool(true)),
         ];
-        ParamDialog::new("dateTime", "Date and Time", params).layout(ParamLayout::Document).values(Bind::bound(fields))
+        ParamDialog::new("dateTime", Word::plain("Date and Time"), params).layout(ParamLayout::Document).values(Bind::bound(fields))
     })
 }
 

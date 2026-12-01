@@ -64,8 +64,9 @@ impl std::fmt::Display for AppError {
 impl std::error::Error for AppError {}
 
 /// The app's font stack: the embedded craft-fonts faces, egui's monochrome emoji face as the fallback for every
-/// family (the comment reactions and other emoji text) and Hack for symbols such as ◀. Every window that draws the
-/// app's text installs this one.
+/// family (the comment reactions and other emoji text), Hack for symbols such as ◀ and, on the desktop, installed
+/// fonts on demand. Callers add the UI language with `ui_language`. Every window that draws the app's text installs
+/// this one.
 pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
         .iter()
@@ -81,10 +82,26 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     // craft-fonts has no emoji face.
     let mut emoji = craft::ui::fonts::Emoji::default();
     emoji.monochrome = craft::ui::fonts::noto_emoji();
-    craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+    let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
         .craft_faces(&faces)
         .emoji(emoji)
         .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
+        .languages(crate::i18n::LANGUAGES);
+    // craft-fonts carries no Traditional Chinese face, so on the desktop the installed fonts fill in
+    // the characters the embedded faces lack, the UI language's regional Han faces first (the
+    // framework's on-demand loader picks and orders them). Tests and the web draw with the embedded
+    // stack only, the same on every machine.
+    if cfg!(any(test, target_arch = "wasm32")) { fonts } else { fonts.on_demand(std::sync::Arc::new(craft::ui::fonts::SystemCandidates)) }
+}
+
+/// `host` showing the stored interface language `choice` ([`crate::i18n::resolve`]). A host built
+/// without catalogs stays English.
+pub(crate) fn with_language(host: craft::host::Host, choice: &str) -> craft::host::Host {
+    if host.i18n().is_none() {
+        return host;
+    }
+    let lang = crate::i18n::resolve(choice);
+    if lang == host.lang() { host } else { host.with_lang(lang) }
 }
 
 impl SlideApp {
@@ -93,9 +110,6 @@ impl SlideApp {
         crate::icons::register();
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
-        let fonts = ui_fonts().ui_language(host.language_code());
-        embed::install(ctx, install, &fonts)?;
-        host.clone().install(ctx);
 
         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
         #[cfg(not(target_arch = "wasm32"))]
@@ -126,9 +140,13 @@ impl SlideApp {
         let (store, report) = craft::settings::SettingsStore::open_with(options);
         // PLAN: assumed DeckSettings { ui: UiState, prefs: Prefs } (shell-w12)
         let saved = store.get().clone().sanitized();
+        // The stored interface language picks the host's words before the first pass draws any.
+        let host = with_language(host, &saved.ui.language);
+        embed::install(ctx, install, &ui_fonts().ui_language(host.language_code()))?;
+        host.clone().install(ctx);
         let mut session = Session::default();
         session.prefs = saved.prefs;
-        let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
+        let catalog = catalog::build(&session, 1, host.lang()).map_err(AppError::Catalog)?;
         let wake_ctx = ctx.clone();
         let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
         let intake = intake.or_else(|| Some(craft::platform::open::FileIntake::new(wake.clone()).0));
@@ -139,6 +157,7 @@ impl SlideApp {
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
         let mut app = Self {
             host,
+            language_changed: false,
             control,
             autosave: None,
             notices,
@@ -346,6 +365,7 @@ impl SlideApp {
             for fired in &output.fired {
                 self.fire(ctx, fired);
             }
+            self.apply_language(ctx);
             let states = Tracked::new(catalog::command_states(self));
             let commands = CommandInput::new()
                 .catalog(self.catalog.clone())
@@ -368,6 +388,21 @@ impl SlideApp {
             input.host = craft::host::Host::try_of_ctx(ctx);
             input
         });
+    }
+
+    /// Installs the host of a language `app.language` chose, before this frame's passes take their
+    /// words from it: the interface faces for that language, and the command labels in it.
+    fn apply_language(&mut self, ctx: &egui::Context) {
+        if !std::mem::take(&mut self.language_changed) {
+            return;
+        }
+        self.host.clone().install(ctx);
+        ui_fonts().ui_language(self.host.language_code()).install(ctx);
+        let generation = self.catalog.generation().wrapping_add(1);
+        match catalog::build(&self.session, generation, self.host.lang()) {
+            Ok(catalog) => self.catalog = catalog,
+            Err(error) => self.set_status(error),
+        }
     }
 
     /// Pumps background work even while the window is hidden, then runs its one close path.

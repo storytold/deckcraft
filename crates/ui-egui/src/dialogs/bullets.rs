@@ -5,6 +5,7 @@ use craft::ui::patterns::form_dialogs::{
 };
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerItem, IconPickerSearch};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::Word;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::tile_grid::{GlyphLayout, PictureEdge};
 use egui::Context;
@@ -62,7 +63,8 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
     };
     HostedParamDialog::new(ctx, "bullets", DialogFields::new(), |fields| {
         let shared = vec![
-            Param::new("size", "Size (% of text)", ParamKind::number(Some(MIN_SIZE), Some(MAX_SIZE), 100.0, 1.0, 0)).unit(UnitKind::Percent),
+            Param::new("size", Word::plain("Size (% of text)"), ParamKind::number(Some(MIN_SIZE), Some(MAX_SIZE), 100.0, 1.0, 0))
+                .unit(UnitKind::Percent),
             Param::new(
                 "color",
                 "Color",
@@ -93,7 +95,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         false,
                         5,
                     ),
-                    Param::new("custom", "Custom character", ParamKind::text("")),
+                    Param::new("custom", Word::plain("Custom character"), ParamKind::text("")),
                 ],
             ),
             ParamTab::new(
@@ -115,11 +117,11 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         true,
                         4,
                     ),
-                    Param::new("start", "Start at", ParamKind::int(Some(MIN_START), Some(MAX_START), MIN_START)),
+                    Param::new("start", Word::plain("Start at"), ParamKind::int(Some(MIN_START), Some(MAX_START), MIN_START)),
                 ],
             ),
         ];
-        ParamDialog::new("bullets", "Bullets and Numbering", shared)
+        ParamDialog::new("bullets", Word::plain("Bullets and Numbering"), shared)
             .tabs(tabs)
             .shared_rows(SharedRows::Below)
             .layout(ParamLayout::Document)

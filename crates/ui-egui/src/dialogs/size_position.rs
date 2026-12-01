@@ -2,6 +2,7 @@ use craft::behavior::Mixed;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Word;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{LinkMode, LinkedFields, LinkedLayout, follow_ratio};
 use egui::Context;
@@ -40,7 +41,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false),
         Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false),
         Param::section("Size"),
-        Param::custom("size", "Size", move |ui, fields, context| {
+        Param::custom("size", Word::plain("Size"), move |ui, fields, context| {
             let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
             let mut lock = fields.bool("lock").unwrap_or(false);
             let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
@@ -64,11 +65,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         .companions(["w", "h", "scaleW", "scaleH", "lock"])
         .on_set(set_size_field)
         .full_width(),
-        Param::new("rot", "Rotation", ParamKind::angle(rot)),
+        Param::new("rot", Word::plain("Rotation"), ParamKind::angle(rot)),
         Param::section("Position"),
         Param::read_only_text("origin", "", "From the top-left corner of the slide").full_width(),
-        Param::number("x", "Horizontal", x, 1.0, 2).length(units),
-        Param::number("y", "Vertical", y, 1.0, 2).length(units),
+        Param::number("x", Word::plain("Horizontal"), x, 1.0, 2).length(units),
+        Param::number("y", Word::plain("Vertical"), y, 1.0, 2).length(units),
     ];
     HostedParamDialog::new(ctx, "sizePosition", fields, move |fields| {
         ParamDialog::command("sizePosition", "Size and Position", rows.clone()).values(Bind::bound(fields))

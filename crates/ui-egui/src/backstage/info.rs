@@ -13,6 +13,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::Span;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+use craft::ui::runtime::env::Word;
 use craft::ui::runtime::env::{Overrides, with_env};
 use craft::ui::runtime::focus;
 use craft::ui::style::{TypeRole, Variant};
@@ -71,14 +72,14 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
     Text::new(path.as_deref().unwrap_or("Not saved yet").to_string()).shade(Shade::Muted).show(ui);
     if let Some(path) = &path {
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Copy path").show(ui).clicked() {
+            if Button::new(Word::plain("Copy path")).show(ui).clicked() {
                 match ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(path.as_str().into())]) {
                     Ok(_) => app.set_status("Copied the path"),
                     Err(reason) => app.set_status(reason.to_string()),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if Button::new("Open file location").show(ui).clicked() {
+            if Button::new(Word::plain("Open file location")).show(ui).clicked() {
                 app.reveal_file(std::path::PathBuf::from(path));
             }
         });

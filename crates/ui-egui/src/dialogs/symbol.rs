@@ -2,6 +2,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamLayout, ParamResult};
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
+use craft::ui::runtime::env::Word;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -35,7 +36,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
         let groups = groups.clone();
         let params = vec![
             Param::read_only_text("instructions", "", "Click a symbol to insert it at the insertion point.").full_width(),
-            Param::custom("symbol", "Symbols", move |ui, _, cx| {
+            Param::custom("symbol", Word::plain("Symbols"), move |ui, _, cx| {
                 let out = IconPicker::new("Symbols", Bind::given(None::<String>), &groups)
                     .group_display(IconPickerGroups::Headings)
                     .natural_height(true)
@@ -49,7 +50,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             })
             .full_width(),
         ];
-        ParamDialog::new("symbol", "Symbol", params)
+        ParamDialog::new("symbol", Word::plain("Symbol"), params)
             .layout(ParamLayout::Document)
             .caption_column(true)
             .close_unchanged(true)

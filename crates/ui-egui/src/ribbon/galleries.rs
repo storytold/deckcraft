@@ -5,6 +5,7 @@ use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
+use craft::ui::runtime::env::Word;
 use craft::ui::style::{DataColor, TypeRole, UiTokens};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 use egui::{Color32, Rect, Stroke, pos2};
@@ -380,7 +381,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         }
     });
     Menu::submenu_row(ui, "Glow", |ui, _| {
-        if MenuItem::new("No Glow").keep_open(true).show(ui).ran {
+        if MenuItem::new(Word::plain("No Glow")).keep_open(true).show(ui).ran {
             let _ = app.run("shape.effects", json!({"glow": null}));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
@@ -417,7 +418,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             }
         }
     });
-    if MenuItem::new("Format Shape…").keep_open(true).show(ui).ran {
+    if MenuItem::new(Word::plain("Format Shape…")).keep_open(true).show(ui).ran {
         let _ = app.run("view.pane", json!({"pane": "format", "tab": "effects"}));
     }
 }

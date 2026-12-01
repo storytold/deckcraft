@@ -7,6 +7,7 @@ use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::Word;
 
 /// Opens the selected media clip's playback and options groups.
 pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
@@ -15,7 +16,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .active()
         .and_then(|d| d.selected_shapes().into_iter().find_map(|s| if let ShapeKind::Media(m) = &s.kind { Some(m.clone()) } else { None }));
     let playing = app.session.active().and_then(|d| d.selection.shapes.first().copied()).is_some_and(|id| app.media.is_playing(id));
-    row.group(RibbonGroup::new("media.playback", "Playback", Icon::Play.id().into()), |ui| {
+    row.group(RibbonGroup::new("media.playback", Word::plain("Playback"), Icon::Play.id().into()), |ui| {
         Button::command("media.toggle")
             .icon(if playing { Icon::Pause } else { Icon::Play }.id())
             .label(if playing { "Pause" } else { "Play" })
@@ -24,11 +25,11 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "trim"})))
             .icon(Icon::TrimMedia.id())
-            .label("Trim")
+            .label(Word::plain("Trim"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("media.options", "Media Options", Icon::Play.id().into()), |ui| {
+    row.group(RibbonGroup::new("media.options", Word::plain("Media Options"), Icon::Play.id().into()), |ui| {
         for column in [
             [
                 ("Start Automatically", "autoplay", m.as_ref().is_some_and(|x| x.autoplay)),
@@ -50,14 +51,14 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         }
     });
-    row.group(RibbonGroup::new("media.volume", "Volume", Icon::Volume.id().into()), |ui| {
-        let opener = Button::new("Volume")
+    row.group(RibbonGroup::new("media.volume", Word::plain("Volume"), Icon::Volume.id().into()), |ui| {
+        let opener = Button::new(Word::plain("Volume"))
             .icon(Icon::Volume.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
             .enabled(m.is_some())
             .show(ui);
-        Menu::new("Volume").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+        Menu::new(Word::plain("Volume")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             for (label, volume) in [("Low", 0.25), ("Medium", 0.5), ("High", 1.0), ("Mute", 0.0)] {
                 if MenuItem::command(CommandRef::with_params("media.options", json!({"volume": volume}))).label(label).show(ui).ran {
                     cx.request_close();

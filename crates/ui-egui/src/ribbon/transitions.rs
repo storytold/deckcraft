@@ -13,6 +13,7 @@ use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::env::Word;
 use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{CornerRadius, Rect, Stroke, Ui, pos2, vec2};
@@ -31,12 +32,12 @@ enum SoundChoice {
 pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let cur = app.session.active().and_then(|d| d.current_slide().and_then(|s| s.transition.clone()));
     let kind = cur.as_ref().map(|t| t.kind.clone()).unwrap_or_else(|| "none".into());
-    row.group(RibbonGroup::new("preview", "Preview", Icon::Preview.id().into()), |ui| {
+    row.group(RibbonGroup::new("preview", Word::plain("Preview"), Icon::Preview.id().into()), |ui| {
         let playing = app.show.as_ref().is_some_and(|s| s.preview_only);
         let output = ToggleButton::new("Preview", Bind::given(playing))
             .icon(Icon::Preview.id())
             .arrangement(Arrangement::Stacked)
-            .tooltip("Play this slide's transition")
+            .tooltip(Word::plain("Play this slide's transition"))
             .show(ui);
         // PLAN: ToggleButtonOutput exposes activation through clicks; EditResponse has no clicked method.
         if output.clicks > 0 {
@@ -48,7 +49,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         }
     });
-    row.group(RibbonGroup::new("transitions", "Transition to This Slide", Icon::EffectOptions.id().into()), |ui| {
+    row.group(RibbonGroup::new("transitions", Word::plain("Transition to This Slide"), Icon::EffectOptions.id().into()), |ui| {
         ui.horizontal(|ui| {
             let list = deckcraft_model::anim::TRANSITIONS;
             let shown: Vec<_> = list.iter().take(12).collect();
@@ -93,13 +94,13 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 let _ = app.run("transition.set", json!({"kind": kind}));
             }
             let options = transition_effect_rows(&kind, cur.as_ref().map(|t| t.option.as_str()));
-            let button = Button::new("Effect\nOptions")
+            let button = Button::new(Word::plain("Effect\nOptions"))
                 .icon(Icon::EffectOptions.id())
                 .arrangement(Arrangement::Stacked)
                 .enabled(!options.is_empty())
                 .popup(PopupKind::Menu)
                 .show(ui);
-            Menu::new("Effect Options").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            Menu::new(Word::plain("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for &(option, on) in &options {
                     if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran {
                         let _ = app.run("transition.options", json!({"option": option}));
@@ -108,7 +109,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         });
     });
-    row.group(RibbonGroup::new("sound", "Sound", Icon::Sound.id().into()), |ui| {
+    row.group(RibbonGroup::new("sound", Word::plain("Sound"), Icon::Sound.id().into()), |ui| {
         let stop = cur.as_ref().is_some_and(|t| t.stop_sound);
         let has_sound = cur.as_ref().is_some_and(|t| t.sound.is_some());
         let name = cur
@@ -149,12 +150,16 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         }
     });
-    row.group(RibbonGroup::new("timing", "Timing", Icon::Duration.id().into()), |ui| {
+    row.group(RibbonGroup::new("timing", Word::plain("Timing"), Icon::Duration.id().into()), |ui| {
         // Duration, On Mouse Click and After stand in three rows, as the old ribbon stacked them.
         Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref()));
     });
-    row.group(RibbonGroup::new("apply", "Apply To All", Icon::ApplyToAll.id().into()), |ui| {
-        Button::command("transition.applyAll").label("Apply\nTo All").icon(Icon::ApplyToAll.id()).arrangement(Arrangement::Stacked).show(ui);
+    row.group(RibbonGroup::new("apply", Word::plain("Apply To All"), Icon::ApplyToAll.id().into()), |ui| {
+        Button::command("transition.applyAll")
+            .label(Word::plain("Apply\nTo All"))
+            .icon(Icon::ApplyToAll.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
 
@@ -178,13 +183,13 @@ fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Transit
         let _ = app.run("transition.timing", json!({"duration": (seconds * 1000.0).round() as u64}));
     }
     let click = cur.is_none_or(|t| t.advance_on_click);
-    let output = Checkbox::new(Bind::given(click)).label("On Mouse Click").show(ui);
+    let output = Checkbox::new(Bind::given(click)).label(Word::plain("On Mouse Click")).show(ui);
     if let Some(click) = output.events.committed() {
         let _ = app.run("transition.timing", json!({"onClick": click}));
     }
     ui.horizontal(|ui| {
         let after = cur.and_then(|t| t.advance_after_ms);
-        let output = Checkbox::new(Bind::given(after.is_some())).label("After:").show(ui);
+        let output = Checkbox::new(Bind::given(after.is_some())).label(Word::plain("After:")).show(ui);
         if let Some(on) = output.events.committed() {
             let _ = app.run("transition.timing", json!({"after": if *on { json!(after.unwrap_or(0)) } else { Value::Null }}));
         }

@@ -8,6 +8,7 @@ use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Row};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::Word;
 use craft::ui::text::TextField;
 use deckcraft_color::SchemeSlot;
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         fields.set(slot.xml_name(), hex(deckcraft_color::Rgba::from_hex(raw).unwrap_or(deckcraft_color::Rgba::BLACK)));
     }
     HostedParamDialog::new(ctx, "themeColors", fields, |fields| {
-        let colors = Param::custom("colors", "Colors", |ui, fields, context| {
+        let colors = Param::custom("colors", Word::plain("Colors"), |ui, fields, context| {
             Grid::new(&COLUMNS)
                 .fit(GridFit::Fixed)
                 .show(ui, |ui, _| {
@@ -64,12 +65,16 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         })
         .companions(SchemeSlot::THEME.map(|slot| slot.xml_name()))
         .full_width();
-        ParamDialog::new("themeColors", "Create New Theme Colors", vec![colors, Param::new("schemeName", "Name", ParamKind::text("Custom"))])
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .ok_label(Label::from("Save"))
-            .footer_note("Applies to this presentation's theme colours.")
+        ParamDialog::new(
+            "themeColors",
+            Word::plain("Create New Theme Colors"),
+            vec![colors, Param::new("schemeName", Word::plain("Name"), ParamKind::text("Custom"))],
+        )
+        .values(Bind::bound(fields))
+        .layout(ParamLayout::Document)
+        .caption_column(true)
+        .ok_label(Label::from("Save"))
+        .footer_note("Applies to this presentation's theme colours.")
     })
     .held_ok()
 }

@@ -2,6 +2,7 @@ use craft::behavior::Mixed;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::Word;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -32,10 +33,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
     let rows = vec![
         Param::read_only_text("prompt", "", PROMPT).full_width(),
         Param::new("text", PROMPT, ParamKind::text("")).multiline(6).full_width().enabled_when("decorative", false),
-        Param::new("decorative", "Mark as decorative", ParamKind::bool(false)),
+        Param::new("decorative", Word::plain("Mark as decorative"), ParamKind::bool(false)),
     ];
     HostedParamDialog::new(ctx, "altText", fields, move |fields| {
-        ParamDialog::new("altText", "Alt Text", rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
+        ParamDialog::new("altText", Word::plain("Alt Text"), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
     })
 }
 

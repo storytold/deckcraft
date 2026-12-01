@@ -3,6 +3,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::Word;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -39,11 +40,14 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
     let mut options = vec![("fit".into(), "Fit".into())];
     options.extend(ZOOM_PRESETS.iter().map(|percent| (percent.to_string(), format!("{percent}%").into())));
     let rows = vec![
-        Param::new("zoom", "Zoom to", ParamKind::radio(options, None)).on_change(zoom_changed),
-        Param::number("percent", "Percent:", 100.0, 1.0, 0).bounds(Some(10.0), Some(400.0)).unit(UnitKind::Percent).on_change(percent_changed),
+        Param::new("zoom", Word::plain("Zoom to"), ParamKind::radio(options, None)).on_change(zoom_changed),
+        Param::number("percent", Word::plain("Percent:"), 100.0, 1.0, 0)
+            .bounds(Some(10.0), Some(400.0))
+            .unit(UnitKind::Percent)
+            .on_change(percent_changed),
     ];
     HostedParamDialog::new(ctx, "zoom", fields, move |fields| {
-        ParamDialog::new("zoom", "Zoom", rows.clone())
+        ParamDialog::new("zoom", Word::plain("Zoom"), rows.clone())
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
