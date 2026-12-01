@@ -120,7 +120,7 @@ fn name_table_font(path: &Path, index: u32) -> Option<Vec<u8>> {
     let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
     let mut records = vec![0; count * 16];
     file.read_exact(&mut records).ok()?;
-    let record = records.chunks_exact(16).find(|record| record.starts_with(b"name"))?;
+    let record = records.as_chunks::<16>().0.iter().find(|record| record.starts_with(b"name"))?;
     let offset = be_u32(record, 8)?;
     let len = be_u32(record, 12)?;
     if len > MAX_NAME_TABLE {
