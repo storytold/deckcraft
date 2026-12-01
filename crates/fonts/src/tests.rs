@@ -111,6 +111,31 @@ fn concurrent_lookups_all_find_an_installed_family() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn catalog_rescan_discovers_new_families_and_retries_missing_styles() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-fonts-rescan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = FontDb::with_font_dirs(vec![dir.clone()]);
+    let isolated = FontDb::with_font_dirs(Vec::new());
+    assert!(!db.has_family("DeckCraft Legacy"));
+    let missing = db.face("DeckCraft Legacy", "Semibold");
+    std::fs::write(dir.join("regular.ttf"), include_bytes!("../tests/fixtures/legacy-regular.ttf")).unwrap();
+    db.load_system_fonts();
+    assert!(db.families().iter().any(|family| family == "DeckCraft Legacy"));
+    let regular = db.face("DeckCraft Legacy", "Semibold");
+    assert_ne!(regular.family, missing.family);
+    assert!(!isolated.has_family(&regular.family));
+    std::fs::write(dir.join("semibold.ttf"), include_bytes!("../tests/fixtures/legacy-semibold.ttf")).unwrap();
+    db.load_system_fonts();
+    let semibold = db.face("DeckCraft Legacy", "Semibold");
+    assert_eq!(semibold.family, regular.family);
+    assert!(semibold.weight > regular.weight);
+    assert_ne!(semibold.id(), regular.id());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn windows_family_names_find_their_faces() {
     // Documents name fonts by their Windows family ("Segoe UI Semibold"); the font's
@@ -216,9 +241,13 @@ fn missing_document_fonts_are_drawn_in_calibri() {
         assert_eq!(f.family, db.face(MISSING_FONT_FAMILY, "Bold").family, "{missing:?}");
     }
     // PowerPoint's own twins and Windows' substitutes, when the font itself is missing.
-    for (missing, twin) in
-        [("Liberation Sans", "Arial"), ("Liberation Serif", "Times New Roman"), ("Arial CE", "Arial"), ("Times New Roman CYR", "Times New Roman")]
-    {
+    for (missing, twin) in [
+        ("Liberation Sans", "Arial"),
+        ("Liberation Serif", "Times New Roman"),
+        ("Arial CE", "Arial"),
+        ("Times New Roman CYR", "Times New Roman"),
+        ("Courier New CE", "Courier New"),
+    ] {
         if !db.has_family(missing) {
             assert_eq!(db.document_face(missing, "Regular").family, db.face(twin, "Regular").family, "{missing}");
         }
@@ -237,6 +266,73 @@ fn office_fonts_have_substitutes() {
     assert!(substitutes("Times New Roman").contains(&"Liberation Serif"));
     assert!(substitutes("Aptos").contains(&"Inter"));
     assert!(substitutes("zzz").is_empty());
+
+    for mono in [
+        "Courier New",
+        "Cousine",
+        "Consolas",
+        "Menlo",
+        "Monaco",
+        "Source Code Pro",
+        "JetBrains Mono",
+        "Cascadia Code",
+        "Cascadia Code PL",
+        "Cascadia Mono",
+        "Fira Code",
+        "Inconsolata",
+        "DejaVu Sans Mono",
+        "Roboto Mono",
+        "Hack",
+        "Ubuntu Mono",
+        "Custom Monospace",
+        "Fantasque Sans Mono",
+    ] {
+        assert!(substitutes(mono).contains(&"Liberation Mono"), "{mono} should have Liberation Mono substitute");
+        assert!(is_monospace_family(mono), "{mono} should be recognized as monospace");
+    }
+
+    for prop in ["Calibri", "Arial", "Times New Roman", "Inter", "Monotype Corsiva", "Monoton", "Monotype Baskerville", "Code Pro", "zzz"] {
+        assert!(!is_monospace_family(prop), "{prop} should not be recognized as monospace");
+    }
+
+    // Explicit checks requested in review: Consolas, Courier New, Fira Code, Monotype Corsiva, Monoton,
+    // and ensuring proportional families maintain their unchanged substitutes.
+    assert!(is_monospace_family("Consolas"));
+    assert!(is_monospace_family("Courier New"));
+    assert!(is_monospace_family("Fira Code"));
+    assert!(!is_monospace_family("Monotype Corsiva"));
+    assert!(!is_monospace_family("Monoton"));
+
+    assert_eq!(substitutes("Calibri"), &["Carlito", "Liberation Sans", "Arial", "Inter"]);
+    assert_eq!(substitutes("Arial"), &["Liberation Sans", "Arial", "Helvetica Neue", "Helvetica", "Inter"]);
+    assert_eq!(substitutes("Times New Roman"), &["Liberation Serif", "Times New Roman", "Times", "Merriweather"]);
+    assert_eq!(substitutes("Georgia"), &["Merriweather", "Liberation Serif", "Georgia"]);
+    assert!(substitutes("Monotype Corsiva").is_empty());
+    assert!(substitutes("Monoton").is_empty());
+}
+
+#[test]
+fn missing_monospace_fonts_keep_monospace_fallback() {
+    let db = FontDb::global();
+    let mono_sub = db.face("Unavailable JetBrains Mono", "Regular").family.clone();
+    let calibri_target = db.face(MISSING_FONT_FAMILY, "Regular").family.clone();
+
+    assert!(is_monospace_family(&mono_sub), "substitute {mono_sub} must be monospace");
+
+    // Cousine is metric-compatible with Courier New / Liberation Mono and must not fall back to Calibri.
+    if !db.has_family("Cousine") {
+        assert_eq!(db.document_face("Cousine", "Regular").family, mono_sub);
+    }
+
+    // Monospace fonts missing from the system must resolve to a monospace substitute.
+    for mono in ["Unavailable JetBrains Mono", "Custom App Code", "Unknown Space Mono", "Mock Terminal Font"] {
+        let f = db.document_face(mono, "Regular");
+        assert_eq!(f.family, mono_sub, "{mono}");
+        assert!(is_monospace_family(&f.family), "{mono} must resolve to a monospace family");
+        if mono_sub != calibri_target {
+            assert_ne!(f.family, calibri_target, "{mono} must not fall back to Calibri");
+        }
+    }
 }
 
 #[test]
@@ -339,7 +435,8 @@ fn the_font_scan_skips_fifos_folders_and_link_loops() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-semibold.ttf"), dir.join("sub/real.ttf")).unwrap();
-    let fifo = std::process::Command::new("mkfifo").arg(dir.join("trap.ttf")).status().is_ok_and(|s| s.success());
+    // Hosts without mkfifo still exercise the other hostile directory entries.
+    let _ = std::process::Command::new("mkfifo").arg(dir.join("trap.ttf")).status();
     std::fs::create_dir(dir.join("folder.ttf")).unwrap();
     std::fs::write(dir.join("empty.otf"), b"").unwrap();
     std::os::unix::fs::symlink(&dir, dir.join("sub/loop")).unwrap();
@@ -347,10 +444,23 @@ fn the_font_scan_skips_fifos_folders_and_link_loops() {
     let scan_dir = dir.clone();
     std::thread::spawn(move || {
         let db = FontDb::with_font_dirs(vec![scan_dir]);
-        let _ = tx.send(db.load_system_fonts());
+        db.load_system_fonts();
+        // Bundled faces also belong to the catalogue, so its size cannot prove discovery.
+        let found = db.has_family("DeckCraft Legacy Semibold");
+        let face = db.face("DeckCraft Legacy Semibold", "Regular");
+        let drawable = face.covers('A') && !db.outline(&face, face.glyph_for('A')).elements().is_empty();
+        let _ = tx.send((found, drawable));
     });
-    let n = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the font scan hung");
-    assert!(n >= 1, "the real font was found");
-    assert!(fifo || n >= 1);
+    let (found, drawable) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the font scan hung");
+    assert!(found, "the real font was found");
+    assert!(drawable, "the discovered face supplies a drawable glyph");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disabling_system_fallback_gates_automatic_family_loads() {
+    let db = FontDb::with_font_dirs(Vec::new());
+    assert!(cfg!(target_arch = "wasm32") || db.system_fallback_enabled());
+    db.set_system_fallback(false);
+    assert!(!db.system_fallback_enabled());
 }

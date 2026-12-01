@@ -14,6 +14,7 @@ name = "deckcraft-web"
 path = "src/main.rs"
 
 [dependencies]
+craft = { workspace = true, features = ["ui", "automation", "window", "settings", "font-catalog"] }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
@@ -21,10 +22,10 @@ log = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+craft = { workspace = true, features = ["web-api", "web-host", "platform-browser"] }
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
-rfd = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams"] }
