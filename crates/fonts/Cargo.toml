@@ -9,6 +9,7 @@ description = "DeckCraft fonts: font database (craft-fonts + system), substitute
 workspace = true
 
 [dependencies]
+craft = { workspace = true, features = ["font-catalog"] }
 kurbo = { workspace = true }
 skrifa = { workspace = true }
 harfrust = { workspace = true }

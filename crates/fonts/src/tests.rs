@@ -106,6 +106,21 @@ fn localized_aliases_do_not_change_system_fallback_order() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn localized_alias_does_not_preload_an_unrelated_script_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = FontDb::with_font_dirs(vec![dir.path().into()]);
+    // The Arabic letter selects the script cascade, and the private-use character makes the
+    // cluster require one of the test fonts.
+    let cluster = ['ب', '\u{f9982}'];
+    let font = |family, aliases: &[&str]| test_font::font_with_chars(family, "Regular", 400, aliases, (800, 200), false, &cluster);
+    std::fs::write(dir.path().join("preferred.ttf"), font("Helvetica Neue", &[])).unwrap();
+    std::fs::write(dir.path().join("alias.ttf"), font("DeckCraft Unrelated", &["Geeza Pro"])).unwrap();
+    assert!(db.has_family("Geeza Pro"), "explicit requests can still resolve the alias");
+    assert_eq!(db.cascade(&cluster, &[], "Regular").family, "Helvetica Neue");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_loaded_alias_does_not_block_the_preferred_system_symbol_face() {
     let character = '\u{f9981}';
     let dir = tempfile::tempdir().unwrap();
@@ -144,6 +159,31 @@ fn concurrent_lookups_all_find_an_installed_family() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn catalog_rescan_discovers_new_families_and_retries_missing_styles() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-fonts-rescan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = FontDb::with_font_dirs(vec![dir.clone()]);
+    let isolated = FontDb::with_font_dirs(Vec::new());
+    assert!(!db.has_family("DeckCraft Legacy"));
+    let missing = db.face("DeckCraft Legacy", "Semibold");
+    std::fs::write(dir.join("regular.ttf"), include_bytes!("../tests/fixtures/legacy-regular.ttf")).unwrap();
+    db.load_system_fonts();
+    assert!(db.families().iter().any(|family| family == "DeckCraft Legacy"));
+    let regular = db.face("DeckCraft Legacy", "Semibold");
+    assert_ne!(regular.family, missing.family);
+    assert!(!isolated.has_family(&regular.family));
+    std::fs::write(dir.join("semibold.ttf"), include_bytes!("../tests/fixtures/legacy-semibold.ttf")).unwrap();
+    db.load_system_fonts();
+    let semibold = db.face("DeckCraft Legacy", "Semibold");
+    assert_eq!(semibold.family, regular.family);
+    assert!(semibold.weight > regular.weight);
+    assert_ne!(semibold.id(), regular.id());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn windows_family_names_find_their_faces() {
     // Documents name fonts by their Windows family ("Segoe UI Semibold"); the font's
@@ -175,6 +215,7 @@ fn windows_family_names_find_their_faces() {
         let db = FontDb::with_font_dirs(vec![dir]);
         db.set_system_fallback(false);
         assert_eq!(db.face("DeckCraft Legacy Semibold", "Regular").style, "Semibold");
+        assert!(!db.read_faces().iter().any(|f| f.family == "DeckCraft Legacy" && f.style == "Regular"));
         let regular = db.face("DeckCraft Legacy", "Regular");
         assert_eq!((regular.style.as_str(), regular.weight), ("Regular", 400.0));
     }
@@ -248,6 +289,16 @@ fn localized_family_names_resolve_loaded_and_cataloged_faces() {
         for (style, weight) in fonts {
             std::fs::write(dir.path().join(format!("{style}.ttf")), test_font::localized(style, weight)).unwrap();
         }
+        // The font has a localized Windows family but only an English Windows style. It must
+        // be discoverable before an ID 16 lookup has loaded the typographic family.
+        for alias in ["DeckCraft 测试字体 Semibold", "DeckCraft Police locale Semibold"] {
+            let db = FontDb::with_font_dirs(vec![dir.path().into()]);
+            db.set_system_fallback(false);
+            assert!(db.has_family(alias), "{alias}");
+            assert_eq!(db.styles(alias), ["Regular"], "{alias}");
+            assert_eq!(db.document_face(alias, "Bold").style, "Semibold", "{alias}");
+            assert!(!db.read_faces().iter().any(|f| f.family == "DeckCraft Localized" && f.style == "Regular"));
+        }
         let db = FontDb::with_font_dirs(vec![dir.path().into()]);
         db.set_system_fallback(false);
         check(&db);
@@ -284,6 +335,10 @@ fn cataloged_duplicates_retain_aliases_in_both_load_orders() {
             for (i, data) in fonts.iter().enumerate() {
                 std::fs::write(dir.path().join(format!("{i}.ttf")), data).unwrap();
             }
+            let secondary_alias = if reverse { "First Alias" } else { "Second Alias" };
+            let alias_first = FontDb::with_font_dirs(vec![dir.path().into()]);
+            assert!(alias_first.has_family(secondary_alias));
+            assert_eq!(alias_first.document_face(secondary_alias, "Semibold").family, "DeckCraft Duplicate");
             let db = FontDb::with_font_dirs(vec![dir.path().into()]);
             let original = preloaded.then(|| {
                 assert_eq!(db.add_font(fonts[0].clone()), 1);
@@ -690,7 +745,8 @@ fn the_font_scan_skips_fifos_folders_and_link_loops() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-semibold.ttf"), dir.join("sub/real.ttf")).unwrap();
-    let fifo = std::process::Command::new("mkfifo").arg(dir.join("trap.ttf")).status().is_ok_and(|s| s.success());
+    // Hosts without mkfifo still exercise the other hostile directory entries.
+    let _ = std::process::Command::new("mkfifo").arg(dir.join("trap.ttf")).status();
     std::fs::create_dir(dir.join("folder.ttf")).unwrap();
     std::fs::write(dir.join("empty.otf"), b"").unwrap();
     std::os::unix::fs::symlink(&dir, dir.join("sub/loop")).unwrap();
@@ -698,11 +754,16 @@ fn the_font_scan_skips_fifos_folders_and_link_loops() {
     let scan_dir = dir.clone();
     std::thread::spawn(move || {
         let db = FontDb::with_font_dirs(vec![scan_dir]);
-        let _ = tx.send(db.load_system_fonts());
+        db.load_system_fonts();
+        // Bundled faces also belong to the catalogue, so its size cannot prove discovery.
+        let found = db.has_family("DeckCraft Legacy Semibold");
+        let face = db.face("DeckCraft Legacy Semibold", "Regular");
+        let drawable = face.covers('A') && !db.outline(&face, face.glyph_for('A')).elements().is_empty();
+        let _ = tx.send((found, drawable));
     });
-    let n = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the font scan hung");
-    assert!(n >= 1, "the real font was found");
-    assert!(fifo || n >= 1);
+    let (found, drawable) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the font scan hung");
+    assert!(found, "the real font was found");
+    assert!(drawable, "the discovered face supplies a drawable glyph");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
