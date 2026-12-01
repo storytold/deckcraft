@@ -395,8 +395,14 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
                 if t > 0.0 || !matches!(color.base, ColorBase::Rgb { .. }) {
                     color.mods.push(ColorTransform::Alpha(((1.0 - t.clamp(0.0, 1.0)) * 100_000.0).round() as i32));
                 }
-                // An inherited color that already has this transparency stays inherited.
-                if !(inherited && color == before) {
+                // An inherited color that already draws at this opacity stays inherited.
+                // The inherited color is resolved to 8-bit RGBA, so compare the colors as drawn.
+                let drawn = |c: &ColorRef| match &c.base {
+                    ColorBase::Rgb { rgb } => Some(deckcraft_color::apply(*rgb, &c.mods)),
+                    _ => None,
+                };
+                let same = color == before || drawn(&before).is_some_and(|b| drawn(&color) == Some(b));
+                if !(inherited && same) {
                     l.fill = Some(Fill::Solid { color });
                 }
             }

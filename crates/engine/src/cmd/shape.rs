@@ -112,7 +112,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shape Outline",
             ["Shape Format", "Shape Styles"],
             None,
-            "{color?, none?, transparency?: 0..1 (a solid line), width?: pt, dash?: solid|dot|dash|lgDash|dashDot|sysDot|sysDash, cap?: flat|round|square, join?: round|bevel|miter, compound?: single|double|thickThin|thinThick|triple, head?: none|triangle|stealth|diamond|oval|arrow, tail?, headSize?: sm|med|lg, tailSize?, reset?, ids?} (at least one key); a group also formats its members",
+            "{color?, none?, transparency?: 0..1 (a solid line; an automatic line that already draws at it stays automatic), width?: pt, dash?: solid|dot|dash|lgDash|dashDot|sysDot|sysDash, cap?: flat|round|square, join?: round|bevel|miter, compound?: single|double|thickThin|thinThick|triple, head?: none|triangle|stealth|diamond|oval|arrow, tail?, headSize?: sm|med|lg, tailSize?, reset?, ids?} (at least one key); a group also formats its members",
             has_selection,
             line
         ),
@@ -646,6 +646,41 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.doc().unwrap().shape(boxed).is_none());
         assert!(s.doc().unwrap().shape(auto).is_some());
+    }
+
+    #[test]
+    fn line_transparency_matching_an_inherited_clear_line_leaves_it_inherited() {
+        let mut s = Session::with_new();
+        let id = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 100, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
+        // Every theme line style draws blue at 100% transparency.
+        s.edit(|doc, _| {
+            for l in &mut std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.lines {
+                l.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 255)).with(ColorTransform::Alpha(0))));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        // 100% on a line that already inherits 100% keeps it automatic.
+        s.execute("shape.line", &json!({"ids": [id], "transparency": 1.0})).unwrap();
+        assert_eq!(s.doc().unwrap().shape(id).unwrap().line, None);
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
+        // Other parameters still apply, and the color stays inherited.
+        s.execute("shape.line", &json!({"ids": [id], "transparency": 1.0, "cap": "round"})).unwrap();
+        let l = s.doc().unwrap().shape(id).unwrap().line.clone().unwrap();
+        assert!(l.fill.is_none() && l.cap.is_some(), "{l:?}");
+
+        // The same holds between 0% and 100%: a line inheriting 50% keeps inheriting at 50%.
+        s.execute("shape.line", &json!({"ids": [id], "reset": true})).unwrap();
+        s.edit(|doc, _| {
+            for l in &mut std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.lines {
+                l.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 255)).with(ColorTransform::Alpha(50_000))));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("shape.line", &json!({"ids": [id], "transparency": 0.5})).unwrap();
+        assert_eq!(s.doc().unwrap().shape(id).unwrap().line, None);
     }
 
     #[test]
