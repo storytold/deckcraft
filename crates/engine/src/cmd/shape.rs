@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Connect Shapes",
             [],
             None,
-            "{from: shape id, to: shape id, fromSite?, toSite?: site index (default: the closest pair), id?: existing line to glue (else a new connector), preset?: straightConnector1|bentConnector3|curvedConnector3} → {id}",
+            "{from: shape id, to: shape id, fromSite?, toSite?: site index (default: with neither given, the sites facing each other along the dominant direction between the shapes, a tie to the lower index; with one given, the closest site of the other shape; a box has 0 top, 1 left, 2 bottom, 3 right; shape.sites lists them), id?: existing line to glue (else a new connector), preset?: straightConnector1|bentConnector3|curvedConnector3} → {id}",
             has_slide,
             connect
         ),
@@ -135,7 +135,15 @@ pub fn specs() -> Vec<CommandSpec> {
             quick_style
         ),
         cmd!("shape.rename", "Rename", ["Selection Pane"], None, "{name, id?}", has_selection, rename),
-        cmd!("shape.altText", "Alt Text", ["Shape Format", "Accessibility"], None, "{text, decorative?: bool, ids?}", has_selection, alt_text),
+        cmd!(
+            "shape.altText",
+            "Alt Text",
+            ["Shape Format", "Accessibility"],
+            None,
+            "{text?: string, decorative?: bool, ids?}",
+            has_selection,
+            alt_text
+        ),
         cmd!("shape.visible", "Show/Hide", ["Selection Pane"], None, "{visible?: bool, ids?}", has_selection, visible),
         cmd!(
             "shape.lock",
@@ -350,10 +358,12 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn alt_text(s: &mut Session, p: &Value) -> Result<Value> {
-    let text = str_param(p, "text").unwrap_or("").to_string();
+    let text = str_param(p, "text");
     let deco = bool_param(p, "decorative");
     edit_shapes(s, p, "shape.altText", |sh| {
-        sh.descr = text.clone();
+        if let Some(text) = text {
+            sh.descr = text.to_owned();
+        }
         if let Some(d) = deco {
             sh.decorative = d;
         }

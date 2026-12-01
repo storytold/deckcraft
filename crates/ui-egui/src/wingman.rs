@@ -35,6 +35,10 @@ impl SlideApp {
             .max_size(max)
             .frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).card).inner_margin(8))
             .show(ui, |ui| {
+                if crate::dialogs::modal_open(ui.ctx()) || self.palette_open || self.opening.is_some() {
+                    ui.weak("Wingman will resume when you return to the presentation.");
+                    return false;
+                }
                 self.picture_bar(ui);
                 wingman.show(ui, self)
             })
@@ -104,7 +108,7 @@ impl Host for SlideApp {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        if self.session.active().is_none() || self.backstage.is_some() || self.show.is_some() || self.dialog.is_some() {
+        if self.session.active().is_none() || self.backstage.is_some() || self.show.is_some() || self.palette_open || self.opening.is_some() {
             return Err("Return to the active presentation first".into());
         }
         if name == "picture_useAttachment" {

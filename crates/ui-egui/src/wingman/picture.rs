@@ -13,6 +13,30 @@ pub(crate) struct Picture {
     bytes: Vec<u8>,
 }
 impl SlideApp {
+    pub(crate) fn take_wingman_picture(&mut self) {
+        use craft::host::Picked;
+        let Some((uid, ticket)) = self.wingman_pick else { return };
+        let Some(answer) = self.host.files().take_answer(ticket) else { return };
+        self.wingman_pick = None;
+        if !self.session.active().is_some_and(|d| d.uid == uid) {
+            return;
+        }
+        let result = match answer {
+            Picked::Paths(paths) => paths.first().map(|path| Picture::load(uid, path)),
+            Picked::Contents(files) => files.into_iter().next().map(|(name, bytes)| Picture::from_bytes(uid, Path::new(&name), bytes)),
+            Picked::Cancelled => None,
+            Picked::Failed(e) | Picked::Unavailable(e) => Some(Err(e)),
+            _ => Some(Err("The file picker did not return an image".into())),
+        };
+        match result {
+            Some(Ok(pic)) => {
+                self.wingman_picture = Some(pic);
+                self.picture_revision = self.picture_revision.wrapping_add(1);
+            }
+            Some(Err(e)) => self.set_status(e),
+            None => {}
+        }
+    }
     pub(super) fn attachment_info(&self) -> Option<Value> {
         let pic = self.wingman_picture.as_ref()?;
         (self.session.active()?.uid == pic.doc).then(|| json!({"name":pic.name,"bytes":pic.bytes.len()}))
@@ -23,16 +47,10 @@ impl SlideApp {
             self.wingman_picture = None;
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.services.pick_open.is_some(), egui::Button::new("Attach picture…")).clicked()
-                && let Some(path) = self.services.pick_open.as_mut().and_then(|pick| pick("picture"))
-            {
-                match Picture::load(uid, Path::new(&path)) {
-                    Ok(pic) => {
-                        self.wingman_picture = Some(pic);
-                        self.picture_revision = self.picture_revision.wrapping_add(1);
-                    }
-                    Err(e) => self.set_status(e),
-                }
+            let files = self.host.files();
+            if ui.add_enabled(files.can_pick() && self.wingman_pick.is_none(), egui::Button::new("Attach picture…")).clicked() {
+                let pick = craft::host::PickRequest::open("picture").filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]);
+                self.wingman_pick = Some((uid, files.pick(pick)));
             }
             if let Some(pic) = &self.wingman_picture {
                 ui.label(&pic.name);
@@ -112,6 +130,9 @@ impl Picture {
         }
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        Self::from_bytes(doc, path, bytes)
+    }
+    fn from_bytes(doc: u64, path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
         if bytes.len() as u64 > LIMIT {
             return Err("Pictures must be at most 16 MiB".into());
         }
@@ -132,7 +153,8 @@ mod tests {
     use craft_wingman::Host;
     #[test]
     fn unusable_destinations_do_not_allocate_media() -> Result<(), String> {
-        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let app = h.state_mut();
 
         app.run("slide.new", json!({"layout":"blank"}))?;
         let item = app.run("insert.textBox", json!({"text":"keep"}))?;

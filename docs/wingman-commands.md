@@ -167,6 +167,7 @@ Slide numbers in tool arguments start at zero; geometry is in slide points. Read
 | `guide_delete` | `guide.delete` |
 | `guide_list` | `guide.list` |
 | `guide_move` | `guide.move` |
+| `guide_set` | `guide.set` |
 
 ## handout
 

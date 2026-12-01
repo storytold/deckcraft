@@ -4,21 +4,13 @@ use std::collections::BTreeSet;
 #[test]
 fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
     use egui_kittest::kittest::{NodeT, Queryable};
-    let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
-    app.ui.show_wingman = true;
-    let before = app.target();
-    let mut h =
-        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1024.0, 768.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.state_mut().ui.show_wingman = true;
+    let before = h.state().target();
     h.run_steps(4);
     h.get_by_label("Wingman").click();
     h.run_steps(3);
-    let canvas = h.state().canvas_rect.expect("the editor canvas stays visible");
+    let canvas = h.state().canvas_rect().expect("the editor canvas stays visible");
     assert!(canvas.right() <= h.get_by_label("Wingman message").rect().left(), "the canvas cannot cover the dock");
     h.get_by_label("Wingman message").click();
     h.run_steps(2);
@@ -53,8 +45,8 @@ fn ribbon_opens_a_writable_composer_and_sends_without_editing_the_document() {
 
 #[test]
 fn command_index_matches_the_advertised_host_contract() {
-    let host = SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
-    let tools = host.tools();
+    let h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    let tools = h.state().tools();
     let names: BTreeSet<_> = tools.iter().map(Tool::name).collect();
     assert_eq!(tools.len(), names.len(), "duplicate Wingman tool");
     let index = include_str!("../../../../docs/wingman-commands.md");

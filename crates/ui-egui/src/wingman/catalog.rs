@@ -21,7 +21,7 @@ const GROUPS: &[(&str, &str)] = &[
         "format",
         "align alignCenter alignLeft alignRight anchor autofit bold bullets caps case clear color columns direction font fontDialog grow highlight indent italic justify language languageAll lineSpacing margins numbering outdent painter painterApply paragraph paragraphDialog rtl ruler shrink size spacing state strikethrough subscript superscript tabs textOutline textShadow textTransparency textWarp underline wrap",
     ),
-    ("guide", "add delete list move"),
+    ("guide", "add delete list move set"),
     ("handout", "placeholders"),
     ("insert", "chart dateTime icon icons slideNumber smartArt symbol table textBox wordArt zoom"),
     ("master", "deleteLayout insertLayout insertPlaceholder placeholders preserve renameLayout"),
@@ -86,12 +86,14 @@ enum Kind {
     Rect,
     Strings,
     Series,
+    Guides,
     Object,
 }
 impl Kind {
     fn of(id: &str, name: &str, about: &str) -> Self {
         use Kind::*;
         match (id, name) {
+            ("guide.set", "guides") => Guides,
             ("design.applyIdea", "id") => Text,
             ("master.renameLayout" | "master.deleteLayout" | "view.slideMaster", "layout") | (_, "master") => Index,
             (_, "id" | "index" | "rows" | "cols") => Index,
@@ -129,6 +131,9 @@ impl Kind {
             Self::Index => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
             Self::Ids => json!({"type":"array","maxItems":512,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             Self::Rect => json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}),
+            Self::Guides => {
+                json!({"type":"array","maxItems":200,"items":{"type":"object","properties":{"vertical":{"type":"boolean"},"pos":{"type":"number"}},"required":["vertical","pos"],"additionalProperties":false}})
+            }
             Self::Strings => json!({"type":"array","maxItems":256,"items":{"type":"string","maxLength":1024}}),
             Self::Series => {
                 json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","maxItems":256,"items":{"type":"number"}}},"required":["name","values"]}})
@@ -145,6 +150,12 @@ impl Kind {
             Self::Index => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
             Self::Ids => v.as_array().is_some_and(|a| a.len() <= 512 && a.iter().all(|x| Self::Index.accepts(x))),
             Self::Rect => v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
+            Self::Guides => v.as_array().is_some_and(|guides| {
+                guides.len() <= 200
+                    && guides
+                        .iter()
+                        .all(|g| g.as_object().is_some_and(|fields| fields.len() == 2) && g["vertical"].is_boolean() && g["pos"].is_number())
+            }),
             Self::Strings => v.as_array().is_some_and(|a| a.len() <= 256 && a.iter().all(|x| x.as_str().is_some_and(|s| s.len() <= 1024))),
             Self::Series => v.as_array().is_some_and(|a| {
                 a.len() <= 32
@@ -263,6 +274,8 @@ mod tests {
     }
     #[test]
     fn desktop_paths_and_generated_bytes_are_not_picture_sources() {
+        assert_eq!(command("guide_set", &json!({"guides":[{"vertical":true,"pos":24}]})), Ok("guide.set"));
+        assert!(command("guide_set", &json!({"guides":[{"pos":24}]})).is_err());
         assert!(command("shape_setBounds", &json!({"x":"120","y":0,"w":10,"h":10})).is_err());
         assert!(command("shape_rotate", &json!({"by":10,"gesture":"move"})).is_err());
         assert!(command("picture_change", &json!({"path":"x"})).is_err());
