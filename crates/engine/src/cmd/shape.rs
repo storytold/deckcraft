@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shape Fill",
             ["Shape Format", "Shape Styles"],
             None,
-            "{color? | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]] (one unreadable stop rejects the gradient), kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} | transparency?: 0..1 | reset?: true, ids?}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
+            "{color? (an unreadable color rejects the command) | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]] (one unreadable stop rejects the gradient), kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} (an unreadable fg or bg rejects it; a color holds at most 256 transforms) | transparency?: 0..1 | reset?: true, ids?}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
             has_selection,
             fill
         ),
@@ -112,7 +112,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shape Outline",
             ["Shape Format", "Shape Styles"],
             None,
-            "{color?, none?, width?: pt, dash?: solid|dot|dash|lgDash|dashDot|sysDot|sysDash, cap?: flat|round|square, join?: round|bevel|miter, compound?: single|double|thickThin|thinThick|triple, head?: none|triangle|stealth|diamond|oval|arrow, tail?, headSize?: sm|med|lg, tailSize?, reset?, ids?}; a group also formats its members",
+            "{color? (an unreadable color rejects the command), none?, width?: pt, dash?: solid|dot|dash|lgDash|dashDot|sysDot|sysDash, cap?: flat|round|square, join?: round|bevel|miter, compound?: single|double|thickThin|thinThick|triple, head?: none|triangle|stealth|diamond|oval|arrow, tail?, headSize?: sm|med|lg, tailSize?, reset?, ids?}; a group also formats its members",
             has_selection,
             line
         ),
@@ -277,6 +277,10 @@ pub(crate) fn pattern_param(pt: &Value, cmd: &str) -> Result<PatternFill> {
 /// The fill a `shape.fill` request sets: `Some(None)` clears it, `Some(Some(_))` sets it, and `None`
 /// leaves it as it is.
 fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
+    let color = color_param(p, "color");
+    if color.is_none() && p.get("color").is_some() {
+        return Err(bad("shape.fill", "`color` is not a valid color"));
+    }
     if bool_or(p, "reset", false) {
         return Ok(Some(None));
     }
@@ -286,7 +290,7 @@ fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
     if bool_or(p, "background", false) {
         return Ok(Some(Some(Fill::Background)));
     }
-    if let Some(c) = color_param(p, "color") {
+    if let Some(c) = color {
         return Ok(Some(Some(Fill::solid(c))));
     }
     if let Some(g) = p.get("gradient") {
@@ -585,6 +589,23 @@ mod tests {
             expected.mods.push(ColorTransform::Alpha(50000));
             assert_eq!(s.doc().unwrap().shape(*id).unwrap().fill, Some(Fill::solid(expected)));
         }
+    }
+
+    #[test]
+    fn fill_and_line_reject_a_color_they_cannot_read() {
+        let (mut s, members, _, _) = nested_group();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        for color in [json!(null), json!("notAColor"), json!("#12345"), json!({"preset": "red", "mods": vec![json!({"op": "inv"}); 257]})] {
+            for p in [
+                json!({"ids": [members[0]], "color": color, "transparency": 0.5}),
+                json!({"ids": [members[0]], "color": color}),
+                json!({"ids": [members[0]], "color": color, "none": true}),
+            ] {
+                assert!(s.execute("shape.fill", &p).is_err(), "shape.fill {p}");
+            }
+            assert!(s.execute("shape.line", &json!({"ids": [members[0]], "color": color, "width": 4})).is_err(), "shape.line {color}");
+        }
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
     }
 
     #[test]

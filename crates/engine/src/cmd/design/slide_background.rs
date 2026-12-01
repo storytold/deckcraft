@@ -4,6 +4,10 @@ use super::{
 };
 
 pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
+    let color = color_param(p, "color");
+    if color.is_none() && p.get("color").is_some() {
+        return Err(bad("design.background", "`color` is not a valid color"));
+    }
     if bool_or(p, "copy", false) {
         return copy_slide_background(s);
     }
@@ -12,7 +16,6 @@ pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
     let props = p.get("pictureProps").filter(|v| v.is_object()).cloned();
     let transparency = f64_param(p, "transparency");
     let reset = bool_or(p, "reset", false);
-    let color = color_param(p, "color");
     let style = usize_param(p, "style");
     let op = if reset {
         BgOp::Set(None)
