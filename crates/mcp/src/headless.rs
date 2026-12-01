@@ -21,8 +21,8 @@ impl Default for Headless {
 }
 
 /// Hint appended to errors for methods that need a window.
-pub(crate) const NEEDS_APP: &str = "it needs the desktop app: start `deckcraft --control 7979` and run the MCP server \
-with `deckcraft-cli mcp --connect 7979`";
+pub(crate) const NEEDS_APP: &str = "it needs the desktop app: start `deckcraft --control 7979 --control-token-file PATH` and run the MCP server \
+with `deckcraft-cli mcp --connect 7979 --control-token-file PATH`";
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
@@ -154,11 +154,11 @@ impl Headless {
             "engine.commands" => Ok(serde_json::to_value(self.session.commands()).unwrap_or_default()),
             "document.inspect" => self.exec("document.inspect", &json!({})),
             "ui.pointer" => self.pointer(p),
-            "ui.key" => {
+            "engine.key" => {
                 let key = s(p, "key").ok_or("missing `key`")?;
                 self.session.key(key, mods_from(p)).map_err(|e| e.to_string())
             }
-            "ui.text" => {
+            "engine.text" => {
                 let t = s(p, "text").ok_or("missing `text`")?;
                 self.session.type_text(t).map_err(|e| e.to_string())
             }

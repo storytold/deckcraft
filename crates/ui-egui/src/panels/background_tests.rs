@@ -3,6 +3,7 @@
 use deckcraft_engine::Session;
 use deckcraft_model::style::PictureMode;
 use deckcraft_model::{Background, Fill, ShapeId};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -12,16 +13,10 @@ use crate::{Services, SlideApp};
 /// 1×1 PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-fn harness(mut app: SlideApp) -> Harness<'static, SlideApp> {
-    app.ui.tab = "Design".into();
-    app.ui.pane = Some("background".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+fn harness(session: Session) -> Harness<'static, SlideApp> {
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.tab = "Design".into();
+    h.state_mut().ui.pane = Some("background".into());
     h.run_steps(3);
     h
 }
@@ -35,29 +30,34 @@ fn picture_mode(h: &Harness<'_, SlideApp>) -> PictureMode {
 
 #[test]
 fn picture_fill_shows_transparency_and_tiling() {
-    let mut s = Session::with_new();
-    s.execute("design.background", &json!({"picture": PNG, "name": "dot.png"})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
-    assert!(h.query_all_by_label("Format Background").next().is_some(), "the pane is open");
-    let _ = h.get_by_label("Picture or texture fill");
-    assert!(h.query_all_by_label("Transparency").next().is_some());
-    h.get_by_label("Tile picture as texture").click();
-    h.run_steps(2);
-    let _ = h.get_by_label("Offset X");
-    let _ = h.get_by_label("Scale X");
-    let _ = h.get_by_label("Alignment");
-    let _ = h.get_by_label("Mirror");
-    assert!(matches!(picture_mode(&h), PictureMode::Tile { .. }));
-}
-
-#[test]
-fn solid_fill_shows_transparency_without_tile_options() {
-    let mut s = Session::with_new();
-    s.execute("design.background", &json!({"color": "accent1"})).unwrap();
-    let h = harness(SlideApp::new(s, Services::default()));
-    assert!(h.query_all_by_label("Transparency").next().is_some());
-    let _ = h.get_by_label("Solid fill");
-    assert!(h.query_by_label("Tile picture as texture").is_none());
+    for (params, picture) in [(json!({"color": "accent1"}), false), (json!({"picture": PNG, "name": "dot.png"}), true)] {
+        let mut s = Session::with_new();
+        s.execute("design.background", &params).unwrap();
+        let mut h = harness(s);
+        let _ = h.get_by_role_and_label(Role::Slider, "Transparency");
+        let _ = h.get_by_role_and_label(Role::RadioButton, if picture { "Picture or texture fill" } else { "Solid fill" });
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Color color").is_some(), !picture);
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Tile picture as texture").is_some(), picture);
+        let tile_rows = [
+            (Role::SpinButton, "Offset X"),
+            (Role::SpinButton, "Offset Y"),
+            (Role::SpinButton, "Scale X"),
+            (Role::SpinButton, "Scale Y"),
+            (Role::ComboBox, "Alignment"),
+            (Role::ComboBox, "Mirror"),
+        ];
+        for (role, name) in tile_rows {
+            assert!(h.query_by_role_and_label(role, name).is_none());
+        }
+        if picture {
+            h.get_by_role_and_label(Role::CheckBox, "Tile picture as texture").click();
+            h.run_steps(2);
+            for (role, name) in tile_rows {
+                let _ = h.get_by_role_and_label(role, name);
+            }
+            assert!(matches!(picture_mode(&h), PictureMode::Tile { .. }));
+        }
+    }
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn apply_to_all_copies_the_picture() {
     s.execute("design.background", &json!({"picture": PNG, "name": "dot.png"})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("slide.go", &json!({"index": 0})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
+    let mut h = harness(s);
     h.get_by_label("Apply to All").click();
     h.run_steps(2);
     let doc = &h.state().session.active().unwrap().doc;
@@ -85,7 +85,7 @@ fn format_background_switches_to_format_shape_on_selection_and_back_on_deselect(
     // Start with deselect so no shape is selected.
     s.execute("edit.select", &json!({"ids": []})).unwrap();
 
-    let mut h = harness(SlideApp::new(s, Services::default()));
+    let mut h = harness(s);
     assert_eq!(h.state().ui.pane.as_deref(), Some("background"));
     assert!(h.query_all_by_label("Format Background").next().is_some());
     assert!(h.query_by_label("Follow the layout").is_some());
@@ -113,15 +113,8 @@ fn format_background_command_clears_shape_selection() {
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
 
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("format".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.pane = Some("format".into());
     h.run_steps(3);
     assert_eq!(h.state().ui.pane.as_deref(), Some("format"));
     assert_eq!(h.state().session.active().unwrap().selection.shapes.len(), 1);
@@ -143,15 +136,8 @@ fn unrelated_pane_is_not_affected_by_selection_changes() {
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
     s.execute("edit.select", &json!({"ids": []})).unwrap();
 
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("animation".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.pane = Some("animation".into());
     h.run_steps(3);
     assert_eq!(h.state().ui.pane.as_deref(), Some("animation"));
 
@@ -166,20 +152,13 @@ fn unrelated_pane_is_not_affected_by_selection_changes() {
 #[test]
 fn speaker_notes_text_does_not_switch_to_format_shape() {
     let s = Session::with_new();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("background".into());
-    if let Some(d) = app.session.active_mut() {
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.pane = Some("background".into());
+    if let Some(d) = h.state_mut().session.active_mut() {
         d.selection.shapes.clear();
         d.selection.text =
             Some(deckcraft_engine::TextSel { shape: ShapeId(0), anchor: (0, 0), caret: (0, 0), cell: None, notes: true, line_end: None });
     }
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 1100.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
     h.run_steps(3);
     assert_eq!(h.state().ui.pane.as_deref(), Some("background"));
     assert!(h.query_all_by_label("Format Background").next().is_some());
