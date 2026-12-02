@@ -665,7 +665,21 @@ fn kept_chartex(c: &Chart) -> Option<Vec<u8>> {
 
 /// The chart part XML, and whether it is the original part (so its relationships still apply).
 pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
-    chart_xml_with_text_color_explicit(c, c.text_color.is_some())
+    chart_xml_with_text_color_explicit(c, text_color_explicit(c))
+}
+
+/// The text colour DeckCraft gives a chart that has none (the theme's text at 65 %); the writer
+/// puts it in the file for new charts, so on reading it is not a choice of the user's.
+pub(crate) fn default_text_color() -> deckcraft_model::ColorRef {
+    use deckcraft_color::ColorTransform;
+    use deckcraft_model::{ColorRef, SchemeSlot};
+    ColorRef::scheme(SchemeSlot::Tx1).with(ColorTransform::LumMod(65000)).with(ColorTransform::LumOff(35000))
+}
+
+/// Whether the chart's text colour is one the user chose: not set, and not the default above, which
+/// a saved chart carries and which would turn pie data labels from white to grey on reopening.
+pub(crate) fn text_color_explicit(c: &Chart) -> bool {
+    c.text_color.as_ref().is_some_and(|t| *t != default_text_color())
 }
 
 pub(crate) fn chart_xml_with_text_color_explicit(c: &Chart, text_color_explicit: bool) -> (Vec<u8>, bool) {

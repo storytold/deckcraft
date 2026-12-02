@@ -405,8 +405,11 @@ pub fn shape(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, depth
                 // The kept workbook belongs to the `chartEx` part; the fallback has none.
                 plain.kept = Default::default();
             }
-            let text_color_explicit =
-                if plain.raw.is_none() { chart_text_defaults(&mut plain, s.xfrm.unwrap_or_default()) } else { plain.text_color.is_some() };
+            let text_color_explicit = if plain.raw.is_none() {
+                chart_text_defaults(&mut plain, s.xfrm.unwrap_or_default())
+            } else {
+                super::chart::text_color_explicit(&plain)
+            };
             let rid = x.chart_rel(o, &plain, text_color_explicit);
             frame_open(w, x, o, id, s);
             w.open("a:graphicData", A::new().a("uri", "http://schemas.openxmlformats.org/drawingml/2006/chart"));
@@ -678,10 +681,8 @@ fn sp(w: &mut W, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, math: bool) {
 /// (without them PowerPoint falls back to black text at 10 pt): the theme's text at 65 %, and a
 /// size scaled to the frame, as `render::chart` picks it.
 fn chart_text_defaults(c: &mut deckcraft_model::Chart, xf: deckcraft_geom::Xfrm) -> bool {
-    use deckcraft_color::ColorTransform;
-    use deckcraft_model::{ColorRef, SchemeSlot};
-    let text_color_explicit = c.text_color.is_some();
-    c.text_color.get_or_insert_with(|| ColorRef::scheme(SchemeSlot::Tx1).with(ColorTransform::LumMod(65000)).with(ColorTransform::LumOff(35000)));
+    let text_color_explicit = super::chart::text_color_explicit(c);
+    c.text_color.get_or_insert_with(super::chart::default_text_color);
     let base = c.text_size.unwrap_or_else(|| (xf.w.min(xf.h) / 22.0).clamp(7.0, 18.0));
     c.text_size = Some(base);
     c.title_size.get_or_insert(base * 1.4);
@@ -1043,6 +1044,14 @@ mod tests {
         assert!(labels.contains("<a:srgbClr val=\"FFFFFF\""), "{labels}");
         let chart_text = xml.rsplit("<c:txPr>").next().unwrap_or_default();
         assert!(chart_text.contains("<a:schemeClr val=\"tx1\"><a:lumMod val=\"65000\""), "{chart_text}");
+
+        // Reopened and edited: the default colour read back is not a choice, the labels stay white.
+        let mut back = crate::read::chart::read_chart_xml(xml.as_bytes()).unwrap();
+        back.raw = None;
+        let text_color_explicit = chart_text_defaults(&mut back, Xfrm { w: 440.0, h: 220.0, ..Default::default() });
+        let xml = String::from_utf8(super::super::chart::chart_xml_with_text_color_explicit(&back, text_color_explicit).0).unwrap();
+        let labels = xml.split("<c:dLbls>").nth(1).unwrap_or_default().split("</c:dLbls>").next().unwrap_or_default();
+        assert!(labels.contains("<a:srgbClr val=\"FFFFFF\""), "{labels}");
     }
 
     /// PowerPoint asks to repair a `star5` whose guide list lacks `hf`/`vf` (found black-box).

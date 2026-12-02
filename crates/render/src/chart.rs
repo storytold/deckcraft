@@ -1111,8 +1111,9 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                     size: base,
                     align: Align::Center,
                     anchor: Anchor::Middle,
-                    // On the slices themselves: white, unless the chart's text was given a colour.
-                    col: if c.text_color.is_some() { text_col } else { Rgba::WHITE },
+                    // On the slices themselves: white, unless the chart's text was given a colour other than
+                    // the default (a saved chart carries the default in its file).
+                    col: if c.text_color.as_ref().is_some_and(|t| *t != default_text_color()) { text_col } else { Rgba::WHITE },
                     bold: false,
                 },
             );

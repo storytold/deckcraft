@@ -212,7 +212,7 @@ impl Exp<'_> {
     pub fn chart_rel(&mut self, o: &mut Out, c: &deckcraft_model::Chart, text_color_explicit: bool) -> String {
         self.n_chart += 1;
         let name = format!("ppt/charts/chart{}.xml", self.n_chart);
-        let (xml, preserved) = if text_color_explicit == c.text_color.is_some() {
+        let (xml, preserved) = if text_color_explicit == chart::text_color_explicit(c) {
             chart::chart_xml(c)
         } else {
             chart::chart_xml_with_text_color_explicit(c, text_color_explicit)
