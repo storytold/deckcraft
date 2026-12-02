@@ -7910,13 +7910,21 @@ fn explicit_save_format_must_match_the_path() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
-    let path = dir.join("a.pptx").to_string_lossy().to_string();
-    std::fs::write(&path, b"sentinel").unwrap();
     let before = s.doc().unwrap().path.clone();
-    let err = s.execute("file.saveAs", &json!({"path": path, "format": "deckcraft"})).unwrap_err();
-    assert!(err.to_string().contains("does not match"), "{err}");
-    assert_eq!(std::fs::read(&path).unwrap(), b"sentinel", "the existing file is untouched");
-    assert_eq!(s.doc().unwrap().path, before, "the document keeps its path");
+    for (name, format) in [("a.pptx", "deckcraft"), ("a.md", "pdf"), ("a.md", "pptx"), ("a.md", "rtf")] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(&path, b"sentinel").unwrap();
+        let err = s.execute("file.saveAs", &json!({"path": path, "format": format})).unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{name} with {format}: {err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"sentinel", "the existing file is untouched");
+        assert_eq!(s.doc().unwrap().path, before, "the document keeps its path");
+    }
+    for (name, format) in [("a.jpg", "jpeg"), ("a.jpeg", "jpg")] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        let err = s.execute("file.saveAs", &json!({"path": path, "format": format})).unwrap_err();
+        assert!(err.to_string().contains("single image"), "{name} with {format}: {err}");
+        assert!(!std::path::Path::new(&path).exists());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7938,15 +7946,19 @@ fn existing_unsupported_destination_is_untouched() {
 }
 
 #[test]
-fn explicit_txt_format_is_allowed_for_a_txt_path() {
+fn explicit_outline_formats_are_allowed_for_txt_and_markdown_paths() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-alias-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
-    let path = dir.join("outline.txt").to_string_lossy().to_string();
-    s.execute("file.saveAs", &json!({"path": path, "format": "txt"})).unwrap();
-    assert!(!std::fs::read(&path).unwrap().is_empty());
+    let expected = deckcraft_format::slides_to_outline(&s.doc().unwrap().doc);
+    assert!(!expected.is_empty());
+    for (name, format) in [("a.md", "txt"), ("b.MD", "txt"), ("c.md", "outline"), ("a.txt", "txt"), ("b.txt", "outline")] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        s.execute("file.saveAs", &json!({"path": path, "format": format})).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected, "{name} with {format}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
