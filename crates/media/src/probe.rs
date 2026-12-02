@@ -46,6 +46,22 @@ fn ms(secs: f64) -> u64 {
     if secs.is_finite() && secs > 0.0 { (secs * 1000.0).round() as u64 } else { 0 }
 }
 
+/// A file longer than the PCM cap is reported at the length its decoder can supply. Video keeps
+/// its video duration; audio that cannot be decoded is not shortened on paper.
+fn clamp_audio_duration(info: &mut MediaInfo) {
+    if info.video.is_some() {
+        return;
+    }
+    let Some(audio) = info.audio.as_ref().filter(|a| a.decodable) else {
+        return;
+    };
+    let max = crate::audio::max_duration_ms(audio.sample_rate, audio.channels);
+    if max > 0 && info.duration_ms > max {
+        log::warn!("audio is longer than the PCM cap; reporting {max} ms of {} ms", info.duration_ms);
+        info.duration_ms = max;
+    }
+}
+
 /// Probe `bytes`.
 pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
     let mut info = probe_headers(bytes)?;
@@ -56,6 +72,7 @@ pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
             info.duration_ms = d;
         }
     }
+    clamp_audio_duration(&mut info);
     Ok(info)
 }
 
@@ -88,6 +105,7 @@ pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
             info.duration_ms = ms(n as f64 / rate as f64);
         }
     }
+    clamp_audio_duration(&mut info);
     Ok(info)
 }
 
@@ -258,5 +276,45 @@ mod tests {
         let mut b = crate::ASF_HEADER.to_vec();
         b.extend_from_slice(&[0xFF; 48]);
         assert!(matches!(probe_asf(&b), Ok(info) if info.container == "asf"));
+    }
+
+    fn media_info(duration_ms: u64, rate: u32, channels: u16, decodable: bool, video: bool) -> MediaInfo {
+        MediaInfo {
+            duration_ms,
+            audio: Some(AudioInfo { sample_rate: rate, channels, decodable, ..Default::default() }),
+            video: video.then(|| VideoInfo { decodable: true, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn audio_duration_above_the_sample_cap_is_clamped() {
+        let mut info = media_info(14 * 60 * 1000, 44_100, 2, true, false);
+        clamp_audio_duration(&mut info);
+        assert_eq!(info.duration_ms, 760_871);
+    }
+
+    #[test]
+    fn short_audio_duration_is_unchanged() {
+        let mut info = media_info(500, 44_100, 2, true, false);
+        clamp_audio_duration(&mut info);
+        assert_eq!(info.duration_ms, 500);
+    }
+
+    #[test]
+    fn video_duration_is_not_clamped() {
+        let mut info = media_info(14 * 60 * 1000, 44_100, 2, true, true);
+        clamp_audio_duration(&mut info);
+        assert_eq!(info.duration_ms, 14 * 60 * 1000);
+    }
+
+    #[test]
+    fn unknown_rate_or_undecodable_audio_is_not_clamped() {
+        let mut unknown = media_info(14 * 60 * 1000, 0, 2, true, false);
+        clamp_audio_duration(&mut unknown);
+        assert_eq!(unknown.duration_ms, 14 * 60 * 1000);
+        let mut wma = media_info(14 * 60 * 1000, 44_100, 2, false, false);
+        clamp_audio_duration(&mut wma);
+        assert_eq!(wma.duration_ms, 14 * 60 * 1000);
     }
 }
