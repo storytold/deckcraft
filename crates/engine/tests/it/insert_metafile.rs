@@ -45,12 +45,18 @@ fn standalone_emf_and_wmf_files_insert_as_pictures_and_save_as_metafile_parts() 
         z.by_name(&part).expect("part").read_to_end(&mut saved).expect("read");
         assert_eq!(saved, bytes, "{part} holds the file's bytes");
         let back = deckcraft_pptx::import(&pptx).expect("import");
+        let reopened = back
+            .slides
+            .iter()
+            .flat_map(|sl| &sl.shapes)
+            .find(|sh| matches!(&sh.kind, ShapeKind::Picture { fill } if back.media(fill.media).is_some_and(|m| *m.data == bytes)));
+        let reopened = reopened.unwrap_or_else(|| panic!("{name} reopens as a picture"));
+        let x = reopened.xfrm.expect("reopened xfrm");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         assert!(
-            back.slides
-                .iter()
-                .flat_map(|sl| &sl.shapes)
-                .any(|sh| matches!(&sh.kind, ShapeKind::Picture { fill } if back.media(fill.media).is_some_and(|m| *m.data == bytes))),
-            "{name} reopens as a picture"
+            near(x.x, rect[0]) && near(x.y, rect[1]) && near(x.w, rect[2]) && near(x.h, rect[3]),
+            "{name} reopens at the requested bounds: {:?}",
+            [x.x, x.y, x.w, x.h]
         );
     }
 }
