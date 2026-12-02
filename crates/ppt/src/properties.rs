@@ -96,7 +96,8 @@ fn value_end(section: &[u8], start: usize) -> usize {
 /// The string value of property `id`, decoded with `code_page` ([MS-OLEPS] §2.5, §2.7).
 fn string(section: &[u8], id: u32, code_page: u16) -> Option<String> {
     let (vt, at) = value(section, id)?;
-    let end = value_end(section, at).min(section.len());
+    // `at` is the length field; the value's type starts four bytes earlier.
+    let end = value_end(section, at - 4).min(section.len());
     match vt {
         VT_LPSTR => {
             let len = u32_at(section, at)? as usize;
@@ -199,5 +200,25 @@ mod tests {
         assert_eq!(string(&section, 2, 1252), None);
         // The subject itself is still readable.
         assert_eq!(string(&section, 3, 1252).as_deref(), Some(""));
+    }
+
+    /// [MS-OLEPS] §2.19: the next value can start immediately after a value's type.
+    #[test]
+    fn property_strings_do_not_read_the_next_type_as_their_length() {
+        let mut section = vec![0u8; 100];
+        section[0..4].copy_from_slice(&100u32.to_le_bytes()); // size
+        section[4..8].copy_from_slice(&2u32.to_le_bytes()); // two properties
+        section[8..12].copy_from_slice(&2u32.to_le_bytes()); // title
+        section[12..16].copy_from_slice(&32u32.to_le_bytes());
+        section[16..20].copy_from_slice(&3u32.to_le_bytes()); // subject
+        section[20..24].copy_from_slice(&36u32.to_le_bytes());
+        section[32..36].copy_from_slice(&VT_LPWSTR.to_le_bytes()); // title type
+        // The subject starts where the title's length would be; its type is 30, which the title
+        // must not read as 30 UTF-16 units.
+        section[36..40].copy_from_slice(&0x001Eu32.to_le_bytes());
+        section[40..44].copy_from_slice(&4u32.to_le_bytes()); // subject length
+        section[44..48].copy_from_slice(b"ABCD");
+        assert_eq!(string(&section, 2, 1252), None);
+        assert_eq!(string(&section, 3, 1252).as_deref(), Some("ABCD"));
     }
 }
