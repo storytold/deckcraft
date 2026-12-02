@@ -73,6 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else all)}", always, recovery_discard),
         cmd!(noundo "file.revert", "Revert", [], None, "{}", has_doc, revert),
         cmd!(noundo "window.next", "Next Window", ["Window"], Some("Cmd+`"), "{index?}", has_doc, next_window),
+        cmd!(noundo "window.previous", "Previous Window", ["Window"], Some("Cmd+Shift+`"), "{}", has_doc, previous_window),
     ]
 }
 
@@ -801,6 +802,14 @@ fn next_window(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let i = usize_param(p, "index").unwrap_or_else(|| (s.active_index().unwrap_or(0) + 1) % n);
     s.set_active(i.min(n - 1));
+    ok()
+}
+
+fn previous_window(s: &mut Session, _p: &Value) -> Result<Value> {
+    let n = s.documents().len();
+    if n > 0 {
+        s.set_active((s.active_index().unwrap_or(0) + n - 1) % n);
+    }
     ok()
 }
 

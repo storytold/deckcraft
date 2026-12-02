@@ -106,6 +106,10 @@ pub struct DocWindows {
     others: Vec<(u64, WindowUi)>,
     /// Presentations whose window comes forward in the next pass.
     raise: Vec<u64>,
+    /// The active presentation as the last pass left it.
+    last_active: Option<u64>,
+    /// The main window had the focus in the last pass.
+    main_focused: bool,
 }
 
 impl DocWindows {
@@ -115,9 +119,12 @@ impl DocWindows {
     pub(crate) fn show(&mut self, app: &mut SlideApp, ui: &mut egui::Ui) {
         self.sync(app);
         let focused_before = app.session.active().map(|doc| doc.uid);
-        let mut focused = ui.ctx().input(|input| input.viewport().focused == Some(true)).then_some(self.main).flatten();
-        // A command in a window that made another presentation active (File › New, Open) hands it the focus.
-        let mut made_active = None;
+        // The window that gains the focus makes its presentation active; until then a command's choice stands.
+        let main_focused = ui.ctx().input(|input| input.viewport().focused == Some(true));
+        let mut focused = (main_focused && !self.main_focused).then_some(self.main).flatten();
+        self.main_focused = main_focused;
+        // A command that made another presentation active (File › New, Open, Window › Next Window) hands it the focus.
+        let mut made_active = focused_before.filter(|uid| self.last_active.is_some_and(|last| last != *uid));
         let main = self.main;
         if let Some(uid) = main {
             show_doc(app, uid);
@@ -136,7 +143,7 @@ impl DocWindows {
                 window = window.raise();
             }
             let output = window.show(ui, |ui, _| app.window_ui(ui)).output;
-            if output.focused {
+            if output.focus_gained {
                 focused = Some(uid);
             }
             if output.close_requested.is_some() {
@@ -151,9 +158,12 @@ impl DocWindows {
         if let Some(i) = active.and_then(|uid| app.session.documents().iter().position(|doc| doc.uid == uid)) {
             app.session.set_active(i);
         }
-        if made_active.is_some_and(|uid| Some(uid) != self.main) {
-            self.raise.extend(made_active);
+        match made_active {
+            Some(uid) if Some(uid) == self.main => ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus),
+            Some(uid) => self.raise.push(uid),
+            None => {}
         }
+        self.last_active = app.session.active().map(|doc| doc.uid);
     }
 
     /// Matches the windows to the open presentations: a closed one's window goes, a new one gets a window on Home that
@@ -297,6 +307,27 @@ mod tests {
         let windows = take_windows(&mut h);
         assert_eq!((windows.main(), windows.others()), (Some(second), vec![]));
         assert_eq!(h.state_mut().ui.tab, "Review", "the main window takes the closed-over window's state");
+    }
+
+    /// ⌘` and ⇧⌘` go to the next and the previous presentation's window, and the choice stands.
+    #[test]
+    fn next_and_previous_window_cycle_through_the_presentations() {
+        let mut h = two_presentations();
+        let first = h.state_mut().session.active().map(|doc| doc.uid).expect("a presentation");
+        for _ in 0..2 {
+            h.state_mut().run("file.new", json!({})).expect("new presentation");
+            h.run();
+        }
+        let uids: Vec<u64> = h.state_mut().session.documents().iter().map(|doc| doc.uid).collect();
+        let mut active = |h: &mut egui_kittest::Harness<'static, SlideApp>, id: &str| {
+            h.state_mut().run(id, json!({})).expect(id);
+            h.run();
+            h.state_mut().session.active().map(|doc| doc.uid)
+        };
+        assert_eq!(active(&mut h, "window.next"), Some(first), "after the last comes the first");
+        assert_eq!(active(&mut h, "window.next"), Some(uids[1]));
+        assert_eq!(active(&mut h, "window.previous"), Some(first));
+        assert_eq!(active(&mut h, "window.previous"), Some(uids[2]), "before the first comes the last");
     }
 
     /// A relaunched window opens on Home and keeps a hidden ribbon hidden.
