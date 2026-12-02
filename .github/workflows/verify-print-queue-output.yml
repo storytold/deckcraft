@@ -1,0 +1,46 @@
+name: DeckCraft Linux print queue output
+on:
+  push:
+    branches: [verify/deckcraft-print-queue-output-4859]
+permissions:
+  contents: read
+jobs:
+  print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: fa63a22393bb03f40e33accbffa67c51465ee327
+          path: shared-print
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: >-
+            libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev
+            libgl1-mesa-dev cups-daemon cups-client cups-filters poppler-utils
+      - name: Build the native UI tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p deckcraft-ui-egui --lib --no-run --message-format json > "$RUNNER_TEMP/deckcraft-build.jsonl"
+          binary=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "deckcraft_ui_egui" and .executable) | .executable' "$RUNNER_TEMP/deckcraft-build.jsonl")
+          echo "DECKCRAFT_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Exercise Print and check the captured pages
+        run: bash .github/qa/measure-print-queue-output.sh "$DECKCRAFT_TEST_BINARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deckcraft-print-output
+          path: deckcraft-print-output/
+          if-no-files-found: warn

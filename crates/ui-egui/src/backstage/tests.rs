@@ -673,6 +673,59 @@ fn print_from_quick_access_opens_settings_and_job_feedback_survives_leaving() {
     assert!(h.state().status.as_ref().is_some_and(|(message, _)| message.contains("queue rejected these sheets")));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_print_to_private_cups_from_quick_access() {
+    use std::os::unix::fs::FileTypeExt as _;
+    use std::time::{Duration, Instant};
+
+    if std::env::var("DECKCRAFT_PRIVATE_CUPS").as_deref() != Ok("1") {
+        return;
+    }
+    let server = PathBuf::from(std::env::var_os("CUPS_SERVER").expect("private CUPS socket"));
+    let state_dir = server.parent().and_then(Path::parent).expect("private CUPS state directory");
+    assert!(server.ends_with("socket/cups.sock"));
+    assert!(state_dir.starts_with("/run/cups") || state_dir.starts_with("/var/spool/cups"));
+    assert!(state_dir.file_name().unwrap().to_string_lossy().starts_with("craft-print-acceptance."));
+    assert!(std::fs::metadata(server).unwrap().file_type().is_socket());
+    let queue = "craft-print-capture";
+
+    let mut session = Session::with_new();
+    session.execute("design.background", &json!({"index": 0, "color": "#e02020"})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("design.background", &json!({"index": 1, "color": "#2040e0"})).unwrap();
+    let mut h = harness(session, Arc::new(ScriptedFiles::new()));
+    h.state_mut().enable_direct_print();
+    h.state_mut().run("app.qat", json!({"add": "app.print", "label": "QA Quick Print"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("QA Quick Print").click();
+    h.run_steps(3);
+    assert_eq!(page(&h), Some(Page::Print));
+    assert!(h.state().print_receipt.is_none());
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while page_button(&h, "Print").accesskit_node().is_disabled() {
+        assert!(Instant::now() < deadline, "Print never became ready on the private queue");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    page_button(&h, "Print").click();
+    h.step();
+    h.state_mut().run("app.backstage", json!({"on": false})).unwrap();
+    assert_eq!(page(&h), None);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while h.state().print_receipt.is_some() {
+        assert!(Instant::now() < deadline, "the native Spool did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    let (status, _) = h.state().status.as_ref().expect("print job feedback");
+    let receipt = status.strip_prefix(&format!("Sent to {queue}: request id is {queue}-")).unwrap_or_else(|| panic!("{status}"));
+    assert!(receipt.parse::<u32>().is_ok_and(|id| id > 0), "{status}");
+    println!("DECKCRAFT_RECEIPT={queue}-{receipt}");
+}
+
 #[test]
 fn print_slides_follow_the_settings() {
     let mut s = Session::with_new();
