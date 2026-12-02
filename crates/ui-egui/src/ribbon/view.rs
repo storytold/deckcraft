@@ -1,155 +1,134 @@
-use super::{Icon, SlideApp, Target, Ui, big_button, big_button_ex, group, json, rows, run, theme};
+use super::{Icon, SlideApp};
+use crate::state;
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, ToggleButton};
+use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::display::{Divider, Text};
+use craft::ui::layout_components::Stack;
+use egui::Ui;
+use serde_json::json;
 
-pub(super) fn view(app: &mut SlideApp, ui: &mut Ui) {
-    use crate::ViewMode;
-    group(ui, |ui| {
-        for (icon, label, id, mode) in [
-            (Icon::ViewNormal, "Normal", "view.normal", Some(ViewMode::Normal)),
-            (Icon::ViewOutline, "Outline\nView", "view.outline", Some(ViewMode::Outline)),
-            (Icon::ViewSorter, "Slide\nSorter", "view.sorter", Some(ViewMode::Sorter)),
-            (Icon::ViewNotesPage, "Notes\nPage", "view.notesPage", Some(ViewMode::NotesPage)),
-            (Icon::ViewReading, "Reading\nView", "view.reading", None),
+/// The unsaved choices in the Insert Zoom popup.
+#[derive(Default)]
+pub(crate) struct ZoomPick {
+    kind: u8,
+    picked: Vec<usize>,
+}
+
+/// Opens the presentation view and display groups.
+pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("views", "Presentation Views", Icon::ViewNormal.id().into()), |ui| {
+        for (icon, id) in [
+            (Icon::ViewNormal, "view.normal"),
+            (Icon::ViewOutline, "view.outline"),
+            (Icon::ViewSorter, "view.sorter"),
+            (Icon::ViewNotesPage, "view.notesPage"),
         ] {
-            let sel = mode.is_some_and(|m| app.ui.view == m);
-            if big_button_ex(ui, icon, label, true, false, sel).0.clicked() {
-                let _ = app.run(id, json!({}));
-            }
+            ToggleButton::command(id).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
+        }
+        Button::command("view.reading").icon(Icon::ViewReading.id()).arrangement(Arrangement::Stacked).show(ui);
+    });
+    row.group(RibbonGroup::new("masters", "Master Views", Icon::SlideMaster.id().into()), |ui| {
+        for (icon, id) in
+            [(Icon::SlideMaster, "view.slideMaster"), (Icon::HandoutMaster, "view.handoutMaster"), (Icon::NotesMaster, "view.notesMaster")]
+        {
+            ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true}))).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    group(ui, |ui| {
-        let in_master = app.session.active().is_some_and(|d| d.selection.target != Target::Slides);
-        if big_button_ex(ui, Icon::SlideMaster, "Slide\nMaster", true, false, in_master).0.clicked() {
-            let _ = app.run(if in_master { "view.closeMaster" } else { "view.slideMaster" }, json!({}));
-        }
-        let in_handout = app.session.active().is_some_and(|d| d.selection.target == Target::Handout);
-        if big_button_ex(ui, Icon::HandoutMaster, "Handout\nMaster", true, false, in_handout).0.clicked() {
-            let _ = app.run(if in_handout { "view.closeMaster" } else { "view.handoutMaster" }, json!({}));
-        }
-        let in_notes = app.session.active().is_some_and(|d| d.selection.target == Target::NotesMaster);
-        if big_button_ex(ui, Icon::NotesMaster, "Notes\nMaster", true, false, in_notes).0.clicked() {
-            let _ = app.run(if in_notes { "view.closeMaster" } else { "view.notesMaster" }, json!({}));
-        }
-    });
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            let mut r = app.ui.ruler;
-            if ui.checkbox(&mut r, "Ruler").changed() {
-                app.ui.ruler = r;
-            }
-            let mut g = app.ui.gridlines;
-            if ui.checkbox(&mut g, "Gridlines").changed() {
-                app.ui.gridlines = g;
-            }
-            let mut gd = app.ui.guides;
-            if ui.checkbox(&mut gd, "Guides").changed() {
-                app.ui.guides = gd;
-            }
+    row.group(RibbonGroup::new("show", "Show", Icon::Gridlines.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            Checkbox::new(Bind::given(app.ui.ruler)).command("view.ruler").label("Ruler").show(ui);
+            Checkbox::new(Bind::given(app.ui.gridlines)).command("view.gridlines").label("Gridlines").show(ui);
+            Checkbox::new(Bind::given(app.ui.guides)).command("view.guides").label("Guides").show(ui);
         });
-        if big_button(ui, Icon::Gridlines, "Grid\nOptions", true).clicked() {
-            let _ = app.run("view.gridOptions", json!({}));
-        }
-        let n = app.ui.notes;
-        if big_button_ex(ui, Icon::Notes, "Notes", true, false, n).0.clicked() {
-            app.ui.notes = !n;
-        }
+        Button::command("view.gridOptions").label("Grid Options").icon(Icon::Gridlines.id()).arrangement(Arrangement::Stacked).show(ui);
+        ToggleButton::command("view.notes").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui);
     });
-    group(ui, |ui| {
-        let (main, arrow) = big_button_ex(ui, Icon::ZoomGlass, "Zoom", true, true, false);
-        if main.on_hover_text("Zoom").clicked() {
-            let _ = app.run("view.zoomDialog", json!({}));
-        }
-        if let Some(a) = arrow {
-            egui::Popup::menu(&a).show(|ui| {
-                for pct in [400, 200, 150, 100, 75, 66, 50, 33] {
-                    if ui.button(format!("{pct}%")).clicked() {
-                        let _ = app.run("view.zoom", json!({"percent": pct}));
-                        ui.close();
-                    }
+    row.group(RibbonGroup::new("zoom", "Zoom", Icon::ZoomGlass.id().into()), |ui| {
+        let mut entries: Vec<Entry<Option<u16>>> =
+            [400, 200, 150, 100, 75, 66, 50, 33].into_iter().map(|pct| Entry::new(Some(pct), format!("{pct}%"))).collect();
+        entries.push(Entry::new(None, "Fit"));
+        let picked = SplitButton::command("view.zoomDialog", SplitMenu::Entries(&entries))
+            .label("Zoom")
+            .arrow_label("Zoom options")
+            .icon(Icon::ZoomGlass.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        if let Some(percent) = picked.chosen {
+            match percent {
+                Some(percent) => {
+                    let _ = app.run("view.zoom", json!({"percent": percent}));
                 }
-                if ui.button("Fit").clicked() {
+                None => {
                     let _ = app.run("view.fit", json!({}));
-                    ui.close();
                 }
-            });
+            }
         }
-        if big_button(ui, Icon::FitToWindow, "Fit to\nWindow", true).clicked() {
-            app.ui.zoom = None;
-        }
+        Button::command("view.fit").label("Fit to Window").icon(Icon::FitToWindow.id()).arrangement(Arrangement::Stacked).show(ui);
     });
-    group(ui, |ui| {
-        let has = app.session.active().is_some();
-        let on = app.doc_window.is_some();
-        let resp = big_button_ex(ui, Icon::NewWindow, "New\nWindow", has, false, on).0;
-        if resp.on_hover_text("Open another window on this presentation").clicked() {
-            let _ = app.run("view.newWindow", json!({}));
-        }
+    row.group(RibbonGroup::new("window", "Window", Icon::NewWindow.id().into()), |ui| {
+        ToggleButton::command("view.newWindow")
+            .icon(Icon::NewWindow.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(app.session.active().is_some())
+            .tooltip(TooltipSpec::new("Open another window on this presentation"))
+            .show(ui);
     });
-    group(ui, |ui| {
-        let gs = app.ui.grayscale;
-        if big_button_ex(ui, Icon::Grayscale, "Grayscale", true, false, gs).0.clicked() {
-            app.ui.grayscale = !gs;
-        }
-        let dark = app.ui.brightness == theme::Brightness::Dark;
-        if big_button_ex(ui, Icon::Palette, "Dark\nMode", true, false, dark).0.clicked() {
-            let _ = app.run("view.dark", json!({}));
-        }
+    row.group(RibbonGroup::new("appearance", "Appearance", Icon::Palette.id().into()), |ui| {
+        ToggleButton::command("view.grayscale").icon(Icon::Grayscale.id()).arrangement(Arrangement::Stacked).show(ui);
+        let dark = app.ui.brightness == state::Brightness::Dark;
+        ToggleButton::new("Dark Mode", Bind::given(dark)).command("view.dark").icon(Icon::Palette.id()).arrangement(Arrangement::Stacked).show(ui);
     });
 }
 
-/// Insert › Zoom: pick Summary, Section or Slide Zoom and what it zooms to, as PowerPoint's
-/// Insert Zoom dialogs do (a checklist of slides or sections).
-pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui) {
+/// Chooses slide or section destinations for an inserted zoom.
+pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
-    let id = egui::Id::unique("insert_zoom_menu");
-    let (mut kind, mut picked): (u8, Vec<usize>) = ui.data_mut(|d| d.get_temp(id).unwrap_or((0, vec![])));
-    ui.horizontal(|ui| {
-        for (k, label) in [(0u8, "Slide Zoom"), (1, "Section Zoom"), (2, "Summary Zoom")] {
-            if ui.selectable_label(kind == k, label).clicked() && kind != k {
-                kind = k;
-                picked.clear();
-            }
-        }
-    });
-    ui.separator();
-    let items: Vec<String> = if kind == 1 {
+    let entries = [Entry::new(0u8, "Slide Zoom"), Entry::new(1, "Section Zoom"), Entry::new(2, "Summary Zoom")];
+    let previous = app.insert_zoom.kind;
+    Segmented::new("Zoom kind", Bind::bound(&mut app.insert_zoom.kind), &entries).show(ui);
+    if previous != app.insert_zoom.kind {
+        app.insert_zoom.picked.clear();
+    }
+    Divider::horizontal().show(ui);
+    let items: Vec<String> = if app.insert_zoom.kind == 1 {
         doc.sections.iter().map(|s| s.name.clone()).collect()
     } else {
-        doc.slides
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let t = s.title();
-                format!("{}. {}", i + 1, t.lines().next().unwrap_or("").trim())
-            })
-            .collect()
+        doc.slides.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.title().lines().next().unwrap_or("").trim())).collect()
     };
     if items.is_empty() {
-        ui.label(if kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." });
+        Text::new(if app.insert_zoom.kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." }).show(ui);
     }
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-        for (i, label) in items.iter().enumerate() {
-            let mut on = picked.contains(&i);
-            if ui.checkbox(&mut on, label).changed() {
-                if on {
-                    picked.push(i);
-                } else {
-                    picked.retain(|x| *x != i);
+        Stack::new().show(ui, |ui, _| {
+            for (i, label) in items.iter().enumerate() {
+                let was = app.insert_zoom.picked.contains(&i);
+                let mut on = was;
+                Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
+                if on != was {
+                    if on {
+                        app.insert_zoom.picked.push(i);
+                    } else {
+                        app.insert_zoom.picked.retain(|picked| *picked != i);
+                    }
                 }
             }
-        }
+        });
     });
-    ui.data_mut(|d| d.insert_temp(id, (kind, picked.clone())));
-    ui.separator();
-    if ui.add_enabled(!picked.is_empty(), egui::Button::new("Insert")).clicked() {
-        let mut v = picked.clone();
-        v.sort_unstable();
-        let p = match kind {
-            1 => json!({"kind": "section", "sections": v}),
-            2 => json!({"kind": "summary", "slides": v}),
-            _ => json!({"kind": "slide", "slides": v}),
+    Divider::horizontal().show(ui);
+
+    if Button::new("Insert").enabled(!app.insert_zoom.picked.is_empty()).show(ui).clicked() {
+        let mut picked = app.insert_zoom.picked.clone();
+        picked.sort_unstable();
+        let params = match app.insert_zoom.kind {
+            1 => json!({"kind": "section", "sections": picked}),
+            2 => json!({"kind": "summary", "slides": picked}),
+            _ => json!({"kind": "slide", "slides": picked}),
         };
-        run(app, "insert.zoom", p);
-        ui.data_mut(|d| d.remove::<(u8, Vec<usize>)>(id));
-        ui.close();
+        let _ = app.run("insert.zoom", params);
+        app.insert_zoom = ZoomPick::default();
+        cx.request_close();
     }
 }

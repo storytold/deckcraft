@@ -1,13 +1,57 @@
 use super::picture::{content_type, media_bytes};
 use super::{NO_ID_SPACE, Result, Session, ShapeKind, Value, bad, base64_encode, json};
 
-const ALBUM_MAX_ITEMS: usize = 48;
+/// Maximum number of picture and text items a photo album can carry.
+pub const ALBUM_MAX_ITEMS: usize = 48;
 
-const ALBUM_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum decoded bytes in one album picture.
+pub const ALBUM_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-const ALBUM_MAX_TOTAL: usize = 64 * 1024 * 1024;
+/// Maximum decoded picture bytes in an album.
+pub const ALBUM_MAX_TOTAL: usize = 64 * 1024 * 1024;
 
-const ALBUM_MAX_TEXT: usize = 400;
+/// Maximum Unicode characters in an album text box.
+pub const ALBUM_MAX_TEXT: usize = 400;
+
+/// Checks the capacity of an album draft, which may still be empty.
+pub fn album_check_item_count(count: usize) -> std::result::Result<(), String> {
+    if count > ALBUM_MAX_ITEMS {
+        return Err(format!("A photo album holds at most {ALBUM_MAX_ITEMS} pictures or text boxes"));
+    }
+    Ok(())
+}
+
+/// Returns the trimmed text of a valid album text box.
+pub fn album_check_text(text: &str) -> std::result::Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("A text box needs some text".into());
+    }
+    if text.chars().count() > ALBUM_MAX_TEXT {
+        return Err(format!("Text is longer than {ALBUM_MAX_TEXT} characters"));
+    }
+    Ok(text)
+}
+
+/// Checks a picture's decoded byte count without decoding its media format.
+pub fn album_check_picture_bytes(name: &str, bytes: usize) -> std::result::Result<(), String> {
+    if bytes == 0 {
+        return Err("That file is empty".into());
+    }
+    if bytes > ALBUM_MAX_BYTES {
+        return Err(format!("{name} is larger than 32 MB"));
+    }
+    Ok(())
+}
+
+/// Adds a picture's bytes to an album draft, refusing aggregate overflow.
+pub fn album_check_total_bytes(total: usize, added: usize) -> std::result::Result<usize, String> {
+    let next = total.saturating_add(added);
+    if next > ALBUM_MAX_TOTAL {
+        return Err("The album is larger than 64 MB".into());
+    }
+    Ok(next)
+}
 
 #[derive(Clone, Copy)]
 struct AlbumLayout {
@@ -258,9 +302,7 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
     if arr.is_empty() {
         return Err(bad("insert.photoAlbum", "add at least one picture or text box"));
     }
-    if arr.len() > ALBUM_MAX_ITEMS {
-        return Err(bad("insert.photoAlbum", "a photo album holds at most 48 pictures or text boxes"));
-    }
+    album_check_item_count(arr.len()).map_err(|message| bad("insert.photoAlbum", message))?;
     let mut items = Vec::with_capacity(arr.len());
     let mut total = 0usize;
     for item in arr {
@@ -272,25 +314,14 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
             let Some(text) = obj.get("text").and_then(Value::as_str) else {
                 return Err(bad("insert.photoAlbum", "each album item needs `path`, `data` or `text`"));
             };
-            let text = text.trim();
-            if text.is_empty() {
-                return Err(bad("insert.photoAlbum", "a text box needs some text"));
-            }
-            if text.chars().count() > ALBUM_MAX_TEXT {
-                return Err(bad("insert.photoAlbum", "text is longer than 400 characters"));
-            }
+            let text = album_check_text(text).map_err(|message| bad("insert.photoAlbum", message))?;
             items.push(AlbumItem::Text(text.to_string()));
             continue;
         }
         let (name, bytes) = media_bytes(item, "insert.photoAlbum")?;
-        if bytes.len() > ALBUM_MAX_BYTES {
-            return Err(bad("insert.photoAlbum", format!("{name} is larger than 32 MB")));
-        }
-        let next = total.saturating_add(bytes.len());
-        if next > ALBUM_MAX_TOTAL {
-            return Err(bad("insert.photoAlbum", "the album is larger than 64 MB"));
-        }
-        total = next;
+
+        album_check_picture_bytes(&name, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
+        total = album_check_total_bytes(total, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
         let ct = content_type(&name, &bytes);
         if !ct.starts_with("image/") {
             return Err(bad("insert.photoAlbum", format!("{name} is not a picture")));
@@ -776,6 +807,15 @@ mod seed_tests {
     use deckcraft_model::{Shape, ShapeId, defaults};
 
     use super::*;
+
+    #[test]
+    fn empty_svg_album_input_cannot_edit_the_document() {
+        let mut s = Session::with_new();
+        let before = s.active().unwrap().doc.clone();
+        assert!(s.execute("insert.photoAlbum", &json!({"pictures": [{"name": "empty.svg", "data": ""}]})).is_err());
+        assert!(Arc::ptr_eq(&s.active().unwrap().doc, &before));
+        assert!(s.active().unwrap().history.undo.is_empty());
+    }
 
     #[test]
     fn reopening_an_album_seeds_at_most_the_items_an_album_takes() {

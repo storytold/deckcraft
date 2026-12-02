@@ -1,45 +1,51 @@
-use super::{SlideApp, json};
+use craft::automation::screenshot::settle_ms;
+use craft::ui::runtime::{frame, windows::WindowHost};
+
+use super::SlideApp;
 use crate::control;
 
 impl SlideApp {
-    /// Drain pending control requests, executing ordinary requests and admitting screenshots for
-    /// later saving and reply.
-    pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.control_rx.take() else { return };
-        while let Ok(req) = rx.try_recv() {
-            // A request whose sender gave up waiting (reply timeout) must not run late (#719).
-            if !req.take() {
-                continue;
-            }
-            let reply = req.reply.clone();
-            let revision = self.session.active().map(|d| d.revision);
-            match control::handle(self, ctx, &req) {
-                control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                control::Outcome::Screenshot { path } => {
-                    let doc = self.session.active().map(|d| d.uid);
-                    if let Err(e) = self.capture.admit(path, reply.clone(), doc, web_time::Instant::now()) {
-                        let _ = reply.send(json!({"ok": false, "error": e}));
-                    }
-                }
-            }
-            if self.session.active().map(|d| d.revision) != revision {
-                self.note_application_edit(ctx);
-            }
+    /// Drains requests between injected gestures, once a frame before its input: a request is input, which enters a
+    /// frame's first pass only, and the command states the frame's passes show are taken after it ran.
+    pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
+        let Some(mut channel) = self.control.take() else { return };
+        let host = WindowHost::of(ctx);
+        if host.injected_idle() {
+            channel.poll_access_trees(ctx);
         }
-        self.control_rx = Some(rx);
+        while host.injected_idle() {
+            let Some(request) = channel.next_request() else { break };
+            let reply = control::handle(self, ctx, &request);
+            channel.settle(request, reply, control::document_id(self), settle_ms(ctx.global_style().animation_time));
+        }
+        let document = control::document_id(self);
+        channel.captures.note_windows(&host, document);
+        let finished = channel.captures.drain(craft::ui::runtime::motion::now(), document);
+        control::finish_captures(self, &mut channel, finished);
+        self.control = Some(channel);
     }
 
-    /// Save completed screenshots on the app thread and send exactly one reply each.
-    pub(super) fn drain_screenshots(&mut self) {
-        let doc = self.session.active().map(|d| d.uid);
-        let completed = self.capture.drain(web_time::Instant::now(), doc);
-        for c in completed {
-            let v = control::save_screenshot(self, c.image.as_ref(), c.path.as_deref());
-            // Keep the aggregate charged through RGBA/PNG/base64 encoding and the write.
-            self.capture.release(c.reserved);
-            let _ = c.reply.send(v);
+    /// Polls input after each pass and issues captures only after the accepted layout.
+    /// A rerun contributes no capture settling pass or issue.
+    pub(crate) fn issue_captures(&mut self, ui: &mut egui::Ui) {
+        let Some(mut channel) = self.control.take() else { return };
+        let host = WindowHost::of(ui.ctx());
+        // PLAN: plan error: input polling belongs at UI pass end, not in the logic phase specified by writer note 1
+        channel.poll_input(&host);
+        if frame::will_rerun(ui.ctx()) {
+            self.control = Some(channel);
+            return;
         }
+        let document = control::document_id(self);
+        channel.captures.note_windows(&host, document);
+        channel.captures.note_pass();
+        let finished = channel.captures.issue(&host, craft::ui::runtime::motion::now(), document);
+        control::finish_captures(self, &mut channel, finished);
+        // A capture settles over passes and waits out its delay, and the renderer reads an issued one back as it submits
+        // a later frame; an idle window would draw no more of them.
+        if channel.captures.any_unissued() || channel.captures.any_pending() {
+            ui.ctx().request_repaint();
+        }
+        self.control = Some(channel);
     }
 }

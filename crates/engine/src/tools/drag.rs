@@ -24,13 +24,6 @@ impl Session {
         }
         let Some(drag) = self.tool.drag.clone() else { return Ok(Value::Null) };
         match drag {
-            Drag::Guide { index } => {
-                let vertical = self.active().and_then(|d| d.doc.guides.get(index)).is_some_and(|g| g.vertical);
-                let pos = if vertical { p.x } else { p.y };
-                // Guides move in whole points unless snapping is off, as in PowerPoint.
-                let pos = if self.prefs.snap_to_grid && !mods.alt { pos.round() } else { pos };
-                self.tool.guide_drag = Some((index, pos));
-            }
             Drag::Move { ids, start, origs, moved, duplicate, enter_text } => {
                 return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate, enter_text }, p, mods, tol);
             }

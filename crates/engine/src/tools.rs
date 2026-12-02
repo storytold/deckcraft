@@ -196,10 +196,6 @@ enum Drag {
         start: Point,
         add: bool,
     },
-    /// Dragging drawing guide `index`.
-    Guide {
-        index: usize,
-    },
     Create {
         start: Point,
     },
@@ -289,12 +285,8 @@ pub struct ToolState {
     pub edit_segment_t: Option<f64>,
     /// The point type last chosen for a vertex (shape, path, index, type): handle drags follow it.
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
-    /// Drawing guides are shown (View › Guides): they can be dragged and shapes snap to them.
+    /// Drawing guides are shown (View › Guides): shapes snap to them.
     pub guides_visible: bool,
-    /// The guide being dragged and where it is now (slide points); `None` once dropped.
-    pub guide_drag: Option<(usize, f64)>,
-    /// The drawing guide under the pointer, for the cursor.
-    pub guide_hover: Option<usize>,
     /// Pressure from the pointer event being handled, if the device reported one.
     pressure: Option<f32>,
 }

@@ -12,7 +12,7 @@ use deckcraft_engine::Session;
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, vec2};
 use egui_kittest::Harness;
 
-use crate::{Services, SlideApp};
+use crate::SlideApp;
 
 const W: f32 = 1400.0;
 const H: f32 = 900.0;
@@ -71,15 +71,8 @@ const KEYS: &[Key] = &[
 fn harness() -> Harness<'static, SlideApp> {
     let mut s = Session::new();
     deckcraft_engine::sample::open_sample(&mut s).unwrap();
-    let app = SlideApp::new(s, Services::default());
     let mut h =
-        Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(W, H)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        crate::test_harness::harness_with(s, crate::Services::default(), Harness::builder().with_size(vec2(W, H)).with_step_dt(1.0 / 60.0), |_| {});
     h.run_steps(3);
     h
 }
@@ -154,7 +147,8 @@ fn check(h: &Harness<'_, SlideApp>, seed: u64, step: usize, log: &VecDeque<Strin
         assert!(d.selection.slide < d.doc.slides.len().max(1), "selection slide out of range; {}", ctx());
     }
     assert!(app.session.journal.len() <= MAX_JOURNAL, "journal {}; {}", app.session.journal.len(), ctx());
-    assert!(app.textures.thumb_count() <= MAX_THUMBS, "thumbnails {}; {}", app.textures.thumb_count(), ctx());
+    let thumbnails = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).entries;
+    assert!(thumbnails <= MAX_THUMBS, "thumbnails {thumbnails}; {}", ctx());
     assert_eq!(app.session.panics_caught, 0, "a command panicked (rolled back by the guard); {}", ctx());
     assert_eq!(deckcraft_render::panics_caught(), 0, "a render panic was caught and drawn blank; {}", ctx());
     let tex = h.ctx.tex_manager().read().num_allocated();

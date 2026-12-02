@@ -4,9 +4,9 @@
 //! JSON-RPC 2.0, hand-written (no async runtime). The server exposes DeckCraft as a set of MCP
 //! tools and resources and forwards everything to a [`Backend`]:
 //!
-//! - [`Remote`] talks to a running desktop app through its loopback JSON-lines control channel
-//!   (`deckcraft --control 7979`): one `{"id","method","params"}` line in, one
-//!   `{"id","ok","result"|"error"}` line out (see `docs/control-protocol.md`).
+//! - `Remote` authenticates with a running desktop app's per-launch token through the framework's
+//!   JSON-lines control client. Start the app with `deckcraft --control 7979 --control-token-file PATH`
+//!   and pass that file to the client with `--control-token-file PATH` (see `docs/control-protocol.md`).
 //! - [`Headless`] hosts an in-process [`deckcraft_engine::Session`] and implements the
 //!   engine-level control-channel methods itself (rendering pages with `deckcraft-render`), so
 //!   agents can build layouts and look at them without a window.
@@ -20,7 +20,9 @@ mod headless;
 mod server;
 mod tools;
 
-pub use backend::{Backend, Remote};
+pub use backend::Backend;
+#[cfg(not(target_arch = "wasm32"))]
+pub use backend::Remote;
 pub use headless::Headless;
 pub use server::{PROTOCOL_VERSION, Server};
 pub use tools::{ToolResult, call_tool, tool_definitions};

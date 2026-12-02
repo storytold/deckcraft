@@ -1,8 +1,8 @@
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
-    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, autonum,
-    break_opportunities, caps_char, chinese_num, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str,
-    resolve, shaping_features, symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
+    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
+    caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve, shaping_features,
+    symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
 };
 use deckcraft_model::Fill;
 use deckcraft_model::defaults;
@@ -411,16 +411,6 @@ fn empty_and_hostile_bodies_never_panic() {
     let _ = l.hit(Point::new(-100.0, 1e9));
     let _ = l.caret(Pos { para: 99, ch: 99 });
     let _ = l.selection_rects(Pos { para: 5, ch: 0 }, Pos { para: 0, ch: 3 });
-}
-
-#[test]
-fn autonum_formats() {
-    assert_eq!(autonum("arabicPeriod", 3), "3.");
-    assert_eq!(autonum("romanUcPeriod", 4), "IV.");
-    assert_eq!(autonum("alphaLcParenR", 2), "b)");
-    assert_eq!(autonum("arabicParenBoth", 1), "(1)");
-    assert_eq!(autonum("alphaUcPeriod", 27), "AA.");
-    assert_eq!(autonum("alphaUcPeriod", u32::MAX).len(), 51); // 50 letters + '.'
 }
 
 #[test]
@@ -1643,41 +1633,6 @@ fn small_kana_and_closing_brackets_follow_powerpoint_kinsoku() {
     let w = one_line("あいうえ「。") + 0.5;
     let lines = wrapped("あいうえ「。」かき", w, |p| p.hanging_punct = Some(true));
     assert_eq!(lines[0], "あいうえ", "{lines:?}");
-}
-
-#[test]
-fn autonumber_schemes_follow_powerpoint() {
-    // As PowerPoint's export draws them (start values as in the probe deck).
-    for (scheme, n, want) in [
-        ("ea1ChsPlain", 4, "四"),
-        ("ea1ChsPeriod", 10, "十．"),
-        ("ea1ChtPeriod", 21, "二十一．"),
-        ("ea1JpnKorPeriod", 10, "一〇．"),
-        ("ea1JpnChsDbPeriod", 13, "一三．"),
-        ("arabicDbPlain", 10, "１０"),
-        ("arabicDbPeriod", 13, "１３．"),
-        ("circleNumDbPlain", 13, "⑬"),
-        ("circleNumWdWhitePlain", 13, "③"),
-        ("circleNumWdBlackPlain", 2, "❷"),
-        ("thaiAlphaPeriod", 1, "ก."),
-        ("thaiAlphaParenR", 4, "ง)"),
-        ("thaiAlphaParenBoth", 7, "(ช)"),
-        ("thaiNumPeriod", 10, "๑๐."),
-        ("hindiAlphaPeriod", 4, "ई."),
-        ("hindiAlpha1Period", 1, "क."),
-        ("hindiNumParenR", 13, "१३)"),
-        ("hebrew2Minus", 1, "א-"),
-        ("arabic1Minus", 13, "ش-"),
-        ("arabic2Minus", 10, "ي-"),
-        ("arabicPlain", 10, "10"),
-    ] {
-        assert_eq!(autonum(scheme, n), want, "{scheme} {n}");
-    }
-    assert_eq!(chinese_num(105), "一百零五");
-    assert_eq!(chinese_num(20), "二十");
-    // Past the end of an alphabet the letter doubles, like "aa".
-    assert_eq!(autonum("hebrew2Minus", 23), "אא-");
-    assert_eq!(autonum("thaiAlphaPeriod", 0), ".");
 }
 
 #[test]
