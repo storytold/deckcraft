@@ -1,54 +1,482 @@
-use super::{Dialog, SlideApp, Value, json, theme};
+//! The app's live preferences transaction and its nested AutoCorrect form.
 
-/// What the Preferences dialog can change, as it was when the dialog opened.
-pub(super) fn preferences_snapshot(app: &SlideApp) -> Value {
-    json!({
-        "dark": app.ui.brightness == theme::Brightness::Dark,
-        "uiScale": app.ui.ui_scale,
-        "language": app.ui.language,
-        "prefs": serde_json::to_value(&app.session.prefs).unwrap_or(Value::Null),
-    })
+use craft::behavior::{ColumnKey, ColumnWidth, keyed};
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field};
+use craft::ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
+use craft::ui::layout_components::Row;
+use craft::ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
+use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
+use craft::ui::patterns::preferences::{
+    Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
+    PreferencesWindow, RowKind, RowSpec,
+};
+use craft::ui::table::Table;
+use craft::ui::text::TextField;
+use deckcraft_geom::Unit;
+use egui::{Context, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::SlideApp;
+use crate::state::Brightness;
+
+/// The settings restored together when Preferences is cancelled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrefDraft {
+    dark: bool,
+    ui_scale: f64,
+    /// The unit shared with the automation preferences writer.
+    pub(crate) units: Unit,
+    smart_guides: bool,
+    snap_to_grid: bool,
+    smart_quotes: bool,
+    autocorrect: bool,
+    author: String,
+    ac_two_initials: bool,
+    ac_sentence_caps: bool,
+    ac_days: bool,
+    ac_caps_lock: bool,
+    ac_fractions: bool,
+    ac_ordinals: bool,
+    ac_lists: bool,
+    /// Interface language: [`crate::i18n::AUTO`] or a language code. Cancel writes back the saved
+    /// value as it was, even a code this build doesn't offer (`UiState::sanitized` keeps it).
+    language: String,
 }
 
-/// Puts back the settings the Preferences dialog opened with (Cancel, Esc, the close button).
-pub(super) fn restore_preferences(app: &mut SlideApp, d: &Dialog) {
-    let Some(before) = d.params.get("before") else { return };
-    if let Some(dark) = before.get("dark").and_then(Value::as_bool)
-        && dark != (app.ui.brightness == theme::Brightness::Dark)
-    {
-        let _ = app.run("view.dark", json!({ "on": dark }));
-    }
-    if let Some(scale) = before.get("uiScale").and_then(Value::as_f64) {
-        app.ui.ui_scale = scale as f32;
-    }
-    // Written back as it was: `app.language` refuses a code this build doesn't offer, which the
-    // setting keeps (`UiState::sanitized`).
-    if let Some(language) = before.get("language").and_then(Value::as_str) {
-        app.ui.language = language.to_string();
-    }
-    if let Some(prefs) = before.get("prefs").and_then(|p| serde_json::from_value(p.clone()).ok()) {
-        app.session.prefs = prefs;
-    }
-}
+// One order serves the form, automation and both directions of the flags transaction.
+macro_rules! autocorrect_flags {
+    ($($field:ident => ($key:literal, $label:literal)),+ $(,)?) => {
+        const FLAG_FIELDS: [(&str, &str); 8] = [$(($key, $label)),+];
 
-/// Preferences › Interface language: follow the system, or one of the languages this build has
-/// catalogs for, each named in itself. It applies at once, like the other controls here.
-pub(super) fn language_row(app: &mut SlideApp, ui: &mut egui::Ui) {
-    let auto = crate::i18n::AUTO;
-    // A saved code this build doesn't offer follows the system, so it shows as System language.
-    let name = |code: &str| crate::i18n::Lang::from_code(code).map_or_else(|| tl!("System language").to_string(), |l| l.name().to_string());
-    let mut chosen = app.ui.language.clone();
-    ui.horizontal(|ui| {
-        ui.label(tl!("Interface language:"));
-        let combo = egui::ComboBox::from_id_salt("preferences.language").selected_text(name(&chosen)).width(160.0).show_ui(ui, |ui| {
-            ui.selectable_value(&mut chosen, auto.to_string(), name(auto));
-            for lang in crate::i18n::Lang::all() {
-                ui.selectable_value(&mut chosen, lang.code().to_string(), lang.name());
+        impl PrefDraft {
+            fn flags(&self) -> [bool; 8] {
+                [$(self.$field),+]
             }
+
+            fn set_flags(&mut self, flags: [bool; 8]) {
+                let [$($field),+] = flags;
+                $(self.$field = $field;)+
+            }
+        }
+    };
+}
+
+autocorrect_flags! {
+    ac_two_initials => ("acTwoInitials", "Correct TWo INitial CApitals"),
+    ac_sentence_caps => ("acSentenceCaps", "Capitalize first letter of sentences"),
+    ac_days => ("acDays", "Capitalize names of days"),
+    ac_caps_lock => ("acCapsLock", "Correct accidental use of cAPS LOCK key"),
+    ac_fractions => ("acFractions", "Replace fractions (1/2) with fraction characters (½)"),
+    ac_ordinals => ("acOrdinals", "Ordinals (1st) with superscript"),
+    ac_lists => ("acLists", "Automatic bulleted and numbered lists"),
+    autocorrect => ("autocorrect", "Replace text as you type"),
+}
+
+/// Copies the settings that Preferences owns, excluding immediate replacement-list edits.
+pub(crate) fn of(app: &SlideApp) -> PrefDraft {
+    let prefs = &app.session.prefs;
+    PrefDraft {
+        dark: app.ui.brightness == Brightness::Dark,
+        ui_scale: f64::from(app.ui.ui_scale),
+        units: prefs.units,
+        smart_guides: prefs.smart_guides,
+        snap_to_grid: prefs.snap_to_grid,
+        smart_quotes: prefs.smart_quotes,
+        autocorrect: prefs.autocorrect,
+        author: prefs.author.clone(),
+        ac_two_initials: prefs.ac_two_initials,
+        ac_sentence_caps: prefs.ac_sentence_caps,
+        ac_days: prefs.ac_days,
+        ac_caps_lock: prefs.ac_caps_lock,
+        ac_fractions: prefs.ac_fractions,
+        ac_ordinals: prefs.ac_ordinals,
+        ac_lists: prefs.ac_lists,
+        language: app.ui.language.clone(),
+    }
+}
+
+/// Applies the shared preferences value; persistence belongs to the shell's settings store.
+pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
+    if draft.dark != (app.ui.brightness == Brightness::Dark)
+        && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
+    {
+        app.set_status(error);
+    }
+    let scale = draft.ui_scale as f32;
+    if app.ui.ui_scale != scale {
+        app.ui.ui_scale = scale;
+    }
+    // Written as it is, like `app.language` does: the row and automation only offer codes this
+    // build has, and Cancel restores the saved one even when this build doesn't offer it.
+    if app.ui.language != draft.language {
+        app.ui.language.clone_from(&draft.language);
+    }
+    let prefs = &mut app.session.prefs;
+    macro_rules! assign {
+        ($($field:ident),+ $(,)?) => {
+            $(if prefs.$field != draft.$field {
+                prefs.$field = draft.$field;
+            })+
+        };
+    }
+    assign!(
+        units,
+        smart_guides,
+        snap_to_grid,
+        smart_quotes,
+        autocorrect,
+        ac_two_initials,
+        ac_sentence_caps,
+        ac_days,
+        ac_caps_lock,
+        ac_fractions,
+        ac_ordinals,
+        ac_lists,
+    );
+    if prefs.author != draft.author {
+        prefs.author.clone_from(&draft.author);
+    }
+}
+
+struct AutoCorrectForm {
+    /// Each opening of the form is its own: the dialog's session open state would keep the last close.
+    open: bool,
+    flags: [bool; 8],
+    from: String,
+    to: String,
+    entries: Vec<(String, String)>,
+}
+
+impl AutoCorrectForm {
+    fn new(draft: &PrefDraft, actions: &mut Vec<Value>) -> Self {
+        actions.push(json!({}));
+        Self { open: true, flags: draft.flags(), from: String::new(), to: String::new(), entries: Vec::new() }
+    }
+
+    fn show(&mut self, ui: &mut Ui, actions: &mut Vec<Value>) -> Option<Option<[bool; 8]>> {
+        let Self { open, flags, from, to, entries } = self;
+        let form = FormDialog::new(tl!("AutoCorrect"), Bind::bound(flags)).opened(Bind::bound(open)).buttons(FormButtons::OkCancel);
+        let shown = form.show(ui, |ui, _, flags| {
+            for ((_, label), flag) in FLAG_FIELDS.iter().zip(flags.iter_mut()) {
+                Checkbox::new(Bind::bound(flag)).label(crate::i18n::t(label)).show(ui);
+            }
+            Row::new().show(ui, |ui, _| {
+                TextField::new(tl!("Replace"), Bind::bound(&mut *from)).show(ui);
+                TextField::new(tl!("With"), Bind::bound(&mut *to)).show(ui);
+                let add = Button::new(tl!("Add")).enabled(!from.trim().is_empty()).show(ui).clicks;
+                if add > 0 {
+                    actions.push(json!({ "add": [from.trim(), to] }));
+                    from.clear();
+                    to.clear();
+                }
+            });
+            let query = from.trim().to_lowercase();
+            let visible: Vec<_> = entries.iter().filter(|(key, _)| key.to_lowercase().starts_with(&query)).collect();
+            let source = keyed(&visible, |entry| entry.0.clone());
+            const FROM: ColumnKey = ColumnKey::new("from");
+            const TO: ColumnKey = ColumnKey::new("to");
+            let columns = vec![ColumnSpec::new(FROM, tl!("Replace"), ColumnWidth::Content), ColumnSpec::new(TO, tl!("With"), ColumnWidth::fill(1.0))];
+            const DELETE: TrailingPart = TrailingPart::new(0);
+            // The replacement is the row's label, in the last column, so Delete ends the row after Replace and With.
+            let shown = Table::new(tl!("Replacements"), columns).striped(true).max_rows(8).show_items(ui, &source, &mut |key, cx| {
+                let replacement = entries.iter().find(|(from, _)| from == key).map(|(_, to)| to.clone()).unwrap_or_default();
+                ListRow::new(replacement).cells(cx.cells()).striped(cx.row.striped).cell(FROM, key.clone()).trailing_part(
+                    DELETE,
+                    TrailingFace::Strong(tl!("Delete").into()),
+                    tl!("Delete"),
+                )
+            });
+            for event in shown.events {
+                if let CollectionEvent::Item(key, RowEvent::Trailing { part: DELETE, .. }) = event {
+                    actions.push(json!({ "remove": key }));
+                }
+            }
+            true
         });
-        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl!("Interface language")));
-    });
-    if chosen != app.ui.language {
-        let _ = app.run("app.language", json!({ "language": chosen }));
+        if let Some(flags) = shown.accepted { Some(Some(flags)) } else { shown.closed.map(|_| None) }
+    }
+}
+
+struct PreferencesDialog {
+    state: PreferencesState,
+    draft: PrefDraft,
+    saved: PrefDraft,
+    applied: Option<PrefDraft>,
+    scale_shown: f64,
+    autocorrect: Option<AutoCorrectForm>,
+    actions: Vec<Value>,
+}
+
+impl PreferencesModel for PreferencesDialog {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let d = &self.draft;
+        // The setting's code, or System language for `auto` and a code this build doesn't offer.
+        let language = crate::i18n::Lang::from_code(&d.language).map_or(crate::i18n::AUTO, crate::i18n::Lang::code);
+        let languages: Vec<Entry<&str>> = std::iter::once(Entry::new(crate::i18n::AUTO, tl!("System language")))
+            .chain(crate::i18n::Lang::all().map(|lang| Entry::new(lang.code(), lang.name())))
+            .collect();
+        let general = GroupSpec::new(
+            Some(tl!("General")),
+            vec![
+                RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
+                RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
+                RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
+                RowSpec::new(
+                    "units",
+                    tl!("Measurement units"),
+                    RowKind::choice(
+                        match d.units {
+                            Unit::Inches => "inches",
+                            Unit::Centimeters => "centimeters",
+                            Unit::Points => "points",
+                            Unit::Pixels => "pixels",
+                        },
+                        vec![Entry::new("inches", tl!("Inches")), Entry::new("centimeters", tl!("Centimeters"))],
+                    ),
+                )
+                .pills(true),
+            ],
+        );
+        let editing = GroupSpec::new(
+            Some(tl!("Editing")),
+            vec![
+                RowSpec::new("smartGuides", tl!("Show smart guides"), RowKind::Bool(d.smart_guides)),
+                RowSpec::new("snapToGrid", tl!("Snap objects to grid"), RowKind::Bool(d.snap_to_grid)),
+                RowSpec::new("smartQuotes", tl!("Replace straight quotes with smart quotes"), RowKind::Bool(d.smart_quotes)),
+                RowSpec::new("autocorrect", tl!("AutoCorrect as you type"), RowKind::CustomRows).keywords("AutoCorrect Options"),
+                RowSpec::new("author", tl!("Your name (comments)"), RowKind::Text(&d.author)),
+            ],
+        );
+        let mut page = PageSpec::new("preferences", tl!("Preferences"), Vec::new()).resettable(false);
+        page.groups = vec![general, editing];
+        vec![page]
+    }
+
+    fn set(&mut self, key: &str, value: PrefValue) {
+        let json = match value {
+            PrefValue::Bool(value) => json!(value),
+            PrefValue::Text(value) | PrefValue::Choice(value) => json!(value),
+            PrefValue::Float(value) => json!(value),
+            _ => return,
+        };
+        if set_serde_field(&mut self.draft, key, json).is_ok() && key == "uiScale" {
+            self.scale_shown = self.draft.ui_scale;
+        }
+    }
+
+    fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        match key {
+            "uiScale" => {
+                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
+                    .layout(SliderFieldLayout::Inline)
+                    .field_decimals(FieldDecimals::Fixed(2))
+                    .show(ui);
+                // Applying Update would resize the track under the pointer.
+                if let Some(value) = response.events.committed() {
+                    let changed = self.draft.ui_scale != *value;
+                    self.draft.ui_scale = *value;
+                    changed
+                } else {
+                    false
+                }
+            }
+            "autocorrect" => {
+                let before = self.draft.autocorrect;
+                Row::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut self.draft.autocorrect)).label(tl!("AutoCorrect as you type")).show(ui);
+                    if Button::new(tl!("AutoCorrect Options…")).show(ui).clicks > 0 {
+                        self.autocorrect = Some(AutoCorrectForm::new(&self.draft, &mut self.actions));
+                    }
+                });
+                before != self.draft.autocorrect
+            }
+            _ => false,
+        }
+    }
+
+    fn custom_page(&mut self, _ui: &mut Ui, _page: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _page: &str) {}
+
+    fn nested(&mut self, ui: &mut Ui) {
+        let answer = self.autocorrect.as_mut().and_then(|form| form.show(ui, &mut self.actions));
+        if let Some(answer) = answer {
+            if let Some(flags) = answer {
+                self.draft.set_flags(flags);
+            }
+            self.autocorrect = None;
+        }
+    }
+
+    fn nested_open(&self) -> bool {
+        self.autocorrect.is_some()
+    }
+}
+
+impl PreferencesDraft for PreferencesDialog {
+    fn differs(&self) -> bool {
+        self.draft != self.saved
+    }
+
+    fn apply(&mut self) -> Result<(), String> {
+        self.applied = Some(self.draft.clone());
+        self.saved = self.draft.clone();
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        self.draft = self.saved.clone();
+        self.scale_shown = self.draft.ui_scale;
+    }
+}
+
+impl StackDialog for PreferencesDialog {
+    type Result = Option<PrefDraft>;
+
+    fn id(&self) -> DialogId {
+        dialog_id("preferences")
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some("preferences")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let mut state = std::mem::take(&mut self.state);
+        let output = PreferencesWindow::new(Bind::bound(&mut state))
+            .embedded()
+            .layout(PreferencesLayout::Cards)
+            .mode(PreferencesMode::LiveCancel)
+            .show(ui, self);
+        self.state = state;
+        match output.closed {
+            Some(Closed::Ok) => Some(DialogResult::Ok(Some(self.draft.clone()))),
+            Some(Closed::Cancel) => Some(DialogResult::Cancel),
+            _ => None,
+        }
+    }
+
+    fn confirm(&mut self, _ctx: &Context) -> Option<Self::Result> {
+        (!self.nested_open()).then(|| Some(self.draft.clone()))
+    }
+
+    fn take_actions(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.actions)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        let mut draft = self.draft.clone();
+        if let Some(form) = &self.autocorrect {
+            draft.set_flags(form.flags);
+        }
+        let mut fields = serde_fields(&draft)?;
+        if let Some(form) = &self.autocorrect {
+            fields["from"] = json!(form.from);
+            fields["to"] = json!(form.to);
+        }
+        Some(fields)
+    }
+
+    fn set_json_field(&mut self, _ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        if let Some(form) = &mut self.autocorrect {
+            if let Some(index) = FLAG_FIELDS.iter().position(|(key, _)| *key == field) {
+                form.flags[index] = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                return Ok(());
+            }
+            let text = match field {
+                "from" => Some(&mut form.from),
+                "to" => Some(&mut form.to),
+                _ => None,
+            };
+            if let Some(text) = text {
+                *text = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.to_owned();
+                return Ok(());
+            }
+        }
+        // Only `auto` and the languages this build offers, as `app.language` takes them.
+        let value = if field == "language" {
+            let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            json!(code)
+        } else {
+            value
+        };
+        set_serde_field(&mut self.draft, field, value)?;
+        if field == "uiScale" {
+            self.scale_shown = self.draft.ui_scale;
+        }
+        // A setting set through automation applies live, as one changed in the window does.
+        self.apply()
+    }
+}
+
+/// Opens Preferences, retaining an already-open transaction.
+pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _params: &Value) -> Result<Option<DialogId>, String> {
+    pump(app, ctx, host);
+    if host.get_mut::<PreferencesDialog>().is_none() {
+        let draft = of(app);
+        app.dialogs.preferences_opening = Some(draft.clone());
+        host.open(PreferencesDialog {
+            state: PreferencesState::default(),
+            saved: draft.clone(),
+            applied: None,
+            scale_shown: draft.ui_scale,
+            draft,
+            autocorrect: None,
+            actions: Vec::new(),
+        });
+    }
+    Ok(Some(dialog_id("preferences")))
+}
+
+/// Opens AutoCorrect over the current Preferences draft, creating its parent when needed.
+pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
+    let id = open(app, ctx, host, params)?;
+    if let Some(dialog) = host.get_mut::<PreferencesDialog>()
+        && dialog.autocorrect.is_none()
+    {
+        dialog.autocorrect = Some(AutoCorrectForm::new(&dialog.draft, &mut dialog.actions));
+    }
+    pump(app, ctx, host);
+    Ok(id)
+}
+
+/// Applies live settings and restores opening values for every external or window Cancel path.
+pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
+    for action in host.take_actions(dialog_id("preferences")) {
+        match app.run("text.autocorrect", action) {
+            Ok(reply) => {
+                if let Some(form) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.autocorrect.as_mut()) {
+                    form.entries = reply.get("entries").cloned().and_then(|entries| serde_json::from_value(entries).ok()).unwrap_or_default();
+                }
+            }
+            Err(error) => app.set_status(error),
+        }
+    }
+    let applied = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.applied.take());
+    if let Some(draft) = applied {
+        write(app, &draft);
+    }
+    if let Some(result) = host.take_by_id::<PreferencesDialog>(dialog_id("preferences")) {
+        match result {
+            DialogResult::Ok(draft) => {
+                if let Some(draft) = draft {
+                    write(app, &draft);
+                }
+                app.dialogs.preferences_opening = None;
+            }
+            DialogResult::Cancel => {
+                if let Some(opening) = app.dialogs.preferences_opening.take() {
+                    write(app, &opening);
+                }
+            }
+            _ => {}
+        }
     }
 }
