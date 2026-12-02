@@ -87,9 +87,11 @@ pub struct Show {
     media_slide: Option<usize>,
     /// The slide shown before the current one (the Last Slide Viewed action).
     last_viewed: Option<usize>,
-    /// Click areas on slide `.0`, in slide points: hyperlinks and shape actions, and the slide's
-    /// shapes in drawing order.
-    links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>)>,
+    /// Click areas on slide `.0`, in slide points: hyperlinks and shape actions, the slide's
+    /// shapes in drawing order, and the boxes of text Mouse Over actions.
+    links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>, Vec<PlacedLink>)>,
+    /// The slide at the last pass and the Mouse Over target the pointer was inside there, if any.
+    hovered: Option<(usize, Option<media::Hover>)>,
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
@@ -236,6 +238,7 @@ impl Show {
             media_slide: None,
             last_viewed: None,
             links: None,
+            hovered: None,
             media_clock: None,
             media_cues: vec![],
             hidden_anchor: None,

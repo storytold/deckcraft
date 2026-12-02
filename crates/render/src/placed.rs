@@ -42,12 +42,16 @@ pub struct PlacedShape {
     pub rect: Rect,
     /// The shape's own action (Insert ▸ Action), not its text hyperlinks.
     pub link: Option<Hyperlink>,
+    /// The shape's own Mouse Over action (Insert ▸ Action ▸ Mouse Over).
+    pub hover: Option<Hyperlink>,
 }
 
 #[derive(Default)]
 pub struct Placed {
     pub texts: Vec<PlacedText>,
     pub links: Vec<PlacedLink>,
+    /// Mouse Over actions on text: one box per line segment of a run that has one.
+    pub hovers: Vec<PlacedLink>,
     /// The slide's own shapes in drawing order (back to front; a group before its children). Hidden
     /// shapes are left out.
     pub shapes: Vec<PlacedShape>,
@@ -125,7 +129,14 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
         out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
     }
     let me = if own {
-        out.shapes.push(PlacedShape { id: s.id, parent: group, is_group: matches!(s.kind, ShapeKind::Group { .. }), rect, link: s.click.clone() });
+        out.shapes.push(PlacedShape {
+            id: s.id,
+            parent: group,
+            is_group: matches!(s.kind, ShapeKind::Group { .. }),
+            rect,
+            link: s.click.clone(),
+            hover: s.hover.clone(),
+        });
         Some(out.shapes.len() - 1)
     } else {
         None
@@ -189,6 +200,21 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         let (x0, x1) = line.span(run.chars.0, run.chars.1).unwrap_or((first, first));
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
+    }
+    // Text Mouse Over actions: one box per line segment of a run that has one.
+    for (pi, para) in placed.paragraphs.iter().enumerate() {
+        let mut pos = 0;
+        for run in &para.runs {
+            let end = pos + run.char_len();
+            if let Some(link) = &run.props.hover {
+                for line in layout.lines.iter().filter(|l| l.para == pi) {
+                    let Some((x0, x1)) = line.span(pos, end) else { continue };
+                    let r = Rect::new(x0, line.top, x1, line.bottom);
+                    out.hovers.push(PlacedLink { rect: m.transform_rect_bbox(r), link: link.clone(), shape: owner, text: true });
+                }
+            }
+            pos = end;
+        }
     }
     out.texts.push(PlacedText { layout, transform: m, body: placed });
 }

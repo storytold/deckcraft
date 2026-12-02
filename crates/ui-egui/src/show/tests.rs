@@ -141,6 +141,175 @@ fn keep_cursor_visible_leaves_a_still_cursor_over_a_link() {
     assert!(harness.state().ui.show_keep_cursor, "the setting is kept for the next show");
 }
 
+/// A running show of `session` from its first slide, with presenter view off.
+fn show_of(session: deckcraft_engine::Session) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness
+}
+
+/// Move the pointer to slide point `at` for one frame: the slide the show is then on.
+fn point_at(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Point) -> Option<usize> {
+    let p = harness.state().show.as_ref().unwrap().view.to_screen(at);
+    harness.hover_at(p);
+    harness.step();
+    harness.state().show.as_ref().map(|s| s.state.slide)
+}
+
+/// #2125: a Mouse Over action runs when the pointer moves onto its shape, with no click, as in
+/// PowerPoint. It does not run again while the pointer moves inside, nor for a shape that is under
+/// the pointer when its slide appears; leaving and entering again runs it. A click action does
+/// not run on Mouse Over.
+#[test]
+fn a_mouse_over_action_runs_when_the_pointer_enters_its_shape() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let size = session.active().unwrap().doc.slide_size;
+    let (w, h) = (size.width, size.height);
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut action = |slide: usize, rect: [f64; 4], on: &str, to: usize| {
+        session.execute("slide.go", &json!({"index": slide})).unwrap();
+        let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": rect})).unwrap();
+        session.execute("shape.action", &json!({"on": on, "action": "slide", "slide": to, "ids": [r["id"]]})).unwrap();
+    };
+    // Slide 1: pointing at the left half goes to slide 3; clicking the right half goes to slide 2.
+    action(0, [0.0, 0.0, w / 2.0, h], "hover", 2);
+    action(0, [w / 2.0, 0.0, w / 2.0, h], "click", 1);
+    // Slide 3: pointing at the same left half goes to slide 2.
+    action(2, [0.0, 0.0, w / 2.0, h], "hover", 1);
+    let mut harness = show_of(session);
+    let (left, right) = (Point::new(w * 0.25, h * 0.5), Point::new(w * 0.75, h * 0.5));
+
+    assert_eq!(point_at(&mut harness, right), Some(0), "a click action does not run on Mouse Over");
+    assert_eq!(point_at(&mut harness, left), Some(2), "entering the shape runs its Mouse Over action");
+    // The pointer moves on in the frame right after the jump, as a moving hand does.
+    for y in [0.4, 0.3, 0.6] {
+        assert_eq!(point_at(&mut harness, Point::new(w * 0.2, h * y)), Some(2), "the pointer was inside when the slide appeared");
+    }
+    assert_eq!(point_at(&mut harness, right), Some(2));
+    assert_eq!(point_at(&mut harness, left), Some(1), "leaving and entering again runs it");
+}
+
+/// The first run of `shapes`, in a group or not, whose text is "Next".
+fn next_run(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::text::RunProps> {
+    shapes.iter_mut().find_map(|s| match &mut s.kind {
+        deckcraft_model::ShapeKind::Group { children, .. } => next_run(children),
+        _ => s.text.as_mut()?.paragraphs.first_mut()?.runs.first_mut().filter(|r| r.text == "Next").map(|r| &mut r.props),
+    })
+}
+
+/// Give the text "Next" on the first slide a Mouse Over jump to slide `to`: the slide point in
+/// the middle of that text.
+fn hover_on_next(session: &mut deckcraft_engine::Session, to: usize) -> Point {
+    session
+        .edit(|doc, _| {
+            let action = deckcraft_model::text::Action::Slide { slide: doc.slides[to].id };
+            let run = next_run(&mut Arc::make_mut(&mut doc.slides[0]).shapes).unwrap();
+            run.hover = Some(deckcraft_model::text::Hyperlink {
+                action,
+                tooltip: String::new(),
+                highlight_click: true,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let placed = deckcraft_render::place_slide(&session.active().unwrap().doc, 0);
+    let text = placed.texts.iter().find(|t| t.body.paragraphs.first().and_then(|p| p.runs.first()).is_some_and(|r| r.text == "Next")).unwrap();
+    let line = &text.layout.lines[0];
+    text.transform * Point::new((line.caret_x[0] + line.caret_x[line.caret_x.len() - 1]) / 2.0, (line.top + line.bottom) / 2.0)
+}
+
+/// A new presentation of `slides` slides, with its slide width and height.
+fn deck_of(slides: usize) -> (deckcraft_engine::Session, f64, f64) {
+    let mut session = deckcraft_engine::Session::with_new();
+    let size = session.active().unwrap().doc.slide_size;
+    for _ in 1..slides {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    session.execute("slide.go", &json!({"index": 0})).unwrap();
+    (session, size.width, size.height)
+}
+
+/// #2125: a Mouse Over action on text runs when the pointer moves onto that text, not elsewhere on
+/// its shape.
+#[test]
+fn a_mouse_over_action_on_text_runs_when_the_pointer_enters_the_text() {
+    let (mut session, w, h) = deck_of(2);
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w, h], "text": "Next"})).unwrap();
+    let on_text = hover_on_next(&mut session, 1);
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.05, h * 0.05)), Some(0), "the shape away from the text has no action");
+    assert_eq!(point_at(&mut harness, on_text), Some(1), "entering the text runs its Mouse Over action");
+}
+
+/// #2125: a shape's own Mouse Over action wins over one on its text, as in PowerPoint.
+#[test]
+fn a_shapes_own_mouse_over_action_wins_over_its_texts() {
+    let (mut session, w, h) = deck_of(3);
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w, h], "text": "Next"})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 2, "ids": [r["id"]]})).unwrap();
+    let on_text = hover_on_next(&mut session, 1);
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, on_text), Some(2));
+}
+
+/// #2125: Mouse Over goes from the innermost shape out, as clicks do: text in a grouped shape wins
+/// over the group's own action.
+#[test]
+fn a_mouse_over_action_on_text_wins_over_the_group_around_its_shape() {
+    let (mut session, w, h) = deck_of(3);
+    let a = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h], "text": "Next"})).unwrap();
+    let b = session.execute("shape.insert", &json!({"preset": "rect", "rect": [w / 2.0, 0.0, w / 2.0, h]})).unwrap();
+    let group = session.execute("arrange.group", &json!({"ids": [a["id"], b["id"]]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 2, "ids": [group["id"]]})).unwrap();
+    let on_text = hover_on_next(&mut session, 1);
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, on_text), Some(1));
+}
+
+/// #2125: a shape without a Mouse Over action on top of one with it blocks it, as for clicks.
+#[test]
+fn a_shape_on_top_blocks_a_mouse_over_action_below_it() {
+    let (mut session, w, h) = deck_of(3);
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 2, "ids": [r["id"]]})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h / 2.0]})).unwrap();
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(0));
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.25)), Some(0), "the covered part runs nothing");
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.75)), Some(2), "the part that can be seen runs it");
+}
+
+/// #2125: a Mouse Over target under the pointer when the pen is put away counts as entered, as
+/// when its slide appears: it runs only after the pointer leaves and comes back.
+#[test]
+fn a_mouse_over_target_under_the_pointer_when_the_pen_is_put_away_waits_for_a_new_entry() {
+    let (mut session, w, h) = deck_of(3);
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 2, "ids": [r["id"]]})).unwrap();
+    let mut harness = show_of(session);
+    let pen = |harness: &mut egui_kittest::Harness<'static, SlideApp>, on: bool| harness.state_mut().show.as_mut().unwrap().pen = on;
+
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(0));
+    pen(&mut harness, true);
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.5)), Some(0), "the pen runs no actions");
+    pen(&mut harness, false);
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.2, h * 0.4)), Some(0), "the pointer was inside when the pen was put away");
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(0));
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.5)), Some(2), "leaving and entering again runs it");
+}
+
 /// #1445: Set Up Slide Show turns Keep mouse cursor visible on and off.
 #[test]
 fn set_up_slide_show_keeps_the_cursor_visible() {

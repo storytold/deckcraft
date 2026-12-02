@@ -1,4 +1,4 @@
-use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
+use super::{Click, HitShape, Hyperlink, PlacedLink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CanvasView, Proposal};
 use craft::timeline::ui::transport::MediaControls;
@@ -144,6 +144,17 @@ pub(super) enum Pick {
     Shape,
 }
 
+/// A Mouse Over action under the pointer (Insert ▸ Action ▸ Mouse Over): it runs when the pointer
+/// enters its shape or text.
+#[derive(Clone, PartialEq)]
+pub(super) struct Hover {
+    /// The shape whose action it is, or that holds the text.
+    shape: ShapeId,
+    /// The action is on text in the shape, not on the shape.
+    text: bool,
+    pub(super) link: Hyperlink,
+}
+
 /// The slide's shapes at the pointer, for [`ShowState::click`].
 #[derive(Default)]
 pub(crate) struct Under {
@@ -152,6 +163,8 @@ pub(crate) struct Under {
     visible: Vec<bool>,
     /// The topmost text link or actionable shape at this pass's pointer.
     pub(super) pick: Option<Pick>,
+    /// The Mouse Over action at this pass's pointer. It does not make the pointer a hand.
+    pub(super) hover: Option<Hover>,
 }
 
 /// Convert a slide-space point back into a shape's own coordinates, undoing its animation.
@@ -184,10 +197,10 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     let i = show.state.slide;
     if show.links.as_ref().is_none_or(|(s, ..)| *s != i) {
         let placed = deckcraft_render::place_slide(doc, i);
-        show.links = Some((i, placed.links, placed.shapes));
+        show.links = Some((i, placed.links, placed.shapes, placed.hovers));
     }
     show.timeline(doc);
-    let (Some((_, tl)), Some((_, links, shapes))) = (&show.timeline, &show.links) else { return None };
+    let (Some((_, tl)), Some((_, links, shapes, hovers))) = (&show.timeline, &show.links) else { return None };
     let (step, plays, stamps) = (show.state.step, show.state.trigger_plays(), show.state.trigger_stamps());
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let states: Vec<AnimState> = shapes.iter().map(|s| tl.state_ordered(s.id, None, step, t, &plays, &stamps)).collect();
@@ -201,30 +214,30 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         })
         .collect();
     let visible: Vec<bool> = states.iter().map(|a| a.visible && a.opacity > 0.0).collect();
-    let mut under = Under { shapes: hits, visible, pick: None };
+    let mut under = Under { shapes: hits, visible, pick: None, hover: None };
     let shown = |id: ShapeId| under.visible(id);
-    // A hyperlink in text applies when its shape is the one on top.
+    // The shape on top and the groups it is in, from the inside out.
     let top = show.state.top(doc, tl, &under.shapes, &shown);
-    let text = links.iter().rev().filter(|l| l.text).find(|l| {
+    let chain: Vec<usize> = std::iter::successors(top, |&k| under.shapes.get(k).and_then(|h| h.parent)).take(under.shapes.len() + 1).collect();
+    // A box on text applies when the pointer is in it and its shape is the one on top.
+    let in_box = |l: &PlacedLink| {
         let Some(i) = shapes.iter().position(|s| s.id == l.shape) else { return false };
         let Some((x, y)) = point_for(i) else { return false };
-        if !(l.rect.x0 <= x && x <= l.rect.x1 && l.rect.y0 <= y && y <= l.rect.y1) {
-            return false;
-        }
-        let mut at = top;
-        (0..=under.shapes.len()).any(|_| match at.and_then(|k| under.shapes.get(k)) {
-            Some(h) if h.id == l.shape => true,
-            Some(h) => {
-                at = h.parent;
-                false
-            }
-            None => false,
-        })
-    });
+        l.rect.x0 <= x && x <= l.rect.x1 && l.rect.y0 <= y && y <= l.rect.y1
+    };
+    let text =
+        links.iter().rev().filter(|l| l.text).find(|l| in_box(l) && chain.iter().any(|&k| under.shapes.get(k).is_some_and(|h| h.id == l.shape)));
     under.pick = match text {
         Some(l) => Some(Pick::Text(l.link.clone())),
         None => show.state.target(doc, tl, &under.shapes, &shown).map(|_| Pick::Shape),
     };
+    // Mouse Over, from the innermost shape out, as for clicks: a shape's own action, then one on
+    // its text under the pointer (a shape's action wins over its text's, as in PowerPoint), then
+    // the group around it.
+    under.hover = chain.iter().filter_map(|&k| shapes.get(k)).find_map(|s| match &s.hover {
+        Some(link) => Some(Hover { shape: s.id, text: false, link: link.clone() }),
+        None => hovers.iter().rev().find(|l| l.shape == s.id && in_box(l)).map(|l| Hover { shape: l.shape, text: true, link: l.link.clone() }),
+    });
     Some(under)
 }
 
@@ -253,7 +266,7 @@ mod hit_tests {
     use super::*;
 
     fn shape(id: u32, parent: Option<usize>, rect: deckcraft_geom::Rect) -> PlacedShape {
-        PlacedShape { id: ShapeId(id), parent, is_group: parent.is_none(), rect, link: None }
+        PlacedShape { id: ShapeId(id), parent, is_group: parent.is_none(), rect, link: None, hover: None }
     }
 
     #[test]

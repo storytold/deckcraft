@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, Hyperlink, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -71,6 +71,36 @@ impl ShowTool<'_> {
         self.under = if self.on_slide() { shapes_under_pointer(self.show, self.doc, at, now) } else { None };
     }
 
+    /// Follow `link` from the slide: a jump in the show, a page outside it, or the end of the show.
+    fn follow(&mut self, link: &Hyperlink, cx: &mut ToolContext<'_>) {
+        match self.show.state.follow_link(self.doc, link, self.show.last_viewed) {
+            LinkJump::Show(action) => self.out.actions.push(action),
+            LinkJump::Open(url) => cx.open_url(url),
+            LinkJump::Exit => self.out.keep = false,
+            LinkJump::None => {}
+        }
+    }
+
+    /// Run a Mouse Over action when the pointer moves into its shape or text, as PowerPoint does:
+    /// once per entry, not again while the pointer stays inside, and not for one that is under the
+    /// pointer when its slide appears. Only a pointer move runs one. The pen, laser, a blank
+    /// screen, See All Slides and zoom leave the slide as if for another one.
+    fn mouse_over(&mut self, cx: &mut ToolContext<'_>) {
+        if !self.on_slide() {
+            self.show.hovered = None;
+            return;
+        }
+        let slide = self.show.state.slide;
+        let now = self.under.as_ref().and_then(|under| under.hover.clone());
+        let before = self.show.hovered.replace((slide, now.clone()));
+        if cx.pointer_moved()
+            && before.is_some_and(|(at, was)| at == slide && was != now)
+            && let Some(hover) = now
+        {
+            self.follow(&hover.link, cx);
+        }
+    }
+
     fn next(&mut self) {
         if self.show.ended {
             self.out.keep = false;
@@ -131,6 +161,7 @@ impl CanvasTool for ShowTool<'_> {
         } else {
             self.under = None;
         }
+        self.mouse_over(cx);
         if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
             cx.request_repaint();
         }
@@ -200,12 +231,7 @@ impl CanvasTool for ShowTool<'_> {
         {
             self.show.media_cues.push((id, "pause".into()));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
-            match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
-                LinkJump::Show(action) => self.out.actions.push(action),
-                LinkJump::Open(url) => cx.open_url(url),
-                LinkJump::Exit => self.out.keep = false,
-                LinkJump::None => {}
-            }
+            self.follow(&link, cx);
         } else if self.show.zoom_arm {
             if self.slide_point(at)
                 && let Some(space) = cx.space()
