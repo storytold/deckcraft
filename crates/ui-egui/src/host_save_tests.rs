@@ -127,7 +127,7 @@ fn browser_print_preserves_settings_and_reports_setup_failure() {
     let (mut h, got) = host_app(false);
     let app = h.state_mut();
     app.open_from_host(Some("deck.pptx"), &pptx(3));
-    let params = json!({"slides": [1], "layout": "notes", "frameSlides": true});
+    let params = json!({"slides": [1], "layout": "notes", "frame": true, "paper": "a4", "orientation": "landscape"});
     let expected = deckcraft_engine::cmd::file::pdf_bytes(&app.session.active().unwrap().doc, &params).unwrap();
     let mut opened = false;
     app.services.browser_print = Some(Box::new(move |bytes| {

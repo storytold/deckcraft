@@ -137,6 +137,8 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        #[cfg(not(target_arch = "wasm32"))]
+        let print_spool = craft::print::spool::Spool::new(host.jobs_shared().clone());
         let mut app = Self {
             host,
             control,
@@ -195,6 +197,8 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            print_spool,
+            #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
             align_to: None,
@@ -248,6 +252,7 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.print_spool.shutdown();
             self.start_pending_update();
             self.cleanup_print_previews();
         }

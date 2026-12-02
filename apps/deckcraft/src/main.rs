@@ -268,6 +268,10 @@ fn report_launch_profile_error(error: &str) {
 pub(crate) const LOG_DIR: &str = "logs";
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if let Some(code) = craft::print::spool::isolated::helper_main() {
+        std::process::exit(code);
+    }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
     // Nightly session health: the record names this window's owner and survives an abnormal end.
