@@ -1350,6 +1350,26 @@ fn many_same_name_shapes_with_distinct_text_stay_linear() {
 }
 
 #[test]
+fn many_same_name_pictures_with_distinct_alpha_stay_linear() {
+    let n = 20_000u32;
+    let pic = |id, alpha, x| Shape {
+        xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)),
+        geom: deckcraft_model::Geom::preset("rect"),
+        kind: deckcraft_model::ShapeKind::Picture {
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(10), alpha: Some(alpha), ..Default::default() },
+        },
+        ..shape(id, "Picture 1")
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    // Same name, media, geometry and crop; only the alpha differs, so no pair exists and the
+    // named and geometry passes must not scan all 20,000 candidates.
+    a.shapes = (0..n).map(|i| pic(i + 1, 0.5, 0.0)).collect();
+    b.shapes = (0..n).map(|i| pic(n + i + 1, 1.0, 400.0)).collect();
+    assert!(morph_pairs(&a, &b).is_empty());
+}
+
+#[test]
 fn paragraph_states_of_a_large_build_stay_linear() {
     let n = 20_000usize;
     let mut s = slide_with(vec![]);

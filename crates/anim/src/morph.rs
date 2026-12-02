@@ -1,6 +1,7 @@
 //! Morph: matching shapes between two slides, interpolating their boxes and building the frames.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::{ColorRef, Fill, Geom, Presentation, Rgba, Shape, ShapeId, ShapeKind, Slide, Xfrm, walk};
@@ -12,11 +13,30 @@ fn text_of(s: &Shape) -> String {
     s.text.as_ref().map(|t| t.text()).unwrap_or_default()
 }
 
-fn media_of(s: &Shape) -> Option<u32> {
-    match &s.kind {
-        ShapeKind::Picture { fill } => Some(fill.media.0),
-        _ => None,
-    }
+fn content_hash(s: &Shape) -> u64 {
+    shape_hash(&content(s))
+}
+
+fn geom_hash(s: &Shape) -> u64 {
+    shape_hash(&Shape { geom: Geom::default(), ..content(s) })
+}
+
+fn crop_hash(s: &Shape) -> u64 {
+    shape_hash(&uncropped(s))
+}
+
+fn shape_hash(s: &Shape) -> u64 {
+    let mut h = DefaultHasher::new();
+    format!("{s:?}").hash(&mut h);
+    h.finish()
+}
+
+fn outlined(s: &Shape) -> bool {
+    matches!(s.kind, ShapeKind::Shape | ShapeKind::Picture { .. } | ShapeKind::Connector { .. })
+}
+
+fn picture(s: &Shape) -> bool {
+    matches!(s.kind, ShapeKind::Picture { .. })
 }
 
 /// Pairs of (shape on `a`, shape on `b`) that Morph animates from one to the other: first by
@@ -29,9 +49,8 @@ fn media_of(s: &Shape) -> Option<u32> {
 /// once; top-level shapes only (groups move whole).
 ///
 /// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
-/// pass. A strict pass's key includes the text, kind and picture media, so only shapes that can
-/// still match through a geometry or crop change share a queue; matching is linear in the shape
-/// lists plus the candidates that share such a key.
+/// pass. A strict pass also indexes the exact content and the two properties Morph can interpolate,
+/// so a candidate that differs in anything else never shares a queue; matching stays linear.
 pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
     let mut used_a = vec![false; a.shapes.len()];
@@ -40,27 +59,23 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     let text_a: Vec<String> = a.shapes.iter().map(text_of).collect();
     let text_b: Vec<String> = b.shapes.iter().map(text_of).collect();
     let forced = |s: &Shape, _: &str| (s.name.starts_with("!!")).then(|| MorphKey::Name(s.name.clone()));
-    let named = |s: &Shape, t: &str| {
-        (!s.name.is_empty()).then(|| MorphKey::Named { name: s.name.clone(), text: t.to_string(), kind: s.kind_name(), media: media_of(s) })
-    };
+    let named = |s: &Shape, _: &str| (!s.name.is_empty()).then(|| MorphKey::Name(s.name.clone()));
     let same_text = |s: &Shape, t: &str| (!t.trim().is_empty()).then(|| MorphKey::Text(s.kind_name(), t.to_string()));
     let same_geom = |s: &Shape, t: &str| match s.geom.preset_name() {
-        Some(g) if t.trim().is_empty() => Some(MorphKey::Geom(s.kind_name(), g.to_string(), media_of(s))),
+        Some(g) if t.trim().is_empty() => Some(MorphKey::Geom(s.kind_name(), g.to_string())),
         _ => None,
     };
     // Forced names pair anything; ordinary names and the geometry fallback pair only the same
     // object; the text pass keeps pairing shapes that share their text (#316).
     let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 4] = [(&forced, false), (&named, true), (&same_text, false), (&same_geom, true)];
     for (key, strict) in passes {
-        // Unused shapes of `b` by key, in slide order: the front of each queue is the first unused
-        // match, which is the one a search through `b` would find.
-        let mut index: HashMap<MorphKey, VecDeque<usize>> = HashMap::new();
+        let mut index = MatchIndex::new(strict);
         for (j, sb) in b.shapes.iter().enumerate() {
             if used_b.get(j).copied().unwrap_or(true) {
                 continue;
             }
             if let Some(k) = key(sb, text_b.get(j).map_or("", String::as_str)) {
-                index.entry(k).or_default().push_back(j);
+                index.insert(k, j, sb);
             }
         }
         if index.is_empty() {
@@ -71,19 +86,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 continue;
             }
             let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            // A strict pass takes the first candidate that is the same object. Its key already
-            // separates text, kind and picture differences that `morph_match` cannot bridge, so
-            // the scan only looks at candidates that may differ in geometry or crop.
-            let Some(q) = index.get_mut(&k) else { continue };
-            let pick = if strict { q.iter().copied().find(|&j| b.shapes.get(j).is_some_and(|sb| morph_match(sa, sb))) } else { q.front().copied() };
-            let Some(j) = pick else { continue };
-            // A match at the front is the common case; only a later match needs a positional
-            // removal, so a long queue of compatible shapes stays linear.
-            if q.front() == Some(&j) {
-                q.pop_front();
-            } else {
-                q.retain(|&x| x != j);
-            }
+            let Some(j) = index.take(k, sa, b) else { continue };
             let Some(sb) = b.shapes.get(j) else { continue };
             if let Some(u) = used_a.get_mut(i) {
                 *u = true;
@@ -101,9 +104,88 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum MorphKey {
     Name(String),
-    Named { name: String, text: String, kind: &'static str, media: Option<u32> },
     Text(&'static str, String),
-    Geom(&'static str, String, Option<u32>),
+    Geom(&'static str, String),
+}
+
+/// The indexed `b` shapes for one pass. A strict pass can pair exact content, a geometry-only
+/// change or a crop-only change, so it keeps three queues; any other difference is a different
+/// content hash and can never be scanned.
+enum MatchIndex {
+    Plain(HashMap<MorphKey, VecDeque<usize>>),
+    Strict {
+        exact: HashMap<(MorphKey, u64), VecDeque<usize>>,
+        geom: HashMap<(MorphKey, u64), VecDeque<usize>>,
+        crop: HashMap<(MorphKey, u64), VecDeque<usize>>,
+    },
+}
+
+impl MatchIndex {
+    fn new(strict: bool) -> Self {
+        if strict { Self::Strict { exact: HashMap::new(), geom: HashMap::new(), crop: HashMap::new() } } else { Self::Plain(HashMap::new()) }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Plain(map) => map.is_empty(),
+            Self::Strict { exact, geom, crop } => exact.is_empty() && geom.is_empty() && crop.is_empty(),
+        }
+    }
+
+    fn insert(&mut self, k: MorphKey, j: usize, sb: &Shape) {
+        match self {
+            Self::Plain(map) => map.entry(k).or_default().push_back(j),
+            Self::Strict { exact, geom, crop } => {
+                exact.entry((k.clone(), content_hash(sb))).or_default().push_back(j);
+                if outlined(sb) {
+                    geom.entry((k.clone(), geom_hash(sb))).or_default().push_back(j);
+                }
+                if picture(sb) {
+                    crop.entry((k, crop_hash(sb))).or_default().push_back(j);
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, k: MorphKey, sa: &Shape, b: &Slide) -> Option<usize> {
+        match self {
+            Self::Plain(map) => map.get_mut(&k).and_then(VecDeque::pop_front),
+            Self::Strict { exact, geom, crop } => {
+                let exact_key = (k.clone(), content_hash(sa));
+                let geom_key = outlined(sa).then(|| (k.clone(), geom_hash(sa)));
+                let crop_key = picture(sa).then(|| (k, crop_hash(sa)));
+                let j = first(exact.get(&exact_key), sa, b)
+                    .into_iter()
+                    .chain(geom_key.as_ref().and_then(|k| first(geom.get(k), sa, b)))
+                    .chain(crop_key.as_ref().and_then(|k| first(crop.get(k), sa, b)))
+                    .min()?;
+                remove(exact.get_mut(&exact_key), j);
+                if let Some(k) = &geom_key {
+                    remove(geom.get_mut(k), j);
+                }
+                if let Some(k) = &crop_key {
+                    remove(crop.get_mut(k), j);
+                }
+                Some(j)
+            }
+        }
+    }
+}
+
+/// The first candidate in a hash bucket that is actually the same object. Buckets hold one entry
+/// unless two contents collide, so this only scans on a collision.
+fn first(q: Option<&VecDeque<usize>>, sa: &Shape, b: &Slide) -> Option<usize> {
+    q?.iter().copied().find(|&j| b.shapes.get(j).is_some_and(|sb| morph_match(sa, sb)))
+}
+
+fn remove(q: Option<&mut VecDeque<usize>>, j: usize) {
+    if let Some(q) = q {
+        if q.front() == Some(&j) {
+            q.pop_front();
+        } else {
+            q.retain(|&x| x != j);
+        }
+    }
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
