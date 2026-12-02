@@ -271,7 +271,7 @@ mod group_fill_roundtrip_tests {
         // slide's own root grpSpPr and its layout placeholders are not inside
         // the group element, so they cannot be mistaken for its fills.
         let doc = crate::parse_xml(xml.as_bytes()).expect("the slide XML parses");
-        let sp_tree = doc.root.find("spTree").expect("the slide has a spTree");
+        let sp_tree = doc.root.path(&["cSld", "spTree"]).expect("the slide has a spTree");
         let grp = sp_tree.children_named("grpSp").next().expect("the group is written as a grpSp child of the spTree");
         let grp_sp_pr = grp.child("grpSpPr").expect("the group's grpSpPr");
         assert!(grp_sp_pr.child("blipFill").is_some(), "the group's picture fill is a:blipFill in its grpSpPr: {}", grp_sp_pr.to_xml());
