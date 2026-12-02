@@ -223,6 +223,9 @@ pub struct SlideApp {
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]
     print_spool: Option<craft::print::spool::Spool>,
+    /// The printer and its pending receipt outlive the File > Print view.
+    #[cfg(not(target_arch = "wasm32"))]
+    print_receipt: Option<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.

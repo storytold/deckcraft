@@ -652,6 +652,27 @@ fn direct_print_reports_the_spooler_failure_and_keeps_the_viewer() {
     assert!(h.query_by_label("Open as PDF instead").is_some());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn print_from_quick_access_opens_settings_and_job_feedback_survives_leaving() {
+    let mut h = new_app();
+    h.state_mut().enable_direct_print();
+    h.state_mut().run("app.qat", json!({"add": "app.print", "label": "Print"})).unwrap();
+    let index = h.state().ui.qat.iter().position(|q| q.id == "app.print").unwrap();
+    assert!(crate::qat::run_index(h.state_mut(), index));
+    assert_eq!(page(&h), Some(Page::Print));
+    assert!(h.state().print_receipt.is_none());
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    h.state_mut().print_receipt = Some(("Studio printer".into(), receiver));
+    h.state_mut().run("app.backstage", json!({"on": false})).unwrap();
+    assert_eq!(page(&h), None);
+    sender.send(Err("queue rejected these sheets".into())).unwrap();
+    h.run_steps(3);
+    assert!(h.state().print_receipt.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|(message, _)| message.contains("queue rejected these sheets")));
+}
+
 #[test]
 fn print_slides_follow_the_settings() {
     let mut s = Session::with_new();

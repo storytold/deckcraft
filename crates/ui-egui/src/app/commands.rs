@@ -275,6 +275,11 @@ impl SlideApp {
                 if self.session.active().is_none() {
                     return Err("nothing to print: no presentation is open".into());
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.print_spool.is_some() && (p.is_null() || p.as_object().is_some_and(|args| args.is_empty())) {
+                    self.open_backstage(backstage::Page::Print);
+                    return Ok(json!({"printed": false, "page": "print"}));
+                }
                 return Ok(json!({"printed": self.print_pdf(p.clone())}));
             }
             "app.about" => self.open_dialog("about", p.clone()),

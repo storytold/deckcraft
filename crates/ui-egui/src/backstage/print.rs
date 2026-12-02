@@ -415,23 +415,18 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
 type PrinterDiscovery = Rc<std::sync::mpsc::Receiver<Vec<craft::print::Printer>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
-type PrintReceipt = Rc<std::sync::mpsc::Receiver<Result<String, String>>>;
-
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct DirectPrint {
     printers: Option<Vec<craft::print::Printer>>,
     discovery: Option<PrinterDiscovery>,
     printer: String,
     copies: String,
-    /// The job being sent: the printer it went to, and its result.
-    job: Option<(String, PrintReceipt)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Default for DirectPrint {
     fn default() -> Self {
-        DirectPrint { printers: None, discovery: None, printer: String::new(), copies: "1".into(), job: None }
+        DirectPrint { printers: None, discovery: None, printer: String::new(), copies: "1".into() }
     }
 }
 
@@ -457,25 +452,8 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
             }
         }
     }
-    if let Some((sent_to, rx)) = &dp.job {
-        match rx.try_recv() {
-            Ok(Ok(message)) => {
-                app.set_status(format!("Sent to {sent_to}: {message}"));
-                dp.job = None;
-            }
-            Ok(Err(e)) => {
-                app.set_status(format!("Couldn't print: {e}"));
-                dp.job = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                app.set_status("Couldn't confirm whether the print job reached the printer");
-                dp.job = None;
-            }
-        }
-    }
     let copies = dp.copies.trim().parse::<u32>().ok().filter(|c| (1..=999).contains(c));
-    let sending = dp.job.is_some();
+    let sending = app.print_receipt.is_some();
     let ready = slides.is_some() && !sending && !dp.printer.is_empty() && copies.is_some();
     let detail = if sending { "Sending the job to the printer…" } else { "Sends the slides straight to the printer chosen below." };
     if task_row(ui, Icon::Print, "Print", "Print", detail, ready)
@@ -486,7 +464,8 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
                 let dp = &mut bs.direct_print;
                 let title = app.session.active().map(|d| d.title()).unwrap_or_else(|| "DeckCraft".into());
                 let job = craft::print::Job { printer: Some(dp.printer.clone()), copies, collate: true, title, ..Default::default() };
-                dp.job = Some((dp.printer.clone(), Rc::new(spool.submit(bytes, job))));
+                app.print_receipt = Some((dp.printer.clone(), spool.submit(bytes, job)));
+                ui.ctx().request_repaint();
                 app.set_status(format!("Sending to {}…", dp.printer));
             }
             Err(e) => app.set_status(format!("Couldn't make the pages to print: {e}")),
