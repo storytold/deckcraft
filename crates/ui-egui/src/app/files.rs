@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
-use deckcraft_engine::cmd::file::{format_for_path, mark_saved_snapshot, save_bytes};
+use deckcraft_engine::cmd::file::{format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
@@ -825,13 +825,27 @@ impl SlideApp {
             return outcome;
         };
         let snapshot = d.doc.clone();
-        let own = d.path.clone();
-        let name = own
+        let mut own = d.path.clone();
+        let title = d.title();
+        let mut name = own
             .as_deref()
             .and_then(|p| Path::new(p).file_name())
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
-        let bytes = match save_bytes(&snapshot, format_for_path(&name)) {
+            .unwrap_or_else(|| format!("{title}.deckcraft"));
+        let format = match writable_format_for_path(&name) {
+            Some(format) => format,
+            None => {
+                // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
+                // place: Save asks for a new file instead, as an untitled document's Save does.
+                let lower = name.to_ascii_lowercase();
+                let format = if lower.ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
+                self.set_status(format!("DeckCraft can't save {name} in its file type; choose a name to save a copy as .{format}"));
+                name = format!("{title}.{format}");
+                own = None;
+                format
+            }
+        };
+        let bytes = match save_bytes(&snapshot, format) {
             Ok(bytes) => bytes,
             Err(e) => {
                 let outcome = self.file_failure(e.to_string());
@@ -1012,14 +1026,22 @@ impl SlideApp {
                 path.to_path_buf()
             };
             let encoded;
-            let bytes = if let Some(snapshot) = &transfer.snapshot
-                && format_for_path(name) != format_for_path(&out.to_string_lossy())
-            {
-                // The picker may choose a different writable extension; the captured snapshot stays fixed.
-                encoded = save_bytes(snapshot, format_for_path(&out.to_string_lossy())).map_err(|e| e.to_string())?;
-                &encoded
-            } else {
-                bytes
+            let bytes = match &transfer.snapshot {
+                Some(snapshot) => {
+                    // A document is never written under a name whose type DeckCraft can't write
+                    // (a Save As typed back to .pptm): its bytes would not be that type.
+                    let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
+                        format!("DeckCraft can't save the file type of {}; save as .pptx, .potx, .ppsx or .deckcraft", out.display())
+                    })?;
+                    if format == format_for_path(name) {
+                        bytes
+                    } else {
+                        // The picker may choose a different writable extension; the captured snapshot stays fixed.
+                        encoded = save_bytes(snapshot, format).map_err(|e| e.to_string())?;
+                        &encoded
+                    }
+                }
+                None => bytes,
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
         }
