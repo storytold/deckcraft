@@ -29,6 +29,10 @@ pub struct PlacedLink {
     pub shape: ShapeId,
     /// A hyperlink on text, not the shape's own action.
     pub text: bool,
+    /// For a text Mouse Over action, which piece of text the box is part of: consecutive runs of
+    /// one paragraph with the same action are one piece, so its boxes on several lines or across
+    /// a formatting change share it, and separate pieces with the same action differ. 0 otherwise.
+    pub span: usize,
 }
 
 /// A shape of the slide itself (not of its layout or master) with its slide-space bounding box:
@@ -126,7 +130,7 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
     let m = parent * x.affine();
     let rect = m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h));
     if let Some(link) = &s.click {
-        out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
+        out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false, span: 0 });
     }
     let me = if own {
         out.shapes.push(PlacedShape {
@@ -199,20 +203,26 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         let first = run.glyphs.first().map(|g| g.1).unwrap_or(0.0);
         let (x0, x1) = line.span(run.chars.0, run.chars.1).unwrap_or((first, first));
         let r = Rect::new(x0, line.top, x1, line.bottom);
-        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
+        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true, span: 0 });
     }
     // Text Mouse Over actions: one box per line segment of a run that has one.
     for (pi, para) in placed.paragraphs.iter().enumerate() {
-        let mut pos = 0;
+        let (mut pos, mut span, mut prev) = (0, 0, None);
         for run in &para.runs {
             let end = pos + run.char_len();
             if let Some(link) = &run.props.hover {
+                // A new piece starts where the action changes. Every earlier piece's boxes are
+                // already in `hovers`, so one more than its length is an id no earlier box has.
+                if prev != Some(link) {
+                    span = out.hovers.len() + 1;
+                }
                 for line in layout.lines.iter().filter(|l| l.para == pi) {
                     let Some((x0, x1)) = line.span(pos, end) else { continue };
                     let r = Rect::new(x0, line.top, x1, line.bottom);
-                    out.hovers.push(PlacedLink { rect: m.transform_rect_bbox(r), link: link.clone(), shape: owner, text: true });
+                    out.hovers.push(PlacedLink { rect: m.transform_rect_bbox(r), link: link.clone(), shape: owner, text: true, span });
                 }
             }
+            prev = run.props.hover.as_ref();
             pos = end;
         }
     }

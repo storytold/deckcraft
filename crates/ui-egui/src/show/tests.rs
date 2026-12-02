@@ -202,21 +202,26 @@ fn next_run(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_mode
     })
 }
 
+/// A jump to slide `to` of `doc`, as a text action.
+fn jump_to(doc: &deckcraft_model::Presentation, to: usize) -> deckcraft_model::text::Hyperlink {
+    deckcraft_model::text::Hyperlink {
+        action: deckcraft_model::text::Action::Slide { slide: doc.slides[to].id },
+        tooltip: String::new(),
+        highlight_click: true,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    }
+}
+
 /// Give the text "Next" on the first slide a Mouse Over jump to slide `to`: the slide point in
 /// the middle of that text.
 fn hover_on_next(session: &mut deckcraft_engine::Session, to: usize) -> Point {
     session
         .edit(|doc, _| {
-            let action = deckcraft_model::text::Action::Slide { slide: doc.slides[to].id };
+            let link = jump_to(doc, to);
             let run = next_run(&mut Arc::make_mut(&mut doc.slides[0]).shapes).unwrap();
-            run.hover = Some(deckcraft_model::text::Hyperlink {
-                action,
-                tooltip: String::new(),
-                highlight_click: true,
-                sound: None,
-                stop_sound: false,
-                zoom_return: None,
-            });
+            run.hover = Some(link);
             Ok(())
         })
         .unwrap();
@@ -248,6 +253,49 @@ fn a_mouse_over_action_on_text_runs_when_the_pointer_enters_the_text() {
 
     assert_eq!(point_at(&mut harness, Point::new(w * 0.05, h * 0.05)), Some(0), "the shape away from the text has no action");
     assert_eq!(point_at(&mut harness, on_text), Some(1), "entering the text runs its Mouse Over action");
+}
+
+/// #2125: separate pieces of text with the same Mouse Over action are separate targets, so moving
+/// straight from one onto the other runs it. One piece split into runs, as a formatting change
+/// does, stays one target.
+#[test]
+fn separate_text_pieces_with_one_mouse_over_action_are_separate_targets() {
+    let (mut session, w, h) = deck_of(3);
+    for slide in [0, 1] {
+        session.execute("slide.go", &json!({"index": slide})).unwrap();
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w, h], "text": "Next"})).unwrap();
+    }
+    // On both slides: "Ne" and "xt" (one piece in two runs), a gap, then "More", all jumping on.
+    session
+        .edit(|doc, _| {
+            for (slide, to) in [(0, 1), (1, 2)] {
+                let link = jump_to(doc, to);
+                let shapes = &mut Arc::make_mut(&mut doc.slides[slide]).shapes;
+                let para = shapes
+                    .iter_mut()
+                    .filter_map(|s| s.text.as_mut()?.paragraphs.first_mut())
+                    .find(|p| p.runs.first().is_some_and(|r| r.text == "Next"))
+                    .unwrap();
+                let run = |text: &str, hover: Option<&deckcraft_model::text::Hyperlink>| {
+                    let mut r = para.runs[0].clone();
+                    r.text = text.into();
+                    r.props.hover = hover.cloned();
+                    r
+                };
+                para.runs = vec![run("Ne", Some(&link)), run("xt", Some(&link)), run("      ", None), run("More", Some(&link))];
+            }
+            Ok(())
+        })
+        .unwrap();
+    let placed = deckcraft_render::place_slide(&session.active().unwrap().doc, 1);
+    let at: Vec<Point> = placed.hovers.iter().map(|l| Point::new(l.rect.center().x, l.rect.center().y)).collect();
+    assert_eq!(at.len(), 3, "a box for each run with the action");
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, at[0]), Some(1), "entering the first piece runs it");
+    // The second slide has the same text in the same place: the pointer is on its first piece.
+    assert_eq!(point_at(&mut harness, at[1]), Some(1), "crossing into the second run of the piece runs nothing");
+    assert_eq!(point_at(&mut harness, at[2]), Some(2), "moving straight onto the other piece runs it");
 }
 
 /// #2125: a shape's own Mouse Over action wins over one on its text, as in PowerPoint.

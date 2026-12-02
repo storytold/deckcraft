@@ -152,6 +152,9 @@ pub(super) struct Hover {
     shape: ShapeId,
     /// The action is on text in the shape, not on the shape.
     text: bool,
+    /// Which piece of the text ([`PlacedLink::span`]): two pieces with the same action are two
+    /// targets.
+    span: usize,
     pub(super) link: Hyperlink,
 }
 
@@ -235,8 +238,13 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     // its text under the pointer (a shape's action wins over its text's, as in PowerPoint), then
     // the group around it.
     under.hover = chain.iter().filter_map(|&k| shapes.get(k)).find_map(|s| match &s.hover {
-        Some(link) => Some(Hover { shape: s.id, text: false, link: link.clone() }),
-        None => hovers.iter().rev().find(|l| l.shape == s.id && in_box(l)).map(|l| Hover { shape: l.shape, text: true, link: l.link.clone() }),
+        Some(link) => Some(Hover { shape: s.id, text: false, span: 0, link: link.clone() }),
+        None => hovers.iter().rev().find(|l| l.shape == s.id && in_box(l)).map(|l| Hover {
+            shape: l.shape,
+            text: true,
+            span: l.span,
+            link: l.link.clone(),
+        }),
     });
     Some(under)
 }
