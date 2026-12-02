@@ -628,6 +628,26 @@ fn same_name_skips_an_incompatible_candidate() {
 }
 
 #[test]
+fn same_name_pairs_a_picture_after_an_incompatible_same_media_candidate() {
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    let pic = |id, geom: &str, crop, x| Shape {
+        xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)),
+        geom: deckcraft_model::Geom::preset(geom),
+        kind: deckcraft_model::ShapeKind::Picture {
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(10), crop, ..Default::default() },
+        },
+        ..shape(id, "Picture 1")
+    };
+    a.shapes = vec![pic(1, "rect", [0.0; 4], 0.0)];
+    b.shapes = vec![
+        pic(2, "ellipse", [0.5, 0.0, 0.0, 0.0], 200.0), // same name and media, but geometry and crop both changed
+        pic(3, "rect", [0.0; 4], 400.0),                // the same object
+    ];
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(3))], "the later compatible picture pairs");
+}
+
+#[test]
 fn same_name_pictures_with_different_images_fade_in_place() {
     // #2467: the same name is not enough when the picture changed; the geometry fallback must not
     // pair them either.
@@ -1315,6 +1335,18 @@ fn morph_of_large_slides_stays_linear() {
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
     // Every other shape fades in place; the named pair has the same content and moves as one.
     assert_eq!(f.shapes.len(), 2 * n as usize - 1);
+}
+
+#[test]
+fn many_same_name_shapes_with_distinct_text_stay_linear() {
+    let n = 20_000u32;
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    // Every shape shares the name but no text: the strict name pass must look up one text key
+    // per shape, not scan all 20,000 same-name candidates.
+    a.shapes = (0..n).map(|i| Shape { text: Some(TextBody::from_text(&format!("a {i}"))), ..shape(i + 1, "Box") }).collect();
+    b.shapes = (0..n).map(|i| Shape { text: Some(TextBody::from_text(&format!("b {i}"))), ..shape(n + i + 1, "Box") }).collect();
+    assert!(morph_pairs(&a, &b).is_empty());
 }
 
 #[test]
