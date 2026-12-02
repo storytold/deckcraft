@@ -429,6 +429,15 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             app.set_status("Slide timings recorded.");
         }
         let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        // @rcmola 2026-12-03 (#2455): `slide.go` always clears the object selection, so a show that
+        // ends on the slide being edited came back with nothing selected and Isolate fading
+        // nothing. Only move when the show ended on another slide (or the editor is not on slides).
+        let stays = app
+            .session
+            .active()
+            .is_some_and(|d| d.selection.slide == last && d.selection.target == deckcraft_engine::Target::Slides && d.selection.text.is_none());
+        if !stays {
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

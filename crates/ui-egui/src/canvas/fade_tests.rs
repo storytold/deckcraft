@@ -257,6 +257,27 @@ fn escape_in_the_slide_show_ends_the_show_and_keeps_isolate() {
     h.run_steps(3);
     assert!(h.state().show.is_none(), "Esc ends the show");
     assert!(h.state().ui.isolate, "Isolate stays on");
+    // @rcmola 2026-12-03 (#2455): the show ended on the edited slide, so the selection and the
+    // fade come back as they were (the operator found the slide coming back unselected).
+    let app = h.state();
+    assert!(!app.session.active().unwrap().selection.shapes.is_empty(), "the selection survives the show");
+    assert!(!canvas_fade(app).is_empty(), "Isolate still fades after the show");
+}
+
+// @rcmola 2026-12-03 (#2455): a show that ends on another slide still takes the editor there.
+#[test]
+fn a_show_ending_on_another_slide_goes_there() {
+    let (mut h, _) = harness_with_three_shapes();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.state_mut().run("slide.go", json!({"index": 0})).unwrap();
+    h.state_mut().run("show.start", json!({"from": 0})).unwrap();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().show.is_none(), "Esc ends the show");
+    assert!(h.state().session.active().unwrap().selection.slide > 0, "the editor follows the show to its last slide");
 }
 
 // @rcmola 2026-12-02 (#2455): Esc on the File page goes back; Isolate does not take it.
