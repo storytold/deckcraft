@@ -136,7 +136,15 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
             let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             String::from_utf16_lossy(&units)
         }
-        page => bytes.iter().copied().map(|b| craft_codepage::code_page_byte(page, b)).collect(),
+        page => bytes
+            .iter()
+            .copied()
+            .map(|b| match craft_codepage::dos_upper(page) {
+                Some(table) if b >= 0x80 => table[usize::from(b - 0x80)],
+                Some(_) => craft_codepage::oem_byte(page, b),
+                None => craft_codepage::code_page_byte(page, b),
+            })
+            .collect(),
     }
 }
 
@@ -153,6 +161,7 @@ mod tests {
         assert_eq!(decode_lpstr("作者".as_bytes(), 65001), "作者");
         assert_eq!(decode_lpstr(b"Caf\xe9 \x80", 0), "Café €");
         assert_eq!(decode_lpstr(b"Caf\x82", 437), "Café");
+        assert_eq!(decode_lpstr(&[0x83], 775), "ā");
         assert_eq!(decode_lpstr("plain".as_bytes(), 932), "plain");
         assert_eq!(decode_lpstr(b"\xff\xfe", 65001), "\u{FFFD}\u{FFFD}");
     }
