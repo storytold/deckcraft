@@ -1813,8 +1813,42 @@ fn editing_a_cell_ends_the_selected_cell_range() {
     assert!(s.doc().unwrap().shape(id).is_none(), "the table is deleted");
 }
 
-/// A cell range belongs to its table: once another table is selected (here one inserted on a new
-/// slide), table commands act on that table, not on the old range's (#2535).
+/// A cell range belongs to its table: once another table is inserted on the same slide, table
+/// commands act on the inserted table and leave the old range's table alone (#2535).
+#[test]
+fn selecting_another_table_ends_the_cell_range() {
+    let mut s = session();
+    let tid = |v: Value| ShapeId(v["id"].as_u64().unwrap() as u32);
+    let a = tid(s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 280, 300, 60]})).unwrap());
+    s.execute("table.selectCells", &json!({"from": [0, 0], "to": [0, 1]})).unwrap();
+    let b = tid(s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 100, 300, 60]})).unwrap());
+    let (a_before, b_before) = (table_of(&s, a).style, table_of(&s, b).style);
+    s.execute("table.style", &json!({"style": "none"})).unwrap();
+    assert_ne!(table_of(&s, b).style, b_before, "the inserted table takes the style");
+    assert_eq!(table_of(&s, a).style, a_before, "the earlier table keeps its style");
+}
+
+/// A table named by `id` is edited in its own cells, never in the range selected in another
+/// table: the fill reaches every cell of the named table.
+#[test]
+fn a_table_named_by_id_ignores_another_tables_cell_range() {
+    let mut s = session();
+    let tid = |v: Value| ShapeId(v["id"].as_u64().unwrap() as u32);
+    let a = tid(s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 280, 300, 60]})).unwrap());
+    let b = tid(s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 100, 300, 60]})).unwrap());
+    s.execute("table.selectCells", &json!({"id": a.0, "from": [0, 0], "to": [0, 0]})).unwrap();
+    let fills = |s: &Session, id| {
+        let t = table_of(s, id);
+        (0..t.n_rows()).flat_map(|r| (0..t.n_cols()).map(move |c| (r, c))).map(|(r, c)| t.cell(r, c).unwrap().fill.clone()).collect::<Vec<_>>()
+    };
+    let (a_before, b_before) = (fills(&s, a), fills(&s, b));
+    s.execute("table.cellFill", &json!({"id": b.0, "color": "#FF0000"})).unwrap();
+    assert!(fills(&s, b).iter().zip(&b_before).all(|(now, was)| now != was), "every cell of the named table is filled");
+    assert_eq!(fills(&s, a), a_before, "the table with the selected range is untouched");
+}
+
+/// The same holds when the other table was on the slide before a new one (#2535): `slide.new`
+/// and an insert there end the old slide's range.
 #[test]
 fn a_new_selection_ends_another_tables_cell_range() {
     let mut s = session();

@@ -1132,14 +1132,14 @@ mod tests {
     #[test]
     fn select_range_clears_a_table_cell_selection_and_returns_to_the_slides() {
         let mut s = deck_of(3);
-        s.select(|_, sel| {
-            sel.cells = Some((deckcraft_model::ShapeId(1), (0, 0), (1, 1)));
-            sel.target = crate::Target::Master { master: 0 };
-        })
-        .expect("cells");
+        s.execute("insert.table", &json!({"rows": 2, "cols": 2})).expect("table");
+        s.execute("table.selectCells", &json!({"from": [0, 0], "to": [1, 1]})).expect("cells");
+        assert!(s.doc().expect("doc").selection.cells.is_some(), "a cell range is selected");
         s.execute("slide.selectRange", &json!({"to": 2})).expect("range");
-        let sel = &s.doc().expect("doc").selection;
-        assert!(sel.cells.is_none());
-        assert_eq!(sel.target, crate::Target::Slides);
+        assert!(s.doc().expect("doc").selection.cells.is_none());
+
+        s.select(|_, sel| sel.target = crate::Target::Master { master: 0 }).expect("master");
+        s.execute("slide.selectRange", &json!({"to": 2})).expect("range");
+        assert_eq!(s.doc().expect("doc").selection.target, crate::Target::Slides);
     }
 }

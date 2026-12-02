@@ -270,26 +270,42 @@ fn cell_param(p: &Value, key: &str, cmd: &str) -> Result<Option<(usize, usize)>>
 /// The table's row/col to act on: params, the edited cell, or the selected cells.
 /// A present but invalid `row`/`col` is an error; only an absent one falls back.
 fn at(s: &Session, p: &Value, cmd: &str) -> Result<(usize, usize)> {
-    let st = s.active();
-    let cell = st.and_then(|d| d.selection.text.as_ref().and_then(|t| t.cell)).or_else(|| st.and_then(|d| d.selection.cells.map(|c| c.1)));
+    let (text, cells) = selection_of(s, p, cmd);
+    let cell = text.or(cells.map(|c| c.0));
     Ok((opt_usize_param(p, "row", cmd)?.or(cell.map(|c| c.0)).unwrap_or(0), opt_usize_param(p, "col", cmd)?.or(cell.map(|c| c.1)).unwrap_or(0)))
 }
 
+/// The table a command acts on: `id`, else the table holding the caret, else the one whose cells
+/// are selected, else the first selected shape.
+fn table_id(s: &Session, p: &Value, cmd: &str) -> Result<deckcraft_model::ShapeId> {
+    if let Some(id) = id_param(p, "id", cmd)? {
+        return Ok(id);
+    }
+    let st = s.doc()?;
+    st.selection
+        .text
+        .as_ref()
+        .filter(|t| t.cell.is_some())
+        .map(|t| t.shape)
+        .or(st.selection.cells.map(|c| c.0))
+        .or_else(|| st.selection.shapes.first().copied())
+        .ok_or_else(|| bad(cmd, "select a table"))
+}
+
+/// A selected cell range as (the cell it started from, the cell it was extended to).
+type CellRange = ((usize, usize), (usize, usize));
+
+/// The caret's cell and the selected cell range, each only when it is in the table the command
+/// acts on: an `id` naming another table must not take this table's selection.
+fn selection_of(s: &Session, p: &Value, cmd: &str) -> (Option<(usize, usize)>, Option<CellRange>) {
+    let (Ok(id), Ok(st)) = (table_id(s, p, cmd), s.doc()) else { return (None, None) };
+    let text = st.selection.text.as_ref().filter(|t| t.shape == id).and_then(|t| t.cell);
+    let cells = st.selection.cells.filter(|c| c.0 == id).map(|(_, a, b)| (a, b));
+    (text, cells)
+}
+
 fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> Result<()>) -> Result<Value> {
-    let id = match id_param(p, "id", cmd)? {
-        Some(i) => i,
-        None => {
-            let st = s.doc()?;
-            st.selection
-                .text
-                .as_ref()
-                .filter(|t| t.cell.is_some())
-                .map(|t| t.shape)
-                .or(st.selection.cells.map(|c| c.0))
-                .or_else(|| st.selection.shapes.first().copied())
-                .ok_or_else(|| bad(cmd, "select a table"))?
-        }
-    };
+    let id = table_id(s, p, cmd)?;
     let r = edit_shapes(s, &json!({"id": id}), cmd, |sh| match &mut sh.kind {
         ShapeKind::Table(t) => {
             // Edits walk the grid: bound it first (a loaded table need not be normalized yet).
@@ -451,9 +467,9 @@ fn copy_cell_format(dst: &mut Cell, src: &Cell) {
 }
 
 fn merge(s: &mut Session, p: &Value) -> Result<Value> {
-    let sel = s.doc()?.selection.cells;
-    let from = cell_param(p, "from", "table.merge")?.or(sel.map(|c| c.1)).ok_or_else(|| bad("table.merge", "missing `from`"))?;
-    let to = cell_param(p, "to", "table.merge")?.or(sel.map(|c| c.2)).ok_or_else(|| bad("table.merge", "missing `to`"))?;
+    let (_, sel) = selection_of(s, p, "table.merge");
+    let from = cell_param(p, "from", "table.merge")?.or(sel.map(|c| c.0)).ok_or_else(|| bad("table.merge", "missing `from`"))?;
+    let to = cell_param(p, "to", "table.merge")?.or(sel.map(|c| c.1)).ok_or_else(|| bad("table.merge", "missing `to`"))?;
     with_table(
         s,
         p,
@@ -524,9 +540,9 @@ fn target_cells(s: &Session, p: &Value, cmd: &str) -> Result<impl Fn(&Table) -> 
         ),
         Some(v) => return Err(bad(cmd, format!("`cells` is a list of [row, col] cells, not {v}"))),
     };
-    let st = s.doc()?;
     // A selected range grows over the merged cells it touches; with only a caret, the caret's cell is used.
-    let sel = st.selection.cells.map(|(_, a, b)| (a, b, true)).or_else(|| st.selection.text.as_ref().and_then(|t| t.cell).map(|c| (c, c, false)));
+    let (text, cells_sel) = selection_of(s, p, cmd);
+    let sel = cells_sel.map(|(a, b)| (a, b, true)).or_else(|| text.map(|c| (c, c, false)));
     let cmd = cmd.to_string();
     Ok(move |t: &Table| match (&cells, sel) {
         // Each listed cell must be in the table, so a command never reports success for a cell
