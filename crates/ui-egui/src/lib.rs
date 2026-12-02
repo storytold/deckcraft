@@ -222,7 +222,7 @@ pub struct SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]
-    print_spool: craft::print::spool::Spool,
+    print_spool: Option<craft::print::spool::Spool>,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.

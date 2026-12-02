@@ -97,7 +97,7 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
             let good_range = slides.as_ref().is_ok_and(|slides| !slides.is_empty());
             #[cfg(not(target_arch = "wasm32"))]
-            let direct = app.host.files().can_pick();
+            let direct = app.print_spool.is_some();
             #[cfg(target_arch = "wasm32")]
             let direct = false;
             #[cfg(not(target_arch = "wasm32"))]
@@ -439,9 +439,10 @@ impl Default for DirectPrint {
 /// PDF viewer route, including queues whose sign-in requires the system viewer.
 #[cfg(not(target_arch = "wasm32"))]
 fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckcraft_model::Presentation, slides: Option<&Vec<usize>>) {
+    let Some(spool) = app.print_spool.clone() else { return };
     let dp = &mut bs.direct_print;
     if dp.printers.is_none() {
-        let discovery = dp.discovery.get_or_insert_with(|| Rc::new(app.print_spool.discover()));
+        let discovery = dp.discovery.get_or_insert_with(|| Rc::new(spool.discover()));
         match discovery.try_recv() {
             Ok(printers) => {
                 dp.printer = printers.iter().find(|p| p.default).or(printers.first()).map(|p| p.name.clone()).unwrap_or_default();
@@ -485,7 +486,7 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
                 let dp = &mut bs.direct_print;
                 let title = app.session.active().map(|d| d.title()).unwrap_or_else(|| "DeckCraft".into());
                 let job = craft::print::Job { printer: Some(dp.printer.clone()), copies, collate: true, title, ..Default::default() };
-                dp.job = Some((dp.printer.clone(), Rc::new(app.print_spool.submit(bytes, job))));
+                dp.job = Some((dp.printer.clone(), Rc::new(spool.submit(bytes, job))));
                 app.set_status(format!("Sending to {}…", dp.printer));
             }
             Err(e) => app.set_status(format!("Couldn't make the pages to print: {e}")),

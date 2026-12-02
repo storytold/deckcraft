@@ -137,8 +137,6 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
-        #[cfg(not(target_arch = "wasm32"))]
-        let print_spool = craft::print::spool::Spool::new(host.jobs_shared().clone());
         let mut app = Self {
             host,
             control,
@@ -197,7 +195,7 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            print_spool,
+            print_spool: None,
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
@@ -222,6 +220,12 @@ impl SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cleanup_print_previews(&mut self) {
         self.print_previews.cleanup();
+    }
+
+    /// Installs the system print spool for the native desktop shell.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_direct_print(&mut self) {
+        self.print_spool = Some(craft::print::spool::Spool::new(self.host.jobs_shared().clone()));
     }
 
     /// Holds the close request until dirty presentations have passed the closing guard.
@@ -252,7 +256,9 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.print_spool.shutdown();
+            if let Some(spool) = self.print_spool.take() {
+                spool.shutdown();
+            }
             self.start_pending_update();
             self.cleanup_print_previews();
         }
