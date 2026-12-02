@@ -54,7 +54,7 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str, max_height
         .active()
         .and_then(|d| d.doc.masters.first().map(|m| m.layouts.iter().map(|l| (l.name.clone(), l.id)).collect()))
         .unwrap_or_default();
-    egui::ScrollArea::vertical().id_salt(("layouts", cmd)).max_height(max_height.clamp(120.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("layouts", cmd)).max_height(max_height.clamp(0.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new(("layouts", cmd)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
             for (k, (name, id)) in layouts.iter().enumerate() {
                 let idx = app.session.active().and_then(|d| d.doc.masters.first().and_then(|m| m.layouts.iter().position(|l| l.id == *id)));
@@ -134,9 +134,9 @@ fn slides_group(app: &mut SlideApp, ui: &mut Ui) {
 
 /// The New Slide button's menu: layouts, duplication, outline import and slide reuse.
 fn new_slide_menu(app: &mut SlideApp, ui: &mut Ui) {
-    // Leave room for the separator and the three actions below the gallery, so a short
+    // Leave room for the separator and the four actions below the gallery, so a short
     // viewport scrolls the gallery instead of pushing the actions off screen.
-    let gallery_max = (ui.available_height() - 104.0).clamp(120.0, 560.0);
+    let gallery_max = (ui.available_height() - 120.0).clamp(0.0, 560.0);
     layout_menu(app, ui, "slide.new", gallery_max);
     ui.separator();
     if ui.button("Duplicate Selected Slides").clicked() {

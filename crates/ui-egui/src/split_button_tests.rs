@@ -139,9 +139,10 @@ fn a_scrollbar_click_keeps_the_layout_gallery_open() {
 fn new_slide_actions_stay_reachable_in_a_short_viewport() {
     let (mut h, _) = harness_with_layouts_at(76, 400.0);
     click(&mut h, "New Slide options");
-    let action = h.get_by_label("Duplicate Selected Slides");
-    let r = action.rect();
-    assert!(r.min.y >= 0.0 && r.max.y <= 400.0, "the New Slide actions stay on screen: {r:?}");
+    for label in ["Duplicate Selected Slides", "Slides from Outline…", "Reuse Slides…", "Reuse Slides (Keep Source Formatting)…"] {
+        let r = h.get_by_label(label).rect();
+        assert!(r.min.y >= 0.0 && r.max.y <= 400.0, "{label} stays on screen: {r:?}");
+    }
 }
 
 /// Keyboard entry must recognize either named half as the menu's origin. In particular, Up
