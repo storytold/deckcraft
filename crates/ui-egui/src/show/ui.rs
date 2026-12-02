@@ -398,7 +398,11 @@ fn start_on_display(app: &mut SlideApp, ctx: &egui::Context, show: &mut Show, do
         let ppp = ctx.pixels_per_point();
         let place = app.editor_restore.map(|r| r.place).or_else(|| ctx.input(|i| EditorPlace::of(i.viewport(), ppp)));
         app.editor_restore = place.map(EditorRestore::new);
-        ctx.send_viewport_cmd(egui::ViewportCommand::SetMonitor(d));
+        // The shell takes the window full screen where it is: another display needs `SetMonitor`, the editor's does
+        // not (asked again, the window enters full screen a second time).
+        if app.displays.editor != Some(d) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetMonitor(d));
+        }
     }
     if show.presenter {
         let px = |v: f32| (v * ctx.pixels_per_point()).round() as i32;

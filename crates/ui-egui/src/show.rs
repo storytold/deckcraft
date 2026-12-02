@@ -115,11 +115,23 @@ pub struct Show {
     /// When Presenter View's window was opened: macOS puts a new window on the display in use
     /// and ignores a move sent as it opens, so it is moved [`presenter::MOVE_AFTER_SECS`] later.
     presenter_open: Option<f64>,
-    /// When Presenter View's window was last asked to enter or leave full screen: what it reports in the second after
-    /// that is not yet the answer.
+    /// When Presenter View's window was last asked to change place or to enter or leave full screen: what it reports in
+    /// the second after that is not yet the answer.
     presenter_full_sent: Option<f64>,
     /// The Full screen button in Presenter View was pressed this pass.
     presenter_full_toggle: bool,
+    /// Presenter View is on the display the show fills (one display, or a display unplugged during the show): it is
+    /// not full screen there, and the show stays in front of it.
+    presenter_shared: bool,
+    /// While Presenter View is minimized because a display was unplugged under it during the show: the show's window then
+    /// (physical pixels). When the show moves again (the display is back), Presenter View is restored.
+    presenter_tucked: Option<[i32; 4]>,
+    /// When the displays were last read while Presenter View is minimized for an unplugged display.
+    presenter_tucked_read: f64,
+    /// When Presenter View's window was hidden as it opened, until it is in its place ([`presenter::reveal`]); and
+    /// whether it has been shown since.
+    presenter_hidden_at: Option<f64>,
+    presenter_shown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -270,6 +282,11 @@ impl Show {
             presenter_open: None,
             presenter_full_sent: None,
             presenter_full_toggle: false,
+            presenter_shared: false,
+            presenter_tucked: None,
+            presenter_tucked_read: 0.0,
+            presenter_hidden_at: None,
+            presenter_shown: false,
         }
     }
 

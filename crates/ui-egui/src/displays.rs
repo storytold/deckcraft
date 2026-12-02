@@ -90,7 +90,7 @@ impl Displays {
     }
 
     /// The display under the centre of the window at `r`.
-    fn under_centre(&self, r: [i32; 4]) -> Option<usize> {
+    pub fn under_centre(&self, r: [i32; 4]) -> Option<usize> {
         self.under([r[0].saturating_add(r[2] / 2), r[1].saturating_add(r[3] / 2), 1, 1])
     }
 

@@ -48,11 +48,180 @@ pub(super) fn show_settled(ctx: &egui::Context, show: &Show, displays: &crate::d
 /// answer.
 const FULL_SCREEN_SETTLE_SECS: f64 = 1.0;
 
+/// How long after its last full-screen request Presenter View, hidden as it opened, is shown; and the longest it stays
+/// hidden whatever happens.
+const REVEAL_AFTER_SECS: f64 = 0.5;
+const REVEAL_BY_SECS: f64 = 3.0;
+
+/// The show's window while it is full screen: its outer rect in physical pixels.
+fn show_rect(ctx: &egui::Context) -> Option<[i32; 4]> {
+    ctx.input(|i| {
+        let v = i.raw.viewports.get(&egui::ViewportId::ROOT)?;
+        if v.fullscreen != Some(true) {
+            return None;
+        }
+        let ppp = v.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(1.0);
+        let r = v.outer_rect?;
+        let px = |v: f32| (v * ppp).round() as i32;
+        Some([px(r.min.x), px(r.min.y), px(r.width()), px(r.height())])
+    })
+}
+
+/// Whether a window at `r` (physical pixels) is mostly over the show (`fills`: a show that fills its screen): its centre
+/// is on the show's window.
+fn over_show(ctx: &egui::Context, r: [i32; 4], fills: bool) -> bool {
+    if !fills {
+        return false;
+    }
+    let (cx, cy) = (i64::from(r[0]) + i64::from(r[2]) / 2, i64::from(r[1]) + i64::from(r[3]) / 2);
+    show_rect(ctx).is_some_and(|s| {
+        let (x0, y0) = (i64::from(s[0]), i64::from(s[1]));
+        (x0..x0 + i64::from(s[2])).contains(&cx) && (y0..y0 + i64::from(s[3])).contains(&cy)
+    })
+}
+
+/// How often the displays are read while Presenter View is minimized for an unplugged display, to see it come back.
+const TUCKED_READ_SECS: f64 = 1.0;
+
+/// While Presenter View is minimized for an unplugged display and the show stayed where it was: once a display other
+/// than the show's is back, Presenter View is restored and placed there ([`place_presenter`]).
+fn untuck_when_display_returns(app: &mut crate::SlideApp, ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, now: f64) {
+    if show.presenter_tucked.is_none() || now - show.presenter_tucked_read < TUCKED_READ_SECS {
+        return;
+    }
+    show.presenter_tucked_read = now;
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(TUCKED_READ_SECS));
+    let Some(at) = show_rect(ctx) else { return };
+    app.refresh_displays();
+    let displays = &app.displays;
+    let Some(on) = displays.under_centre(at) else { return };
+    if displays.list.len() < 2 {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let size = PRESENTER_SIZE.map(|v| (v * ppp).round() as i32);
+    if let Some(r) = displays.presenter(app.ui.presenter_window, Some(on), size).filter(|r| !displays.on(on, *r)) {
+        log::info!("Presenter View is restored: a display other than the show's is back");
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        show.presenter_tucked = None;
+        show.presenter_place = Some((r, false));
+        show.presenter_full_sent = Some(now);
+    }
+}
+
+/// Presenter View on the show's display stays out of the show's way. With one display from the start it opens as a
+/// window behind the show ([`place_presenter`], [`reveal`]). When a display is unplugged during the show, the system
+/// moves both windows onto the one left; Presenter View then leaves full screen and is minimized, since the show cannot
+/// be brought back in front of it. When the show moves again (the display is back), Presenter View is restored and,
+/// apart from the show, goes back to full screen when the presenter chose that (`full`).
+fn share_display(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    show: &mut Show,
+    displays: &crate::displays::Displays,
+    now: f64,
+    full: bool,
+    fills: bool,
+) {
+    // Only once the show fills its display and Presenter View is in its place and shown: before then the two windows
+    // can be on one display for a moment at the start of every show.
+    // Nor in the second after it was moved, sized, or taken into or out of full screen: the system still reports its
+    // old place then, which can be over the show (Swap Displays).
+    if show.presenter_place.is_some()
+        || !show.presenter_shown
+        || !show_settled(ctx, show, displays, now)
+        || show.presenter_full_sent.is_some_and(|t| now - t < FULL_SCREEN_SETTLE_SECS)
+    {
+        return;
+    }
+    let (fullscreen, minimized, at) = ctx.input(|i| {
+        let Some(v) = i.raw.viewports.get(&viewport) else { return (None, None, None) };
+        let ppp = v.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(1.0);
+        let px = |v: f32| (v * ppp).round() as i32;
+        (v.fullscreen, v.minimized, v.outer_rect.map(|r| [px(r.min.x), px(r.min.y), px(r.width()), px(r.height())]))
+    });
+    if let Some(tucked) = show.presenter_tucked {
+        // Restored by the presenter (taskbar), or the show moved off the display they shared.
+        let moved = show_rect(ctx).is_some_and(|r| r != tucked);
+        // A window just asked to minimize can still report that it is not, for a moment.
+        let restored = minimized == Some(false) && show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS);
+        if restored || moved {
+            log::info!("Presenter View is restored: the show {}", if moved { "moved" } else { "was left by the presenter" });
+            show.presenter_tucked = None;
+            // Still marked as sharing: the next pass sees it apart from the show and takes it back to full screen.
+            if minimized == Some(true) {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            }
+            show.presenter_full_sent = Some(now);
+        }
+        ctx.request_repaint_of(viewport);
+        return;
+    }
+    if minimized == Some(true) {
+        return;
+    }
+    let Some(at) = at else { return };
+    let shared = over_show(ctx, at, fills);
+    if shared == show.presenter_shared {
+        return;
+    }
+    show.presenter_shared = shared;
+    log::info!("Presenter View {} the show's display", if shared { "shares" } else { "no longer shares" });
+    if shared {
+        if fullscreen == Some(true) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+        }
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(true));
+        show.presenter_full_sent = Some(now);
+        show.presenter_tucked = show_rect(ctx);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+    } else if full && fullscreen != Some(true) {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(true));
+        show.presenter_full_sent = Some(now);
+    }
+    ctx.request_repaint_of(viewport);
+}
+
+/// Presenter View's window opens hidden, so it is not seen at the system's place and size before it reaches its own;
+/// it is shown once placed (and full screen, when it goes full screen), at the latest [`REVEAL_BY_SECS`] after it opened.
+/// Over the show it is shown behind it.
+fn reveal(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, now: f64) {
+    if show.presenter_shown {
+        return;
+    }
+    let Some(hidden) = show.presenter_hidden_at else {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(false));
+        show.presenter_hidden_at = Some(now);
+        ctx.request_repaint_of(viewport);
+        return;
+    };
+    let placed = show.presenter_place.is_none()
+        && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS)
+        && show.presenter_full_sent.is_none_or(|t| now - t >= REVEAL_AFTER_SECS);
+    if placed || now - hidden >= REVEAL_BY_SECS {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(true));
+        show.presenter_shown = true;
+        if show.presenter_shared {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+    } else {
+        ctx.request_repaint_of(viewport);
+    }
+}
+
 /// Moves Presenter View's window (`viewport`) to `show.presenter_place` once the show fills its display
 /// ([`show_settled`]; out of full screen first, then one pass to move it and the next to size it at the new display's
 /// scale), then takes it full screen there when `full`. Else notes where it is (`show.presenter_at`), and takes it full
 /// screen once when `full` and it was not placed.
-fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, displays: &crate::displays::Displays, now: f64, full: bool) {
+fn place_presenter(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    show: &mut Show,
+    displays: &crate::displays::Displays,
+    now: f64,
+    full: bool,
+    fills: bool,
+) {
     let info = ctx.input(|i| i.raw.viewports.get(&viewport).cloned()).unwrap_or_default();
     let full_screen = |show: &mut Show, on: bool| {
         ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(on));
@@ -75,17 +244,35 @@ fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut S
         Some((r, false)) => {
             ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(egui::pos2(points(r[0]), points(r[1]))));
             show.presenter_place = Some((r, true));
+            show.presenter_full_sent = Some(now);
+            ctx.request_repaint_of(viewport);
+        }
+        // Sized once the window reports itself on its display, at that display's scale (it would otherwise be sized in
+        // the points of the display it left), and at the latest a second after the move.
+        Some((r, true))
+            if !on_its_display(&info, ppp, r, displays) && show.presenter_full_sent.is_some_and(|t| now - t < FULL_SCREEN_SETTLE_SECS) =>
+        {
             ctx.request_repaint_of(viewport);
         }
         Some((r, true)) => {
             ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::InnerSize(egui::vec2(points(r[2]), points(r[3]))));
             show.presenter_place = None;
             show.presenter_at = Some(r);
-            if full {
+            // The window changes place: what it reports in the next second is not yet where it is.
+            show.presenter_full_sent = Some(now);
+            // Over the show (one display) it stays a window, behind the show.
+            show.presenter_shared = over_show(ctx, r, fills);
+            if show.presenter_shared {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            } else if full {
                 full_screen(show, true);
             }
         }
-        None if full && show.presenter_full_sent.is_none() && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS) => {
+        None if full
+            && !show.presenter_shared
+            && show.presenter_full_sent.is_none()
+            && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS) =>
+        {
             // Not moved (one display listed, or none): full screen where the system opened it.
             full_screen(show, true);
         }
@@ -102,6 +289,13 @@ fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut S
     }
 }
 
+/// Whether the window `info` reports (at `ppp` physical pixels per point) is on the display a window at `r` is on.
+fn on_its_display(info: &egui::ViewportInfo, ppp: f32, r: [i32; 4], displays: &crate::displays::Displays) -> bool {
+    let Some(target) = displays.under_centre(r) else { return true };
+    let px = |v: f32| (v * ppp).round() as i32;
+    info.outer_rect.is_some_and(|o| displays.on(target, [px(o.min.x), px(o.min.y), px(o.width()), px(o.height())]))
+}
+
 /// The Full screen button takes Presenter View's window into or out of full screen and saves that as the presenter's
 /// choice; a change made through the system (macOS's green button) is saved too, once the window has settled.
 fn full_screen_choice(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, ui: &mut crate::UiState, now: f64) {
@@ -113,7 +307,9 @@ fn full_screen_choice(ctx: &egui::Context, viewport: egui::ViewportId, show: &mu
         ui.presenter_fullscreen = on;
         return;
     }
-    let settled = show.presenter_place.is_none()
+    // Sharing the show's display takes it out of full screen without the presenter choosing that.
+    let settled = !show.presenter_shared
+        && show.presenter_place.is_none()
         && show.presenter_open.is_some_and(|t| now - t >= FULL_SCREEN_SETTLE_SECS)
         && show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS);
     if settled && let Some(on) = reported {
@@ -293,7 +489,11 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = viewport;
         // Presenter View in a window of its own (not a layer over the show, where there are no windows).
         if let Some(viewport) = viewport.filter(|v| *v != egui::ViewportId::ROOT) {
-            place_presenter(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen);
+            let fills = show.page_kind(doc, false) == craft::ui::shell::PageKind::Presentation;
+            reveal(ui.ctx(), viewport, show, now);
+            untuck_when_display_returns(app, ui.ctx(), viewport, show, now);
+            place_presenter(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen, fills);
+            share_display(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen, fills);
             full_screen_choice(ui.ctx(), viewport, show, &mut app.ui, now);
         }
         let mut keep = true;
