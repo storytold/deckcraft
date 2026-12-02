@@ -141,7 +141,8 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
             .copied()
             .map(|b| match craft_codepage::dos_upper(page) {
                 Some(table) if b >= 0x80 => table[usize::from(b - 0x80)],
-                Some(_) => craft_codepage::oem_byte(page, b),
+                // Below 0x80 these are text controls, not the OEM display glyphs.
+                Some(_) => b as char,
                 None => craft_codepage::code_page_byte(page, b),
             })
             .collect(),
@@ -150,7 +151,7 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{VT_LPWSTR, decode_lpstr, string};
+    use super::{VT_LPSTR, VT_LPWSTR, decode_lpstr, string};
 
     /// [MS-OLEPS] §2.5: 1200 makes an LPSTR UTF-16LE, 65001 is UTF-8, and a missing code page
     /// is Windows-1252.
@@ -229,5 +230,19 @@ mod tests {
         section[44..48].copy_from_slice(b"ABCD");
         assert_eq!(string(&section, 2, 1252), None);
         assert_eq!(string(&section, 3, 1252).as_deref(), Some("ABCD"));
+    }
+
+    /// CP437 text controls below 0x80 stay text, not the OEM display glyphs.
+    #[test]
+    fn oem_comments_keep_their_line_breaks() {
+        let mut section = vec![0u8; 40];
+        section[0..4].copy_from_slice(&40u32.to_le_bytes()); // size
+        section[4..8].copy_from_slice(&1u32.to_le_bytes()); // one property
+        section[8..12].copy_from_slice(&6u32.to_le_bytes()); // comments
+        section[12..16].copy_from_slice(&16u32.to_le_bytes());
+        section[16..20].copy_from_slice(&VT_LPSTR.to_le_bytes());
+        section[20..24].copy_from_slice(&5u32.to_le_bytes()); // "A\r\nB\0"
+        section[24..29].copy_from_slice(b"A\r\nB\0");
+        assert_eq!(string(&section, 6, 437).as_deref(), Some("A\r\nB"));
     }
 }
