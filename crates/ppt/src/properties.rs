@@ -66,10 +66,15 @@ fn section<'a>(stream: &'a [u8], fmtid: &[u8; 16]) -> Option<&'a [u8]> {
 /// The type and value position of property `id` in a section ([MS-OLEPS] §2.19, §2.15).
 fn value(section: &[u8], id: u32) -> Option<(u32, usize)> {
     let count = (u32_at(section, 4)? as usize).min(section.len().saturating_sub(8) / 8);
+    // Property values follow the whole table, four-byte aligned ([MS-OLEPS] §2.19).
+    let table_end = 8 + count * 8;
     for i in 0..count {
         let at = 8 + i * 8;
         if u32_at(section, at)? == id {
             let off = u32_at(section, at + 4)? as usize;
+            if off < table_end || !off.is_multiple_of(4) {
+                return None;
+            }
             // The type is the first 4 bytes of the value; checking it also proves `off + 4` fits.
             return Some((u32_at(section, off)?, off + 4));
         }
@@ -116,13 +121,13 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
             let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             String::from_utf16_lossy(&units)
         }
-        page => bytes.iter().copied().map(|b| craft_codepage::windows_byte(page, b)).collect(),
+        page => bytes.iter().copied().map(|b| craft_codepage::code_page_byte(page, b)).collect(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode_lpstr;
+    use super::{VT_LPWSTR, decode_lpstr, string};
 
     /// [MS-OLEPS] §2.5: 1200 makes an LPSTR UTF-16LE, 65001 is UTF-8, and a missing code page
     /// is Windows-1252.
@@ -132,7 +137,32 @@ mod tests {
         assert_eq!(decode_lpstr(&utf16, 1200), "Ключ");
         assert_eq!(decode_lpstr("作者".as_bytes(), 65001), "作者");
         assert_eq!(decode_lpstr(b"Caf\xe9 \x80", 0), "Café €");
+        assert_eq!(decode_lpstr(b"Caf\x82", 437), "Café");
         assert_eq!(decode_lpstr("plain".as_bytes(), 932), "plain");
         assert_eq!(decode_lpstr(b"\xff\xfe", 65001), "\u{FFFD}\u{FFFD}");
+    }
+
+    /// [MS-OLEPS] §2.19: a value offset must follow the property table and be four-byte aligned.
+    #[test]
+    fn property_offsets_inside_the_table_are_rejected() {
+        let mut section = vec![0u8; 31];
+        section[0..4].copy_from_slice(&31u32.to_le_bytes()); // size, also VT_LPWSTR
+        section[4..8].copy_from_slice(&1u32.to_le_bytes()); // one property
+        section[8..12].copy_from_slice(&2u32.to_le_bytes()); // property 2 is the title
+        // Offset 0 is the section header, which the old reader read as VT_LPWSTR.
+        section[12..16].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(string(&section, 2, 1252), None);
+        // Offset 12 is aligned but still inside the table.
+        section[12..16].copy_from_slice(&12u32.to_le_bytes());
+        assert_eq!(string(&section, 2, 1252), None);
+        // Offset 17 follows the table but is not four-byte aligned.
+        section[12..16].copy_from_slice(&17u32.to_le_bytes());
+        assert_eq!(string(&section, 2, 1252), None);
+        // Offset 16 follows the table and is aligned, so the value reads.
+        section[12..16].copy_from_slice(&16u32.to_le_bytes());
+        section[16..20].copy_from_slice(&VT_LPWSTR.to_le_bytes());
+        section[20..24].copy_from_slice(&1u32.to_le_bytes());
+        section[24..26].copy_from_slice(&[b'A', 0]);
+        assert_eq!(string(&section, 2, 1252).as_deref(), Some("A"));
     }
 }
