@@ -39,7 +39,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     };
     // Forced names pair anything; ordinary names and the geometry fallback pair only the same
     // object; the text pass keeps pairing shapes that share their text (#316).
-    let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 4] = [(&forced, false), (&named, true), (&same_text, false), (&same_geom, false)];
+    let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 4] = [(&forced, false), (&named, true), (&same_text, false), (&same_geom, true)];
     for (key, strict) in passes {
         // Unused shapes of `b` by key, in slide order: the front of each queue is the first unused
         // match, which is the one a search through `b` would find.
