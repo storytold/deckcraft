@@ -1213,4 +1213,62 @@ mod accessibility_contrast_tests {
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "reported after the save and reopen");
     }
+
+    #[test]
+    fn a_description_that_mentions_a_file_is_not_reported_after_a_pptx_round_trip() {
+        let png = test_png();
+        let mut s = Session::with_new();
+        let id = s.execute("insert.picture", &json!({"data": crate::cmd::base64_encode(&png), "name": "IMG_2041.png"})).unwrap()["id"].clone();
+        s.execute("shape.altText", &json!({"text": "A red square, from IMG_2041.png", "ids": [id]})).unwrap();
+        assert_eq!(file_name_issue_count(&mut s), 0, "a description that mentions a file is clear");
+
+        pptx_round_trip(&mut s);
+
+        let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
+        assert!(
+            slide["shapes"].as_array().unwrap().iter().any(|sh| sh["altText"] == "A red square, from IMG_2041.png"),
+            "the description survives the round trip: {slide}"
+        );
+        assert_eq!(file_name_issue_count(&mut s), 0, "the description stays clear after the round trip");
+    }
+
+    #[test]
+    fn a_decorative_picture_with_a_spaced_file_name_is_not_reported_after_a_pptx_round_trip() {
+        let png = test_png();
+        let mut s = Session::with_new();
+        let id =
+            s.execute("insert.picture", &json!({"data": crate::cmd::base64_encode(&png), "name": "Screenshot 2024 at 10.00.png"})).unwrap()["id"]
+                .clone();
+        s.execute("shape.altText", &json!({"text": "Screenshot 2024 at 10.00.png", "decorative": true, "ids": [id]})).unwrap();
+        assert_eq!(file_name_issue_count(&mut s), 0, "a decorative picture is exempt");
+
+        pptx_round_trip(&mut s);
+
+        let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
+        assert!(
+            slide["shapes"].as_array().unwrap().iter().any(|sh| sh["altText"] == "Screenshot 2024 at 10.00.png"),
+            "the alt text survives, so only decorative suppresses the finding: {slide}"
+        );
+        assert_eq!(file_name_issue_count(&mut s), 0, "the decorative picture stays exempt after the round trip");
+    }
+
+    #[test]
+    fn one_word_names_and_paths_are_still_reported_after_a_pptx_round_trip() {
+        let png = test_png();
+        let mut s = Session::with_new();
+        let id = s.execute("insert.picture", &json!({"data": crate::cmd::base64_encode(&png), "name": "IMG_2041.png"})).unwrap()["id"].clone();
+        assert_eq!(file_name_issue_count(&mut s), 1, "the inserted file name is reported");
+
+        s.execute("shape.altText", &json!({"text": r"C:\Users\me\Pictures\holiday.png", "ids": [id]})).unwrap();
+        assert_eq!(file_name_issue_count(&mut s), 1, "a one-word path is reported");
+
+        pptx_round_trip(&mut s);
+
+        let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
+        assert!(
+            slide["shapes"].as_array().unwrap().iter().any(|sh| sh["altText"] == r"C:\Users\me\Pictures\holiday.png"),
+            "the path survives the round trip: {slide}"
+        );
+        assert_eq!(file_name_issue_count(&mut s), 1, "the one-word path is still reported after the round trip");
+    }
 }
