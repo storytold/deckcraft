@@ -1350,6 +1350,21 @@ fn many_same_name_shapes_with_distinct_text_stay_linear() {
 }
 
 #[test]
+fn negative_zero_content_still_pairs() {
+    let pic = |id, alpha| Shape {
+        kind: deckcraft_model::ShapeKind::Picture {
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(1), alpha: Some(alpha), ..Default::default() },
+        },
+        ..shape(id, "Picture 1")
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![pic(1, -0.0)];
+    b.shapes = vec![pic(2, 0.0)];
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(2))], "-0.0 and 0.0 are equal content");
+}
+
+#[test]
 fn many_same_name_pictures_with_distinct_alpha_stay_linear() {
     let n = 20_000u32;
     let pic = |id, alpha, x| Shape {

@@ -27,7 +27,8 @@ fn crop_hash(s: &Shape) -> u64 {
 
 fn shape_hash(s: &Shape) -> u64 {
     let mut h = DefaultHasher::new();
-    format!("{s:?}").hash(&mut h);
+    // `PartialEq` treats -0.0 and 0.0 as equal; Debug does not, so normalise it before hashing.
+    format!("{s:?}").replace("-0.0", "0.0").hash(&mut h);
     h.finish()
 }
 
