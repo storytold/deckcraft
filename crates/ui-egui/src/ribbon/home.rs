@@ -90,6 +90,9 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str, max_height
                     run(app, cmd, json!({"layout": id.0}));
                     ui.close();
                 }
+                if resp.inner.gained_focus() {
+                    resp.inner.scroll_to_me(Some(egui::Align::Center));
+                }
                 if k % 4 == 3 {
                     ui.end_row();
                 }
