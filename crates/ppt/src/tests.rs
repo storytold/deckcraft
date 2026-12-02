@@ -935,3 +935,180 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+const SUMMARY_FMTID: [u8; 16] = [0xE0, 0x85, 0x9F, 0xF2, 0xF9, 0x4F, 0x68, 0x10, 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9];
+const DOC_SUMMARY_FMTID: [u8; 16] = [0x02, 0xD5, 0xCD, 0xD5, 0x9C, 0x2E, 0x1B, 0x10, 0x93, 0x97, 0x08, 0x00, 0x2B, 0x2C, 0xF9, 0xAE];
+/// A user-defined section's format id; the reader must not mistake it for a standard one.
+const USER_FMTID: [u8; 16] = [0x05, 0xD5, 0xCD, 0xD5, 0x9C, 0x2E, 0x1B, 0x10, 0x93, 0x97, 0x08, 0x00, 0x2B, 0x2C, 0xF9, 0xAE];
+
+/// A section's code page ([MS-OLEPS] §2.18.2, property 1): a VT_I2.
+fn vt_codepage(cp: u16) -> Vec<u8> {
+    let mut out = 0x0002u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&cp.to_le_bytes());
+    out
+}
+
+/// A VT_LPSTR value: its type, a byte count including the terminator, and the bytes.
+fn vt_lpstr(bytes: &[u8]) -> Vec<u8> {
+    let mut out = 0x001Eu32.to_le_bytes().to_vec();
+    out.extend_from_slice(&((bytes.len() + 1) as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out.push(0);
+    out
+}
+
+/// A VT_LPWSTR value: its type, a UTF-16 code unit count including the terminator, and the units.
+fn vt_lpwstr(s: &str) -> Vec<u8> {
+    let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut out = 0x001Fu32.to_le_bytes().to_vec();
+    out.extend_from_slice(&(units.len() as u32).to_le_bytes());
+    for unit in units {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+/// One property set section ([MS-OLEPS] §2.20): its size, count, offset table, then the values.
+fn property_section(entries: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let table = 8 + entries.len() * 8;
+    let mut table_bytes = Vec::new();
+    let mut values = Vec::new();
+    for (id, value) in entries {
+        table_bytes.extend_from_slice(&id.to_le_bytes());
+        table_bytes.extend_from_slice(&((table + values.len()) as u32).to_le_bytes());
+        values.extend_from_slice(value);
+        values.resize(values.len().div_ceil(4) * 4, 0);
+    }
+    let mut out = ((table + values.len()) as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&table_bytes);
+    out.extend_from_slice(&values);
+    out
+}
+
+/// A property set stream ([MS-OLEPS] §2.21) with one section per `(format id, section)`.
+fn property_set(sections: &[([u8; 16], Vec<u8>)]) -> Vec<u8> {
+    let mut out = 0xFFFEu16.to_le_bytes().to_vec();
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0x0002_0005u32.to_le_bytes());
+    out.extend_from_slice(&[0; 16]);
+    out.extend_from_slice(&(sections.len() as u32).to_le_bytes());
+    let mut offset = 28 + sections.len() * 20;
+    for (fmtid, section) in sections {
+        out.extend_from_slice(fmtid);
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += section.len();
+    }
+    for (_, section) in sections {
+        out.extend_from_slice(section);
+    }
+    out
+}
+
+/// The base one-slide `.ppt` with both standard streams and the user-defined
+/// DocumentSummaryInformation section after the standard one.
+fn file_with_legacy_properties() -> Vec<u8> {
+    let (cu, doc, pics) = streams(0xE391_C05F);
+    let summary = property_set(&[(
+        SUMMARY_FMTID,
+        property_section(&[
+            (1, vt_codepage(1252)),
+            (2, vt_lpstr(b"Legacy Title")),
+            (3, vt_lpstr(b"Legacy Subject")),
+            (4, vt_lpstr(b"Legacy Author")),
+            (5, vt_lpstr(b"legacy, keywords")),
+            (6, vt_lpstr(b"Legacy comments")),
+        ]),
+    )]);
+    let doc_summary = property_set(&[
+        (
+            DOC_SUMMARY_FMTID,
+            property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Category")), (15, vt_lpstr(b"Legacy Company"))]),
+        ),
+        (USER_FMTID, property_section(&[(2, vt_lpstr(b"Wrong Category")), (15, vt_lpstr(b"Wrong Company"))])),
+    ]);
+    crate::cfb::build(&[
+        ("Current User", &cu),
+        ("PowerPoint Document", &doc),
+        ("Pictures", &pics),
+        ("\u{5}SummaryInformation", &summary),
+        ("\u{5}DocumentSummaryInformation", &doc_summary),
+    ])
+}
+
+#[test]
+fn summary_streams_fill_the_document_properties() {
+    let p = crate::import(&file_with_legacy_properties()).unwrap();
+    assert_eq!(p.props.title, "Legacy Title");
+    assert_eq!(p.props.subject, "Legacy Subject");
+    assert_eq!(p.props.author, "Legacy Author");
+    assert_eq!(p.props.keywords, "legacy, keywords");
+    assert_eq!(p.props.comments, "Legacy comments");
+    assert_eq!(p.props.category, "Legacy Category");
+    assert_eq!(p.props.company, "Legacy Company");
+}
+
+/// The issue's repro: open a legacy `.ppt`, read `file.properties`, save as `.pptx`, reopen it.
+#[test]
+fn an_imported_ppt_saves_its_properties_to_pptx() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-ppt-props-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Legacy.ppt");
+    std::fs::write(&path, file_with_legacy_properties()).unwrap();
+
+    let mut s = deckcraft_engine::Session::new();
+    s.execute("file.open", &serde_json::json!({"path": path.to_string_lossy()})).unwrap();
+    let props = s.execute("file.properties", &serde_json::json!({})).unwrap();
+    assert_eq!(props["title"], "Legacy Title");
+    assert_eq!(props["author"], "Legacy Author");
+    assert_eq!(props["company"], "Legacy Company");
+
+    let out = dir.join("Legacy.pptx");
+    s.execute("file.saveAs", &serde_json::json!({"path": out.to_string_lossy()})).unwrap();
+    let back = deckcraft_engine::cmd::file::open_presentation("Legacy.pptx", &std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(
+        (back.props.title.as_str(), back.props.author.as_str(), back.props.company.as_str()),
+        ("Legacy Title", "Legacy Author", "Legacy Company")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_ppt_without_summary_streams_opens_with_empty_properties() {
+    let p = crate::import(&file()).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(p.props, deckcraft_model::Properties::default());
+}
+
+/// A hostile property set costs its fields, not the deck: no panic and no endless loop.
+#[test]
+fn damaged_property_streams_never_panic() {
+    let (cu, doc, pics) = streams(0xE391_C05F);
+    let summary = property_set(&[(
+        SUMMARY_FMTID,
+        property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Title")), (3, vt_lpstr(b"Legacy Subject"))]),
+    )]);
+    for at in (0..summary.len().saturating_sub(4)).step_by(3) {
+        for v in [0u32, 1, 0x7FFF_FFFF, 0xFFFF_FFFF] {
+            let mut damaged = summary.clone();
+            damaged[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            let bytes = crate::cfb::build(&[
+                ("Current User", &cu),
+                ("PowerPoint Document", &doc),
+                ("Pictures", &pics),
+                ("\u{5}SummaryInformation", &damaged),
+            ]);
+            assert_eq!(crate::import(&bytes).unwrap().slides.len(), 1);
+        }
+    }
+    for cut in 0..summary.len() {
+        let bytes = crate::cfb::build(&[
+            ("Current User", &cu),
+            ("PowerPoint Document", &doc),
+            ("Pictures", &pics),
+            ("\u{5}SummaryInformation", &summary[..cut]),
+        ]);
+        assert_eq!(crate::import(&bytes).unwrap().slides.len(), 1);
+    }
+}

@@ -1,0 +1,118 @@
+//! The standard property set streams of a legacy presentation ([MS-OLEPS]): the title, subject,
+//! author, keywords and comments come from `\u{5}SummaryInformation`; the category and company
+//! from `\u{5}DocumentSummaryInformation`. A missing or damaged stream costs its fields, never
+//! the deck.
+
+use deckcraft_model::Properties;
+
+use crate::cfb::{CompoundFile, u16_at, u32_at};
+
+const SUMMARY_STREAM: &str = "\u{5}SummaryInformation";
+const DOC_SUMMARY_STREAM: &str = "\u{5}DocumentSummaryInformation";
+
+/// `FMTID_SummaryInformation` ([MS-OLEPS] §2.25.1).
+const SUMMARY_FMTID: [u8; 16] = [0xE0, 0x85, 0x9F, 0xF2, 0xF9, 0x4F, 0x68, 0x10, 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9];
+/// `FMTID_DocSummaryInformation`, the Office document-summary format id.
+const DOC_SUMMARY_FMTID: [u8; 16] = [0x02, 0xD5, 0xCD, 0xD5, 0x9C, 0x2E, 0x1B, 0x10, 0x93, 0x97, 0x08, 0x00, 0x2B, 0x2C, 0xF9, 0xAE];
+
+const VT_I2: u32 = 0x0002;
+const VT_LPSTR: u32 = 0x001E;
+const VT_LPWSTR: u32 = 0x001F;
+
+/// The built-in document properties the two standard streams hold.
+pub(crate) fn read(file: &CompoundFile<'_>) -> Properties {
+    let mut props = Properties::default();
+    if let Ok(bytes) = file.read_root_stream(SUMMARY_STREAM)
+        && let Some(set) = section(&bytes, &SUMMARY_FMTID)
+    {
+        let cp = code_page(set);
+        props.title = string(set, 2, cp).unwrap_or_default();
+        props.subject = string(set, 3, cp).unwrap_or_default();
+        props.author = string(set, 4, cp).unwrap_or_default();
+        props.keywords = string(set, 5, cp).unwrap_or_default();
+        props.comments = string(set, 6, cp).unwrap_or_default();
+    }
+    if let Ok(bytes) = file.read_root_stream(DOC_SUMMARY_STREAM)
+        && let Some(set) = section(&bytes, &DOC_SUMMARY_FMTID)
+    {
+        let cp = code_page(set);
+        props.category = string(set, 2, cp).unwrap_or_default();
+        props.company = string(set, 15, cp).unwrap_or_default();
+    }
+    props
+}
+
+/// The section whose format id is `fmtid` in a property set stream ([MS-OLEPS] §2.20–2.21).
+fn section<'a>(stream: &'a [u8], fmtid: &[u8; 16]) -> Option<&'a [u8]> {
+    if u16_at(stream, 0)? != 0xFFFE {
+        return None;
+    }
+    // A property set stream holds one or two sections ([MS-OLEPS] §2.21).
+    let count = u32_at(stream, 24)?.min(2) as usize;
+    for i in 0..count {
+        let at = 28 + i * 20;
+        if stream.get(at..at + 16)? == fmtid.as_slice() {
+            let off = u32_at(stream, at + 16)? as usize;
+            let size = u32_at(stream, off)? as usize;
+            if size < 8 {
+                return None;
+            }
+            return stream.get(off..off.checked_add(size)?);
+        }
+    }
+    None
+}
+
+/// The type and value position of property `id` in a section ([MS-OLEPS] §2.19, §2.15).
+fn value(section: &[u8], id: u32) -> Option<(u32, usize)> {
+    let count = (u32_at(section, 4)? as usize).min(section.len().saturating_sub(8) / 8);
+    for i in 0..count {
+        let at = 8 + i * 8;
+        if u32_at(section, at)? == id {
+            let off = u32_at(section, at + 4)? as usize;
+            // The type is the first 4 bytes of the value; checking it also proves `off + 4` fits.
+            return Some((u32_at(section, off)?, off + 4));
+        }
+    }
+    None
+}
+
+/// The section's code page ([MS-OLEPS] §2.18.2, property 1), or Windows-1252 when absent or zero.
+fn code_page(section: &[u8]) -> u16 {
+    value(section, 1)
+        .filter(|(vt, _)| *vt == VT_I2)
+        .and_then(|(_, at)| u16_at(section, at))
+        .filter(|cp| *cp != 0)
+        .unwrap_or(1252)
+}
+
+/// The string value of property `id`, decoded with `code_page` ([MS-OLEPS] §2.5, §2.7).
+fn string(section: &[u8], id: u32, code_page: u16) -> Option<String> {
+    let (vt, at) = value(section, id)?;
+    match vt {
+        VT_LPSTR => {
+            let len = u32_at(section, at)? as usize;
+            let start = at.checked_add(4)?;
+            let bytes = section.get(start..start.checked_add(len)?)?;
+            let mut text = decode_lpstr(bytes, code_page);
+            if let Some(end) = text.find('\0') {
+                text.truncate(end);
+            }
+            Some(text)
+        }
+        VT_LPWSTR => {
+            let units = u32_at(section, at)? as usize;
+            let start = at.checked_add(4)?;
+            let bytes = section.get(start..start.checked_add(units.checked_mul(2)?)?)?;
+            let units: Vec<u16> =
+                bytes.chunks_exact(2).map(|c| u16::from_le_bytes(c.try_into().unwrap_or_default())).take_while(|u| *u != 0).collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        _ => None,
+    }
+}
+
+/// Decode an 8-bit property string; Task 2 replaces this with the section's code page.
+fn decode_lpstr(bytes: &[u8], _code_page: u16) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
