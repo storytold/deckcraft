@@ -49,58 +49,63 @@ fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str, max_height: f32) {
+    egui::ScrollArea::vertical().id_salt(("layouts", cmd)).max_height(max_height.clamp(0.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
+        layout_grid(app, ui, cmd);
+    });
+}
+
+/// The layout tiles, without a scroll area: callers bound the height around the grid.
+fn layout_grid(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
     let layouts: Vec<(String, deckcraft_model::LayoutId)> = app
         .session
         .active()
         .and_then(|d| d.doc.masters.first().map(|m| m.layouts.iter().map(|l| (l.name.clone(), l.id)).collect()))
         .unwrap_or_default();
-    egui::ScrollArea::vertical().id_salt(("layouts", cmd)).max_height(max_height.clamp(0.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
-        egui::Grid::new(("layouts", cmd)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-            for (k, (name, id)) in layouts.iter().enumerate() {
-                let idx = app.session.active().and_then(|d| d.doc.masters.first().and_then(|m| m.layouts.iter().position(|l| l.id == *id)));
-                let resp = ui.vertical(|ui| {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 54.0), Sense::click());
-                    if let (Some(d), Some(li)) = (app.session.active(), idx) {
-                        let img = deckcraft_render::render_layout(
-                            &d.doc,
-                            0,
-                            Some(li),
-                            &deckcraft_render::RenderOpts {
-                                scale: 192.0 / d.doc.slide_size.width.max(1.0),
-                                edit: true,
-                                size: Some((192, 108)),
-                                ..Default::default()
-                            },
-                        );
-                        let tex = crate::textures::upload_editor(ui.ctx(), format!("layout-{li}"), crate::textures::to_color_image(&img, false));
-                        let at = crate::textures::device_pixel_rect(rect, ui.ctx().pixels_per_point());
-                        ui.painter().image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    let t = Tokens::get(ui.ctx());
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::ZERO,
-                        Stroke::new(
-                            if resp.hovered() || resp.has_focus() { 2.0 } else { 1.0 },
-                            if resp.hovered() || resp.has_focus() { t.accent } else { t.border },
-                        ),
-                        egui::StrokeKind::Outside,
+    egui::Grid::new(("layouts", cmd)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+        for (k, (name, id)) in layouts.iter().enumerate() {
+            let idx = app.session.active().and_then(|d| d.doc.masters.first().and_then(|m| m.layouts.iter().position(|l| l.id == *id)));
+            let resp = ui.vertical(|ui| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 54.0), Sense::click());
+                if let (Some(d), Some(li)) = (app.session.active(), idx) {
+                    let img = deckcraft_render::render_layout(
+                        &d.doc,
+                        0,
+                        Some(li),
+                        &deckcraft_render::RenderOpts {
+                            scale: 192.0 / d.doc.slide_size.width.max(1.0),
+                            edit: true,
+                            size: Some((192, 108)),
+                            ..Default::default()
+                        },
                     );
-                    ui.add_sized(vec2(96.0, 14.0), egui::Label::new(egui::RichText::new(name).size(10.5)).truncate());
-                    resp
-                });
-                if resp.inner.clicked() {
-                    run(app, cmd, json!({"layout": id.0}));
-                    ui.close();
+                    let tex = crate::textures::upload_editor(ui.ctx(), format!("layout-{li}"), crate::textures::to_color_image(&img, false));
+                    let at = crate::textures::device_pixel_rect(rect, ui.ctx().pixels_per_point());
+                    ui.painter().image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                if resp.inner.gained_focus() {
-                    resp.inner.scroll_to_me(Some(egui::Align::Center));
-                }
-                if k % 4 == 3 {
-                    ui.end_row();
-                }
+                let t = Tokens::get(ui.ctx());
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(
+                        if resp.hovered() || resp.has_focus() { 2.0 } else { 1.0 },
+                        if resp.hovered() || resp.has_focus() { t.accent } else { t.border },
+                    ),
+                    egui::StrokeKind::Outside,
+                );
+                ui.add_sized(vec2(96.0, 14.0), egui::Label::new(egui::RichText::new(name).size(10.5)).truncate());
+                resp
+            });
+            if resp.inner.clicked() {
+                run(app, cmd, json!({"layout": id.0}));
+                ui.close();
             }
-        });
+            if resp.inner.gained_focus() {
+                resp.inner.scroll_to_me(Some(egui::Align::Center));
+            }
+            if k % 4 == 3 {
+                ui.end_row();
+            }
+        }
     });
 }
 
@@ -142,8 +147,23 @@ fn slides_group(app: &mut SlideApp, ui: &mut Ui) {
 fn new_slide_menu(app: &mut SlideApp, ui: &mut Ui) {
     // Leave room for the separator and the four actions below the gallery, so a short
     // viewport scrolls the gallery instead of pushing the actions off screen.
-    let gallery_max = (ui.available_height() - 120.0).clamp(0.0, 560.0);
-    layout_menu(app, ui, "slide.new", gallery_max);
+    let footer = 120.0;
+    if ui.available_height() <= footer + 60.0 {
+        // Too short for a fixed footer and a usable gallery: scroll the whole menu, so the
+        // layouts and the actions below them both stay reachable.
+        egui::ScrollArea::vertical().id_salt("new-slide-menu").show(ui, |ui| {
+            layout_grid(app, ui, "slide.new");
+            new_slide_actions(app, ui);
+        });
+    } else {
+        let gallery_max = (ui.available_height() - footer).clamp(0.0, 560.0);
+        layout_menu(app, ui, "slide.new", gallery_max);
+        new_slide_actions(app, ui);
+    }
+}
+
+/// The actions below the New Slide gallery.
+fn new_slide_actions(app: &mut SlideApp, ui: &mut Ui) {
     ui.separator();
     if ui.button("Duplicate Selected Slides").clicked() {
         run(app, "slide.duplicate", json!({}));

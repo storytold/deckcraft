@@ -145,6 +145,29 @@ fn new_slide_actions_stay_reachable_in_a_short_viewport() {
     }
 }
 
+#[test]
+fn new_slide_layouts_and_actions_are_reachable_in_a_very_short_viewport() {
+    let (mut h, _) = harness_with_layouts_at(76, 160.0);
+    click(&mut h, "New Slide options");
+    let first =
+        h.query_all_by_label("Title Slide").map(|n| n.rect()).find(|r| r.min.y >= 0.0 && r.max.y <= 160.0).expect("the first layout is on screen");
+    h.hover_at(first.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -40_000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(10);
+    let last = h
+        .query_all_by_label("Reuse Slides (Keep Source Formatting)…")
+        .map(|n| n.rect())
+        .find(|r| r.min.y >= 0.0 && r.max.y <= 160.0)
+        .expect("the last action is reachable");
+    assert!(last.max.y <= 160.0, "the last action is on screen: {last:?}");
+}
+
 /// Keyboard entry must recognize either named half as the menu's origin. In particular, Up
 /// enters at the last item rather than letting spatial focus navigation escape into the ribbon.
 #[test]
