@@ -154,17 +154,23 @@ impl MatchIndex {
             Self::Strict { exact, geom, crop } => {
                 let exact_key = (k.clone(), content_hash(sa));
                 let geom_key = outlined(sa).then(|| (k.clone(), geom_hash(sa)));
-                let crop_key = picture(sa).then(|| (k, crop_hash(sa)));
+                let crop_key = picture(sa).then(|| (k.clone(), crop_hash(sa)));
                 let j = first(exact.get(&exact_key), sa, b)
                     .into_iter()
                     .chain(geom_key.as_ref().and_then(|k| first(geom.get(k), sa, b)))
                     .chain(crop_key.as_ref().and_then(|k| first(crop.get(k), sa, b)))
                     .min()?;
-                remove(exact.get_mut(&exact_key), j);
-                if let Some(k) = &geom_key {
+                // Remove with the chosen shape's keys: `insert` filed it under those, and a
+                // geometry-only or crop-only match has different content hashes from `sa`.
+                let sb = b.shapes.get(j)?;
+                let exact_remove = (k.clone(), content_hash(sb));
+                let geom_remove = outlined(sb).then(|| (k.clone(), geom_hash(sb)));
+                let crop_remove = picture(sb).then(|| (k, crop_hash(sb)));
+                remove(exact.get_mut(&exact_remove), j);
+                if let Some(k) = &geom_remove {
                     remove(geom.get_mut(k), j);
                 }
-                if let Some(k) = &crop_key {
+                if let Some(k) = &crop_remove {
                     remove(crop.get_mut(k), j);
                 }
                 Some(j)

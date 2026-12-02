@@ -628,6 +628,21 @@ fn same_name_skips_an_incompatible_candidate() {
 }
 
 #[test]
+fn a_geometry_match_does_not_leave_the_candidate_for_another_shape() {
+    let geo = |id, g| Shape { geom: deckcraft_model::Geom::preset(g), ..shape(id, "Box") };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![geo(1, "ellipse"), geo(2, "rect")];
+    b.shapes = vec![geo(3, "rect")];
+    let pairs = morph_pairs(&a, &b);
+    assert_eq!(pairs, [(ShapeId(1), ShapeId(3))], "the candidate is paired once");
+    let mut b_ids: Vec<_> = pairs.iter().map(|p| p.1).collect();
+    b_ids.sort();
+    b_ids.dedup();
+    assert_eq!(b_ids.len(), pairs.len(), "no b shape is used twice");
+}
+
+#[test]
 fn same_name_pairs_a_picture_after_an_incompatible_same_media_candidate() {
     let mut a = Slide::default();
     let mut b = Slide::default();
