@@ -403,7 +403,8 @@ pub struct DirectPrint {
     printers: Option<Vec<craft::print::Printer>>,
     printer: String,
     copies: String,
-    job: Option<Arc<std::sync::mpsc::Receiver<Result<String, String>>>>,
+    /// The job being sent: the printer it went to, and its result.
+    job: Option<(String, Arc<std::sync::mpsc::Receiver<Result<String, String>>>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -420,14 +421,14 @@ impl Default for DirectPrint {
 fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckcraft_model::Presentation, slides: Option<&Vec<usize>>) {
     let dp = &mut bs.direct_print;
     if dp.printers.is_none() {
-        let printers = craft::print::printers();
+        let printers = craft::print::printer_queues();
         dp.printer = printers.iter().find(|p| p.default).or(printers.first()).map(|p| p.name.clone()).unwrap_or_default();
         dp.printers = Some(printers);
     }
-    if let Some(rx) = &dp.job {
+    if let Some((sent_to, rx)) = &dp.job {
         match rx.try_recv() {
             Ok(Ok(message)) => {
-                app.set_status(format!("Sent to {}: {message}", dp.printer));
+                app.set_status(format!("Sent to {sent_to}: {message}"));
                 dp.job = None;
             }
             Ok(Err(e)) => {
@@ -454,7 +455,7 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
                 std::thread::spawn(move || {
                     let _ = tx.send(craft::print::submit(&bytes, &job).map_err(|e| e.to_string()));
                 });
-                dp.job = Some(Arc::new(rx));
+                dp.job = Some((dp.printer.clone(), Arc::new(rx)));
                 app.set_status(format!("Sending to {}…", dp.printer));
             }
             Err(e) => app.set_status(format!("Couldn't make the pages to print: {e}")),
