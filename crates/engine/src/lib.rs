@@ -885,6 +885,11 @@ fn clamp_selection(st: &mut DocState) {
     }
     let ids: Vec<ShapeId> = st.selection.shapes.iter().copied().filter(|id| st.shape(*id).is_some()).collect();
     st.selection.shapes = ids;
+    // A cell range belongs to its table while that table is the selection: selecting anything else
+    // (another table, a new slide's shapes) ends it, so table commands don't act on a stale range.
+    if st.selection.cells.is_some_and(|(table, _, _)| st.selection.shapes != [table]) {
+        st.selection.cells = None;
+    }
     if let Some(t) = &st.selection.text
         && !t.notes
         && st.shape(t.shape).is_none()

@@ -1813,6 +1813,21 @@ fn editing_a_cell_ends_the_selected_cell_range() {
     assert!(s.doc().unwrap().shape(id).is_none(), "the table is deleted");
 }
 
+/// A cell range belongs to its table: once another table is selected (here one inserted on a new
+/// slide), table commands act on that table, not on the old range's (#2535).
+#[test]
+fn a_new_selection_ends_another_tables_cell_range() {
+    let mut s = session();
+    s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 280, 300, 60]})).unwrap();
+    s.execute("table.selectCells", &json!({"from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 100, 300, 60]})).unwrap()["id"].as_u64().unwrap();
+    let id = deckcraft_model::ShapeId(id as u32);
+    let before = table_of(&s, id).style;
+    s.execute("table.style", &json!({"style": "none"})).unwrap();
+    assert_ne!(table_of(&s, id).style, before, "the inserted table takes the style");
+}
+
 #[test]
 fn dragging_across_cells_selects_a_range_of_cells() {
     let mut s = session();
