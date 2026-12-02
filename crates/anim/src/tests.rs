@@ -575,11 +575,36 @@ fn morph_pairs_leaves_unrelated_text_boxes_alone() {
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
     let xs: Vec<(&str, f64)> = f.shapes.iter().map(|(s, _)| (s.name.as_str(), s.xfrm.map_or(f64::NAN, |x| x.x))).collect();
     assert_eq!(xs, [("TextBox 1", 0.0), ("TextBox 2", 400.0)]);
-    // Empty shapes of one kind and geometry still pair, and a named text box keeps its partner.
+    // Empty shapes of one kind and geometry still pair. A shared name is not enough when the
+    // text differs: the text boxes fade in place and only the rectangles pair (#2467).
     a.shapes.push(shape(3, "Rect A"));
     b.shapes.push(shape(4, "Rect B"));
     b.shapes[0].name = "TextBox 1".into();
-    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(2)), (ShapeId(3), ShapeId(4))]);
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(3), ShapeId(4))]);
+}
+
+#[test]
+fn same_name_changed_text_fades_in_place() {
+    // #2467: the same name is not enough when the text changed; only `!!` forces a pair.
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let tb = |id, x, text| Shape { xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)), text: Some(TextBody::from_text(text)), ..shape(id, "Text Box 1") };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![tb(1, 0.0, "Before")];
+    b.shapes = vec![tb(2, 400.0, "After")];
+    assert!(morph_pairs(&a, &b).is_empty(), "a changed text must not pair");
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let s = f.mix;
+    assert_eq!(f.shapes.len(), 2);
+    // The old box fades out where it was and the new one fades in where it is: no travel to 200.
+    assert_eq!(f.shapes[0].0.text.as_ref().map(|t| t.text()).as_deref(), Some("Before"));
+    assert!(f.shapes[0].1);
+    assert_eq!(f.shapes[0].0.xfrm.unwrap().x, 0.0);
+    assert_eq!(f.shapes[1].0.text.as_ref().map(|t| t.text()).as_deref(), Some("After"));
+    assert!(!f.shapes[1].1);
+    assert_eq!(f.shapes[1].0.xfrm.unwrap().x, 400.0);
+    assert!((f.opacity_of(f.shapes[0].0.id) - (1.0 - s)).abs() < 1e-9);
+    assert!((f.opacity_of(f.shapes[1].0.id) - s).abs() < 1e-9);
 }
 
 #[test]
@@ -668,12 +693,14 @@ fn morph_frame_moves_blends_and_fades() {
 }
 
 #[test]
-fn morph_frame_cross_fades_changed_content() {
+fn forced_name_cross_fades_changed_content() {
+    // #2467: `!!` forces a pair even when the text changed; the two cross-fade on the moving box.
     let p = deckcraft_model::defaults::new_presentation(None);
     let mut a = Slide::default();
     let mut b = Slide::default();
-    a.shapes = vec![Shape { text: Some(TextBody::from_text("Before")), ..shape(1, "T") }];
-    b.shapes = vec![Shape { text: Some(TextBody::from_text("After")), ..shape(1, "T") }];
+    a.shapes = vec![Shape { text: Some(TextBody::from_text("Before")), ..shape(1, "!!T") }];
+    b.shapes = vec![Shape { text: Some(TextBody::from_text("After")), ..shape(1, "!!T") }];
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(1))]);
     let f = morph_frame(&p, &a, &b, 0.25, &|_| false);
     // The new text under the fading old one, both on the moving box.
     assert_eq!(f.shapes.len(), 2);
@@ -689,8 +716,8 @@ fn morph_frame_lists_texts_for_words_and_characters() {
     let p = deckcraft_model::defaults::new_presentation(None);
     let mut a = Slide::default();
     let mut b = Slide::default();
-    a.shapes = vec![Shape { text: Some(TextBody::from_text("The Science")), ..shape(1, "T") }];
-    b.shapes = vec![Shape { text: Some(TextBody::from_text("Science rocks")), ..shape(1, "T") }];
+    a.shapes = vec![Shape { text: Some(TextBody::from_text("The Science")), ..shape(1, "!!T") }];
+    b.shapes = vec![Shape { text: Some(TextBody::from_text("Science rocks")), ..shape(1, "!!T") }];
     for (option, want) in [("objects", None), ("words", Some(false)), ("characters", Some(true))] {
         b.transition = Some(Transition { kind: "morph".into(), option: option.into(), ..Default::default() });
         let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
@@ -713,6 +740,7 @@ fn morph_frame_morphs_the_outline_of_a_changed_geometry() {
     let geo = |s: Shape, g: &str| Shape { geom: deckcraft_model::Geom::preset(g), ..s };
     a.shapes = vec![solid(geo(shape(1, "Form"), "ellipse"), 0)];
     b.shapes = vec![solid(Shape { xfrm: Some(Xfrm::new(300.0, 100.0, 100.0, 100.0)), ..geo(shape(1, "Form"), "star5") }, 200)];
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(1))], "a geometry change still pairs");
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
     // One shape: the new one, on the moving box, its colour blending and its outline listed to morph.
     assert_eq!(f.shapes.len(), 1);
@@ -1101,6 +1129,7 @@ fn same_text_morphs_even_by_objects() {
     let mut b = Slide::default();
     a.shapes = vec![titled(1, 100.0, 60.0, "TEST")];
     b.shapes = vec![titled(2, 40.0, 44.0, "TEST")];
+    assert_eq!(morph_pairs(&a, &b).len(), 1, "the shapes with the shared text pair");
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
     assert_eq!(f.text.len(), 1, "the shared text morphs");
     assert!(!f.text[0].chars);
@@ -1228,16 +1257,17 @@ fn morph_of_large_slides_stays_linear() {
     // Text no shape on the other slide shares: every pass looks for a partner and finds none.
     a.shapes = (0..n).map(|i| Shape { text: text(i, "a"), ..shape(i + 1, "") }).collect();
     b.shapes = (0..n).map(|i| Shape { text: text(i, "b"), ..shape(n + i + 1, "") }).collect();
-    // One named pair at opposite ends.
+    // One named pair at opposite ends with the same content.
     a.shapes[0].name = "Logo".into();
     b.shapes[n as usize - 1].name = "Logo".into();
+    b.shapes[n as usize - 1].text = a.shapes[0].text.clone();
     // No wall-clock bound (it would flake on a loaded runner): at this size a quadratic pairing
     // takes minutes, so a regression shows as a test that hangs rather than a failed assertion.
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(2 * n))]);
     let p = deckcraft_model::defaults::new_presentation(None);
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
-    // Every shape fades in place; the named pair differs in text, so it cross-fades as two.
-    assert_eq!(f.shapes.len(), 2 * n as usize);
+    // Every other shape fades in place; the named pair has the same content and moves as one.
+    assert_eq!(f.shapes.len(), 2 * n as usize - 1);
 }
 
 #[test]

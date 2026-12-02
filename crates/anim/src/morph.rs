@@ -13,9 +13,12 @@ fn text_of(s: &Shape) -> String {
 }
 
 /// Pairs of (shape on `a`, shape on `b`) that Morph animates from one to the other: first by
-/// `!!name` (forced match), then by exact name, then by the same kind and text, then by the same
-/// kind and preset geometry if neither carries text. A text box with neither a name nor its text on
-/// the other slide stays unpaired and fades in place, as in PowerPoint (#119). Each shape is used
+/// `!!name` (forced match), then by exact name when the two are the same object, then by the same
+/// kind and text, then by the same kind and preset geometry if neither carries text and they are
+/// the same object. The same object means the same content, or a difference only in what Morph
+/// interpolates (a geometry or a picture's crop): different text, pictures or kinds fade in place
+/// unless the name starts with `!!` (#2467). A text box with neither a name nor its text on the
+/// other slide stays unpaired and fades in place, as in PowerPoint (#119). Each shape is used
 /// once; top-level shapes only (groups move whole).
 ///
 /// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
@@ -34,8 +37,10 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
         Some(g) if t.trim().is_empty() => Some(MorphKey::Geom(s.kind_name(), g.to_string())),
         _ => None,
     };
-    let passes: [&dyn Fn(&Shape, &str) -> Option<MorphKey>; 4] = [&forced, &named, &same_text, &same_geom];
-    for key in passes {
+    // Forced names pair anything; ordinary names and the geometry fallback pair only the same
+    // object; the text pass keeps pairing shapes that share their text (#316).
+    let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 4] = [(&forced, false), (&named, true), (&same_text, false), (&same_geom, false)];
+    for (key, strict) in passes {
         // Unused shapes of `b` by key, in slide order: the front of each queue is the first unused
         // match, which is the one a search through `b` would find.
         let mut index: HashMap<MorphKey, VecDeque<usize>> = HashMap::new();
@@ -55,8 +60,16 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 continue;
             }
             let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            let Some(j) = index.get_mut(&k).and_then(VecDeque::pop_front) else { continue };
+            // Peek at the first unused candidate. A candidate that is not the same object is not
+            // marked used, so a later pass can still pair it; the pass stays linear.
+            let Some(&j) = index.get(&k).and_then(|q| q.front()) else { continue };
             let Some(sb) = b.shapes.get(j) else { continue };
+            if strict && !morph_match(sa, sb) {
+                continue;
+            }
+            if index.get_mut(&k).and_then(VecDeque::pop_front).is_none() {
+                continue;
+            }
             if let Some(u) = used_a.get_mut(i) {
                 *u = true;
             }
@@ -215,6 +228,13 @@ fn crop_of(s: &Shape) -> [f64; 4] {
 /// Whether two pictures differ in their crop only (apart from box and fill), so the crop can morph.
 fn recropped(a: &Shape, b: &Shape) -> bool {
     matches!(a.kind, ShapeKind::Picture { .. }) && crop_of(a) != crop_of(b) && uncropped(a) == uncropped(b)
+}
+
+/// Whether two shapes are the same object for Morph matching: their content matches, or differs
+/// only in a property Morph interpolates (a geometry or a picture's crop). A different text,
+/// picture or kind is another object; it fades in place unless its name starts with `!!` (#2467).
+fn morph_match(a: &Shape, b: &Shape) -> bool {
+    content(a) == content(b) || reshaped(a, b) || recropped(a, b)
 }
 
 /// The crop (left, top, right, bottom) of a picture morphing from box `xa` cropped by `ca` to box
