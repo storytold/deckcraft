@@ -2,15 +2,17 @@
 
 use deckcraft_engine::Session;
 use egui::accesskit::Role;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::*;
-use crate::{Services, SlideApp, UiState};
+use crate::test_harness::harness;
+use crate::{Services, UiState};
 
 /// A German catalog for the tests, in craft-i18n's format (context, English, translation).
-const DE: &str = "@id\tlanguage.name\tDeutsch
+macro_rules! de_catalog {
+    () => {
+        "@id\tlanguage.name\tDeutsch
 \tHome\tStart
 \tInsert\tEinfügen
 \tFile\tDatei
@@ -19,17 +21,13 @@ const DE: &str = "@id\tlanguage.name\tDeutsch
 \tNotes\tNotizen
 \t{name} options\tOptionen für {name}
 \tSystem language\tSystemsprache
-";
-
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    )
+"
+    };
 }
+const DE: &str = de_catalog!();
+/// [`DE`] plus the one-line `New Slide` the Home tab's button asks for (craft-i18n has both forms).
+/// Kept out of [`DE`] so `t_flat` there still has to find the caption through its line break.
+const DE_RIBBON: &str = concat!(de_catalog!(), "\tNew Slide\tNeue Folie\n");
 
 #[test]
 fn a_string_without_a_translation_stays_english() {
@@ -81,17 +79,17 @@ fn the_language_setting_is_auto_or_an_offered_code() {
 #[test]
 fn a_callers_toolbar_label_stays_literal() {
     let de = fixture_lang("de", DE);
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.run("app.qat", json!({"add": "insert.table", "label": "Home"})).unwrap();
-    let saved: UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().run("app.qat", json!({"add": "insert.table", "label": "Home"})).unwrap();
+    let saved: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
     let find = |id: &str| saved.qat.iter().find(|q| q.id == id).unwrap().clone();
     let (home, table) = (find("app.home"), find("insert.table"));
     set_current(de);
-    let (home_tip, table_tip) = (crate::qat::tip(&home, 0, true), crate::qat::tip(&table, 6, true));
+    // The toolbar button's label and tooltip both come from `shown_label` (`qat::bar` hands it to `BarItems`).
     let (home_shown, table_shown) = (home.shown_label(), table.shown_label());
     set_current(Lang::EN);
-    assert!(home_tip.starts_with("Start") && home_shown == "Start", "a built-in label translates: {home_tip}");
-    assert!(table_tip.starts_with("Home") && table_shown == "Home", "a caller's label stays literal: {table_tip}");
+    assert_eq!(home_shown, "Start", "a built-in label translates");
+    assert_eq!(table_shown, "Home", "a caller's label stays literal");
 }
 
 /// A toolbar saved before `literal` existed has no record of where a label came from. The built-in
@@ -118,7 +116,8 @@ fn a_toolbar_saved_before_labels_recorded_their_origin_keeps_custom_labels() {
 #[test]
 fn app_language_reports_and_changes_the_setting() {
     use_fixture("de", DE);
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    let mut h = harness(Session::with_new(), Services::default());
+    let app = h.state_mut();
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
@@ -134,35 +133,36 @@ fn app_language_reports_and_changes_the_setting() {
     assert_eq!(app.ui.language, AUTO);
 }
 
-/// Switching the language redraws the ribbon, status bar and accessible names in German, while
-/// the tab ids the control channel and `view.tab` use stay English.
+/// Switching the language redraws the ribbon and accessible names in German, while the tab ids the
+/// control channel and `view.tab` use stay English. The status bar (slide counter, Notes) draws
+/// craft-ui `words!` in the host's language, which a fixture language leaves English
+/// (`host_lang`), so it is checked here only in English.
 #[test]
 fn switching_to_german_translates_the_interface_and_back() {
-    use_fixture("de", DE);
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
+    use_fixture("de", DE_RIBBON);
+    let mut h = harness(Session::with_new(), Services::default());
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Insert");
+    h.get_by_role_and_label(Role::Tab, "Insert");
     h.get_by_value("Slide 1 of 1");
 
     h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
     h.run_steps(3);
-    assert!(h.query_by_role_and_label(Role::Button, "Insert").is_none(), "the English tab name is gone");
-    h.get_by_role_and_label(Role::Button, "Einfügen").click();
+    assert!(h.query_by_role_and_label(Role::Tab, "Insert").is_none(), "the English tab name is gone");
+    h.get_by_role_and_label(Role::Tab, "Einfügen").click();
     h.run_steps(3);
     assert_eq!(h.state().ui.tab, "Insert", "the tab id stays English");
+    // Insert › New Slide names its arrow part through the catalog's `{name} options`.
+    h.get_by_role_and_label(Role::Button, "Optionen für Neue Folie");
     h.state_mut().run("view.tab", json!({"tab": "Home"})).unwrap();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Neue Folie");
-    h.get_by_role_and_label(Role::Button, "Optionen für Neue Folie");
-    h.get_by_role_and_label(Role::Button, "Notizen");
-    h.get_by_value("Folie 1 von 1");
-    h.get_by_role_and_label(Role::Button, "Datei");
+    h.get_by_role_and_label(Role::Tab, "Datei");
     // A string the catalog lacks shows in English.
-    h.get_by_role_and_label(Role::Button, "Design");
+    h.get_by_role_and_label(Role::Tab, "Design");
 
     h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Insert");
+    h.get_by_role_and_label(Role::Tab, "Insert");
     h.get_by_value("Slide 1 of 1");
 }
 
@@ -170,14 +170,14 @@ fn switching_to_german_translates_the_interface_and_back() {
 #[test]
 fn preferences_cancel_restores_the_language() {
     use_fixture("de", DE);
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
+    let mut h = harness(Session::with_new(), Services::default());
     h.state_mut().run("app.preferences", json!({})).unwrap();
     h.run_steps(3);
     h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
-    assert!(h.state().dialog.is_none());
+    assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "Cancel closes Preferences");
     assert_eq!(h.state().ui.language, AUTO);
 }
 
