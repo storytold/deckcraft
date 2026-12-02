@@ -22,7 +22,8 @@ fn text_of(s: &Shape) -> String {
 /// once; top-level shapes only (groups move whole).
 ///
 /// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
-/// pass: matching costs the sum of the two shape lists, not their product.
+/// pass: matching costs the sum of the two shape lists, plus a scan of the shapes sharing a key
+/// on a strict pass, never the product of the two lists.
 pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
     let mut used_a = vec![false; a.shapes.len()];
@@ -60,16 +61,14 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 continue;
             }
             let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            // Peek at the first unused candidate. A candidate that is not the same object is not
-            // marked used, so a later pass can still pair it; the pass stays linear.
-            let Some(&j) = index.get(&k).and_then(|q| q.front()) else { continue };
+            // A strict pass takes the first candidate that is the same object, looking past those
+            // that are not; a rejected candidate stays in the queue for another shape of `a` and
+            // for a later pass, and only the one paired is removed.
+            let Some(q) = index.get_mut(&k) else { continue };
+            let pick = if strict { q.iter().copied().find(|&j| b.shapes.get(j).is_some_and(|sb| morph_match(sa, sb))) } else { q.front().copied() };
+            let Some(j) = pick else { continue };
+            q.retain(|&x| x != j);
             let Some(sb) = b.shapes.get(j) else { continue };
-            if strict && !morph_match(sa, sb) {
-                continue;
-            }
-            if index.get_mut(&k).and_then(VecDeque::pop_front).is_none() {
-                continue;
-            }
             if let Some(u) = used_a.get_mut(i) {
                 *u = true;
             }

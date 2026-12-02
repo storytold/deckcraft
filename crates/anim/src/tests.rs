@@ -608,6 +608,26 @@ fn same_name_changed_text_fades_in_place() {
 }
 
 #[test]
+fn same_name_skips_an_incompatible_candidate() {
+    // #2467 review: a `Box` that changed its text must not block a later empty `Box` ellipse
+    // from pairing with the empty `Box` rectangle of the old slide.
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![Shape { geom: deckcraft_model::Geom::preset("rect"), ..shape(1, "Box") }];
+    b.shapes = vec![
+        Shape { text: Some(TextBody::from_text("Hi")), ..shape(2, "Box") },
+        Shape { geom: deckcraft_model::Geom::preset("ellipse"), ..shape(3, "Box") },
+    ];
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(3))], "the empty ellipse is the same object");
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    // One morphing shape (the ellipse) plus the text-bearing rectangle fading in.
+    assert_eq!(f.shapes.iter().filter(|(_, old)| !old).count(), 2);
+    assert_eq!(f.paths.len(), 1, "the rectangle turns into the ellipse");
+    assert_eq!(f.paths[0].from, deckcraft_model::Geom::preset("rect"));
+}
+
+#[test]
 fn same_name_pictures_with_different_images_fade_in_place() {
     // #2467: the same name is not enough when the picture changed; the geometry fallback must not
     // pair them either.
