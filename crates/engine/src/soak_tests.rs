@@ -70,8 +70,34 @@ fn rss_bytes() -> Option<u64> {
     memory_stats::memory_stats().map(|m| m.physical_mem as u64)
 }
 
-/// RSS growth allowed between the warmed-up start and the end of a soak. Generous: `cargo test`
-/// threads share the process, so other tests' allocations count too.
+/// Whether this process may run the named soak itself, so its memory reading is its own.
+///
+/// The reading is for the whole process, and plain `cargo test` runs every test of the crate on
+/// threads of one process, so other tests' allocations would count against the budget. nextest
+/// runs each test in its own process (and sets `NEXTEST`). Anywhere else the test runs itself again
+/// in a child process of its own, which takes this branch, and fails if the child does.
+fn alone(test: &str) -> bool {
+    const MARK: &str = "DECKCRAFT_SOAK_ALONE";
+    if std::env::var_os("NEXTEST").is_some() || std::env::var_os(MARK).is_some() {
+        return true;
+    }
+    let path = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary path"))
+        .args(["--exact", &format!("{path}::{test}"), "--include-ignored", "--test-threads=1", "--nocapture"])
+        .env(MARK, "1")
+        .output()
+        .expect("run the soak in its own process");
+    assert!(
+        out.status.success(),
+        "soak {test} failed in its own process:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+/// RSS growth allowed between the warmed-up start and the end of a soak, with the test alone in
+/// its process (see `alone`).
 const MAX_RSS_GROWTH: u64 = 256 << 20;
 
 fn doc(s: &Session) -> Option<deckcraft_model::Presentation> {
@@ -170,6 +196,9 @@ fn steps(default: usize) -> usize {
 
 #[test]
 fn soak_random_edits_keep_the_document_valid() {
+    if !alone("soak_random_edits_keep_the_document_valid") {
+        return;
+    }
     for seed in [1, 0xDEC0_C2AF, 42, 7_777_777] {
         soak(seed, steps(400));
     }
@@ -178,6 +207,9 @@ fn soak_random_edits_keep_the_document_valid() {
 #[test]
 #[ignore = "long soak; set DECKCRAFT_SOAK_STEPS"]
 fn soak_long() {
+    if !alone("soak_long") {
+        return;
+    }
     let seed = std::env::var("DECKCRAFT_SOAK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x5EED);
     soak(seed, steps(20_000));
 }
