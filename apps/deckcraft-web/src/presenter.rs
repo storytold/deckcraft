@@ -167,6 +167,7 @@ impl PopupApp {
             slides: GridSource::Pictures(&slides),
             // The popup's show is not full screen on a display of the app's choosing.
             swap: false,
+            full_screen: None,
         };
         let mut out = Vec::new();
         presenter_body(ui, cx, &model, &mut out);

@@ -74,6 +74,9 @@ pub struct UiState {
     pub presenter_view: bool,
     /// Where Presenter View's window was left: outer position and inner size in physical pixels.
     pub presenter_window: Option<[i32; 4]>,
+    /// Presenter View fills its display, as it does unless the presenter took it out of full screen; `presenter_window`
+    /// keeps where it goes then.
+    pub presenter_fullscreen: bool,
     /// The slide show display selected in Set Up Slide Show (also updated by Swap Displays): its
     /// index in the display list then, and the display itself (`show_display_id`), which finds it
     /// again after displays are re-plugged or reordered ([`crate::displays::Displays::find`]).
@@ -120,6 +123,7 @@ impl Default for UiState {
             recent: vec![],
             presenter_view: true,
             presenter_window: None,
+            presenter_fullscreen: true,
             show_display: None,
             show_display_id: None,
             show_keep_cursor: false,

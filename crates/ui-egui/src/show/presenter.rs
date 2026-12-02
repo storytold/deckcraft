@@ -44,15 +44,32 @@ pub(super) fn show_settled(ctx: &egui::Context, show: &Show, displays: &crate::d
     fills || !(0.0..SETTLE_SECS).contains(&(now - show.settle_from))
 }
 
+/// What Presenter View's window reports in the second after it was asked to enter or leave full screen is not yet the
+/// answer.
+const FULL_SCREEN_SETTLE_SECS: f64 = 1.0;
+
 /// Moves Presenter View's window (`viewport`) to `show.presenter_place` once the show fills its display
-/// ([`show_settled`]; one pass to move it, the next to size it at the new display's scale), else notes where it is
-/// (`show.presenter_at`).
-fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, displays: &crate::displays::Displays, now: f64) {
+/// ([`show_settled`]; out of full screen first, then one pass to move it and the next to size it at the new display's
+/// scale), then takes it full screen there when `full`. Else notes where it is (`show.presenter_at`), and takes it full
+/// screen once when `full` and it was not placed.
+fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, displays: &crate::displays::Displays, now: f64, full: bool) {
     let info = ctx.input(|i| i.raw.viewports.get(&viewport).cloned()).unwrap_or_default();
+    let full_screen = |show: &mut Show, on: bool| {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(on));
+        show.presenter_full_sent = Some(now);
+        ctx.request_repaint_of(viewport);
+    };
     let ppp = info.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or_else(|| ctx.pixels_per_point());
     let points = |px: i32| px as f32 / ppp;
     match show.presenter_place {
         Some((_, false)) if !show_settled(ctx, show, displays, now) || show.presenter_open.is_some_and(|t| now - t < MOVE_AFTER_SECS) => {
+            ctx.request_repaint_of(viewport);
+        }
+        // A window in full screen does not move: it leaves full screen first (Swap Displays).
+        Some((_, false)) if info.fullscreen == Some(true) => {
+            if show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS) {
+                full_screen(show, false);
+            }
             ctx.request_repaint_of(viewport);
         }
         Some((r, false)) => {
@@ -64,6 +81,13 @@ fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut S
             ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::InnerSize(egui::vec2(points(r[2]), points(r[3]))));
             show.presenter_place = None;
             show.presenter_at = Some(r);
+            if full {
+                full_screen(show, true);
+            }
+        }
+        None if full && show.presenter_full_sent.is_none() && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS) => {
+            // Not moved (one display listed, or none): full screen where the system opened it.
+            full_screen(show, true);
         }
         None => {
             // A minimized window sits far off screen.
@@ -75,6 +99,25 @@ fn place_presenter(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut S
                 show.presenter_at = Some([px(outer.min.x), px(outer.min.y), px(inner.width()), px(inner.height())]);
             }
         }
+    }
+}
+
+/// The Full screen button takes Presenter View's window into or out of full screen and saves that as the presenter's
+/// choice; a change made through the system (macOS's green button) is saved too, once the window has settled.
+fn full_screen_choice(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, ui: &mut crate::UiState, now: f64) {
+    let reported = ctx.input(|i| i.raw.viewports.get(&viewport).and_then(|v| v.fullscreen));
+    if std::mem::take(&mut show.presenter_full_toggle) {
+        let on = !reported.unwrap_or(ui.presenter_fullscreen);
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(on));
+        show.presenter_full_sent = Some(now);
+        ui.presenter_fullscreen = on;
+        return;
+    }
+    let settled = show.presenter_place.is_none()
+        && show.presenter_open.is_some_and(|t| now - t >= FULL_SCREEN_SETTLE_SECS)
+        && show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS);
+    if settled && let Some(on) = reported {
+        ui.presenter_fullscreen = on;
     }
 }
 
@@ -226,6 +269,10 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
                 swap: show.display.is_some(),
+                full_screen: show
+                    .presenter_viewport
+                    .filter(|v| *v != egui::ViewportId::ROOT)
+                    .map(|v| ui.ctx().input(|i| i.raw.viewports.get(&v).and_then(|v| v.fullscreen)).unwrap_or(app.ui.presenter_fullscreen)),
             };
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
                 .kind(ViewportWindowKind::App)
@@ -244,8 +291,10 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
-        if let Some(viewport) = viewport {
-            place_presenter(ui.ctx(), viewport, show, &app.displays, now);
+        // Presenter View in a window of its own (not a layer over the show, where there are no windows).
+        if let Some(viewport) = viewport.filter(|v| *v != egui::ViewportId::ROOT) {
+            place_presenter(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen);
+            full_screen_choice(ui.ctx(), viewport, show, &mut app.ui, now);
         }
         let mut keep = true;
         for command in out {

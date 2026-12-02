@@ -75,6 +75,9 @@ pub(crate) enum ShowCommands {
     /// Swap the displays of the full-screen show and Presenter View (#2004).
     #[command(label = "Swap Displays")]
     SwapDisplays,
+    /// Take Presenter View's own window into or out of full screen on its display.
+    #[command(label = "Full screen")]
+    PresenterFullScreen,
     /// Decrease speaker-note text size.
     #[command(label = "Smaller notes", default = "[")]
     NotesSmaller,
@@ -224,6 +227,10 @@ pub(crate) fn run_command(
         }
         TimerReset => {
             show.timer.reset(now);
+            None
+        }
+        PresenterFullScreen => {
+            show.presenter_full_toggle = true;
             None
         }
         SwapDisplays => {

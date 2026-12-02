@@ -384,6 +384,7 @@ mod tests {
                                     next: NextPic::Pending,
                                     slides: crate::show::GridSource::Pictures(&pictures),
                                     swap: false,
+                                    full_screen: None,
                                 };
                                 presenter_body(ui, cx, &model, &mut trial.sent);
                             },

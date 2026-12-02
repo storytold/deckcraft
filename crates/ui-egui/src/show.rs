@@ -115,6 +115,11 @@ pub struct Show {
     /// When Presenter View's window was opened: macOS puts a new window on the display in use
     /// and ignores a move sent as it opens, so it is moved [`presenter::MOVE_AFTER_SECS`] later.
     presenter_open: Option<f64>,
+    /// When Presenter View's window was last asked to enter or leave full screen: what it reports in the second after
+    /// that is not yet the answer.
+    presenter_full_sent: Option<f64>,
+    /// The Full screen button in Presenter View was pressed this pass.
+    presenter_full_toggle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -263,6 +268,8 @@ impl Show {
             show_move: None,
             settle_from: 0.0,
             presenter_open: None,
+            presenter_full_sent: None,
+            presenter_full_toggle: false,
         }
     }
 

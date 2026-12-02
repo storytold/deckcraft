@@ -76,6 +76,8 @@ pub struct PresenterModel<'a> {
     pub slides: GridSource<'a>,
     /// Whether Swap Displays can move the full-screen show and this window to each other's display.
     pub swap: bool,
+    /// Whether this window fills its display; `None` where it is not a window of its own (a layer, the browser popup).
+    pub full_screen: Option<bool>,
 }
 
 /// Shows presenter pictures, notes and controls.
@@ -96,6 +98,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Grid, model.grid, "All slides"),
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
+                (ShowCommands::PresenterFullScreen, model.full_screen == Some(true), "Full screen"),
             ] {
                 let title = cx.env.resolve(&Word::plain(title).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
@@ -127,6 +130,9 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 }
                 if model.swap {
                     Button::command(ShowCommands::SwapDisplays).label(Word::plain("Swap Displays")).show(ui);
+                }
+                if model.full_screen.is_some() {
+                    ToggleButton::command(ShowCommands::PresenterFullScreen).show(ui);
                 }
             });
             let aspect = slide_aspect(model.aspect);
