@@ -87,13 +87,23 @@ fn code_page(section: &[u8]) -> u16 {
     value(section, 1).filter(|(vt, _)| *vt == VT_I2).and_then(|(_, at)| u16_at(section, at)).filter(|cp| *cp != 0).unwrap_or(1252)
 }
 
+/// The smallest property value offset after `start`, or the section end ([MS-OLEPS] §2.19).
+fn value_end(section: &[u8], start: usize) -> usize {
+    let count = u32_at(section, 4).map_or(0, |n| (n as usize).min(section.len().saturating_sub(8) / 8));
+    (0..count).filter_map(|i| u32_at(section, 8 + i * 8 + 4)).map(|off| off as usize).filter(|off| *off > start).min().unwrap_or(section.len())
+}
+
 /// The string value of property `id`, decoded with `code_page` ([MS-OLEPS] §2.5, §2.7).
 fn string(section: &[u8], id: u32, code_page: u16) -> Option<String> {
     let (vt, at) = value(section, id)?;
+    let end = value_end(section, at).min(section.len());
     match vt {
         VT_LPSTR => {
             let len = u32_at(section, at)? as usize;
             let start = at.checked_add(4)?;
+            if start.checked_add(len)? > end {
+                return None;
+            }
             let bytes = section.get(start..start.checked_add(len)?)?;
             let mut text = decode_lpstr(bytes, code_page);
             if let Some(end) = text.find('\0') {
@@ -104,7 +114,11 @@ fn string(section: &[u8], id: u32, code_page: u16) -> Option<String> {
         VT_LPWSTR => {
             let units = u32_at(section, at)? as usize;
             let start = at.checked_add(4)?;
-            let bytes = section.get(start..start.checked_add(units.checked_mul(2)?)?)?;
+            let len = units.checked_mul(2)?;
+            if start.checked_add(len)? > end {
+                return None;
+            }
+            let bytes = section.get(start..start.checked_add(len)?)?;
             let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
             Some(String::from_utf16_lossy(&units))
         }
@@ -164,5 +178,26 @@ mod tests {
         section[20..24].copy_from_slice(&1u32.to_le_bytes());
         section[24..26].copy_from_slice(&[b'A', 0]);
         assert_eq!(string(&section, 2, 1252).as_deref(), Some("A"));
+    }
+
+    /// [MS-OLEPS] §2.19: a value's declared length must not run into the next property value.
+    #[test]
+    fn property_strings_do_not_overlap_another_value() {
+        let mut section = vec![0u8; 60];
+        section[0..4].copy_from_slice(&60u32.to_le_bytes()); // size
+        section[4..8].copy_from_slice(&2u32.to_le_bytes()); // two properties
+        section[8..12].copy_from_slice(&2u32.to_le_bytes()); // title
+        section[12..16].copy_from_slice(&32u32.to_le_bytes());
+        section[16..20].copy_from_slice(&3u32.to_le_bytes()); // subject
+        section[20..24].copy_from_slice(&44u32.to_le_bytes());
+        // The title declares eight bytes from 40, but the subject starts at 44.
+        section[32..36].copy_from_slice(&0x001Eu32.to_le_bytes()); // VT_LPSTR
+        section[36..40].copy_from_slice(&8u32.to_le_bytes());
+        section[40..48].copy_from_slice(b"ABCDEFGH");
+        section[44..48].copy_from_slice(&VT_LPWSTR.to_le_bytes()); // the subject's type
+        section[48..52].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(string(&section, 2, 1252), None);
+        // The subject itself is still readable.
+        assert_eq!(string(&section, 3, 1252).as_deref(), Some(""));
     }
 }
