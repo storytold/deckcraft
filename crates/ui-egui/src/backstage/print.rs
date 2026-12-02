@@ -21,6 +21,8 @@ use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, PaintShape};
 use craft::ui::style::{Corners, DataColor, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use egui::{Color32, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+#[cfg(not(target_arch = "wasm32"))]
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The slides the Print page prints, in order (0-based).
@@ -95,7 +97,7 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
             let good_range = slides.as_ref().is_ok_and(|slides| !slides.is_empty());
             #[cfg(not(target_arch = "wasm32"))]
-            let direct = app.host.files().can_pick();
+            let direct = app.print_spool.is_some();
             #[cfg(target_arch = "wasm32")]
             let direct = false;
             #[cfg(not(target_arch = "wasm32"))]
@@ -103,11 +105,23 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
                 direct_print(app, ui, bs, &doc, slides.as_ref().ok().filter(|slides| !slides.is_empty()));
             }
             if !direct {
-                let detail = "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer.";
+                let browser = app.services.browser_print.is_some();
+                let detail = if browser {
+                    "Opens the browser print dialog for the selected slides."
+                } else {
+                    "DeckCraft prints through a PDF, ready to open in your browser or PDF viewer."
+                };
                 if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
                     && let Ok(slides) = &slides
                 {
                     app.print_pdf(print_params(bs, slides));
+                }
+                if browser
+                    && let Ok(slides) = &slides
+                    && !slides.is_empty()
+                    && Link::new("Export PDF instead").show(ui).clicked()
+                {
+                    app.export_as("pdf", print_params(bs, slides));
                 }
             }
             Text::new("Settings").role(TypeRole::Heading).show(ui);
@@ -398,49 +412,48 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
 /// Printing straight to a printer: the spooler's printers, the chosen one, copies, and the job
 /// being sent on a worker thread.
 #[cfg(not(target_arch = "wasm32"))]
+type PrinterDiscovery = Rc<std::sync::mpsc::Receiver<Vec<craft::print::Printer>>>;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct DirectPrint {
     printers: Option<Vec<craft::print::Printer>>,
+    discovery: Option<PrinterDiscovery>,
     printer: String,
     copies: String,
-    /// The job being sent: the printer it went to, and its result.
-    job: Option<(String, Arc<std::sync::mpsc::Receiver<Result<String, String>>>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Default for DirectPrint {
     fn default() -> Self {
-        DirectPrint { printers: None, printer: String::new(), copies: "1".into(), job: None }
+        DirectPrint { printers: None, discovery: None, printer: String::new(), copies: "1".into() }
     }
 }
 
-/// Desktop Print: the Print button sends the job straight to the chosen printer, as PowerPoint
-/// does. On macOS `craft-print` goes through the system print path, so queues that need a
-/// sign-in use the keychain. "Open as PDF instead" keeps the PDF viewer route.
+/// Desktop Print sends the prepared PDF to the shared spooler. "Open as PDF instead" keeps the
+/// PDF viewer route, including queues whose sign-in requires the system viewer.
 #[cfg(not(target_arch = "wasm32"))]
 fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckcraft_model::Presentation, slides: Option<&Vec<usize>>) {
+    let Some(spool) = app.print_spool.clone() else { return };
     let dp = &mut bs.direct_print;
     if dp.printers.is_none() {
-        let printers = craft::print::printer_queues();
-        dp.printer = printers.iter().find(|p| p.default).or(printers.first()).map(|p| p.name.clone()).unwrap_or_default();
-        dp.printers = Some(printers);
-    }
-    if let Some((sent_to, rx)) = &dp.job {
-        match rx.try_recv() {
-            Ok(Ok(message)) => {
-                app.set_status(format!("Sent to {sent_to}: {message}"));
-                dp.job = None;
-            }
-            Ok(Err(e)) => {
-                app.set_status(format!("Couldn't print: {e}"));
-                dp.job = None;
+        let discovery = dp.discovery.get_or_insert_with(|| Rc::new(spool.discover()));
+        match discovery.try_recv() {
+            Ok(printers) => {
+                dp.printer = printers.iter().find(|p| p.default).or(printers.first()).map(|p| p.name.clone()).unwrap_or_default();
+                dp.printers = Some(printers);
+                dp.discovery = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => dp.job = None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                dp.printers = Some(Vec::new());
+                dp.discovery = None;
+                app.set_status("Couldn't find printers");
+            }
         }
     }
     let copies = dp.copies.trim().parse::<u32>().ok().filter(|c| (1..=999).contains(c));
-    let sending = dp.job.is_some();
+    let sending = app.print_receipt.is_some();
     let ready = slides.is_some() && !sending && !dp.printer.is_empty() && copies.is_some();
     let detail = if sending { "Sending the job to the printer…" } else { "Sends the slides straight to the printer chosen below." };
     if task_row(ui, Icon::Print, "Print", "Print", detail, ready)
@@ -451,11 +464,8 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
                 let dp = &mut bs.direct_print;
                 let title = app.session.active().map(|d| d.title()).unwrap_or_else(|| "DeckCraft".into());
                 let job = craft::print::Job { printer: Some(dp.printer.clone()), copies, collate: true, title, ..Default::default() };
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(craft::print::submit(&bytes, &job).map_err(|e| e.to_string()));
-                });
-                dp.job = Some((dp.printer.clone(), Arc::new(rx)));
+                app.print_receipt = Some((dp.printer.clone(), spool.submit(bytes, job)));
+                ui.ctx().request_repaint();
                 app.set_status(format!("Sending to {}…", dp.printer));
             }
             Err(e) => app.set_status(format!("Couldn't make the pages to print: {e}")),
@@ -464,7 +474,9 @@ fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckc
     let dp = &mut bs.direct_print;
     let names: Vec<String> = dp.printers.iter().flatten().map(|p| p.name.clone()).collect();
     FieldGroup::new("Printer").show(ui, |ui, _| {
-        if names.is_empty() {
+        if dp.discovery.is_some() {
+            Text::new("Finding printers…").shade(Shade::Muted).show(ui);
+        } else if names.is_empty() {
             Text::new("No printers found.").shade(Shade::Muted).show(ui);
         } else {
             let entries: Vec<_> = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect();

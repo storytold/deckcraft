@@ -257,14 +257,24 @@ impl SlideApp {
         self.submit_save(uid, None, files, &suggested, false, instance)
     }
 
-    /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
-    /// layout, slides and options) is written to the temporary folder and opened in the system's
-    /// PDF viewer, which has the printers; on the web it downloads.
+    /// File › Print: use the same PDF layout, slides and options with the host's available route.
+    /// The browser opens its print dialog when installed. Other hosts open their viewer or export.
     pub fn print_pdf(&mut self, params: Value) -> bool {
-        if self.session.active().is_none() {
-            return false;
-        }
+        let Some(active) = self.session.active() else { return false };
         let params = if params.is_object() { params } else { json!({}) };
+        if let Some(print) = self.services.browser_print.as_mut() {
+            let result = deckcraft_engine::cmd::file::pdf_bytes(&active.doc, &params).map_err(|e| e.to_string()).and_then(|bytes| print(&bytes));
+            match result {
+                Ok(()) => {
+                    self.set_status("Opening the browser print dialog");
+                    return true;
+                }
+                Err(error) => {
+                    self.set_status(format!("Couldn't open the browser print dialog: {error}"));
+                    return false;
+                }
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if !self.host.files().browser_saves() {
             return self.print_preview(params);

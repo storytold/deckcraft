@@ -195,6 +195,10 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            print_spool: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            print_receipt: None,
+            #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
             align_to: None,
@@ -218,6 +222,12 @@ impl SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cleanup_print_previews(&mut self) {
         self.print_previews.cleanup();
+    }
+
+    /// Installs the system print spool for the native desktop shell.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_direct_print(&mut self) {
+        self.print_spool = Some(craft::print::spool::Spool::new(self.host.jobs_shared().clone()));
     }
 
     /// Holds the close request until dirty presentations have passed the closing guard.
@@ -248,9 +258,30 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(spool) = self.print_spool.take() {
+                spool.shutdown();
+            }
             self.start_pending_update();
             self.cleanup_print_previews();
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_print_receipt(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+
+        let Some((printer, receipt)) = &self.print_receipt else { return };
+        let status = match receipt.try_recv() {
+            Ok(Ok(message)) => format!("Sent to {printer}: {message}"),
+            Ok(Err(error)) => format!("Couldn't print: {error}"),
+            Err(TryRecvError::Disconnected) => "Couldn't confirm whether the print job reached the printer".into(),
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+        };
+        self.print_receipt = None;
+        self.set_status(status);
     }
 
     /// Displays a transient message in the status bar.
@@ -375,6 +406,8 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_print_receipt(ctx);
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);

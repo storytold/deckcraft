@@ -618,6 +618,61 @@ fn print_previews_pages_and_prints_a_pdf() {
     assert!(std::fs::read(printed).unwrap().starts_with(b"%PDF"));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn direct_print_reports_the_spooler_failure_and_keeps_the_viewer() {
+    use craft::print::spool::{Pending, Spool, SpoolBackend};
+    use craft::print::{Error, Job, Printer};
+
+    struct RejectingPrinter;
+
+    impl SpoolBackend for RejectingPrinter {
+        fn printers(&self) -> Option<Vec<Printer>> {
+            Some(vec![Printer { name: "Test printer".into(), default: true, description: String::new(), two_sided: None }])
+        }
+
+        fn prepare(&self, pdf: Vec<u8>, job: Job) -> Pending {
+            assert!(pdf.starts_with(b"%PDF"));
+            assert_eq!(job.printer.as_deref(), Some("Test printer"));
+            Pending {
+                cancel: Box::new(|| true),
+                run: Box::new(|| Err(Error::Spool("test queue refused the print job".into()))),
+                waits_after_cancel: false,
+            }
+        }
+    }
+
+    let mut h = new_app();
+    h.state_mut().print_spool = Some(Spool::with_backend(Arc::new(craft::host::InlineJobs), Arc::new(RejectingPrinter)));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    h.run_steps(3);
+    page_button(&h, "Print").click();
+    h.run_steps(3);
+    assert!(h.state().status.as_ref().is_some_and(|(message, _)| message.contains("test queue refused the print job")));
+    assert!(h.query_by_label("Open as PDF instead").is_some());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn print_from_quick_access_opens_settings_and_job_feedback_survives_leaving() {
+    let mut h = new_app();
+    h.state_mut().enable_direct_print();
+    h.state_mut().run("app.qat", json!({"add": "app.print", "label": "Print"})).unwrap();
+    let index = h.state().ui.qat.iter().position(|q| q.id == "app.print").unwrap();
+    assert!(crate::qat::run_index(h.state_mut(), index));
+    assert_eq!(page(&h), Some(Page::Print));
+    assert!(h.state().print_receipt.is_none());
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    h.state_mut().print_receipt = Some(("Studio printer".into(), receiver));
+    h.state_mut().run("app.backstage", json!({"on": false})).unwrap();
+    assert_eq!(page(&h), None);
+    sender.send(Err("queue rejected these sheets".into())).unwrap();
+    h.run_steps(3);
+    assert!(h.state().print_receipt.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|(message, _)| message.contains("queue rejected these sheets")));
+}
+
 #[test]
 fn print_slides_follow_the_settings() {
     let mut s = Session::with_new();
