@@ -79,11 +79,7 @@ fn value(section: &[u8], id: u32) -> Option<(u32, usize)> {
 
 /// The section's code page ([MS-OLEPS] §2.18.2, property 1), or Windows-1252 when absent or zero.
 fn code_page(section: &[u8]) -> u16 {
-    value(section, 1)
-        .filter(|(vt, _)| *vt == VT_I2)
-        .and_then(|(_, at)| u16_at(section, at))
-        .filter(|cp| *cp != 0)
-        .unwrap_or(1252)
+    value(section, 1).filter(|(vt, _)| *vt == VT_I2).and_then(|(_, at)| u16_at(section, at)).filter(|cp| *cp != 0).unwrap_or(1252)
 }
 
 /// The string value of property `id`, decoded with `code_page` ([MS-OLEPS] §2.5, §2.7).
@@ -104,15 +100,39 @@ fn string(section: &[u8], id: u32, code_page: u16) -> Option<String> {
             let units = u32_at(section, at)? as usize;
             let start = at.checked_add(4)?;
             let bytes = section.get(start..start.checked_add(units.checked_mul(2)?)?)?;
-            let units: Vec<u16> =
-                bytes.chunks_exact(2).map(|c| u16::from_le_bytes(c.try_into().unwrap_or_default())).take_while(|u| *u != 0).collect();
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
             Some(String::from_utf16_lossy(&units))
         }
         _ => None,
     }
 }
 
-/// Decode an 8-bit property string; Task 2 replaces this with the section's code page.
-fn decode_lpstr(bytes: &[u8], _code_page: u16) -> String {
-    bytes.iter().copied().map(char::from).collect()
+/// Decode an 8-bit property string ([MS-OLEPS] §2.5): UTF-8 and UTF-16LE by code page,
+/// otherwise one character per byte in the declared single-byte code page.
+fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
+    match code_page {
+        65001 => String::from_utf8_lossy(bytes).into_owned(),
+        1200 => {
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            String::from_utf16_lossy(&units)
+        }
+        page => bytes.iter().copied().map(|b| craft_codepage::windows_byte(page, b)).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_lpstr;
+
+    /// [MS-OLEPS] §2.5: 1200 makes an LPSTR UTF-16LE, 65001 is UTF-8, and a missing code page
+    /// is Windows-1252.
+    #[test]
+    fn lpstr_code_pages_follow_the_property_set_header() {
+        let utf16: Vec<u8> = "Ключ".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_lpstr(&utf16, 1200), "Ключ");
+        assert_eq!(decode_lpstr("作者".as_bytes(), 65001), "作者");
+        assert_eq!(decode_lpstr(b"Caf\xe9 \x80", 0), "Café €");
+        assert_eq!(decode_lpstr("plain".as_bytes(), 932), "plain");
+        assert_eq!(decode_lpstr(b"\xff\xfe", 65001), "\u{FFFD}\u{FFFD}");
+    }
 }

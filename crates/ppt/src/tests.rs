@@ -1021,10 +1021,7 @@ fn file_with_legacy_properties() -> Vec<u8> {
         ]),
     )]);
     let doc_summary = property_set(&[
-        (
-            DOC_SUMMARY_FMTID,
-            property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Category")), (15, vt_lpstr(b"Legacy Company"))]),
-        ),
+        (DOC_SUMMARY_FMTID, property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Category")), (15, vt_lpstr(b"Legacy Company"))])),
         (USER_FMTID, property_section(&[(2, vt_lpstr(b"Wrong Category")), (15, vt_lpstr(b"Wrong Company"))])),
     ]);
     crate::cfb::build(&[
@@ -1111,4 +1108,31 @@ fn damaged_property_streams_never_panic() {
         ]);
         assert_eq!(crate::import(&bytes).unwrap().slides.len(), 1);
     }
+}
+
+/// Values use the section's code page ([MS-OLEPS] §2.5, §2.7): VT_LPWSTR is UTF-16LE; a VT_LPSTR is
+/// 8-bit in the declared page except for UTF-8 and UTF-16LE.
+#[test]
+fn property_strings_decode_by_their_declared_code_page() {
+    let (cu, doc, pics) = streams(0xE391_C05F);
+    let summary = property_set(&[(
+        SUMMARY_FMTID,
+        property_section(&[(1, vt_codepage(1252)), (2, vt_lpwstr("Título — 演示 📽")), (3, vt_lpstr(b"Caf\xe9 \x80 5"))]),
+    )]);
+    let doc_summary = property_set(&[(
+        DOC_SUMMARY_FMTID,
+        property_section(&[(1, vt_codepage(65001)), (2, vt_lpstr("部门".as_bytes())), (15, vt_lpstr("Ünïcode Ltd".as_bytes()))]),
+    )]);
+    let bytes = crate::cfb::build(&[
+        ("Current User", &cu),
+        ("PowerPoint Document", &doc),
+        ("Pictures", &pics),
+        ("\u{5}SummaryInformation", &summary),
+        ("\u{5}DocumentSummaryInformation", &doc_summary),
+    ]);
+    let p = crate::import(&bytes).unwrap();
+    assert_eq!(p.props.title, "Título — 演示 📽");
+    assert_eq!(p.props.subject, "Café € 5");
+    assert_eq!(p.props.category, "部门");
+    assert_eq!(p.props.company, "Ünïcode Ltd");
 }

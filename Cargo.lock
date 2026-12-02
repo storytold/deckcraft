@@ -2585,6 +2585,7 @@ dependencies = [
 name = "deckcraft-ppt"
 version = "0.20.0"
 dependencies = [
+ "craft-codepage",
  "deckcraft-color",
  "deckcraft-engine",
  "deckcraft-geom",
