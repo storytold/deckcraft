@@ -433,6 +433,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            app.doc_windows = Some(Default::default());
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
                 app.enable_update_checks();

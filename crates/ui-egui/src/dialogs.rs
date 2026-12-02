@@ -288,9 +288,9 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
     about::pump(app, ctx, host);
 }
 
-/// Advances dialogs inside the main window's single host lock for this pass.
+/// Advances dialogs inside the drawn window's single host lock for this pass.
 pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
+    WindowDialogs::of(ctx, &app.window_key.clone()).with(|host| {
         let mut spelled = false;
         settle(app, ctx, host, &mut spelled);
         for request in std::mem::take(&mut app.dialogs.requests) {

@@ -17,6 +17,7 @@ pub mod canvas;
 pub mod control;
 pub mod dialogs;
 pub mod doc_window;
+pub mod doc_windows;
 pub mod eyedropper;
 pub mod flavor;
 pub mod icons;
@@ -237,6 +238,10 @@ pub struct SlideApp {
     intake: Option<craft::platform::open::FileIntake>,
     at_exit: Option<Box<dyn FnOnce()>>,
     left: bool,
+    /// The window being drawn: the main window, or a presentation's own window ([`doc_windows`]).
+    pub(crate) window_key: craft::ui::runtime::env::WindowKey,
+    /// One native window per presentation, where the platform has windows.
+    pub doc_windows: Option<doc_windows::DocWindows>,
 }
 
 #[cfg(test)]

@@ -623,6 +623,13 @@ impl Session {
         }
         self.forget_vertex_kind_unless(was);
     }
+    /// Makes presentation `i` active while its window is drawn, without ending the edit state of the presentation the
+    /// user works in, as [`set_active`](Self::set_active) does when the user moves to another presentation.
+    pub fn set_shown(&mut self, i: usize) {
+        if i < self.docs.len() {
+            self.active = Some(i);
+        }
+    }
     pub fn add_document(&mut self, d: DocState) -> usize {
         let was = self.active().map(|d| d.uid);
         self.docs.push(d);
