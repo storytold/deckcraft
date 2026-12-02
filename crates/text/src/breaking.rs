@@ -199,8 +199,9 @@ pub(crate) fn break_lines(p: &ParaShaped, params: &BreakParams) -> Vec<RawLine> 
                 next = i + 1;
                 break;
             }
-            // A tab that runs past the end moves to the next line. Also keep it with its
-            // following segment when x + adv + seg.2 overflows here but fresh_tab_adv + seg.2
+            // A tab that runs past the end moves to the next line. For a right, centre or
+            // decimal stop only (left and default tabs wrap between the words after them as
+            // usual), also keep it with its following segment when x + adv + seg.2 overflows here but fresh_tab_adv + seg.2
             // fits within rest_w: a clamped tab can have zero advance while its text still
             // overflows, and moving only the text would lose its tab alignment. The fresh-line
             // check includes the tab advance, not just the text width. seg.2 excludes trailing
@@ -210,6 +211,7 @@ pub(crate) fn break_lines(p: &ParaShaped, params: &BreakParams) -> Vec<RawLine> 
                 && c == '\t'
                 && (x + adv > avail + 0.01
                     || (seg.2 > 0.0
+                        && takes_aligned_stop(x0 + x, tab_stops)
                         && x + adv + seg.2 > avail + 0.01
                         && tab_advance(x0_rest, tab_stops, default_tab, seg, None, x0_rest + rest_w) + seg.2 <= rest_w + 0.01));
             if tab_overflow && i > start {
@@ -323,6 +325,18 @@ pub(crate) fn tab_segment(cells: &[Cell], i: usize) -> (f64, f64, f64) {
     (w, dec.unwrap_or(w), last_non_ws)
 }
 
+/// The configured stop a tab at `x` takes, by configured position. `stops` is in position order
+/// (`tabs_of`). A NaN `x` has none.
+fn next_stop(x: f64, stops: &[Tab]) -> Option<&Tab> {
+    if x.is_nan() { None } else { stops.get(stops.partition_point(|s| s.pos <= x + 0.5)) }
+}
+
+/// Whether a tab at `x` takes a right, centre or decimal stop: the stops whose following text
+/// is placed relative to the stop, so the tab and that text belong together.
+fn takes_aligned_stop(x: f64, stops: &[Tab]) -> bool {
+    next_stop(x, stops).is_some_and(|s| s.align != TabAlign::Left)
+}
+
 /// Advance of a tab at `x` to the next stop, aligning the following text without moving back;
 /// past the last explicit stop, advance to the next default stop.
 ///
@@ -358,7 +372,7 @@ pub(crate) fn tab_advance(x: f64, stops: &[Tab], default_tab: f64, seg: (f64, f6
     };
     // `stops` is in position order (`tabs_of`): select by the configured position, not the
     // clamped one. A NaN `x` skips the lookup and takes the finite default-stop path.
-    let explicit = if x.is_nan() { None } else { stops.get(stops.partition_point(|s| s.pos <= x + 0.5)) };
+    let explicit = next_stop(x, stops);
     if !x.is_nan()
         && let Some(h) = hang
         && h.is_finite()

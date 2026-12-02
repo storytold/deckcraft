@@ -1569,6 +1569,24 @@ fn a_tab_does_not_move_with_a_segment_that_cannot_fit_at_the_fresh_default_stop(
     assert_eq!(l.lines[1].start, 5, "the tab stays on the first line");
 }
 
+#[test]
+fn left_and_default_tabs_still_wrap_between_the_words_after_them() {
+    // Only right, centre and decimal stops keep their tab with the text after it. After a left or
+    // default tab, words that fit on the first line stay there and the rest wraps between words.
+    let tab_at = "Label text:".chars().count();
+    for w in [200.0, 250.0] {
+        for stops in [&[][..], &[(100.0, "l")][..]] {
+            let l = tabbed("Label text:\tone two three four", stops, w);
+            assert!(l.lines.len() >= 2, "{w}");
+            assert!(
+                l.lines[1].start > tab_at + 1,
+                "the tab and a word after it stay on line 1 at {w}: {:?}",
+                l.lines.iter().map(|x| (x.start, x.end)).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
 /// One paragraph `text` with a hanging indent (`marL`/`indent`), no bullet or explicit stops.
 fn hanging_tabbed(text: &str, margin: f64, indent: f64, w: f64) -> TextLayout {
     let (p, mut sh) = setup(text, w, 300.0);
