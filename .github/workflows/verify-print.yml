@@ -1,0 +1,45 @@
+name: DeckCraft Windows print integration
+on:
+  push:
+    branches: [verify/deckcraft-windows-print-4859]
+permissions:
+  contents: read
+jobs:
+  print:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      - name: Choose the build volume
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "deck-print-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Run native print UI and fallback tests together
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p deckcraft-ui-egui --lib print 2>&1 | tee deck-print-ui.log
+          grep -E 'direct_print_reports_the_spooler_failure_and_keeps_the_viewer.*ok' deck-print-ui.log
+          grep -E 'print_previews_pages_and_prints_a_pdf.*ok' deck-print-ui.log
+      - name: Exercise the desktop executable's print-helper entry point
+        shell: bash
+        run: |
+          set -eu
+          cargo build --locked -p deckcraft --bin deckcraft
+          python - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          exe = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / "deckcraft.exe"
+          child = subprocess.run([exe, "--craft-print-helper"], capture_output=True, text=True, timeout=15)
+          print(child.stdout, child.stderr)
+          assert child.returncode == 1
+          assert "CRAFT_PRINT:" in child.stdout and "print helper directory missing" in child.stdout
+          PY
