@@ -358,6 +358,15 @@ impl SlideApp {
                 use deckcraft_engine::links::{APP_PAGE, APPS, DISCORD, GITHUB, WEBSITE};
                 return Ok(json!({"discord": DISCORD, "website": WEBSITE, "apps": APPS, "appPage": APP_PAGE, "github": GITHUB}));
             }
+            "app.addFontDialog" => self.pick_and_add_font(),
+            "font.loadSystem" => {
+                if let Some(load) = &self.services.load_system_fonts {
+                    load();
+                } else {
+                    let count = deckcraft_fonts::FontDb::global().load_system_fonts();
+                    self.set_status(format!("Scanned installed fonts ({count} faces)."));
+                }
+            }
             _ => return Err(format!("unknown UI command `{id}`")),
         }
         Ok(Value::Null)

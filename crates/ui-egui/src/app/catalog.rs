@@ -77,6 +77,8 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.browseThemeDialog", label: "Browse for Themes…", params: "{}" },
     UiCommand { id: "app.compareDialog", label: "Compare…", params: "{}" },
     UiCommand { id: "app.dialog", label: "Open Dialog", params: "{id}" },
+    UiCommand { id: "app.addFontDialog", label: "Add Font…", params: "{}" },
+    UiCommand { id: "font.loadSystem", label: "Load System Installed Fonts", params: "{}" },
     UiCommand { id: "app.pasteSpecial", label: "Paste Special…", params: "{}" },
     UiCommand {
         id: "app.qat",
@@ -264,4 +266,5 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
 }
 
 /// Commands admitted while no document is open.
-pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new"];
+pub(crate) const START_SCREEN: &[&str] =
+    &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new", "app.addFontDialog", "font.loadSystem"];

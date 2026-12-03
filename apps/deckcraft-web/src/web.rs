@@ -90,6 +90,20 @@ pub fn start() {
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
                     app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
+                    app.services.browser_language = browser_language();
+                    app.services.store_font = Some(Box::new(|name, bytes| crate::font_store::store(name, &bytes)));
+                    if crate::local_fonts::is_supported() {
+                        let local_ctx = cc.egui_ctx.clone();
+                        let local_inbox = app.services.status_inbox.clone();
+                        app.services.load_system_fonts = Some(Box::new(move || {
+                            crate::local_fonts::spawn_load(local_ctx.clone(), local_inbox.clone());
+                        }));
+                    }
+                    let font_ctx = cc.egui_ctx.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        crate::font_store::load_all(&font_ctx).await;
+                        crate::server_fonts::load_all(&font_ctx).await;
+                    });
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -141,6 +155,17 @@ pub fn start() {
             }
         }
     });
+}
+
+fn browser_language() -> Option<String> {
+    let navigator = web_sys::window()?.navigator();
+    let list = navigator.languages();
+    for i in 0..list.length() {
+        if let Some(tag) = list.get(i).as_string().filter(|s| !s.trim().is_empty()) {
+            return Some(tag);
+        }
+    }
+    navigator.language().filter(|s| !s.trim().is_empty())
 }
 
 fn query() -> String {

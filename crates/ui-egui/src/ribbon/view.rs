@@ -80,6 +80,9 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ToggleButton::command("view.grayscale").icon(Icon::Grayscale.id()).arrangement(Arrangement::Stacked).show(ui);
         let dark = app.ui.brightness == state::Brightness::Dark;
         ToggleButton::new("Dark Mode", Bind::given(dark)).command("view.dark").icon(Icon::Palette.id()).arrangement(Arrangement::Stacked).show(ui);
+        if app.services.load_system_fonts.is_some() {
+            Button::command("font.loadSystem").label(craft::ui::runtime::env::Word::plain("Load System Installed Fonts")).icon(Icon::Fonts.id()).arrangement(Arrangement::Stacked).show(ui);
+        }
     });
 }
 

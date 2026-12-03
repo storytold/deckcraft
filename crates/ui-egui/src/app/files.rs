@@ -31,6 +31,8 @@ pub(crate) enum FileOperation {
     },
     /// Finish a document save or an exported copy.
     Save(SaveTransfer),
+    /// Install a picked or dropped runtime font file.
+    AddFont,
 }
 
 /// Serialized files and the completion shared by every copy in an export.
@@ -82,6 +84,7 @@ fn open_request(purpose: &str) -> PickRequest {
             .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
+        "font" => request.filter("Fonts", &["ttf", "otf", "ttc", "otc"]),
         _ => request
             .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
             .filter("DeckCraft", &["deckcraft"])
@@ -301,6 +304,28 @@ impl SlideApp {
                 self.print_previews.discard(&preview_path);
                 false
             }
+        }
+    }
+
+    /// Pick a font file (`.ttf`, `.otf`, `.ttc`, `.otc`) to install at runtime.
+    pub(crate) fn pick_and_add_font(&mut self) {
+        self.queue_file_pick("font", FileOperation::AddFont);
+    }
+
+    /// Install a font file into the process-wide font database and persist it when supported.
+    pub(crate) fn install_runtime_font(&mut self, name: &str, bytes: Vec<u8>) {
+        match deckcraft_fonts::FontDb::global().add_font_checked(bytes.clone()) {
+            Ok(added) => {
+                if let Some(store) = &self.services.store_font {
+                    store(name, bytes);
+                }
+                if added > 0 {
+                    self.set_status(format!("Installed font {name} ({added} faces)."));
+                } else {
+                    self.set_status(format!("Font {name} is already available."));
+                }
+            }
+            Err(err) => self.set_status(format!("Couldn't install font {name}: {err}")),
         }
     }
 
@@ -547,6 +572,10 @@ impl SlideApp {
 
     /// Apply a drop at the place captured by the pass that receives its bytes.
     pub(crate) fn open_or_insert_bytes(&mut self, name: &str, bytes: Vec<u8>) {
+        if deckcraft_fonts::is_font_file_name(name) {
+            self.install_runtime_font(name, bytes);
+            return;
+        }
         let target = self.capture_file_target();
         self.apply_external_file(FileOperation::Apply(purpose_of("drop")), target, name, &bytes);
     }
@@ -621,6 +650,10 @@ impl SlideApp {
             FileOperation::Command { purpose, command, params } => (command, params, purpose == "picture"),
             FileOperation::Reuse { keep } => {
                 self.begin_reuse_bytes(name, bytes, keep, target);
+                return;
+            }
+            FileOperation::AddFont => {
+                self.install_runtime_font(name, bytes.to_vec());
                 return;
             }
             FileOperation::Save(_) => return,

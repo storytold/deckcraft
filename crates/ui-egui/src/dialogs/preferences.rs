@@ -204,33 +204,35 @@ struct PreferencesDialog {
     applied: Option<PrefDraft>,
     scale_shown: f64,
     autocorrect: Option<AutoCorrectForm>,
+    has_system_fonts: bool,
     actions: Vec<Value>,
 }
 
 impl PreferencesModel for PreferencesDialog {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let d = &self.draft;
-        let general = GroupSpec::new(
-            Some("General"),
-            vec![
-                RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
-                RowSpec::new("uiScale", "Interface size", RowKind::Custom),
-                RowSpec::new(
-                    "units",
-                    "Measurement units",
-                    RowKind::choice(
-                        match d.units {
-                            Unit::Inches => "inches",
-                            Unit::Centimeters => "centimeters",
-                            Unit::Points => "points",
-                            Unit::Pixels => "pixels",
-                        },
-                        vec![Entry::new("inches", "Inches"), Entry::new("centimeters", "Centimeters")],
-                    ),
-                )
-                .pills(true),
-            ],
-        );
+        let mut general_rows = vec![
+            RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
+            RowSpec::new("uiScale", "Interface size", RowKind::Custom),
+            RowSpec::new(
+                "units",
+                "Measurement units",
+                RowKind::choice(
+                    match d.units {
+                        Unit::Inches => "inches",
+                        Unit::Centimeters => "centimeters",
+                        Unit::Points => "points",
+                        Unit::Pixels => "pixels",
+                    },
+                    vec![Entry::new("inches", "Inches"), Entry::new("centimeters", "Centimeters")],
+                ),
+            )
+            .pills(true),
+        ];
+        if self.has_system_fonts {
+            general_rows.push(RowSpec::new("systemFonts", "Fonts", RowKind::Custom));
+        }
+        let general = GroupSpec::new(Some("General"), general_rows);
         let editing = GroupSpec::new(
             Some("Editing"),
             vec![
@@ -283,6 +285,12 @@ impl PreferencesModel for PreferencesDialog {
                     }
                 });
                 before != self.draft.autocorrect
+            }
+            "systemFonts" => {
+                if Button::new(Word::plain("Load System Installed Fonts")).show(ui).clicks > 0 {
+                    self.actions.push(json!({ "loadSystemFonts": true }));
+                }
+                false
             }
             _ => false,
         }
@@ -411,6 +419,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
             scale_shown: draft.ui_scale,
             draft,
             autocorrect: None,
+            has_system_fonts: app.services.load_system_fonts.is_some(),
             actions: Vec::new(),
         });
     }
@@ -432,6 +441,12 @@ pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut Dia
 /// Applies live settings and restores opening values for every external or window Cancel path.
 pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
     for action in host.take_actions(dialog_id("preferences")) {
+        if action.get("loadSystemFonts").and_then(Value::as_bool) == Some(true) {
+            if let Err(error) = app.run("font.loadSystem", json!({})) {
+                app.set_status(error);
+            }
+            continue;
+        }
         match app.run("text.autocorrect", action) {
             Ok(reply) => {
                 if let Some(form) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.autocorrect.as_mut()) {

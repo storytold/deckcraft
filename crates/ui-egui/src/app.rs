@@ -81,10 +81,44 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     // craft-fonts has no emoji face.
     let mut emoji = craft::ui::fonts::Emoji::default();
     emoji.monochrome = craft::ui::fonts::noto_emoji();
-    craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+    let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
         .craft_faces(&faces)
         .emoji(emoji)
-        .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
+        .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()]);
+    #[cfg(target_arch = "wasm32")]
+    let fonts = fonts.system_provider(std::sync::Arc::new(crate::uifonts::FontDbProvider));
+    fonts
+}
+
+pub(crate) fn build_ui_font_stack(ui_language: &str) -> craft::ui::fonts::Stack {
+    let mut stack = ui_fonts().ui_language(ui_language).stack();
+    if deckcraft_fonts::FontDb::global().generation() > 0
+        && let Some(face) = crate::uifonts::preferred_cjk_ui_face()
+    {
+        let mut data = egui::FontData::from_owned(face.data().to_vec());
+        data.index = face.index();
+        data.tweak.set_baseline_fallback(true);
+        let name = format!("runtime-cjk-{}-{}", face.id(), face.family);
+        let proportional = craft::ui::fonts::FontRef::proportional();
+        let prop_chain = stack.chain(&proportional);
+        let prop_idx = if ui_language.starts_with("zh") {
+            prop_chain.iter().position(|n| n.contains("BIZ UDPGothic")).unwrap_or(1.min(prop_chain.len()))
+        } else {
+            1.min(prop_chain.len())
+        };
+        stack.insert(&proportional, prop_idx, &name, data.clone());
+        let semibold = craft::ui::fonts::FontRef::named(craft::ui::fonts::SEMIBOLD);
+        let semi_chain = stack.chain(&semibold);
+        if !semi_chain.is_empty() {
+            let semi_idx = if ui_language.starts_with("zh") {
+                semi_chain.iter().position(|n| n.contains("BIZ UDPGothic")).unwrap_or(1.min(semi_chain.len()))
+            } else {
+                1.min(semi_chain.len())
+            };
+            stack.insert(&semibold, semi_idx, &name, data);
+        }
+    }
+    stack
 }
 
 impl SlideApp {
@@ -95,6 +129,9 @@ impl SlideApp {
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
+        if deckcraft_fonts::FontDb::global().generation() > 0 {
+            build_ui_font_stack(host.language_code()).install(ctx);
+        }
         host.clone().install(ctx);
 
         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
@@ -186,6 +223,7 @@ impl SlideApp {
             status: None,
             opening: None,
             fonts_noted: Default::default(),
+            fonts_gen: deckcraft_fonts::FontDb::global().generation(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
             eyedropper: None,
@@ -251,6 +289,11 @@ impl SlideApp {
             self.start_pending_update();
             self.cleanup_print_previews();
         }
+    }
+
+    /// Reinstalls the runtime UI font stack after language changes or new fonts arrive.
+    pub(crate) fn reinstall_ui_fonts(&self, ctx: &egui::Context) {
+        build_ui_font_stack(self.host.language_code()).install(ctx);
     }
 
     /// Displays a transient message in the status bar.
@@ -374,6 +417,17 @@ impl SlideApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         if !Self::root_viewport_admitted(ctx) {
             return;
+        }
+        for msg in self.services.status_inbox.drain() {
+            self.set_status(msg);
+            ctx.request_repaint();
+        }
+        let fonts_gen = deckcraft_fonts::FontDb::global().generation();
+        if fonts_gen != self.fonts_gen {
+            self.fonts_gen = fonts_gen;
+            self.picture.invalidate();
+            self.reinstall_ui_fonts(ctx);
+            ctx.request_repaint();
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {

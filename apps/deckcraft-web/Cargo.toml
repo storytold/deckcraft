@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 craft = { workspace = true, features = ["ui", "automation", "window", "settings", "font-catalog"] }
 deckcraft-engine = { workspace = true }
+deckcraft-fonts = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
 log = { workspace = true }
@@ -28,4 +29,4 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams"] }
+web-sys = { version = "0.3", features = ["Blob", "Document", "DomStringList", "Element", "Event", "EventTarget", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Location", "Navigator", "Response", "UrlSearchParams", "Window"] }

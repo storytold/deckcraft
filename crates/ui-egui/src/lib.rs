@@ -65,7 +65,7 @@ pub use panels as panes;
 pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
 pub use platform::Platform;
 pub use ribbon::qat;
-pub use services::Services;
+pub use services::{Services, StatusInbox};
 use state::FilePlace;
 pub use state::{Brightness, RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
@@ -209,6 +209,7 @@ pub struct SlideApp {
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
+    fonts_gen: u64,
     /// Frame and picture rendering measurements.
     pub perf: Perf,
     show_instance: u64,

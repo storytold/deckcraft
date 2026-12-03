@@ -49,7 +49,7 @@ pub(super) enum FrameKey {
 
 impl FrameKey {
     fn revision(&self) -> Revision {
-        Revision::of(self)
+        Revision::of(&(self, deckcraft_fonts::FontDb::global().generation()))
     }
 }
 

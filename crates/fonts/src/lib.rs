@@ -15,7 +15,8 @@ mod shape;
 
 pub use fallback::{bundled_families, covers_cluster, is_emoji_cluster, ligature_carets};
 pub use fontdb::{
-    FALLBACK_FAMILY, FaceRef, FontDb, FontFace, LAST_RESORT_FAMILY, MISSING_FONT_FAMILY, base_style, bundled, is_monospace_family, substitutes,
+    FALLBACK_FAMILY, FaceRef, FontDb, FontFace, FontInstallError, LAST_RESORT_FAMILY, MAX_RUNTIME_FONT_BYTES, MISSING_FONT_FAMILY,
+    base_style, bundled, is_font_file_name, is_monospace_family, substitutes,
 };
 pub use harfrust::Feature;
 use harfrust::Tag;
@@ -50,7 +51,7 @@ pub fn embedded_sfnt(part: &[u8]) -> Option<&[u8]> {
     eot_payload(part).or_else(|| sfnt_or_collection(part).then_some(part))
 }
 
-fn sfnt_or_collection(b: &[u8]) -> bool {
+pub(crate) fn sfnt_or_collection(b: &[u8]) -> bool {
     b.len() >= 12
         && (b.starts_with(&[0x00, 0x01, 0x00, 0x00])
             || b.starts_with(b"OTTO")
