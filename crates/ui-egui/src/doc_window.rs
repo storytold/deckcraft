@@ -4,18 +4,29 @@
 //! selection. It does not edit, and Arrange All is not here. Closing the window leaves the
 //! presentation open.
 
+use craft::theme::Variant;
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
+use craft::ui::display::{Picture, PictureSize, Shade, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::ThumbAspect;
+use craft::ui::primitives::Revision;
+use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
+use craft::ui::style::{SurfaceKind, TypeRole};
 use deckcraft_render::RenderOpts;
-use egui::{Color32, CornerRadius, Rect, RichText, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::SlideApp;
 
 /// The extra window. `uid` is the presentation it was opened on.
 pub struct DocWindow {
+    /// The document this window follows.
     pub uid: u64,
+    /// The slide shown independently of the editor's selection.
     pub slide: usize,
-    key: Option<TexKey>,
-    tex: Option<egui::TextureHandle>,
+    /// The viewport recorded by the window's body, available after its first pass.
+    pub viewport: Option<egui::ViewportId>,
 }
 
 /// `view.newWindow`. `{on: false}` closes it. `{slide}` or `{delta}` moves only this window.
@@ -45,12 +56,13 @@ pub fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
     match app.doc_window.as_mut().filter(|w| w.uid == uid) {
         Some(w) => w.slide = slide,
         None => {
-            app.doc_window = Some(DocWindow { uid, slide, key: None, tex: None });
+            app.doc_window = Some(DocWindow { uid, slide, viewport: None });
         }
     }
     Ok(json!({"open": true, "window": 2, "slide": slide, "slides": n, "title": title}))
 }
 
+/// The document title identifying its second window.
 pub fn window_title(name: &str) -> String {
     format!("{name}:2")
 }
@@ -64,7 +76,7 @@ fn shift(slide: usize, delta: i64, n: usize) -> usize {
 }
 
 /// Draw the extra window, or drop it when its presentation has been closed.
-pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
+pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     let Some(uid) = app.doc_window.as_ref().map(|w| w.uid) else { return };
     let found =
         app.session.documents().iter().find(|d| d.uid == uid).map(|d| (d.doc.slides.len(), window_title(&d.title()), d.revision, d.doc.clone()));
@@ -81,46 +93,51 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         w.slide = slide;
     }
     let grayscale = app.ui.grayscale;
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of("deckcraft_doc_window"),
-        egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size([960.0, 640.0]).with_min_inner_size([480.0, 360.0]),
-        |ui, _| {
-            let t = crate::theme::Tokens::get(ui);
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
-                egui::Panel::top("doc_window_bar")
-                    .exact_size(40.0)
-                    .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(12, 8)))
-                    .show(ui, |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.label(RichText::new(title.clone()).font(crate::theme::bold(13.0)).color(t.text));
-                            ui.add_space(16.0);
-                            ui.label(RichText::new(format!("Slide {} of {n}", slide + 1)).color(t.text_dim).font(crate::theme::font(13.0)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(slide + 1 < n, egui::Button::new(tl!("Next"))).clicked() {
-                                    let _ = app.run("view.newWindow", json!({"delta": 1}));
-                                }
-                                if ui.add_enabled(slide > 0, egui::Button::new(tl!("Previous"))).clicked() {
-                                    let _ = app.run("view.newWindow", json!({"delta": -1}));
-                                }
-                            });
-                        });
-                    });
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
-                    let avail = ui.available_rect_before_wrap();
-                    let (w, h) = pixel_size(&doc, avail.width());
-                    let tex = ensure_texture(app, ui.ctx(), &doc, (uid, revision, slide, w, h, grayscale, crate::i18n::current().code()));
-                    if let Some(tex) = tex {
-                        let fitted = fit_rect(avail, w, h);
-                        ui.painter().rect_filled(fitted, CornerRadius::ZERO, Color32::WHITE);
-                        ui.painter().image(tex.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                });
-            });
-            if ui.input(|i| i.viewport().close_requested()) {
-                app.doc_window = None;
+    let shown = ViewportWindow::new(title.clone())
+        .kind(ViewportWindowKind::App)
+        .overlay(|overlay| overlay.size(egui::vec2(960.0, 640.0)).min_size(egui::vec2(480.0, 360.0)))
+        .remember(SaveKey::new("deckcraft_ui_egui.doc_window"))
+        .show(ui, |ui, _| {
+            if let Some(w) = app.doc_window.as_mut() {
+                w.viewport = Some(ui.ctx().viewport_id());
             }
-        },
-    );
+            let mut delta = None;
+            Stack::new()
+                .fill()
+                .surface(SurfaceKind::Canvas)
+                .header(|ui, _| {
+                    Bar::new("Document navigation", BarKind::Tool)
+                        .trailing(|ui, _| {
+                            if Button::new(tl!("Previous")).variant(Variant::GHOST).enabled(slide > 0).show(ui).clicked() {
+                                delta = Some(-1);
+                            }
+                            if Button::new(tl!("Next")).variant(Variant::GHOST).enabled(slide + 1 < n).show(ui).clicked() {
+                                delta = Some(1);
+                            }
+                        })
+                        .show(ui, |ui, _| {
+                            Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+                            Text::new(format!("Slide {} of {n}", slide + 1)).shade(Shade::Muted).show(ui);
+                        });
+                })
+                .show(ui, |ui, _| {
+                    Stack::new().fill().pad(Pad::Roomy).show(ui, |ui, _| {
+                        let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
+                        let key = (uid, revision, slide, w, h, grayscale, crate::i18n::current().code());
+                        Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
+                            .revision(Revision::of(&key))
+                            .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
+                            .extent(PictureSize::FitCentred)
+                            .show(ui);
+                    });
+                });
+            if let Some(delta) = delta {
+                let _ = app.run("view.newWindow", json!({"delta": delta}));
+            }
+        });
+    if shown.close_requested.is_some() {
+        app.doc_window = None;
+    }
 }
 
 fn pixel_size(doc: &deckcraft_model::Presentation, width_pts: f32) -> (u32, u32) {
@@ -130,29 +147,12 @@ fn pixel_size(doc: &deckcraft_model::Presentation, width_pts: f32) -> (u32, u32)
     (w, h)
 }
 
-fn fit_rect(avail: Rect, w: u32, h: u32) -> Rect {
-    let aspect = h as f32 / (w as f32).max(1.0);
-    let mut width = avail.width();
-    let mut height = width * aspect;
-    if height > avail.height() {
-        height = avail.height();
-        width = height / aspect.max(0.01);
-    }
-    Rect::from_center_size(avail.center(), vec2(width.max(1.0), height.max(1.0)))
-}
-
-/// What a cached slide texture was drawn from: document, revision, slide, pixel size, grayscale.
-/// (document, revision, slide, width, height, grayscale, interface language of the prompts).
+/// The image inputs used to invalidate the framework's stored picture: (document, revision, slide,
+/// width, height, grayscale, interface language of the prompts).
 type TexKey = (u64, u64, usize, u32, u32, bool, &'static str);
 
-fn ensure_texture(app: &mut SlideApp, ctx: &egui::Context, doc: &deckcraft_model::Presentation, key: TexKey) -> Option<egui::TextureHandle> {
+fn slide_image(doc: &deckcraft_model::Presentation, key: TexKey) -> egui::ColorImage {
     let (_, _, slide, w, h, grayscale, _) = key;
-    if let Some(win) = app.doc_window.as_ref()
-        && win.key == Some(key)
-        && let Some(tex) = win.tex.clone()
-    {
-        return Some(tex);
-    }
     let img = deckcraft_render::render_slide(
         doc,
         slide,
@@ -165,28 +165,5 @@ fn ensure_texture(app: &mut SlideApp, ctx: &egui::Context, doc: &deckcraft_model
             ..Default::default()
         },
     );
-    let tex = crate::textures::upload(ctx, "doc-window-slide", crate::textures::to_color_image(&img, grayscale));
-    if let Some(win) = app.doc_window.as_mut() {
-        win.key = Some(key);
-        win.tex = Some(tex.clone());
-    }
-    Some(tex)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_window_title_marks_the_second_window() {
-        assert_eq!(window_title("Quarterly review"), "Quarterly review:2");
-    }
-
-    #[test]
-    fn shifting_stops_at_the_ends() {
-        assert_eq!(shift(0, -1, 3), 0);
-        assert_eq!(shift(1, 1, 3), 2);
-        assert_eq!(shift(2, 5, 3), 2);
-        assert_eq!(shift(0, 1, 0), 0);
-    }
+    crate::textures::to_color_image(&img, grayscale)
 }

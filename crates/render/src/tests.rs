@@ -3277,20 +3277,33 @@ fn line_chart_value_labels_are_drawn_above_their_points() {
         let sh = Shape { id: ShapeId(633), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
         render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
     };
-    let red = |img: &Image| {
-        (0..400u32)
-            .flat_map(|x| (0..300u32).map(move |y| (x, y)))
-            .filter(|(x, y)| {
-                let p = img.pixel(*x, *y);
-                p[0] > 200 && p[1] < 60 && p[2] < 60
-            })
-            .count()
+    let is_red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let red = |img: &Image| (0..400u32).flat_map(|x| (0..300u32).map(move |y| (x, y))).filter(|(x, y)| is_red(img.pixel(*x, *y))).count();
+    // The labels' own ink, counted as separate runs of columns, so the check holds in any interface face: every
+    // point gets a label of its own, whatever its glyphs weigh.
+    let label_runs = |off: &Image, on: &Image| {
+        let added: Vec<bool> = (0..400u32).map(|x| (0..300u32).any(|y| is_red(on.pixel(x, y)) && !is_red(off.pixel(x, y)))).collect();
+        let mut runs = 0;
+        let mut gap = usize::MAX;
+        for inked in added {
+            if inked {
+                if gap >= 3 {
+                    runs += 1;
+                }
+                gap = 0;
+            } else {
+                gap = gap.saturating_add(1);
+            }
+        }
+        runs
     };
     for kind in [ChartType::Line, ChartType::LineMarkers] {
-        let (off, on) = (red(&draw(kind, false, false)), red(&draw(kind, true, false)));
-        assert!(on > off + 100, "{kind:?}: labels add red ink ({off} → {on})");
-        let own = red(&draw(kind, true, true));
-        assert!(own > off + 30, "{kind:?}: a series' own showVal shows its labels ({off} → {own})");
+        let points = Chart::sample(kind).categories.len();
+        let (off, on) = (draw(kind, false, false), draw(kind, true, false));
+        assert!(red(&on) > red(&off), "{kind:?}: labels add red ink");
+        assert!(label_runs(&off, &on) >= points, "{kind:?}: every point has its label ({} runs, {points} points)", label_runs(&off, &on));
+        let own = draw(kind, true, true);
+        assert!(label_runs(&off, &own) >= points, "{kind:?}: a series' own showVal labels each of its points");
     }
     // Area series keep none, and scatter and bubble series (drawn by the same code) are unchanged.
     for kind in [ChartType::Area, ChartType::Scatter, ChartType::Bubble] {
@@ -3424,4 +3437,66 @@ fn a_shape_whose_outline_is_not_finite_is_not_drawable() {
     let mut quad = geo(&[(0.0, 0.0), (1.0, 1.0)]);
     quad.paths[0].path = path;
     assert!(!crate::geometry::drawable(&quad, m, 100.0, 50.0));
+}
+
+/// A WMF without a placeable header (the frame comes from its window records) holding `records`
+/// (function, parameter bytes).
+fn wmf_bare(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut max_words = 3u32;
+    for (func, params) in records {
+        let words = (6 + params.len() as u32).div_ceil(2);
+        max_words = max_words.max(words);
+        body.extend(words.to_le_bytes());
+        body.extend(func.to_le_bytes());
+        body.extend(params);
+        if params.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    body.extend([3, 0, 0, 0, 0, 0]);
+    let mut f = Vec::new();
+    for v in [1u16, 9, 0x300] {
+        f.extend(v.to_le_bytes());
+    }
+    f.extend((((18 + body.len()) / 2) as u32).to_le_bytes());
+    f.extend(1u16.to_le_bytes());
+    f.extend(max_words.to_le_bytes());
+    f.extend(0u16.to_le_bytes());
+    f.extend(body);
+    f
+}
+
+#[test]
+fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
+    // #2069: an 800 × 400 frame drawn as two sub-pictures. Each saves the DC, halves the viewport
+    // width with SCALEVIEWPORTEXT, sets its own 400 × 400 window (the second shifted right by its
+    // window origin), draws a circle and restores the DC: red on the left, blue on the right.
+    let sub = |origin_x: i32, colorref: u32| {
+        let mut brush = 0u16.to_le_bytes().to_vec();
+        brush.extend(colorref.to_le_bytes());
+        brush.extend(0u16.to_le_bytes());
+        vec![
+            (0x001E, vec![]),                    // SAVEDC
+            (0x0103, i16s(&[8])),                // SETMAPMODE MM_ANISOTROPIC
+            (0x0412, i16s(&[1, 1, 2, 1])),       // SCALEVIEWPORTEXT y 1/1, x 1/2
+            (0x020B, i16s(&[0, origin_x])),      // SETWINDOWORG
+            (0x020C, i16s(&[400, 400])),         // SETWINDOWEXT
+            (0x02FC, brush),                     // CREATEBRUSHINDIRECT
+            (0x012D, i16s(&[0])),                // SELECTOBJECT
+            (0x0418, i16s(&[380, 380, 20, 20])), // ELLIPSE
+            (0x0127, i16s(&[-1])),               // RESTOREDC
+            (0x01F0, i16s(&[0])),                // DELETEOBJECT
+        ]
+    };
+    let mut recs = vec![(0x020B, i16s(&[0, 0])), (0x020C, i16s(&[400, 800]))];
+    recs.extend(sub(0, 0x0000_00FF));
+    recs.extend(sub(-400, 0x00FF_0000));
+    let img = crate::metafile::rasterize(&wmf_bare(&recs), 200).expect("raster");
+    assert_eq!(img.dimensions(), (200, 100));
+    let red = |p: &image::Rgba<u8>| p[0] > 200 && p[1] < 60 && p[2] < 60 && p[3] > 200;
+    let blue = |p: &image::Rgba<u8>| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
+    assert!(red(img.get_pixel(50, 50)), "red circle in the left half: {:?}", img.get_pixel(50, 50));
+    assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
+    assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
