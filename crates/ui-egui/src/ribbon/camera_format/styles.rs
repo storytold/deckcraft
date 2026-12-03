@@ -4,7 +4,9 @@
 
 use super::galleries::{effects_menu, outline_menu, shapes_gallery};
 use super::{enabled, group, rows, run, scheme, small, small_button_ex, widgets};
-use super::super::{Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, json, pos2, vec2};
+use super::super::{Icon, SlideApp, json};
+use crate::theme::Tokens;
+use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 
 const TILE: egui::Vec2 = vec2(36.0, 34.0);
