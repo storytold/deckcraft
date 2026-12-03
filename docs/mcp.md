@@ -1,28 +1,34 @@
 # MCP server
 
 `deckcraft-cli mcp` runs a Model Context Protocol server on stdio. By default it drives its own
-headless engine (no window); with `--connect PORT` it drives a running DeckCraft started with
-`--control PORT`, so an agent and a person can work on the same deck. `--sample` opens the sample
-deck. Stdio request frames are limited to 16 MiB including the newline; oversized frames receive a
-JSON-RPC error and are drained so the next request can still be handled. Invalid UTF-8 frames receive
-a parse error.
+headless engine (no window); with `--connect PORT --control-token-file PATH` it drives a running
+DeckCraft started with `--control PORT --control-token-file PATH`, so an agent and a person can
+work on the same deck. The client authenticates with the app's per-launch token. Alternatively,
+use `--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
+fallbacks when their corresponding flags are absent. Headless mode does not resolve these
+credentials. `--sample` opens the sample deck. Stdio request frames are limited to 16 MiB including
+the newline; oversized frames receive a JSON-RPC error and are drained so the next request can
+still be handled. Invalid UTF-8 frames receive a parse error.
 
-Connected mode accepts only newline-terminated replies of at most 16 MiB (including the newline),
-with the current request's numeric `id`, a boolean `ok`, and either `result` on success or a string
-`error` on failure. CRLF is accepted. Invalid replies close the connection and report that the
-command may or may not have run; they never cause a replay. Check the document before retrying a
-mutation. Before sending another request, unsolicited bytes in the reader's buffer or on the
-socket cause a fresh connection to be opened. Large image replies must fit this budget; render
+Connected mode uses the framework's `ControlClient` for reply reading and framing, with a
+256 MiB reply cap including the newline. CRLF is accepted. Unparseable or unterminated replies,
+oversized replies and transport failures close the connection and report that the command may
+or may not have run; they never cause a replay. Check the document before retrying a mutation.
+Before sending another request, an unusable connection (including unsolicited buffered or socket
+bytes) is replaced and authenticated again. Large image replies must fit this budget; render
 to a file or use a smaller scale when necessary.
 
-Regression coverage for #718 lives in `crates/mcp/src/backend.rs`: synthetic loopback peers test
-reply correlation, envelopes, framing, the size cap and buffered unsolicited bytes, alongside the
-lost-reply and reconnect tests.
+Regression coverage for #718 includes the framework trials in
+craft-libs' `crates/automation/src/client_tests.rs`: `replies_are_matched_by_id`,
+`a_reply_cut_off_before_its_newline_is_a_lost_reply` and
+`an_unasked_line_makes_the_connection_unusable_before_sending`. DeckCraft's
+`crates/mcp/src/backend.rs` keeps `lost_reply_is_not_resent` and
+`connection_closed_before_the_call_is_retried` to guard its replay and reconnect policy.
 
 ```json
 {
   "mcpServers": {
-    "deckcraft": { "command": "deckcraft-cli", "args": ["mcp", "--connect", "7990"] }
+    "deckcraft": { "command": "deckcraft-cli", "args": ["mcp", "--connect", "7990", "--control-token-file", "PATH"] }
   }
 }
 ```
@@ -56,8 +62,8 @@ folders:
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a
   folder that doesn't exist is refused, as is a link that leads nowhere (writing through it would
   create its target). The result is compared with the root by whole folder names: `/work2/x` is not
-  inside `/work`. On Windows case is ignored, UNC paths (`\\server\share\...`) are resolved like
-  drive-letter ones, and device names (`CON`, `NUL`, `COM1`...) are refused.
+  inside `/work`. On Windows names are compared exactly after what exists is resolved to its real case (so `OUT\x` reaches the root `out` on an ordinary volume, but not in a case-sensitive folder), UNC paths (`\\server\share\...`) are resolved like
+  drive-letter ones, and device names (`CON`, `NUL`, `COM1`, `COM¹`..., also followed by an extension or a colon) are refused.
 - A refused path is an ordinary tool error the agent can read and correct, for example
   `automation path rejected: outside the write root /work/project/out: /etc/x.pptx` or
   `automation filesystem access is not granted: write authority is absent: /work/project/out/x.pptx`.
