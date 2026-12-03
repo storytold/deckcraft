@@ -626,7 +626,9 @@ fn register_svg(pkg: &mut craft_opc::LazyPackage, pres: &mut Presentation, part:
     if !part.to_ascii_lowercase().ends_with(".svg") {
         return None;
     }
-    let bytes = pkg.read_limited(part, craft_pptx::MAX_XML_PART as u64)?.unwrap_or_default();
+    let Ok(Some(bytes)) = pkg.read_limited(part, craft_pptx::MAX_XML_PART as u64) else {
+        return None;
+    };
     let id = deckcraft_model::MediaId(pres.alloc_id()?);
     pres.media.push(deckcraft_model::MediaItem {
         id,
@@ -1220,12 +1222,8 @@ fn cameo_media_part(cp: &mut CameoPkg<'_>, id: deckcraft_model::MediaId) -> Opti
             }
         }
     }
-    let part = format!("ppt/media/media{n}.{ext}");
-    let mut target_ext = ext.clone();
-    if target_ext == "bin" {
-        target_ext = "mp4".into();
-    }
-    let part = if ext == "bin" { format!("ppt/media/media{n}.{}", target_ext) } else { part };
+    let target_ext = if ext == "bin" { "mp4".to_string() } else { ext.clone() };
+    let part = format!("ppt/media/media{n}.{target_ext}");
     cp.extra.push((part.clone(), item.data.to_vec()));
     cp.names.push(part.clone());
     cp.by_id.insert(id.0, part.clone());
