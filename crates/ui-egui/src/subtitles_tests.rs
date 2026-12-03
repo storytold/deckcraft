@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use deckcraft_asr::{Event, FakeTranscriber, ModelState, Position, ProviderState, SubtitleSettings, Transcriber};
+use deckcraft_asr::{Event, FakeTranscriber, ModelState, ModelStatus, Position, ProviderState, SubtitleSettings, Transcriber};
 
 use crate::subtitles::Subtitles;
 
@@ -14,6 +14,19 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("deckcraft-subtitles-{}-{name}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     dir
+}
+
+/// A starting provider that verified the files supplies the host's readiness, so a cold show
+/// start does not hash the same 151 MB a second time in a host check.
+#[test]
+fn the_starting_provider_supplies_model_readiness() {
+    let settings = on(SubtitleSettings::default());
+    let dir = std::path::PathBuf::from("/models/verified-by-the-provider");
+    let verified = ModelStatus { state: ModelState::Ready, dir: Some(dir.clone()), problem: None };
+    let mut subs = Subtitles::default();
+    subs.install(Box::new(FakeTranscriber::scripted(&["hello"]).verified(verified)), &settings);
+    subs.sync(&settings, true);
+    assert!(subs.available(), "the provider's check must stand without a second host hash");
 }
 
 fn on(settings: SubtitleSettings) -> SubtitleSettings {

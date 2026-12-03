@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::accelerator::{Accelerator, Capabilities};
+use crate::model::ModelStatus;
 
 /// Why a provider could not be started or stopped working.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +211,11 @@ pub trait Transcriber: Send {
     fn status(&self) -> ProviderStatus;
     /// Take the events that arrived since the last call. This never blocks.
     fn poll(&mut self) -> Vec<Event>;
+    /// The model check this provider performed itself while loading, when it owns the files.
+    /// `None` until it has checked, or for a provider that does not own a model.
+    fn model_status(&self) -> Option<ModelStatus> {
+        None
+    }
 }
 
 /// A deterministic provider for tests and for hosts without audio capture: it plays a script of
@@ -221,11 +227,12 @@ pub struct FakeTranscriber {
     start_error: Option<String>,
     started: bool,
     polls: usize,
+    model_status: Option<ModelStatus>,
 }
 
 impl FakeTranscriber {
     pub fn new(script: Vec<Event>) -> Self {
-        FakeTranscriber { status: ProviderStatus::idle(), script: script.into(), start_error: None, started: false, polls: 0 }
+        FakeTranscriber { status: ProviderStatus::idle(), script: script.into(), start_error: None, started: false, polls: 0, model_status: None }
     }
 
     /// One partial line per final line: `line` then `line` final, in order.
@@ -250,6 +257,12 @@ impl FakeTranscriber {
 
     pub fn polls(&self) -> usize {
         self.polls
+    }
+
+    /// The result of a verification this fake performed itself.
+    pub fn verified(mut self, status: ModelStatus) -> Self {
+        self.model_status = Some(status);
+        self
     }
 }
 
@@ -291,6 +304,10 @@ impl Transcriber for FakeTranscriber {
             Some(event) => vec![event],
             None => vec![],
         }
+    }
+
+    fn model_status(&self) -> Option<ModelStatus> {
+        self.model_status.clone()
     }
 }
 
