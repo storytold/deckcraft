@@ -2,40 +2,41 @@
 //! keyboard/mouse navigation, pen, black/white screens, See All Slides, zoom, presenter view
 //! and rehearsed timings.
 
+use craft::behavior::canvas::zoom as view_zoom;
+use craft::behavior::kurbo::{Point, Size};
 use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, Source, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
-use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SlideApp;
-use crate::theme;
 
-mod keys;
 mod media;
 mod presenter;
 mod render;
 mod ui;
 mod zoom;
-pub(crate) use zoom::GRID_CAP;
 
-#[cfg(test)]
-use media::{on_screen, pointer_on_media_bar, shown_slide_rect, slide_media_bars};
+pub(crate) use presenter::format_elapsed;
 use presenter::{NOTES_DEFAULT, PresenterTimer};
-#[cfg(test)]
-use presenter::{NOTES_MAX, NOTES_MIN, NOTES_STEP, format_elapsed, presenter_notes, presenter_window, wall_clock};
-#[cfg(test)]
-use render::{below_playing_video, next_rect, render_frame, start_prefetch};
-use render::{render_backdrop, render_threads};
-#[cfg(test)]
-use ui::transition_layers;
-pub use ui::ui;
-use zoom::Zoom;
-#[cfg(test)]
-use zoom::{GOTO_DIGITS, norm_on_slide, see_all_cells, see_all_hit, toggle_blank, unit_uv, wheel_zoom_lines, zoom_uv};
+pub(crate) use ui::ui;
 
+/// Playback state shared by the audience and presenter windows.
 pub struct Show {
+    view: craft::behavior::CanvasView,
+    zoomed: bool,
+    frames: frames::ShowFrames,
+    next_preview: Option<(std::sync::Arc<Presentation>, usize)>,
+    /// Requested presenter mode, resolved by the show's first visible pass.
+    pub(crate) presenter_start: PresenterStart,
+    /// Native presenter identity for capture requests while its body is open.
+    pub(crate) presenter_viewport: Option<egui::ViewportId>,
+    remote_images: crate::presenter::DeltaCache,
+    /// A control-requested logical time; wall-clock wakeups cannot advance it.
+    hold: Option<f64>,
+
     /// Monotonic identity of this show instance. Starting a show again (even at the same slide
     /// and step) is a new instance, so a queued click cannot cross an ABA transition.
     pub(crate) instance: u64,
@@ -54,40 +55,22 @@ pub struct Show {
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
-    tex: Option<(Key, TextureHandle)>,
-    /// The shapes stacked above the playing videos, drawn over the video frames (#1005).
-    overlay: Option<(Key, Vec<ShapeId>, TextureHandle)>,
-    /// The Presenter View's next-slide preview: the presentation and slide it shows.
-    next_tex: Option<(std::sync::Arc<Presentation>, usize, TextureHandle)>,
-    /// The one next-slide preview being rendered on another thread (#964).
-    next_job: Option<(std::sync::Arc<Presentation>, usize, std::sync::mpsc::Receiver<egui::ColorImage>)>,
-    /// Preview renders started on another thread.
-    #[cfg(test)]
-    preview_spawns: usize,
     remote_preview: Option<crate::presenter::Preview>,
-    remote_next: Option<(usize, crate::presenter::Preview)>,
     /// All slides thumbnails sent to the web presenter window while its grid is open (#1866).
     remote_grid: Vec<crate::presenter::Preview>,
     remote_sent: f64,
     remote_opened: bool,
-    /// The next slide's first frame, rendered in the background while this one is shown so
-    /// advancing only uploads it (#240).
-    prefetch: Option<Prefetch>,
-    /// The current slide's backdrop, under its animation frames.
-    backdrop: Option<Backdrop>,
-    blank: Option<Color32>,
+    blank: Option<Blank>,
     /// See All Slides covers the show until a slide is chosen.
     pub grid: bool,
     /// The Presenter View's own See All Slides: the grid replaces the slide and notes in that window only; the audience keeps the slide.
     pub presenter_grid: bool,
     /// The next click on the slide zooms in there.
     pub zoom_arm: bool,
-    zoom: Option<Zoom>,
-    thumbs: Vec<(usize, TextureHandle)>,
     pen: bool,
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
-    strokes: Vec<Vec<Pos2>>,
+    strokes: Vec<Vec<Point>>,
     /// Digits typed for Go to Slide, shown until Enter, Esc, or a short pause.
     goto: String,
     goto_at: f64,
@@ -99,8 +82,6 @@ pub struct Show {
     notes_px: f32,
     timings: Vec<(usize, f64)>,
     last_move: f64,
-    /// The last trackpad flick or mouse-wheel notch, so one gesture turns one page.
-    last_swipe: f64,
     pub ended: bool,
     /// The slide whose media was last started (auto-play runs once per visit).
     media_slide: Option<usize>,
@@ -119,7 +100,7 @@ pub struct Show {
     hidden_anchor: Option<(f64, web_time::Instant)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     slide: usize,
     step: usize,
@@ -133,49 +114,47 @@ struct Key {
     gif: u64,
 }
 
-/// A slide frame being rendered on another thread: what it will be (`key`) and where it arrives.
-struct Prefetch {
-    key: Key,
-    rx: std::sync::mpsc::Receiver<egui::ColorImage>,
-}
-
 /// What a slide's backdrop was rendered for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BackKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BackKey {
     slide: usize,
     size: (u32, u32),
     doc: usize,
 }
 
-/// A slide's backdrop (background, master and layout graphics), kept while the slide is shown so
-/// animation frames render only the slide's own shapes over it. The backdrop can cost far more
-/// than the shapes: a full-slide picture with a glow in the layout made animations crawl at 2–3
-/// frames a second. `rx` brings it from another thread when it is rendered ahead of time.
-struct Backdrop {
-    /// The presentation it was rendered from, held so its address (in `key`) can't be reused by
-    /// a later edit while the backdrop is kept.
-    doc: std::sync::Arc<Presentation>,
-    key: BackKey,
-    img: Option<std::sync::Arc<deckcraft_render::Image>>,
-    rx: Option<std::sync::mpsc::Receiver<deckcraft_render::Image>>,
-}
-
 struct Transition {
-    old: Option<TextureHandle>,
-    /// The slide left behind (Morph matches its shapes) and the Morph frame texture.
+    /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
-    morph: Option<TextureHandle>,
-    /// Backgrounds and contents of the old and new slides, rendered once when the transition
-    /// moves contents over backgrounds (Pan, Ferris Wheel, Reveal…): old back, old content, new
-    /// back, new content.
-    parts: Option<[Option<TextureHandle>; 4]>,
+    /// The time of the key press. A hidden show, which draws nothing, expires the transition
+    /// from it.
     start: f64,
+    /// Where the drawn transition's clock starts: the frame after the first one (see `progress`),
+    /// because rendering the new slide and the transition's pictures can take longer than the
+    /// whole transition (#1385). `None` until then.
+    clock: Option<f64>,
+    /// The first frame of the transition has been drawn: the new slide and the pictures the
+    /// transition needs exist, so the time they took is not part of the transition.
+    primed: bool,
     kind: String,
     option: String,
     dur: f64,
     /// Going back: the transition of the slide left behind plays from its end to its start, so
     /// the old slide takes the new slide's part (#1531).
     reverse: bool,
+}
+
+impl Transition {
+    /// How far the transition has come at frame time `now`, from 0 to 1. The first frame is the
+    /// one that renders the new slide and the transition's pictures and the second one starts the
+    /// clock, so a slow render never eats the transition's duration (#1385).
+    fn progress(&mut self, now: f64) -> f64 {
+        if !self.primed {
+            self.primed = true;
+            return 0.0;
+        }
+        let clock = *self.clock.get_or_insert(now);
+        ((now - clock) / self.dur.max(0.01)).clamp(0.0, 1.0)
+    }
 }
 
 /// A copy of the show's clock origins for regressions that must not depend on wall time.
@@ -208,17 +187,19 @@ pub(crate) struct ShowInputState {
     pub zoom_arm: bool,
 }
 
-/// True unless the root viewport explicitly reports itself minimized or fully occluded.
-/// Integrations that do not report visibility stay visible rather than freezing the show.
-pub(crate) fn viewport_visible(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.viewport().visible() != Some(false))
-}
-
 impl Show {
     /// Initialise show state at the requested slide with reading/presenter modes; an out-of-range
     /// slide starts an ended show.
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
         Show {
+            view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, Point::ORIGIN, 1.0),
+            zoomed: false,
+            frames: Default::default(),
+            next_preview: None,
+            presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
+            presenter_viewport: None,
+            remote_images: Default::default(),
+            hold: None,
             instance: 0,
             state: ShowState::start_at(doc, from),
             reading,
@@ -232,25 +213,14 @@ impl Show {
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
-            tex: None,
-            overlay: None,
-            next_tex: None,
-            next_job: None,
-            #[cfg(test)]
-            preview_spawns: 0,
             remote_preview: None,
-            remote_next: None,
             remote_grid: vec![],
             remote_sent: f64::NEG_INFINITY,
             remote_opened: false,
-            prefetch: None,
-            backdrop: None,
             blank: None,
             grid: false,
             presenter_grid: false,
             zoom_arm: false,
-            zoom: None,
-            thumbs: vec![],
             pen: false,
             laser: false,
             strokes: vec![],
@@ -262,7 +232,6 @@ impl Show {
             notes_px: NOTES_DEFAULT,
             timings: vec![],
             last_move: 0.0,
-            last_swipe: f64::NEG_INFINITY,
             ended: false,
             media_slide: None,
             last_viewed: None,
@@ -284,7 +253,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { old: None, from, morph: None, parts: None, start: now, kind, option, dur, reverse: false })
+            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
         } else {
             None
         };
@@ -307,8 +276,14 @@ impl Show {
             grid: self.grid,
             pen: self.pen,
             laser: self.laser,
-            blank: self.blank.map(|c| [c.r(), c.g(), c.b(), c.a()]),
-            zoom: self.zoom.map(|z| [bits(z.nx), bits(z.ny), bits(z.scale)]),
+            blank: self
+                .blank
+                .map(|c| match c {
+                    Blank::Black => Color32::BLACK,
+                    Blank::White => Color32::WHITE,
+                })
+                .map(|c| [c.r(), c.g(), c.b(), c.a()]),
+            zoom: self.zoomed.then(|| [bits(self.view.center.x as f32), bits(self.view.center.y as f32), bits(self.view.zoom as f32)]),
             zoom_arm: self.zoom_arm,
         }
     }
@@ -333,15 +308,11 @@ impl Show {
         self.started
     }
 
-    /// Whether hidden logic still has time-driven work, so it must keep requesting wake-ups.
-    pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
-        self.started && !self.ended && (self.state.playing || self.trans.is_some() || self.autoplay || self.state.advance_after(doc).is_some())
-    }
-
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
+        let now = self.clock(now);
         self.tick_triggers(doc, now);
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
@@ -364,6 +335,7 @@ impl Show {
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
     fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<ShowAction>) -> bool {
+        let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
@@ -378,11 +350,11 @@ impl Show {
             let idle = now - self.step_end.max(self.slide_start);
             let cur_step = self.state.step;
             let n_steps = self.timeline(doc).steps();
-            let step_due = self.autoplay && cur_step < n_steps && idle > 0.3;
-            let holding = self.grid || self.presenter_grid || self.zoom.is_some() || self.zoom_arm;
+            let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
+            let holding = self.clock_navigation_held();
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 actions.push(self.state.next(doc));
-            } else if self.preview_only && cur_step >= n_steps && idle > 0.8 {
+            } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
             }
         }
@@ -409,7 +381,7 @@ impl Show {
 
     /// True while the pointer moved in the last 2.5 s; the media controls and GIF button hide after that.
     fn pointer_awake(&self, now: f64) -> bool {
-        now - self.last_move < 2.5
+        now - self.last_move < POINTER_IDLE
     }
 
     /// Whether a still pointer is hidden: after 2.5 s in a full-screen show, unless Keep mouse
@@ -439,37 +411,6 @@ impl Show {
         self.laser = false;
     }
 
-    /// The backdrop for `key`: kept from earlier, waited for if it is being rendered ahead of
-    /// time, or rendered now.
-    fn backdrop(&mut self, doc: &std::sync::Arc<Presentation>, key: BackKey) -> std::sync::Arc<deckcraft_render::Image> {
-        if let Some(b) = self.backdrop.as_mut().filter(|b| b.key == key && std::sync::Arc::ptr_eq(&b.doc, doc)) {
-            if b.img.is_none() {
-                b.img = b.rx.take().and_then(|rx| rx.recv().ok()).map(std::sync::Arc::new);
-            }
-            if let Some(img) = &b.img {
-                return img.clone();
-            }
-        }
-        let img = std::sync::Arc::new(render_backdrop(doc, key, render_threads()));
-        self.backdrop = Some(Backdrop { doc: doc.clone(), key, img: Some(img.clone()), rx: None });
-        img
-    }
-
-    /// Start rendering the backdrop for `key` on another thread, unless it is already there or
-    /// on its way. Nothing on the web (no threads): the first animation frame renders it.
-    fn prefetch_backdrop(&mut self, doc: &std::sync::Arc<Presentation>, key: BackKey) {
-        if cfg!(target_arch = "wasm32") || self.backdrop.as_ref().is_some_and(|b| b.key == key && std::sync::Arc::ptr_eq(&b.doc, doc)) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker_doc = doc.clone();
-        let threads = render_threads().saturating_sub(1).max(1);
-        let spawned = std::thread::Builder::new().name("show-backdrop".into()).spawn(move || {
-            let _ = tx.send(render_backdrop(&worker_doc, key, threads));
-        });
-        self.backdrop = spawned.ok().map(|_| Backdrop { doc: doc.clone(), key, img: None, rx: Some(rx) });
-    }
-
     fn timeline(&mut self, doc: &Presentation) -> &Timeline {
         let i = self.state.slide;
         if self.timeline.as_ref().is_none_or(|(k, _)| *k != i) {
@@ -485,6 +426,7 @@ impl Show {
     }
 
     fn apply(&mut self, a: ShowAction, doc: &Presentation, now: f64) -> bool {
+        let now = self.clock(now);
         match a {
             ShowAction::PlayStep(k) => {
                 self.step_start = now;
@@ -501,15 +443,13 @@ impl Show {
             }
             ShowAction::Slide(i) => {
                 self.ended = false;
-                self.zoom = None;
+                // The next canvas pass has the current room and restores fit before painting.
+                self.zoomed = false;
                 self.zoom_arm = false;
                 if self.rehearse {
                     self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
                 }
-                // Take the old slide's texture rather than cloning its handle: the new slide is
-                // otherwise rendered into the same texture, and the transition blends the new
-                // slide with itself (#33).
-                let (from, old) = self.tex.take().map(|(k, t)| (k.slide, t)).unzip();
+                let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
                 }
@@ -526,7 +466,7 @@ impl Show {
                 // reversed Morph.
                 let reverse = back && kind != "morph";
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { old, from, morph: None, parts: None, start: now, kind, option, dur, reverse })
+                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
                 } else {
                     None
                 };
@@ -552,7 +492,8 @@ impl Show {
         true
     }
 
-    /// On entering a slide: auto-play its first step when it begins With/After Previous.
+    /// On entering a slide: auto-play its first step when it begins With/After Previous, once the
+    /// slide's transition is over.
     /// `ShowState` already starts such a step when it enters the slide (#631: asking it for the
     /// next step again finished the step at once, so the slide appeared fully built), so only
     /// its clock starts here. Autoplay previews start an On Click first step themselves.
@@ -568,7 +509,9 @@ impl Show {
             None
         };
         if let Some(k) = started {
-            self.step_start = now;
+            // The slide's transition plays first; its animations start when it has finished, as
+            // in PowerPoint (#2089).
+            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
             self.media_clock = Some((k, f64::NEG_INFINITY));
         }
     }
@@ -618,3 +561,180 @@ fn show_fills_screen(reading: bool, show_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// The requested presenter start mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresenterStart {
+    /// Do not open a presenter window.
+    Off,
+    /// Use the saved setting and available displays.
+    Setting,
+    /// Open the presenter regardless of the display count.
+    Forced,
+}
+
+/// The blank audience screen colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blank {
+    /// Black audience screen.
+    Black,
+    /// White audience screen.
+    White,
+}
+
+impl Show {
+    /// The current zoom window in slide space.
+    pub(crate) fn zoom_window(&self) -> Option<craft::behavior::kurbo::Rect> {
+        self.zoomed.then(|| self.view.visible())
+    }
+}
+
+impl Show {
+    /// Zooms the audience at a slide point.
+    pub(crate) fn zoom_at(&mut self, at: craft::behavior::kurbo::Point, inputs: &ShowZoomInputs<'_>) {
+        if !at.x.is_finite() || !at.y.is_finite() {
+            return;
+        }
+        let current = view_zoom::device(&self.view, inputs.pixels_per_point);
+        let next = inputs.scheme.step(current, 1, inputs.size);
+        let target = inputs.scheme.clamp(next.min(current * zoom::ZOOM_SCALE), inputs.size);
+        let screen = self.view.to_screen(at);
+        view_zoom::about(&mut self.view, screen, target, true, inputs.pixels_per_point);
+        self.zoomed = true;
+        self.zoom_arm = false;
+    }
+
+    fn update_zoomed(&mut self, pixels_per_point: f32, scheme: &craft::behavior::ZoomScheme) {
+        self.zoomed = view_zoom::device(&self.view, pixels_per_point) > scheme.hundred * 1.001;
+    }
+}
+
+impl Show {
+    /// The next show wake deadline.
+    pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+        if self.hold.is_some() || !now.is_finite() {
+            return None;
+        }
+        let mut wake: Option<f64> = None;
+        let mut consider = |deadline: f64| {
+            if deadline.is_finite() {
+                let deadline = deadline.max(now);
+                wake = Some(wake.map_or(deadline, |old| old.min(deadline)));
+            }
+        };
+        if let Some(trans) = &self.trans {
+            consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
+        }
+        let fallback;
+        let timeline = match &self.timeline {
+            Some((slide, tl)) if *slide == self.state.slide => tl,
+            _ => {
+                fallback = ShowState::timeline(doc, self.state.slide);
+                &fallback
+            }
+        };
+        if self.state.playing {
+            consider((now + 1.0 / 60.0).min(self.step_start + timeline.step_duration(self.state.step)));
+        }
+        if self.state.trigger_playing() {
+            consider(now + 1.0 / 60.0);
+        }
+        if !self.state.playing && self.trans.is_none() {
+            let idle_from = self.step_end.max(self.slide_start);
+            if !self.clock_navigation_held() {
+                if self.autoplay && self.state.step < timeline.steps() {
+                    consider(idle_from + AUTOPLAY_DELAY);
+                }
+                if !self.rehearse
+                    && !self.ended
+                    && let Some(after) = self.state.advance_after(doc)
+                {
+                    consider(idle_from + after);
+                }
+            }
+            if self.preview_only && self.state.step >= timeline.steps() {
+                consider(idle_from + PREVIEW_DELAY);
+            }
+        }
+        if !self.goto.is_empty() {
+            consider(self.goto_at + zoom::GOTO_HOLD);
+        }
+        // The rehearsal readout counts in tenths of a second.
+        if self.rehearse && !self.ended {
+            consider(now + 0.1);
+        }
+        if self.pointer_awake(now) {
+            consider(self.last_move + POINTER_IDLE);
+        }
+        if self.presenter {
+            if !self.timer.paused() {
+                let elapsed = self.timer.elapsed(now);
+                consider(now + 1.0 - elapsed.fract());
+            }
+            if self.remote_opened {
+                consider(self.remote_sent + 0.2);
+            }
+        }
+        wake
+    }
+
+    fn clock_navigation_held(&self) -> bool {
+        self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+    }
+}
+
+/// Idle delay between steps in an autoplay preview.
+const AUTOPLAY_DELAY: f64 = 0.3;
+
+/// Idle delay before a completed preview closes.
+const PREVIEW_DELAY: f64 = 0.8;
+
+/// Idle interval shared by the cursor and transient media controls.
+const POINTER_IDLE: f64 = 2.5;
+
+impl Show {
+    /// Holds every clock `t` seconds after the show's start; `None` lets them run again.
+    pub(crate) fn set_hold(&mut self, t: Option<f64>) {
+        self.hold = t.filter(|t| t.is_finite());
+    }
+
+    /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
+    pub(crate) fn clock(&self, now: f64) -> f64 {
+        match self.hold {
+            Some(t) if self.started => self.show_start + t,
+            _ => now,
+        }
+    }
+}
+
+impl Show {
+    /// The shell page kind for this show.
+    pub(crate) fn page_kind(&self, doc: &Presentation, remote: bool) -> craft::ui::shell::PageKind {
+        if show_fills_screen(self.reading, &doc.show.show_type) && !(self.presenter_start != PresenterStart::Off && remote) {
+            craft::ui::shell::PageKind::Presentation
+        } else {
+            craft::ui::shell::PageKind::Window
+        }
+    }
+}
+
+pub use grid::GridSource;
+
+pub(crate) mod bars;
+pub(crate) mod commands;
+pub(crate) mod frames;
+pub(crate) mod grid;
+pub(crate) mod tool;
+
+/// The show command scope shared with the browser presenter shell.
+pub const SHOW_SCOPE: craft::ui::runtime::commands::CommandScope = <commands::ShowCommands as craft::ui::runtime::commands::CommandSet>::SCOPE;
+
+/// Current canvas inputs used by show zoom operations.
+pub(crate) struct ShowZoomInputs<'a> {
+    /// Slide extent in document units.
+    pub size: Size,
+    /// Device scale of the current window.
+    pub pixels_per_point: f32,
+    /// The scope's edge-to-edge fitted zoom scheme.
+    pub scheme: &'a craft::behavior::ZoomScheme,
+}
