@@ -1,5 +1,10 @@
-use super::render::fit;
-use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, Ui, pos2, vec2};
+use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
+use craft::behavior::kurbo::Point;
+use craft::behavior::{CanvasView, Proposal};
+use craft::timeline::ui::transport::MediaControls;
+use craft::ui::contract::ShowContainer as _;
+use craft::ui::layout_components::Stack;
+use craft::ui::runtime::env::{Env, Word};
 use deckcraft_anim::AnimState;
 
 /// The media-host voice for slide transition sounds (no shape has this id).
@@ -95,17 +100,21 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
     }
 }
 
-/// Slide rectangle the show draws into (the reading bar keeps its strip).
-pub(super) fn shown_slide_rect(ui: &Ui, show: &Show, doc: &Presentation) -> Rect {
-    let full = ui.max_rect();
-    let avail = if show.reading { Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - 34.0)) } else { full };
-    fit(avail, doc)
+/// The widest a clip's playback bar grows.
+const BAR_WIDEST: f32 = 420.0;
+
+/// The height of a clip's playback bar as the show draws it: the over-picture media controls.
+pub(super) fn media_bar_height(ctx: &egui::Context, env: &Env) -> f32 {
+    Stack::new()
+        .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
+            MediaControls::new(Word::plain("Media controls"), 0.0, 1.0).over_picture().show(ui)
+        })
+        .y
 }
 
-/// Playback bar for one clip: along the bottom inside a large shape, just under a small icon.
-fn media_bar_rect(shape: Rect) -> Rect {
-    let h = 26.0f32;
-    let w = shape.width().clamp(160.0, 420.0);
+/// Playback bar `h` high for one clip: along the bottom inside a large shape, just under a small icon.
+fn media_bar_rect(shape: Rect, h: f32) -> Rect {
+    let w = shape.width().clamp(160.0, BAR_WIDEST);
     if shape.height() >= h + 16.0 && shape.width() >= 160.0 {
         Rect::from_min_size(pos2(shape.min.x + 4.0, shape.max.y - h - 4.0), vec2((shape.width() - 8.0).min(w), h))
     } else {
@@ -113,13 +122,18 @@ fn media_bar_rect(shape: Rect) -> Rect {
     }
 }
 
-pub(super) fn slide_media_bars(srect: Rect, doc: &Presentation, slide: usize) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
-    let k = srect.width() / doc.slide_size.width.max(1.0) as f32;
+/// Map media shapes through the canvas view before placing their screen-space playback bars, `bar_height` high.
+pub(super) fn slide_media_bars(
+    view: CanvasView,
+    doc: &Presentation,
+    slide: usize,
+    bar_height: f32,
+) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
     crate::media::slide_media(doc, slide)
         .into_iter()
         .map(|(id, x, clip)| {
-            let r = Rect::from_min_size(pos2(srect.min.x + x.x as f32 * k, srect.min.y + x.y as f32 * k), vec2(x.w as f32 * k, x.h as f32 * k));
-            let bar = media_bar_rect(r);
+            let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
+            let bar = media_bar_rect(r, bar_height);
             (id, clip, r, bar)
         })
         .collect()
@@ -127,16 +141,17 @@ pub(super) fn slide_media_bars(srect: Rect, doc: &Presentation, slide: usize) ->
 
 /// The clip whose bar or shape is under the pointer, when Show Media Controls is on.
 pub(super) fn media_bar_target(
-    ctx: &egui::Context,
     doc: &Presentation,
     show: &Show,
-    srect: Rect,
+    view: CanvasView,
+    at: Point,
+    bar_height: f32,
 ) -> Option<(ShapeId, deckcraft_model::MediaClip, Rect)> {
     if !doc.show.show_media_controls || show.pen || show.ended || show.blank.is_some() {
         return None;
     }
-    let p = ctx.input(|i| i.pointer.hover_pos())?;
-    let items = slide_media_bars(srect, doc, show.state.slide);
+    let p = view.to_screen(at);
+    let items = slide_media_bars(view, doc, show.state.slide, bar_height);
     if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
         return Some((*id, clip.clone(), *bar));
     }
@@ -144,27 +159,12 @@ pub(super) fn media_bar_target(
     Some((*id, clip.clone(), *bar))
 }
 
-/// True when the pointer is on a visible playback bar, so that click must not advance the show.
-pub(super) fn pointer_on_media_bar(ctx: &egui::Context, ui: &Ui, doc: &Presentation, show: &Show, now: f64) -> bool {
-    if !doc.show.show_media_controls || !show.pointer_awake(now) || show.pen || show.ended || show.blank.is_some() {
-        return false;
-    }
-    let Some(p) = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())) else { return false };
-    let srect = shown_slide_rect(ui, show, doc);
-    slide_media_bars(srect, doc, show.state.slide).iter().any(|(_, _, _, bar)| bar.contains(p))
-}
-
 /// The media shape under the pointer on the shown slide.
-pub(super) fn media_hit(ctx: &egui::Context, ui: &Ui, show: &Show, doc: &Presentation) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
-    let p = ctx.input(|i| i.pointer.interact_pos())?;
-    let full = ui.max_rect();
-    let avail = if show.reading { Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - 34.0)) } else { full };
-    let srect = fit(avail, doc);
-    let k = srect.width() / doc.slide_size.width.max(1.0) as f32;
-    crate::media::slide_media(doc, show.state.slide).into_iter().rev().find_map(|(id, x, clip)| {
-        let r = Rect::from_min_size(pos2(srect.min.x + x.x as f32 * k, srect.min.y + x.y as f32 * k), vec2(x.w as f32 * k, x.h as f32 * k));
-        r.contains(p).then_some((id, clip))
-    })
+pub(super) fn media_hit(doc: &Presentation, slide: usize, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
+    crate::media::slide_media(doc, slide)
+        .into_iter()
+        .rev()
+        .find_map(|(id, x, clip)| (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip)))
 }
 
 /// What a click on the pointer's spot acts on.
@@ -178,10 +178,11 @@ pub(super) enum Pick {
 
 /// The slide's shapes at the pointer, for [`ShowState::click`].
 #[derive(Default)]
-pub(super) struct Under {
+pub(crate) struct Under {
     shapes: Vec<HitShape>,
     /// Whether each of `shapes` is currently shown (an animation may have hidden it).
     visible: Vec<bool>,
+    /// The topmost text link or actionable shape at this pass's pointer.
     pub(super) pick: Option<Pick>,
 }
 
@@ -210,13 +211,8 @@ impl Under {
 /// What is under the pointer on the shown slide: the slide's shapes with their animation state, the
 /// topmost of them that does something when clicked, and a text hyperlink on it. Only shapes that
 /// are shown can be clicked, and a shape without an action hides the ones beneath it.
-pub(super) fn shapes_under_pointer(ctx: &egui::Context, ui: &Ui, show: &mut Show, doc: &Presentation, now: f64) -> Option<Under> {
-    let p = ctx.input(|i| i.pointer.hover_pos())?;
-    let full = ui.max_rect();
-    let avail = if show.reading { Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - 34.0)) } else { full };
-    let srect = fit(avail, doc);
-    let k = (srect.width() / doc.slide_size.width.max(1.0) as f32) as f64;
-    let (x, y) = ((p.x - srect.min.x) as f64 / k, (p.y - srect.min.y) as f64 / k);
+pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Point, now: f64) -> Option<Under> {
+    let (x, y) = (at.x, at.y);
     let i = show.state.slide;
     if show.links.as_ref().is_none_or(|(s, ..)| *s != i) {
         let placed = deckcraft_render::place_slide(doc, i);
@@ -282,22 +278,6 @@ impl Show {
             None => Click::None,
         }
     }
-}
-
-/// A slide-space box on screen, the slide being drawn in `srect` at `k` pixels per point.
-pub(super) fn on_screen(srect: Rect, k: f32, x: &deckcraft_geom::Xfrm) -> Rect {
-    Rect::from_min_size(pos2(srect.min.x + x.x as f32 * k, srect.min.y + x.y as f32 * k), vec2(x.w as f32 * k, x.h as f32 * k))
-}
-
-/// The animated GIF whose play/pause button is under the pointer on the shown slide.
-pub(super) fn gif_hit(ctx: &egui::Context, ui: &Ui, show: &Show, doc_uid: u64, doc: &Presentation, app: &mut SlideApp) -> Option<ShapeId> {
-    let p = ctx.input(|i| i.pointer.interact_pos())?;
-    let full = ui.max_rect();
-    let avail = if show.reading { Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - 34.0)) } else { full };
-    let srect = fit(avail, doc);
-    let k = srect.width() / doc.slide_size.width.max(1.0) as f32;
-    let gifs = app.media.gifs(doc_uid, doc, show.state.slide, ctx.input(|i| i.time), &app.session.gif_paused);
-    gifs.iter().rev().find(|g| crate::media::gif_button_rect(on_screen(srect, k, &g.rect)).contains(p)).map(|g| g.id)
 }
 
 #[cfg(test)]
