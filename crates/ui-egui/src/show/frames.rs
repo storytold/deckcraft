@@ -2,7 +2,7 @@ use super::render::{
     below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
     render_threads,
 };
-use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
+use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source};
 use crate::media::MediaHost;
 use craft::behavior::{CanvasView, kurbo};
 use craft::host::Wake;
@@ -505,7 +505,7 @@ fn prepare_transition(
         && let Some(b) = doc.slides.get(slide)
     {
         let hidden = |id| {
-            let state = state_for(tl, id, 0, 0.0, &[], &[]);
+            let state = deckcraft_anim::state_for(tl, id, 0, 0.0, &[], &[]).state;
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
         let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);

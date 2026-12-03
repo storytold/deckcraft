@@ -7,7 +7,7 @@ use super::presenter::PresenterTimer;
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
-use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use super::{BackKey, Blank, Show, ShowZoomInputs};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
@@ -608,7 +608,9 @@ fn animations_start_after_the_slides_transition() {
     assert!(show.state.playing, "the With Previous step is under way");
     assert!((show.clock_snapshot().step_start - 10.4).abs() < 1e-9, "its clock starts when the 0.4 s fade ends");
     let tl = ShowState::timeline(&doc, 1);
-    let at = |now: f64| state_for(&tl, id, show.state.step, now - show.clock_snapshot().step_start, &[], &[]);
+    let at = |now: f64| {
+        deckcraft_render::ShapeState::from(deckcraft_anim::state_for(&tl, id, show.state.step, now - show.clock_snapshot().step_start, &[], &[]))
+    };
     assert!(!at(10.3).visible, "hidden while the transition plays");
     assert!(at(10.6).visible && at(10.6).opacity < 1.0, "fading in after it");
     // The step is not cut short by the time the transition took.

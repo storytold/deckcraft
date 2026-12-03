@@ -1,4 +1,4 @@
-use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
+use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShapeState, ShowState, StepStamp, Timeline, TriggerPlay, pos2};
 
 pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
@@ -47,7 +47,7 @@ pub(super) fn render_frame(
     backdrop: Option<&deckcraft_render::Image>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
-        let mut st = state_for(&tl, id, step, t, plays, stamps);
+        let mut st = ShapeState::from(deckcraft_anim::state_for(&tl, id, step, t, plays, stamps));
         if hidden.contains(&id) {
             st.visible = false;
         }
@@ -85,7 +85,7 @@ pub(super) fn render_overlay(
     stamps: &[StepStamp],
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
-        let mut st = state_for(&tl, id, step, t, plays, stamps);
+        let mut st = ShapeState::from(deckcraft_anim::state_for(&tl, id, step, t, plays, stamps));
         if hidden.contains(&id) {
             st.visible = false;
         }
