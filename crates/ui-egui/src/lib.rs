@@ -33,6 +33,7 @@ pub mod presenter_view;
 pub mod ribbon;
 pub mod settings;
 pub mod show;
+pub(crate) mod slide_commands;
 pub mod sorter;
 pub mod status;
 pub mod textures;
