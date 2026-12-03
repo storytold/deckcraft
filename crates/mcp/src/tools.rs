@@ -124,7 +124,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "all": boolean("All slides (images)"),
                     "scale": num("Pixels per point for images (default 2)"),
                     "layout": {"type": "string", "enum": ["slides", "notes", "handouts"], "description": "PDF page layout (default slides)"},
-                    "perPage": {"type": "integer", "enum": [1, 2, 3, 4, 6, 9], "description": "PDF handouts: slides per page (default 6)"},
+                    "perPage": {"type": "integer", "description": "PDF handouts: slides per page (1, 2, 3, 4, 6 or 9; default 6)"},
                     "vector": boolean("PDF: vector slides with real text (default true); false: each slide one raster image"),
                     "dpi": num("PDF: resolution of raster slides (vector: false) and of effects rasterized in place, 36-600 (default 200)"),
                     "slides": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "PDF and GIF: slide indices to export, in order (default all)"},
@@ -477,15 +477,15 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "key" => {
             let mut p = a.get("mods").cloned().filter(Value::is_object).unwrap_or(json!({}));
             p["key"] = a.get("key").cloned().unwrap_or_default();
-            wrap(b.call("ui.key", p))
+            wrap(b.call("engine.key", p))
         }
-        "type_text" => wrap(b.call("ui.text", a)),
+        "type_text" => wrap(b.call("engine.text", a)),
         "screenshot" => {
             if !b.has_ui() {
                 return ToolResult::error(format!("screenshot: {NEEDS_APP}. Use render_slide to see a slide headlessly."));
             }
-            match b.call("ui.screenshot", json!({"base64": true})) {
-                Ok(v) => match v.get("png").and_then(Value::as_str) {
+            match b.call("ui.screenshot", json!({})) {
+                Ok(v) => match v.get("base64").and_then(Value::as_str) {
                     Some(png) => ToolResult::image(png.to_string(), &json!({"width": v.get("width"), "height": v.get("height")})),
                     None => ToolResult::json(&v),
                 },

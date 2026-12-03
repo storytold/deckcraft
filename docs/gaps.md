@@ -59,12 +59,6 @@ revision history.
 - **Impact:** long-session crash rate is sampled in CI; RSS is not measured directly.
 - **Estimate:** 1–2 h (RSS sampling per platform).
 
-### A control-server timing test may fail under load
-- **Evidence:** `silent_refused_peers_do_not_delay_the_next_refusal` in
-  `apps/deckcraft/src/control_server.rs` asserts that a refusal arrives in under 1 s, so it can
-  fail on a busy machine although the server behaves correctly.
-- **Estimate:** under 1 h (a looser bound or a logical clock).
-
 ## File formats
 
 Detail in [file-format-parity.md](file-format-parity.md).
@@ -294,8 +288,7 @@ agile encryption), ink to text and math beyond Ink to Shape (6–10 h), 3-D mode
 
 Detail in [ui-parity.md](ui-parity.md).
 
-- **No native macOS menu bar.** `menus::menu_tree()` exists but nothing installs it. 3–5 h. **Beta
-  blocker.**
+- **No native macOS menu bar.** 3–5 h. **Beta blocker.**
 - **Format Shape pane thinner than PowerPoint's** (Fill/Line/Effects/Size/Text Box pages, picture
   and texture options, 3-D). 6–10 h. **Beta blocker.**
 - **File tab depth** (#76 landed the Backstage): no online templates, cloud places, printer
