@@ -137,7 +137,15 @@ impl Transcriber for WhisperTranscriber {
         let worker_stop = stop.clone();
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())
-            .spawn(move || run(dir, settings, worker_stop, status, worker_model, worker_generation, generation, tx))
+            .spawn(move || {
+                run(
+                    dir,
+                    settings,
+                    worker_stop,
+                    WorkerState { status, model_status: worker_model, current: worker_generation, generation },
+                    tx,
+                )
+            })
             .map_err(|e| {
                 let message = format!("cannot start the subtitle worker: {e}");
                 self.set_status(ProviderStatus::failed(message.clone()));
@@ -197,18 +205,19 @@ impl Drop for WhisperTranscriber {
     }
 }
 
-/// The worker: load, capture, and decode the last 30 seconds no faster than the decode itself
-/// allows (a 2 s floor measured from the previous decode's end).
-fn run(
-    model_dir: PathBuf,
-    settings: SubtitleSettings,
-    stop: Arc<AtomicBool>,
+
+/// The shared state the worker owns: status, its own model check, and the generation that
+/// decides which status writes still count. Bundled so `run` stays within clippy's argument limit.
+struct WorkerState {
     status: Arc<Mutex<ProviderStatus>>,
     model_status: Arc<Mutex<Option<ModelStatus>>>,
     current: Arc<AtomicU64>,
     generation: u64,
-    tx: Sender<Event>,
-) {
+}
+/// The worker: load, capture, and decode the last 30 seconds no faster than the decode itself
+/// allows (a 2 s floor measured from the previous decode's end).
+fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, worker: WorkerState, tx: Sender<Event>) {
+    let WorkerState { status, model_status, current, generation } = worker;
     let mut engine = match WhisperEngine::load(&model_dir) {
         Ok(engine) => engine,
         Err(e) => {
@@ -562,10 +571,12 @@ mod tests {
             dir,
             SubtitleSettings::default(),
             Arc::new(AtomicBool::new(false)),
-            status.clone(),
-            Arc::new(Mutex::new(None::<ModelStatus>)),
-            Arc::new(AtomicU64::new(1)),
-            1,
+            WorkerState {
+                status: status.clone(),
+                model_status: Arc::new(Mutex::new(None::<ModelStatus>)),
+                current: Arc::new(AtomicU64::new(1)),
+                generation: 1,
+            },
             tx,
         );
         let first = rx.try_recv().expect("one error event");
