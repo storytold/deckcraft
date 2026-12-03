@@ -81,6 +81,7 @@ enum Kind {
     Number,
     NullableNumber,
     Index,
+    NullableIndex,
     Layout,
     Bool,
     Text,
@@ -97,6 +98,7 @@ impl Kind {
         match (id, name) {
             ("guide.set", "guides") => Guides,
             ("shape.effects", "softEdges") => NullableNumber,
+            ("animation.timing", "trigger") => NullableIndex,
             ("design.applyIdea", "id") => Text,
             ("slide.new" | "slide.layout", "layout") => Layout,
             ("master.renameLayout" | "master.deleteLayout" | "view.slideMaster", "layout") | (_, "master") => Index,
@@ -134,6 +136,7 @@ impl Kind {
             Self::Number => json!({"type":"number"}),
             Self::NullableNumber => json!({"type":["number","null"]}),
             Self::Index => json!({"type":"integer","minimum":0,"maximum":u32::MAX}),
+            Self::NullableIndex => json!({"type":["integer","null"],"minimum":0,"maximum":u32::MAX}),
             Self::Layout => json!({"anyOf":[Self::Index.schema(),Self::Text.schema()]}),
             Self::Ids => json!({"type":"array","maxItems":512,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             Self::Rect => json!({"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}),
@@ -155,6 +158,7 @@ impl Kind {
             Self::Number => v.is_number(),
             Self::NullableNumber => v.is_number() || v.is_null(),
             Self::Index => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
+            Self::NullableIndex => v.is_null() || Self::Index.accepts(v),
             Self::Layout => Self::Index.accepts(v) || Self::Text.accepts(v),
             Self::Ids => v.as_array().is_some_and(|a| a.len() <= 512 && a.iter().all(|x| Self::Index.accepts(x))),
             Self::Rect => v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
@@ -331,6 +335,11 @@ mod tests {
     /// value they take: `after` still accepts the null that clears the delay, and no `null` key is there.
     #[test]
     fn timing_docs_advertise_their_values_not_a_null_key() {
+        assert_eq!(command("animation_timing", &json!({"trigger": 7})), Ok("animation.timing"));
+        assert_eq!(command("animation_timing", &json!({"trigger": null})), Ok("animation.timing"));
+        for invalid in [json!(true), json!(-1), json!(4294967296_u64)] {
+            assert!(command("animation_timing", &json!({"trigger":invalid})).is_err());
+        }
         assert_eq!(command("transition_timing", &json!({"after": null})), Ok("transition.timing"), "an explicit null still clears the delay");
         assert!(command("transition_timing", &json!({"null": true})).is_err(), "no key named `null` is advertised");
     }
