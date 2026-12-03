@@ -1,91 +1,91 @@
-use super::{Dialog, SlideApp, Ui, Value, check, field, json, vec2};
+// PLAN: shell-w11 must enable craft's text-find feature in crates/ui-egui/Cargo.toml; both find imports below require it, and the reported inference errors follow from their absence.
+use crate::SlideApp;
+use craft::text::find::FindOptions;
+use craft::text::ui::find::{FindReplaceDialog, FindRequest, FindTab};
+use craft::ui::dialog::{DialogHost, DialogId, StackDialog as _};
+use egui::Context;
+use serde_json::{Value, json};
 
-/// Home › Find / Replace: step through matches (slide text, table cells, notes) or replace them.
-pub(super) fn find_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    let replace_mode = d.get("replace", "0") == "1";
-    // "Find what:" has the keyboard when the dialog opens, so Ctrl+F and typing finds (#951).
-    let mut what = d.get("text", "");
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(120.0, 20.0), egui::Label::new(tl!("Find what:")));
-        let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(180.0));
-        // Enter finds the next match and leaves the keyboard here, so the search can be changed.
-        if !d.fields.contains_key("focused") || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-            r.request_focus();
-            d.fields.insert("focused".into(), "1".into());
-        }
-    });
-    d.fields.insert("text".into(), what);
-    if replace_mode {
-        field(ui, d, "Replace with:", "with", "");
-    }
-    let case = check(ui, d, "Match case", "matchCase", false);
-    let whole = check(ui, d, "Find whole words only", "wholeWords", false);
-    let text = d.get("text", "");
-    let q = json!({"text": text, "matchCase": case, "wholeWords": whole});
-    let mut close = false;
-    let mut find_next = false;
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let has = !text.is_empty();
-        if ui.add_enabled(has, egui::Button::new(tl!("Find Next"))).clicked() || (has && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-            find_next = true;
-        }
-        if replace_mode {
-            if ui.add_enabled(has, egui::Button::new(tl!("Replace"))).clicked() {
-                let cur: Option<Value> = serde_json::from_str(&d.get("cur", "")).ok();
-                if let Some(at) = cur {
-                    let mut p = q.clone();
-                    p["with"] = json!(d.get("with", ""));
-                    p["at"] = at;
-                    if app.session.execute("text.replace", &p).is_ok() {
-                        let n = d.get("next", "1").parse::<usize>().unwrap_or(1);
-                        d.fields.insert("next".into(), n.saturating_sub(1).to_string());
-                    }
+/// The next result to visit and the match available for replacement.
+#[derive(Default)]
+pub(crate) struct FindProgress {
+    /// The next result's index before wrapping through the current matches.
+    pub(crate) next: usize,
+    /// The engine match that the dialog last revealed.
+    pub(crate) current: Option<Value>,
+}
+
+/// Opens Find or Replace, keeping an already open dialog's query and options.
+pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
+    let tab = if params.get("replace").and_then(Value::as_bool).unwrap_or(false) { FindTab::Replace } else { FindTab::Find };
+    app.dialogs.find = FindProgress::default();
+    let id = if let Some(dialog) = host.get_mut::<FindReplaceDialog>() {
+        dialog.show_tab(tab, None);
+        dialog.id()
+    } else {
+        host.open(FindReplaceDialog::new("", tab).word(false))
+    };
+    Ok(Some(id))
+}
+
+/// Applies the dialog's pending search or replacement once and reports its result.
+pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
+    let _ = host.take::<FindReplaceDialog>();
+    // FindReplaceDialog::show files input requests; taking clears them before another pass.
+    let Some(request) = host.get_mut::<FindReplaceDialog>().and_then(FindReplaceDialog::take_request) else { return };
+    let message = match request {
+        FindRequest::FindNext { query, options, .. } => find_next(app, &query, options),
+        FindRequest::Replace { query, with, options, find_next: true, .. } => {
+            if let Some(at) = app.dialogs.find.current.clone() {
+                let mut params = query_params(&query, options);
+                params["with"] = json!(with);
+                params["at"] = at;
+                if app.session.execute("text.replace", &params).is_ok() {
+                    app.dialogs.find.next = app.dialogs.find.next.saturating_sub(1);
                 }
-                find_next = true;
             }
-            if ui.add_enabled(has, egui::Button::new(tl!("Replace All"))).clicked() {
-                let mut p = q.clone();
-                p["with"] = json!(d.get("with", ""));
-                let msg = match app.session.execute("text.replace", &p) {
-                    Ok(v) => format!("Replaced {} occurrence(s).", v.get("replaced").and_then(Value::as_u64).unwrap_or(0)),
-                    Err(_) => format!("DeckCraft can't find “{text}”."),
-                };
-                d.fields.insert("status".into(), msg);
-                d.fields.remove("cur");
-            }
-        } else if ui.button(tl!("Replace…")).clicked() {
-            d.fields.insert("replace".into(), "1".into());
+            find_next(app, &query, options)
         }
-        if ui.button(tl!("Close")).clicked() {
-            close = true;
+        FindRequest::ReplaceAll { query, with, options, .. } => {
+            let mut params = query_params(&query, options);
+            params["with"] = json!(with);
+            let message = match app.session.execute("text.replace", &params) {
+                Ok(value) => format!("Replaced {} occurrence(s).", value.get("replaced").and_then(Value::as_u64).unwrap_or(0)),
+                Err(_) => not_found(&query),
+            };
+            app.dialogs.find.current = None;
+            message
         }
-    });
-    if find_next {
-        let list = app.session.execute("text.find", &q).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-        if list.is_empty() {
-            d.fields.insert("status".into(), format!("DeckCraft can't find “{text}”."));
-            d.fields.remove("cur");
-        } else {
-            let n = d.get("next", "0").parse::<usize>().unwrap_or(0) % list.len();
-            let m = &list[n];
-            let _ = app.run("slide.go", json!({"index": m.get("slide").cloned().unwrap_or_default()}));
-            if let Some(id) = m.get("shape").filter(|v| !v.is_null()) {
-                let _ = app.run("edit.select", json!({"ids": [id]}));
-            }
-            d.fields.insert("cur".into(), m.to_string());
-            d.fields.insert("next".into(), (n + 1).to_string());
-            let where_ = if m.get("shape").is_some_and(Value::is_null) { " (notes)" } else { "" };
-            d.fields.insert(
-                "status".into(),
-                format!("Match {} of {} on slide {}{where_}.", n + 1, list.len(), m.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1),
-            );
-        }
+        _ => return,
+    };
+    if let Some(dialog) = host.get_mut::<FindReplaceDialog>() {
+        dialog.set_message(message);
     }
-    let status = d.get("status", "");
-    if !status.is_empty() {
-        ui.add_space(4.0);
-        ui.label(status);
+}
+
+fn query_params(query: &str, options: FindOptions) -> Value {
+    json!({"text": query, "matchCase": options.match_case, "wholeWords": options.whole_word})
+}
+
+fn not_found(query: &str) -> String {
+    format!("DeckCraft can't find “{query}”.")
+}
+
+fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
+    let matches =
+        app.session.execute("text.find", &query_params(query, options)).ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
+    if matches.is_empty() {
+        app.dialogs.find.current = None;
+        return not_found(query);
     }
-    close
+    let n = app.dialogs.find.next % matches.len();
+    let found = &matches[n];
+    let _ = app.run("slide.go", json!({"index": found.get("slide").cloned().unwrap_or_default()}));
+    if let Some(shape) = found.get("shape").filter(|shape| !shape.is_null()) {
+        let _ = app.run("edit.select", json!({"ids": [shape]}));
+    }
+    app.dialogs.find.current = Some(found.clone());
+    app.dialogs.find.next = n + 1;
+    let notes = if found.get("shape").is_some_and(Value::is_null) { " (notes)" } else { "" };
+    format!("Match {} of {} on slide {}{notes}.", n + 1, matches.len(), found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1)
 }
