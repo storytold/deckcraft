@@ -25,7 +25,6 @@ pub(crate) struct WindowUi {
     smartart_focus: Option<usize>,
     palette_open: bool,
     eyedropper: Option<crate::eyedropper::Armed>,
-    bar_panes: [Option<crate::bar_pane::BarPane>; 2],
     ui: WindowUiState,
 }
 
@@ -43,7 +42,6 @@ impl Default for WindowUi {
             smartart_focus: None,
             palette_open: false,
             eyedropper: None,
-            bar_panes: [None, None],
             ui: Default::default(),
         }
     }
@@ -81,7 +79,7 @@ impl WindowUi {
     fn swap(&mut self, app: &mut SlideApp) {
         use std::mem::swap;
         // Destructured in full so a new field can't be left out of the exchange.
-        let WindowUi { dialogs, backstage, canvas_view, picture, canvas_menu, sorter, selpane, smartart_focus, palette_open, eyedropper, bar_panes, ui } = self;
+        let WindowUi { dialogs, backstage, canvas_view, picture, canvas_menu, sorter, selpane, smartart_focus, palette_open, eyedropper, ui } = self;
         swap(dialogs, &mut app.dialogs);
         swap(backstage, &mut app.backstage);
         swap(canvas_view, &mut app.canvas_view);
@@ -92,7 +90,6 @@ impl WindowUi {
         swap(smartart_focus, &mut app.smartart_focus);
         swap(palette_open, &mut app.palette_open);
         swap(eyedropper, &mut app.eyedropper);
-        swap(bar_panes, &mut app.bar_panes);
         let WindowUiState { tab, ribbon_collapsed, view, zoom, pane, comment_focus, format_tab } = ui;
         swap(tab, &mut app.ui.tab);
         swap(ribbon_collapsed, &mut app.ui.ribbon_collapsed);
