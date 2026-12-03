@@ -1,6 +1,7 @@
 //! Title bar, ribbon tabs and the ribbon card with every tab's groups.
 
 use craft::menu::ribbon::{RibbonBody, RibbonFit, RibbonLook};
+use craft::menu::ribbon::RibbonGroup;
 use craft::menu::{Ribbon, RibbonMenuRequest, RibbonTab};
 use craft::ui::contract::{Bind, BodyCx, Show as _};
 use craft::ui::menu::MenuItem;
@@ -39,6 +40,7 @@ mod transitions;
 mod view;
 
 use animations::animations;
+use camera_format::camera_format;
 use chart::chart_design;
 use design::design;
 pub use design::paint_theme_tile;
@@ -77,9 +79,14 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     {
         v.push("Shape Format");
     }
-    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. })) {
+
+    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. }) && s.cameo.is_none()) {
         v.push("Picture Format");
     }
+    if shapes.iter().any(|s| s.is_cameo()) {
+        v.push("Camera Format");
+    }
+
     if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Table(_))) || st.selection.text.as_ref().is_some_and(|t| t.cell.is_some()) {
         v.push("Table Design");
         v.push("Layout");
@@ -215,6 +222,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             TabKey::Tab("View") => view(app, row),
             TabKey::Tab("Shape Format") => shape_format(app, row),
             TabKey::Tab("Picture Format") => picture_format(app, row),
+            TabKey::Tab("Camera Format") => row.group(RibbonGroup::new("cameraFormat", "Camera Format", Icon::Cameo.id().into()), |ui| camera_format(app, ui)),
             TabKey::Tab("Table Design") => table_design(app, row),
             TabKey::Tab("Layout") => table_layout(app, row),
             TabKey::Tab("Chart Design") => chart_design(app, row),

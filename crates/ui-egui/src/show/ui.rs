@@ -107,6 +107,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
+    show.last_now = now;
+    if show.record && !show.recording_preview {
+        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+    }
     finish(app, show, now, out.keep);
 }
 
