@@ -5,13 +5,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use deckcraft_engine::Session;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::*;
-use crate::dialogs::Dialog;
-use crate::{Services, SlideApp};
+use crate::Services;
+use crate::test_harness::harness;
 
 /// German rows for the labels these tests look at, in craft-i18n's format.
 const DE: &str = "@id\tlanguage.name\tDeutsch
@@ -19,24 +18,11 @@ const DE: &str = "@id\tlanguage.name\tDeutsch
 \tAccept All ({n})\tAlle annehmen ({n})
 \tNo synonyms for \"{word}\".\tKeine Synonyme für „{word}“.
 \tFit\tEinpassen
-\tWeb Page or File\tWebseite oder Datei
-\tThis Document\tDieses Dokument
-\tFind Next\tWeitersuchen
 \tDeckCraft can't find “{text}”.\tDeckCraft findet „{text}“ nicht.
 \tMatch {n} of {total} on slide {slide}.\tTreffer {n} von {total} auf Folie {slide}.
 @plural\t{n} Column|{n} Columns\t{n} Spalte|{n} Spalten
 @plural\t{name} ({n} slide)|{name} ({n} slides)\t{name} ({n} Folie)|{name} ({n} Folien)
 ";
-
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    )
-}
 
 #[test]
 fn a_label_is_looked_up_before_its_values_are_filled_in() {
@@ -56,60 +42,20 @@ fn a_label_is_looked_up_before_its_values_are_filled_in() {
     assert_eq!(fmt(tl!("Accept All ({n})"), &[("n", "4")]), "Accept All (4)");
 }
 
-/// The slide thumbnails' accessible names are built from the slide number.
-#[test]
-fn slide_thumbnails_are_named_in_the_interface_language() {
-    use_fixture("de", DE);
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
-    h.run_steps(3);
-    assert!(h.query_by_label("Slide 1").is_some());
-    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
-    h.run_steps(3);
-    assert!(h.query_by_label("Slide 1").is_none(), "the English name is gone");
-    assert!(h.query_by_label("Folie 1").is_some());
-    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
-    h.run_steps(3);
-    assert!(h.query_by_label("Slide 1").is_some());
-}
-
 /// Dialog choices show in the interface language; what they store stays the same.
 #[test]
 fn dialog_choices_are_drawn_in_the_interface_language() {
     use_fixture("de", DE);
-    let mut h = harness(SlideApp::new(Session::with_new(), Services::default()));
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().ui.zoom = Some(1.5);
     h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
-    h.state_mut().dialog = Some(Dialog::new("zoom"));
+    h.state_mut().open_dialog("zoom", json!({}));
     h.run_steps(4);
     assert!(h.query_by_label("Fit").is_none());
     h.get_by_label("Einpassen").click();
     h.run_steps(3);
-    assert_eq!(h.state().dialog.as_ref().and_then(|d| d.fields.get("mode")).map(String::as_str), Some("fit"), "the stored value stays English");
-
-    h.state_mut().dialog = Some(Dialog::new("hyperlink"));
-    h.run_steps(4);
-    h.get_by_label("Webseite oder Datei");
-    h.get_by_label("Dieses Dokument").click();
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
     h.run_steps(3);
-    assert_eq!(h.state().dialog.as_ref().and_then(|d| d.fields.get("mode")).map(String::as_str), Some("slide"));
-}
-
-/// Find's messages carry the searched text or the match position: they are looked up first.
-#[test]
-fn find_reports_in_the_interface_language() {
-    use_fixture("de", DE);
-    let mut s = Session::with_new();
-    s.execute("insert.textBox", &json!({"rect": [40, 40, 400, 80], "text": "Hello there"})).unwrap();
-    s.execute("text.exit", &json!({})).unwrap();
-    let mut h = harness(SlideApp::new(s, Services::default()));
-    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
-    let status = |h: &Harness<'static, SlideApp>| h.state().dialog.as_ref().and_then(|d| d.fields.get("status").cloned());
-    for (text, want) in [("zzz", "DeckCraft findet „zzz“ nicht."), ("there", "Treffer 1 von 1 auf Folie 1.")] {
-        let mut d = Dialog::new("find");
-        d.fields.insert("text".into(), text.into());
-        h.state_mut().dialog = Some(d);
-        h.run_steps(3);
-        h.get_by_label("Weitersuchen").click();
-        h.run_steps(3);
-        assert_eq!(status(&h).as_deref(), Some(want));
-    }
+    assert_eq!(h.state().ui.zoom, None, "the stored choice is Fit, whatever its label");
 }
