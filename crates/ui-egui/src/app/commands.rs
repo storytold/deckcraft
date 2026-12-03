@@ -34,12 +34,7 @@ impl SlideApp {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
-                    let name = d
-                        .path
-                        .as_deref()
-                        .and_then(|path| std::path::Path::new(path).file_name())
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
+                    let (name, _, _) = super::files::save_target(d.path.as_deref(), &d.title());
                     match self.save_document(uid) {
                         SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
                         SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
