@@ -196,9 +196,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(72.0, 24.0))).clicked() {
                     cancel = true;
                 }
-                if ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 24.0))).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                {
+                if ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 24.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     close = true;
                 }
             });

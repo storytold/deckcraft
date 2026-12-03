@@ -536,8 +536,6 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         // The caption belongs to this show: end the stream and take the text away with it.
         app.subtitles.stop();
         app.subtitles.caption = None;
-        if !show.reading {
-        }
         if show.rehearse {
             show.timings.push((show.state.slide, now - show.slide_start));
             for (i, secs) in show.timings.clone() {
