@@ -262,6 +262,16 @@ impl Host {
         self.state().pending(doc)
     }
 
+    pub(crate) fn pending_request(&self, request: &str) -> bool {
+        let s = self.state();
+        s.dialogs.contains_key(request)
+            || s.captures.contains_key(request)
+            || s.working.contains_key(request)
+            || s.commands
+                .iter()
+                .any(|command| matches!(command, Command::Save { request: id, .. } | Command::Result { request: id, .. } if id == request))
+    }
+
     pub(crate) fn bound(&self, doc: u64) -> bool {
         self.state().bindings.contains_key(&doc)
     }

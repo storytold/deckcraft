@@ -6,9 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deckcraft_engine::Session;
+use craft::host::{AppInfo, Host as PlatformHost};
+use craft::platform::browser_files::BrowserFiles;
+use craft::settings::Location;
+use craft::ui::runtime::InstallSpec;
+use craft::window::{policy::Frame, system::SystemWindows};
 use deckcraft_ui_egui::file_providers::Host;
-use deckcraft_ui_egui::{Services, SlideApp};
+use deckcraft_ui_egui::{Platform, SlideApp};
 use js_sys::{Array, Function, Object, RangeError, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -157,8 +161,23 @@ fn production_publisher_recovers_copy_failure_without_acknowledging_deck() -> Re
     resources.push(&resource);
     page.call("setResources", &[connection.clone(), resources.into()]).unwrap();
 
-    let services = Services { file_providers: Some(page.host.clone()), ..Default::default() };
-    let mut app = SlideApp::new(Session::with_new(), services);
+    let repaint = page.ctx.clone();
+    let host = PlatformHost::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
+        .files(Arc::new(BrowserFiles::new(move || repaint.request_repaint())))
+        .build();
+    let platform = Platform {
+        install: InstallSpec::new(Default::default(), Arc::new(SystemWindows)).app_id(deckcraft_ui_egui::os_window::app_id()),
+        host,
+        settings: Location::Memory,
+        intake: None,
+        audio_out: None,
+        control: None,
+        frame: Frame::Native,
+        at_exit: None,
+    };
+    let mut app = SlideApp::new(&page.ctx, platform).map_err(|error| JsValue::from_str(&error.to_string()))?;
+    app.services.file_providers = Some(page.host.clone());
+    app.run("file.new", serde_json::json!({})).map_err(|error| JsValue::from_str(&error))?;
     app.session.execute("slide.new", &serde_json::json!({})).unwrap();
     let document = app.session.active().unwrap().uid;
     let revision = app.session.active().unwrap().revision;

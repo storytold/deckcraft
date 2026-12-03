@@ -29,8 +29,9 @@ Later edits remain dirty after an older captured revision is acknowledged. A dur
 invalidates stale aliases even if its originating tab has closed. Opening a damaged presentation
 can recover a working copy with its own save destination. A device download reports only that the
 download was requested, never that the browser saved a copy. Only one provider Save-and-Close
-request can be deferred at a time; refusing another close preserves the first request. An edited
-notes draft associated with provider storage also keeps the window's close confirmation active.
+request can be deferred at a time; refusing another close preserves the first request. The notes
+editor writes changes to the presentation during its UI pass. Edits after capture preserve the
+presentation's unsaved state and keep the window's close confirmation active.
 
 ## Recoverable delivery failures
 
