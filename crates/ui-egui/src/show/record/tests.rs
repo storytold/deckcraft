@@ -109,7 +109,7 @@ fn app_with(slides: usize) -> SlideApp {
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = SlideApp::new(session, crate::Services::default());
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
     app.ui.presenter_view = false;
     app
 }
@@ -177,7 +177,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
     app.ui.presenter_view = false;
     let mut h = harness(app);
     open_record(&mut h, 0);

@@ -122,11 +122,11 @@ fn a_device_or_permission_error_leaves_the_recorder_idle() {
 
 #[test]
 fn start_needs_a_presentation_and_a_microphone() {
-    let mut app = SlideApp::new(Session::new(), Services::default());
+    let mut app = crate::test_harness::test_app(Session::new(), Services::default());
     assert!(app.start_audio_recording().is_err(), "no presentation");
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let mut app = SlideApp::new(s, Services::default());
+    let mut app = crate::test_harness::test_app(s, Services::default());
     let e = app.start_audio_recording().expect_err("no microphone");
     assert!(e.contains("isn't available"), "{e}");
     assert!(!app.audio_recording());
@@ -139,7 +139,7 @@ fn recording_inserts_one_undoable_audio_shape() {
     let before = s.doc().expect("doc").doc.slides.iter().map(|sl| sl.shapes.len()).sum::<usize>();
     // Silence: a valid take, and it must not be mistaken for "no device".
     let mic = FakeMic::ok(8_000, vec![0.0; (8_000.0 * 0.5) as usize]);
-    let mut app = SlideApp::new(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.stop_audio_recording().expect("stop");
@@ -184,7 +184,7 @@ impl MicIn for LostMic {
 fn a_microphone_lost_mid_take_cancels_the_recording_and_says_why() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let mut app = SlideApp::new(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
     app.start_audio_recording().expect("start");
     assert!(app.record.is_recording(), "the take runs");
     app.tick_audio_recording();
@@ -200,7 +200,7 @@ fn a_microphone_lost_mid_take_cancels_the_recording_and_says_why() {
 fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let mut app = SlideApp::new(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     let before = app.toast.as_ref().map(|t| t.text.clone()).expect("the failure notice");
@@ -221,7 +221,7 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     s.execute("file.new", &json!({})).expect("a second presentation");
     let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
-    let mut app = SlideApp::new(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.session.execute("file.close", &json!({})).expect("close the presentation the take was made for");

@@ -88,7 +88,7 @@ mod tests {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let mut app = SlideApp::new(s, Services::default());
+        let mut app = crate::test_harness::test_app(s, Services::default());
         app.ui.tab = "Camera Format".into();
         let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
             |ui, app: &mut SlideApp| {
@@ -144,7 +144,7 @@ mod tests {
         let text = s.execute("insert.textBox", &json!({"rect": [500, 400, 200, 80], "text": "Hello"})).unwrap()["id"].as_u64().unwrap();
         let cameo = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [text, cameo]})).unwrap();
-        let mut app = SlideApp::new(s, Services::default());
+        let mut app = crate::test_harness::test_app(s, Services::default());
         app.ui.tab = "Camera Format".into();
         let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
             |ui, app: &mut SlideApp| {

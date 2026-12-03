@@ -152,7 +152,7 @@ mod tests {
         }
         let id = s.execute("insert.cameo", &json!({"slide": 0, "all": true})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let app = SlideApp::new(s, Services::default());
+        let app = crate::test_harness::test_app(s, Services::default());
         let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
             |ui, app: &mut SlideApp| {
                 app.logic(ui.ctx());

@@ -144,7 +144,7 @@ mod tests {
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("slide.notes", &json!({"index": 0, "text": text})).unwrap();
         let doc = session.active().unwrap().doc.clone();
-        (SlideApp::new(session, crate::Services::default()), doc)
+        (crate::test_harness::test_app(session, crate::Services::default()), doc)
     }
 
     fn notes_text(app: &SlideApp) -> String {

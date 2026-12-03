@@ -19,7 +19,7 @@ fn app_with(notes: &[&str]) -> SlideApp {
         }
         session.execute("slide.notes", &json!({"index": i, "text": text})).unwrap();
     }
-    let mut app = SlideApp::new(session, crate::Services::default());
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
     app.ui.presenter_view = false;
     app
 }
