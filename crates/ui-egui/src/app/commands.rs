@@ -382,12 +382,6 @@ impl SlideApp {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
         match id {
-            // ⌘W with no presentation open closes the File view's window: the last one.
-            "file.close" if self.session.active().is_none() => {
-                if let Some(windows) = self.doc_windows.as_mut() {
-                    windows.close_home();
-                }
-            }
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");

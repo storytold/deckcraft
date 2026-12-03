@@ -487,7 +487,10 @@ mod tests {
         h.run_steps(2);
         assert_eq!(keys(&mut h), [Key::Home], "the File view's window");
         let ctx = h.ctx.clone();
-        assert!(craft::ui::runtime::commands::fire(&ctx, CommandRef::from("file.close"), FireSource::Menu), "File › Close is allowed");
+        assert!(
+            craft::ui::runtime::commands::fire(&ctx, CommandRef::from("app.closePresentation"), FireSource::Menu),
+            "File › Close is allowed"
+        );
         h.run_steps(2);
         assert!(keys(&mut h).is_empty(), "the File view's window goes");
     }
