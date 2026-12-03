@@ -240,6 +240,13 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
+            if let Some(mut show) = app.show.take() {
+                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+                    let now = ctx.input(|input| input.time);
+                    crate::show::save_take(app, &mut show, &doc, now);
+                }
+                app.show = Some(show);
+            }
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
                 app.note_injected(ctx);
@@ -522,10 +529,16 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         None => Ok(false),
         Some(value) => value.as_bool().ok_or_else(|| format!("`{key}` must be true or false")),
     };
-    let (rehearse, preview, presenter) = (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?);
+    let (rehearse, transition_preview, presenter, record, preview) =
+        (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
+    let preview = preview || transition_preview;
     if preview && (rehearse || presenter) {
-        return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
+        return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
     }
+    if (record || preview) && app.audio_recording() {
+        return Err("stop or cancel the audio recording first: it owns the microphone".into());
+    }
+
     let reading = flag("reading")? || preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
@@ -551,7 +564,12 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     }
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;
-        if preview && let Some(document) = app.session.active() {
+        show.record = record && !preview;
+        show.recording_preview = preview;
+        if show.record {
+            show.begin_recording(ctx.input(|input| input.time));
+        }
+        if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));
         }
     }
