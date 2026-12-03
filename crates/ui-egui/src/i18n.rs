@@ -36,7 +36,7 @@
 //! - [`fmt`]: fill `{name}` placeholders after a lookup; translators may reorder them.
 
 use std::cell::Cell;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use craft_i18n::I18n;
 
@@ -46,11 +46,22 @@ include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
 /// a locale is parsed on its first lookup.
-static I18N: LazyLock<I18n> = LazyLock::new(|| {
+static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
-    i18n
+    Arc::new(i18n)
 });
+
+/// The embedded catalogs for the app's `Host` (`HostBuilder::i18n`): craft-ui shows its own words and the app's
+/// `Word` labels through them, in the language [`host_lang`] gives the host.
+pub fn host_i18n() -> Arc<I18n> {
+    Arc::clone(&I18N)
+}
+
+/// `lang` as the host's catalogs know it (`Host::with_lang`); English for a test fixture's language.
+pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
+    I18N.from_code(lang.code()).unwrap_or(craft_i18n::Lang::EN)
+}
 
 /// The `language` setting that follows the system.
 pub const AUTO: &str = "auto";
@@ -87,7 +98,7 @@ impl Lang {
     pub const EN: Lang = Lang { lang: craft_i18n::Lang::EN, catalogs: None };
 
     fn i18n(self) -> &'static I18n {
-        self.catalogs.unwrap_or_else(|| LazyLock::force(&I18N))
+        self.catalogs.unwrap_or_else(|| LazyLock::force(&I18N).as_ref())
     }
 
     pub fn code(self) -> &'static str {
