@@ -9,11 +9,12 @@ use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
-use craft::ui::display::Stack;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::primitives::{Glyph, IconSpec, UiTokens};
+use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands;
+use craft::ui::style::UiTokens;
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 use egui::{Color32, Rect, Ui, vec2};
@@ -81,7 +82,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let cameo = commands::resolve(ui.ctx(), "camera.style").enabled;
         let indices: Vec<usize> = (0..STYLES.len()).collect();
         let source = craft::behavior::keyed(&indices, |index| *index).with_text(|index| STYLES[*index].label.into());
-        let sel = craft::behavior::Selection::list(selected);
+        let sel = craft::behavior::Selection::new(selected, None, None);
         let out = TileGrid::new("Camera styles")
             .natural_height(true)
             .card_columns(3)
