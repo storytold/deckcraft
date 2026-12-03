@@ -50,6 +50,7 @@ impl DownloadJob {
 /// One background hash check. The cancellation flag stops the worker between blocks, and the
 /// handle is joined by a reaper thread so closing the dialog never waits for 151 MB of hashing.
 struct VerifyJob {
+    dir: PathBuf,
     stop: Arc<AtomicBool>,
     rx: Receiver<ModelStatus>,
     handle: Option<JoinHandle<()>>,
@@ -213,7 +214,7 @@ impl Subtitles {
         });
         match spawned {
             Ok(handle) => {
-                self.verify = Some(VerifyJob { stop, rx, handle: Some(handle) });
+                self.verify = Some(VerifyJob { dir: dir.clone(), stop, rx, handle: Some(handle) });
                 self.verify_error = None;
             }
             Err(_) => self.verify_unavailable(),
@@ -507,11 +508,29 @@ impl Subtitles {
         if let Some(provider) = &self.provider {
             self.status = provider.status();
         }
+        if let Some(verified) = self.provider.as_ref().and_then(Transcriber::model_status) {
+            // The provider hashed the files it loaded. A separate host check of the same folder
+            // would read and hash 151 MB a second time on a cold show start.
+            let same_dir = verified.dir.as_ref().is_some_and(|dir| self.verify.as_ref().is_some_and(|job| &job.dir == dir));
+            if same_dir {
+                self.cancel_verification();
+            }
+            if self.model != verified {
+                if let Some(dir) = &verified.dir {
+                    self.model_dir = dir.clone();
+                }
+                self.model = verified;
+                self.checked = true;
+                self.verify_error = None;
+            }
+        }
         message
     }
 
     fn start(&mut self, settings: &SubtitleSettings) -> Option<String> {
-        self.ensure_checked();
+        // The starting provider hashes the files it loads and publishes that result on the next
+        // sync; a check here would duplicate the full read on the cold show-start path. Standalone
+        // availability requests still go through `ensure_checked`.
         match self.start_native(settings) {
             Ok(()) => None,
             Err(reason) => {

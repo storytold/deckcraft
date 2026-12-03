@@ -58,6 +58,9 @@ pub struct WhisperTranscriber {
     /// Which worker owns `status`. A stopped worker can still be finishing a decode while a new
     /// one has started; only the current generation may write the shared status.
     generation: Arc<AtomicU64>,
+    /// The model check the worker made while loading. It owns the files, so its result is
+    /// authoritative and a host check of the same folder would hash 151 MB a second time.
+    model_status: Arc<Mutex<Option<ModelStatus>>>,
     events: Option<Receiver<Event>>,
     stop: Option<Arc<AtomicBool>>,
     handle: Option<JoinHandle<()>>,
@@ -69,6 +72,7 @@ impl WhisperTranscriber {
             model_dir: model_dir.into(),
             settings,
             status: Arc::new(Mutex::new(ProviderStatus::idle())),
+            model_status: Arc::new(Mutex::new(None)),
             generation: Arc::new(AtomicU64::new(0)),
             events: None,
             stop: None,
@@ -129,10 +133,11 @@ impl Transcriber for WhisperTranscriber {
         starting.capabilities = Some(caps);
         let generation = self.begin_generation(starting);
         let worker_generation = self.generation.clone();
+        let worker_model = self.model_status.clone();
         let worker_stop = stop.clone();
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())
-            .spawn(move || run(dir, settings, worker_stop, status, worker_generation, generation, tx))
+            .spawn(move || run(dir, settings, worker_stop, status, worker_generation, generation, worker_model, tx))
             .map_err(|e| {
                 let message = format!("cannot start the subtitle worker: {e}");
                 self.set_status(ProviderStatus::failed(message.clone()));
@@ -172,6 +177,10 @@ impl Transcriber for WhisperTranscriber {
         self.status.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    fn model_status(&self) -> Option<ModelStatus> {
+        self.model_status.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn poll(&mut self) -> Vec<Event> {
         let Some(rx) = &self.events else { return vec![] };
         let mut out = Vec::new();
@@ -195,14 +204,29 @@ fn run(
     settings: SubtitleSettings,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<ProviderStatus>>,
+    model_status: Arc<Mutex<Option<ModelStatus>>>,
     current: Arc<AtomicU64>,
     generation: u64,
     tx: Sender<Event>,
 ) {
     let mut engine = match WhisperEngine::load(&model_dir) {
         Ok(engine) => engine,
-        Err(e) => return fail(&status, &current, generation, &tx, e),
+        Err(e) => {
+            // `load` has already hashed the files it could read: a present directory that
+            // failed to load is corrupt, not unverified.
+            let mut found = model::check_dir_files(&model_dir, &whisper_tiny());
+            if found.state == ModelState::Ready {
+                found.state = ModelState::Corrupt;
+                found.problem = Some(e.to_string());
+            }
+            *model_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+            return fail(&status, &current, generation, &tx, e);
+        }
     };
+    // `load` verified every manifest file, so this is a hash-checked result without a second
+    // read of the weights.
+    *model_status.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(ModelStatus { state: ModelState::Ready, dir: Some(model_dir.clone()), problem: None });
     // `stop` joins this thread, so the flag is checked between the start-up stages: ending a
     // show or changing the settings then waits for one stage, not for load + warm-up + capture.
     if stop.load(Ordering::Relaxed) {
