@@ -387,30 +387,15 @@ impl SlideApp {
         }
         self.autosave_if_due(ctx);
         self.tick_media_clock(ctx);
-        // With a window per presentation, closing the main window closes its presentation while others stay open.
-        // ⌘Q (the Quit menu item) asks the main window to close too: then every window's presentation is asked about.
-        let close_asked = craft::ui::runtime::windows::root_close_requested(ctx);
-        let quit_asked = close_asked && craft::quit::take_quit_asked(ctx);
-        if self.doc_windows.as_ref().is_some_and(|windows| !windows.others().is_empty() || windows.quitting()) && close_asked {
-            craft::ui::runtime::windows::hold_close(ctx);
-            if quit_asked && self.dialogs.closing.is_none() {
-                if let Some(windows) = self.doc_windows.as_mut() {
-                    windows.start_quit();
-                }
-            } else if self.dialogs.closing.is_none() && !self.doc_windows.as_ref().is_some_and(crate::doc_windows::DocWindows::quitting) {
-                if let Some(i) = self
-                    .doc_windows
-                    .as_ref()
-                    .and_then(|windows| windows.main())
-                    .and_then(|uid| self.session.documents().iter().position(|doc| doc.uid == uid))
-                {
-                    self.session.set_active(i);
-                }
-                self.close_presentation();
-            }
-        }
+        // With a window per presentation (peers), the hidden root is closed only by the quit itself, once every window
+        // has answered; ⌘Q asks each unsaved presentation in its own window.
         if let Some(mut windows) = self.doc_windows.take() {
+            craft::quit::set_peer_windows(ctx, true);
+            if craft::quit::take_quit_asked(ctx) && self.dialogs.closing.is_none() {
+                windows.start_quit();
+            }
             windows.step_quit(self, ctx);
+            windows.keep_root_running(ctx);
             self.doc_windows = Some(windows);
         }
         // Exit work must finish before the platform quits inside this callback.
@@ -430,6 +415,7 @@ impl SlideApp {
         }
         match self.doc_windows.take() {
             Some(mut windows) => {
+                craft::ui::shell::hide_root(ui.ctx());
                 windows.show(self, ui);
                 self.doc_windows = Some(windows);
             }

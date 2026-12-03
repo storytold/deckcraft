@@ -325,7 +325,7 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
     if !matches!(method, "ui.dialog.open" | "ui.dialog.close" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel") {
         return None;
     }
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| match method {
+    WindowDialogs::of(ctx, &window_key(ctx)).with(|host| match method {
         "ui.dialog.open" => Some((|| {
             let params = Params(params).only(None, &["id", "params", "fields"])?;
             let params_view = Params(&params);
@@ -397,23 +397,34 @@ fn dialog_key(host: &DialogHost, id: DialogId) -> Option<String> {
         .or_else(|| host.open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.key))
 }
 
+/// The window whose dialogs the helpers below read, kept in the context for callers that have only the context: the
+/// window being drawn, between passes the active one. Without document windows, the main window.
+fn window_key(ctx: &Context) -> WindowKey {
+    ctx.data(|d| d.get_temp::<WindowKey>(egui::Id::unique("deckcraft.window-key"))).unwrap_or_else(WindowKey::main)
+}
+
+/// Sets the window [`window_key`] reads.
+pub(crate) fn set_window_key(ctx: &Context, key: WindowKey) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("deckcraft.window-key"), key));
+}
+
 /// Returns the host's automation inspection of every open dialog.
 pub(crate) fn inspect(ctx: &Context) -> Value {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| automation::inspect(host))
+    WindowDialogs::of(ctx, &window_key(ctx)).with(|host| automation::inspect(host))
 }
 
-/// Reports whether the main window has a hosted modal.
+/// Reports whether the window has a hosted modal.
 pub(crate) fn modal_open(ctx: &Context) -> bool {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.shows_modal())
+    WindowDialogs::of(ctx, &window_key(ctx)).with(|host| host.shows_modal())
 }
 
-/// Returns the main window's top hosted dialog id.
+/// Returns the window's top hosted dialog id.
 pub(crate) fn top_dialog(ctx: &Context) -> Option<DialogId> {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top())
+    WindowDialogs::of(ctx, &window_key(ctx)).with(|host| host.stack().top())
 }
 
 /// Lists the keys exposed by the open dialogs, in stack order.
 #[cfg(test)]
 pub(crate) fn open_keys(ctx: &Context) -> Vec<String> {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.open_dialogs().into_iter().filter_map(|dialog| dialog.key).collect())
+    WindowDialogs::of(ctx, &window_key(ctx)).with(|host| host.open_dialogs().into_iter().filter_map(|dialog| dialog.key).collect())
 }
