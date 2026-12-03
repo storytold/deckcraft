@@ -182,7 +182,14 @@ fn probe_mkv(bytes: &Bytes) -> Result<MediaInfo> {
         let decodable = matches!(t.codec, Codec::Avc { .. } | Codec::Hevc { .. } | Codec::Vp9 { .. } | Codec::Av1 { .. });
         info.video = Some(VideoInfo { codec: mkv_codec_name(&t.codec), width: w, height: h, fps, frames, decodable });
     }
-    if let Some(t) = f.tracks.iter().find(|t| t.kind == TrackKind::Audio) {
+    // Matroska playback uses the first Opus track when the file has one (decode_mkv_opus), so the
+    // probe must describe that track, not an earlier AAC/Vorbis track, or the PCM cap is wrong.
+    let audio = f
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio && matches!(t.codec, Codec::Opus { .. }))
+        .or_else(|| f.tracks.iter().find(|t| t.kind == TrackKind::Audio));
+    if let Some(t) = audio {
         let (rate, channels) = t
             .audio
             .as_ref()
