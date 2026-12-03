@@ -11,8 +11,8 @@ parse error.
 
 One switch serves every Craft app: *ArtCraft Launcher › Settings › AI agents*. With the suite's
 `AI-MCP` flag on, DeckCraft lets agents into its open window while that switch names it; the
-launcher also adds one `ArtCraft` entry to the MCP clients (Claude Desktop, Claude Code, Cursor,
-LM Studio), so DeckCraft writes no client configuration of its own.
+launcher also adds one `ArtCraft` entry to the MCP clients it supports, so DeckCraft writes no client
+configuration of its own.
 
 - **The window** (`crates/ui-egui/src/agents.rs`, over the framework's `AgentLink`): while the
   switch allows it, DeckCraft serves its [control protocol](control-protocol.md) on `127.0.0.1`,
