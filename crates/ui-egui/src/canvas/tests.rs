@@ -94,7 +94,7 @@ fn harness() -> Harness<'static, SlideApp> {
 
 /// The slide point under screen position `p`.
 fn slide_point(h: &Harness<'_, SlideApp>, p: Pos2) -> Pos2 {
-    let (rect, scale) = (h.state().slide_rect().unwrap(), h.state().canvas_scale()());
+    let (rect, scale) = (h.state().slide_rect().unwrap(), h.state().canvas_scale());
     pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale)
 }
 
@@ -119,7 +119,7 @@ fn assert_near(a: Pos2, b: Pos2, what: &str) {
 #[test]
 fn wheel_and_pinch_zoom_keep_the_point_under_the_pointer() {
     let mut h = harness();
-    let fit = h.state().canvas_scale()();
+    let fit = h.state().canvas_scale();
     let r = h.state().slide_rect().unwrap();
     let p = r.min + vec2(r.width() * 0.8, r.height() * 0.7);
     h.event(Event::PointerMoved(p));
@@ -128,17 +128,17 @@ fn wheel_and_pinch_zoom_keep_the_point_under_the_pointer() {
 
     h.event(Event::Zoom(2.0));
     h.run_steps(2);
-    let pinched = h.state().canvas_scale()();
+    let pinched = h.state().canvas_scale();
     assert!(pinched > fit * 1.5, "a pinch zooms in: {fit} -> {pinched}");
     assert_near(under, slide_point(&h, p), "pinch in");
 
     ctrl_wheel(&mut h, 1.0);
-    assert!(h.state().canvas_scale()() > pinched, "Ctrl/Cmd + wheel up zooms in");
+    assert!(h.state().canvas_scale() > pinched, "Ctrl/Cmd + wheel up zooms in");
     assert_near(under, slide_point(&h, p), "wheel in");
 
     ctrl_wheel(&mut h, -1.0);
     ctrl_wheel(&mut h, -1.0);
-    assert!(h.state().canvas_scale()() < pinched, "Ctrl/Cmd + wheel down zooms out");
+    assert!(h.state().canvas_scale() < pinched, "Ctrl/Cmd + wheel down zooms out");
     assert_near(under, slide_point(&h, p), "wheel out");
 
     h.event(Event::Zoom(0.8));
@@ -148,7 +148,7 @@ fn wheel_and_pinch_zoom_keep_the_point_under_the_pointer() {
     // Zoomed out below the window size, the slide is centred again.
     h.event(Event::Zoom(0.25));
     h.run_steps(2);
-    assert!(h.state().canvas_scale()() < fit);
+    assert!(h.state().canvas_scale() < fit);
     let (canvas, slide) = (h.state().canvas_rect().unwrap(), h.state().slide_rect().unwrap());
     assert!((canvas.center() - slide.center()).length() < 1.0, "{canvas:?} {slide:?}");
 }
@@ -160,16 +160,16 @@ fn zoom_commands_keep_the_middle_of_the_view() {
     let c = h.state().canvas_rect().unwrap().center();
     let mid = slide_point(&h, c);
     for _ in 0..4 {
-        let before = h.state().canvas_scale()();
+        let before = h.state().canvas_scale();
         h.state_mut().run("view.zoomIn", json!({})).unwrap();
         h.run_steps(2);
-        assert!(h.state().canvas_scale()() > before, "zoom in zooms");
+        assert!(h.state().canvas_scale() > before, "zoom in zooms");
         assert_near(mid, slide_point(&h, c), "zoom in");
     }
-    let before = h.state().canvas_scale()();
+    let before = h.state().canvas_scale();
     h.state_mut().run("view.zoomOut", json!({})).unwrap();
     h.run_steps(2);
-    assert!(h.state().canvas_scale()() < before, "zoom out zooms");
+    assert!(h.state().canvas_scale() < before, "zoom out zooms");
     assert_near(mid, slide_point(&h, c), "zoom out");
 }
 

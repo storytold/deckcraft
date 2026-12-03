@@ -50,15 +50,13 @@ fn a_trackpad_turns_the_ruler_once_its_small_deltas_add_up() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     s.execute("draw.ruler", &json!({"on": true})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Draw".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     );
+    h.state_mut().ui.tab = "Draw".into();
     h.run_steps(3);
     let r = h.state().session.view.ruler;
     assert!(r.visible, "{r:?}");
@@ -88,15 +86,13 @@ fn show_turn_and_type_the_ruler_then_draw_a_straight_line_along_it() {
     let _gpu = crate::gpu_lock::gpu_lock();
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Draw".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     );
+    h.state_mut().ui.tab = "Draw".into();
     h.run_steps(3);
 
     // The Stencils group's Ruler button shows the ruler, centred and at PowerPoint's first angle.
