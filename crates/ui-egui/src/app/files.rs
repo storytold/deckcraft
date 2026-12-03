@@ -198,10 +198,10 @@ impl SlideApp {
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
         match self.session.active() {
-            // ⌘W with no presentation open closes the File view's window: the last one.
+            // ⌘W with no presentation open closes the File view's window, the last one, as its close button does.
             None => {
                 if let Some(windows) = self.doc_windows.as_mut() {
-                    windows.close_home();
+                    windows.close_file_view();
                 }
             }
             Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
