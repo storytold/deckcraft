@@ -22,14 +22,14 @@ fn selected_xfrm(app: &SlideApp) -> Option<deckcraft_geom::Xfrm> {
     Some(deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh))
 }
 
-pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
     let xfrm = selected_xfrm(app);
     let ids = super::cameo_ids(app);
     group(ui, |ui| {
         let r = big_button(ui, Icon::Crop, "Crop", enabled(app, "picture.crop"));
         egui::Popup::menu(&r).show(|ui| {
             ui.label("Crop to Shape");
-            if let Some(p) = shapes_gallery(ui, cx) {
+            if let Some(p) = shapes_gallery(ui) {
                 // The gallery lists the drawing tools too; `shape.change` only knows presets.
                 super::styles::submit_camera_shape(app, p, &ids);
             }

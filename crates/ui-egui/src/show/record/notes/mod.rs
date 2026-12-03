@@ -77,7 +77,7 @@ pub(super) fn editor(
     if let Some(color) = look.color {
         edit = edit.text_color(color);
     }
-    let out = edit.font_id(egui::FontId::proportional(look.size)).show(ui);
+    let out = edit.show(ui);
     if draft.text != before {
         draft.edited = true;
     }
