@@ -8,7 +8,6 @@ use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, RichText, Ui, UiB
 
 use super::{Layout as RecordLayout, RecordView};
 use crate::SlideApp;
-use crate::panels::notes::{self as notes_panel, Look};
 use crate::show::Show;
 
 pub(super) const NOTES_DEFAULT: f32 = 18.0;
@@ -50,18 +49,26 @@ pub(super) fn ui(_app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Re
     let slide = doc.slides.get(show.state.slide);
     let empty = deckcraft_model::text::TextBody::default();
     let notes = slide.map_or(&empty, |s| &s.notes);
-    let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let out = egui::ScrollArea::vertical().id_salt("record_notes").max_height(body_rect.height()).vertical_scroll_offset(rec.notes_scroll).show(
         &mut body,
         |ui| {
             if notes.text().is_empty() {
                 ui.label(RichText::new("No notes for this slide").size(rec.notes_px).color(Color32::from_gray(120)));
             } else {
-                notes_panel::view(ui, notes, &look);
+                view(ui, notes, rec.notes_px);
             }
         },
     );
     rec.notes_scroll = out.state.clamped_offset().y;
+}
+
+/// The notes text as one block, sized for the pane.
+fn view(ui: &mut Ui, notes: &deckcraft_model::text::TextBody, size: f32) {
+    let text = notes.text();
+    if text.is_empty() {
+        return;
+    }
+    ui.label(RichText::new(text).size(size).color(Color32::from_gray(224)));
 }
 
 /// Whether a notes editor owns the keyboard this frame. The shell skips show navigation while it

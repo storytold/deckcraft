@@ -21,7 +21,6 @@ use deckcraft_model::Presentation;
 use egui::{Color32, Pos2, Rect, Ui, pos2, vec2};
 
 use super::presenter::PresenterTimer;
-use super::render::fit;
 use super::{Show, SlideApp};
 
 /// Where the recorder is in its capture cycle.
@@ -288,6 +287,17 @@ pub(crate) struct Layout {
 
 /// Horizontal margin shared by the chrome.
 const EDGE: f32 = 40.0;
+
+/// The slide fitted into `rect`, centred and keeping its aspect ratio.
+fn fit(rect: Rect, doc: &Presentation) -> Rect {
+    let w = doc.slide_size.width.max(1.0) as f32;
+    let h = doc.slide_size.height.max(1.0) as f32;
+    let scale = (rect.width() / w).min(rect.height() / h);
+    if !scale.is_finite() || scale <= 0.0 {
+        return Rect::from_min_size(rect.min, vec2(0.0, 0.0));
+    }
+    Rect::from_center_size(rect.center(), vec2(w * scale, h * scale))
+}
 
 /// The shell's fixed geometry. `slide` is fitted into the canvas area so the show's own renderer
 /// can draw it; a zero area (a view with no room) still yields a valid empty rect.

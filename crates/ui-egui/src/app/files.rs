@@ -527,7 +527,13 @@ impl SlideApp {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
-                UiRequest::StartShow { from } => self.start_show(from, false),
+                UiRequest::StartShow { from, record } => {
+                    if record {
+                        self.start_record_show(from);
+                    } else {
+                        self.start_show(from, false);
+                    }
+                }
                 UiRequest::Message { text } => self.set_status(text),
                 UiRequest::PickFile { purpose } => {
                     if purpose == "saveAs" {

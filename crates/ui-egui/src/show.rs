@@ -547,10 +547,6 @@ impl Show {
         ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.record_view.chrome_contains(ctx.content_rect(), p))
     }
 
-    /// The slide the show is on, for the capture paths (which must not read `state.slide`).
-    pub(crate) fn applied_slide(&self) -> usize {
-        self.applied_slide
-    }
 
     /// Play this slide's transition from the previous slide (or black for slide 0) as a preview (#1654).
     pub fn start_transition_preview(&mut self, doc: &Presentation, now: f64) {
@@ -701,7 +697,7 @@ impl Show {
     }
 
     /// Pen and laser are different pointers: turning one on puts the other away.
-    fn set_pen(&mut self, on: bool) {
+    pub(crate) fn set_pen(&mut self, on: bool) {
         self.pen = on;
         if on {
             self.laser = false;

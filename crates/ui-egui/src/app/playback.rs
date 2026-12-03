@@ -42,6 +42,44 @@ impl SlideApp {
         self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
     }
 
+    /// Start the Record Slide Show view: the show runs inside the recorder's shell.
+    pub fn start_record_show(&mut self, from: usize) {
+        self.start_show_with(from, false, show::PresenterStart::Off);
+        if let Some(show) = self.show.as_mut() {
+            show.record = true;
+        }
+    }
+
+    /// Stop the microphone, if the host gave us one. Recording ends through here so a
+    /// half-captured clip is dropped rather than left running.
+    pub(crate) fn stop_mic(&mut self) {
+        if let Some(mic) = self.services.mic.as_mut() {
+            mic.stop();
+        }
+    }
+
+    /// Run the frame's microphone bookkeeping now: a `record.*` command that pauses or stops a
+    /// take between frames must not leave the microphone recording into the next slide.
+    pub(crate) fn sync_record_state(&mut self) {
+        let Some(mut show) = self.show.take() else { return };
+        show::sync_mic(self, &mut show);
+        self.show = Some(show);
+    }
+
+    /// End the show now, through the path its last visible frame uses: close the presenter window,
+    /// stop show-owned media, leave fullscreen and save a take. A hidden show a command ended calls
+    /// this too, so its recording data is never dropped.
+    pub(crate) fn end_show(&mut self, ctx: &egui::Context, mut show: show::Show, doc: &std::sync::Arc<deckcraft_model::Presentation>, now: f64) {
+        if let Some(host) = self.services.presenter.as_mut() {
+            host.close();
+        }
+        self.media.stop_owned(media::Owner::Show);
+        if !show.reading {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        show.save_take(self, doc, now);
+    }
+
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
     pub fn start_custom_show(&mut self, name: &str, reading: bool) {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
