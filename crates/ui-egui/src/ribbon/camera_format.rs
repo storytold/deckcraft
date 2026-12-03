@@ -7,13 +7,14 @@ mod arrange;
 mod camera;
 mod size;
 mod styles;
-use super::{SlideApp, Ui};
+use super::SlideApp;
+use craft::menu::ribbon::RibbonRow;
 
 /// The Camera Format tab, in PowerPoint's group order.
-pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui) {
-    camera::camera_section(app, ui);
-    styles::styles_section(app, ui);
-    accessibility::accessibility_section(app, ui);
-    arrange::arrange_section(app, ui);
-    size::size_section(app, ui);
+pub(super) fn camera_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    camera::camera_section(app, row);
+    styles::styles_section(app, row);
+    accessibility::accessibility_section(app, row);
+    arrange::arrange_section(app, row);
+    size::size_section(app, row);
 }

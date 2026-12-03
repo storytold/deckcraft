@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
+use craft::behavior::kurbo;
 use deckcraft_geom::{Point, Xfrm};
 use deckcraft_media::camera::{
     CameraDesc, CameraError, CameraEvent, CameraFormat, CameraFrame, CameraId, CameraIn, CameraRequest, CameraSession, CameraState, CameraStatus,
@@ -353,44 +354,58 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
-/// Paint the live frame in every cameo of editor slide `slide`, in slide coordinates through `xf`.
-pub(crate) fn paint_preview(app: &mut SlideApp, painter: &egui::Painter, xf: crate::canvas::Xf, ctx: &egui::Context) {
+/// Paint the live frame in every cameo of editor slide `slide`, in screen space through `view`;
+/// the returned shapes go into the canvas picture slot, in stack order.
+pub(crate) fn paint_preview(
+    app: &mut SlideApp,
+    view: &craft::behavior::CanvasView,
+    ctx: &egui::Context,
+) -> Vec<egui::Shape> {
     if !app.camera.preview_on() {
         app.camera.over = None;
-        return;
+        return vec![];
     }
-    let Some(texture) = app.camera.texture().cloned() else { return };
+    let Some(texture) = app.camera.texture().cloned() else { return vec![] };
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
             let editing = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
             (d.doc.clone(), d.selection.slide, ptr, editing)
         }
-        _ => return,
+        _ => return vec![],
     };
-    let Some(ptr) = ptr else { return };
-    let Some(slide) = doc.slides.get(idx) else { return };
+    let Some(ptr) = ptr else { return vec![] };
+    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    let view = *view;
     // The animation preview can hide, move, scale or fade a Cameo: the live frame follows the
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
+    let mut shapes = Vec::new();
     for (shape, x) in cameo_boxes(&slide.shapes) {
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
-        let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match &st {
+        let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
             Some(s) => {
                 // Shape-local animation first, then the slide mapping, then the slide-space
                 // offset: the renderer composes `translate(offset) * shape * around`, so a
                 // flipped Cameo's spin and shift both turn with it.
                 let centre = Point::new(x.w / 2.0, x.h / 2.0);
-                (s.opacity, Box::new(move |p: Point| xf.to_screen(x.affine() * animated(p, centre, s) + s.offset)))
+                // `opacity` is read before the closure takes `s`, which it needs by move.
+                (s.opacity, Box::new(move |p: Point| {
+                    let q = x.affine() * animated(p, centre, &s) + s.offset;
+                    view.to_screen(kurbo::Point::new(q.x, q.y))
+                }))
             }
-            None => (1.0, Box::new(move |p: Point| xf.to_screen(x.affine() * p))),
+            None => (1.0, Box::new(move |p: Point| view.to_screen(kurbo::Point::new(p.x, p.y)))),
         };
-        paint_cameo(painter, &texture, shape, x, opacity, &to_screen);
+        shapes.extend(cameo_shapes(&texture, shape, x, opacity, &to_screen));
     }
-    paint_preview_overlay(app, OverlayPaint { painter, xf, doc: &doc, idx, ptr, editing, ctx });
+    if let Some(over) = paint_preview_overlay(app, OverlayPaint { view: &view, doc: &doc, idx, ptr, editing, ctx }) {
+        shapes.push(over);
+    }
+    shapes
 }
 
 /// Repaint the shapes stacked above a Cameo over its live frame, so the editor preview keeps
@@ -400,8 +415,7 @@ pub(crate) fn paint_preview(app: &mut SlideApp, painter: &egui::Painter, xf: cra
 /// pixel size so it lands texel-aligned, and is cached on the slide identity, size and skip list
 /// (re-rendered while the animation preview moves shapes).
 struct OverlayPaint<'a> {
-    painter: &'a egui::Painter,
-    xf: crate::canvas::Xf,
+    view: &'a craft::behavior::CanvasView,
     doc: &'a Presentation,
     idx: usize,
     ptr: usize,
@@ -409,16 +423,17 @@ struct OverlayPaint<'a> {
     ctx: &'a egui::Context,
 }
 
-fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) {
-    let OverlayPaint { painter, xf, doc, idx, ptr, editing, ctx } = o;
+fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) -> Option<egui::Shape> {
+    let OverlayPaint { view, doc, idx, ptr, editing, ctx } = o;
     let live: Vec<ShapeId> = cameo_boxes(&doc.slides[idx].shapes).into_iter().map(|(s, _)| s.id).collect();
     let skip = crate::show::render::below_live(doc, idx, &live);
     if skip.is_empty() {
         app.camera.over = None;
-        return;
+        return None;
     }
     let moving = app.anim_preview_draw().is_some();
-    let Some(rect) = app.slide_rect else { return };
+    let corner = |x: f64, y: f64| view.to_screen(kurbo::Point::new(x, y));
+    let rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
     let ppp = ctx.pixels_per_point();
     let full = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
     // The slide texture avoids a picture the GPU cannot hold (`fit_texture`/`max_side`); the
@@ -455,49 +470,14 @@ fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) {
             app.camera.over.as_ref().is_some_and(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing);
         if same_slot {
             if let Some((_, _, _, _, _, _, tex)) = app.camera.over.as_mut() {
-                crate::textures::replace_editor(ctx, tex, ci);
+                crate::textures::replace(ctx, tex, ci);
             }
         } else {
             app.camera.over = Some((ptr, size, skip.clone(), gray, gkey, editing, crate::textures::upload_editor(ctx, "cameo-overlay", ci)));
         }
     }
-    if app.camera.over.is_some() {
-        let w = doc.slide_size.width as f32 * xf.scale;
-        let h = doc.slide_size.height as f32 * xf.scale;
-        let tex = app.camera.over.as_ref().map(|(_, _, _, _, _, _, t)| t.clone());
-        if let Some(tex) = tex {
-            painter.image(tex.id(), Rect::from_min_size(xf.origin, vec2(w, h)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-    }
-}
-
-/// Where a show paints a Cameo's live frame: the slide's rect on screen, the zoom window, the
-/// media hidden until it plays, and the show's animation state (a Cameo enters, leaves, moves and
-/// fades like any other shape). `painter` must be clipped to `srect`, so a Cameo that hangs over
-/// the slide's edge (or out of the zoom window) cannot paint outside it.
-pub(crate) struct ShowFrame<'a> {
-    pub srect: Rect,
-    pub uv: Rect,
-    pub hidden: &'a [ShapeId],
-    pub state: &'a dyn Fn(ShapeId) -> ShapeState,
-}
-
-pub(crate) fn paint_show(painter: &egui::Painter, texture: &TextureHandle, doc: &Presentation, slide: usize, frame: ShowFrame<'_>) {
-    let ShowFrame { srect, uv, hidden, state } = frame;
-    let Some(slide) = doc.slides.get(slide) else { return };
-    let (sw, sh) = (doc.slide_size.width as f32, doc.slide_size.height as f32);
-    for (shape, x) in cameo_boxes(&slide.shapes) {
-        let st = state(shape.id);
-        let Some(opacity) = live_opacity(hidden, shape.id, &st) else { continue };
-        // Shape-local animation first, then the slide mapping (with the zoom window), then the
-        // slide-space offset: the renderer composes `translate(offset) * shape * around`.
-        let centre = Point::new(x.w / 2.0, x.h / 2.0);
-        let to_screen = |p: Point| {
-            let p = x.affine() * animated(p, centre, &st) + st.offset;
-            slide_to_screen(srect, uv, p.x as f32 / sw.max(1.0), p.y as f32 / sh.max(1.0))
-        };
-        paint_cameo(painter, texture, shape, x, opacity, &to_screen);
-    }
+    let tex = app.camera.over.as_ref().map(|(_, _, _, _, _, _, t)| t.clone())?;
+    Some(egui::Shape::image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE))
 }
 
 /// The opacity a live frame is painted at, or `None` when the show does not show the Cameo: media
@@ -536,18 +516,19 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
 }
 
-fn slide_to_screen(srect: Rect, uv: Rect, nx: f32, ny: f32) -> Pos2 {
-    let u = (nx - uv.min.x) / uv.width().max(1e-4);
-    let v = (ny - uv.min.y) / uv.height().max(1e-4);
-    pos2(srect.min.x + u * srect.width(), srect.min.y + v * srect.height())
-}
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
 fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) {
+    painter.extend(cameo_shapes(texture, shape, x, opacity, to_screen));
+}
+
+/// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
+/// triangles, then the textured mesh.
+fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Vec<egui::Shape> {
     let polygons = cameo_polygons(shape, x.w, x.h);
     if polygons.is_empty() {
-        return;
+        return vec![];
     }
     let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
     let crop = match &shape.kind {
@@ -556,7 +537,7 @@ fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, 
     };
     let mesh = cameo_mesh(&polygons, x, crop, texture.id(), texture.size(), tint, to_screen);
     if mesh.is_empty() {
-        return;
+        return vec![];
     }
     // A dark backing over the same triangles, so a frame that arrives with transparency or not at
     // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
@@ -565,8 +546,7 @@ fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, 
     backing.indices.clone_from(&mesh.indices);
     backing.vertices =
         mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_black_alpha(tint.a()) }).collect();
-    painter.add(egui::Shape::mesh(backing));
-    painter.add(egui::Shape::mesh(mesh));
+    vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
 }
 
 /// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
@@ -1137,15 +1117,8 @@ mod tests {
                     .expect("a shape above the Cameo");
             }
             let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
-            let mut app = SlideApp::new(session, services);
-            app.camera.set_preview(true);
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
-                |ui, app: &mut SlideApp| {
-                    app.logic(ui.ctx());
-                    app.ui(ui);
-                },
-                app,
-            );
+            let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+            h.state_mut().camera.set_preview(true);
             h.run_steps(5);
             h
         }
@@ -1171,15 +1144,8 @@ mod tests {
         session.execute("arrange.group", &serde_json::json!({"ids": ids})).expect("group");
         session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 200.0, 200.0]})).expect("a shape above the group");
         let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
-        let mut app = SlideApp::new(session, services);
-        app.camera.set_preview(true);
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
         h.run_steps(5);
         assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
         assert!(h.state().camera.over.is_some(), "a shape above the grouped Cameo gets an overlay");
@@ -1199,15 +1165,8 @@ mod tests {
         let above = deckcraft_model::ShapeId(above["id"].as_u64().unwrap() as u32);
         session.execute("text.set", &serde_json::json!({"id": above.0, "text": "over the Cameo"})).expect("text above the Cameo");
         let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
-        let mut app = SlideApp::new(session, services);
-        app.camera.set_preview(true);
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
         h.run_steps(5);
         assert!(h.state().camera.over.is_some(), "a shape above the Cameo gets an overlay");
         let plain_key = h.state().camera.over.as_ref().map(|o| o.5);

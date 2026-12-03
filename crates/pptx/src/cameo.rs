@@ -4,8 +4,13 @@
 //! `p:pic` whose `a:blip` carries the placeholder as an [`asvg:svgBlip`](SVG_BLIP_URI). Both
 //! extension URIs are taken from a PowerPoint-authored file; the `livefeed` schema itself
 //! (MS-ODRAWXML) describes the feed's background properties, which we keep verbatim.
+//!
+//! `craft-pptx` models neither extension list, so the marker is read and written by patching the
+//! slide XML around it: [`add_feed_ext`] inserts the extension into the exported `p:cNvPicPr`,
+//! [`to_svg_blip`] moves the SVG placeholder into the blip's extension list, and
+//! [`live_feed_props`] finds the element again on import.
 
-use crate::xml::{A, W};
+use craft_xml::{El, Local};
 
 /// Extension URI of `alf:liveFeedProps` in `p:cNvPicPr`, as PowerPoint writes it.
 pub(crate) const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
@@ -21,12 +26,12 @@ fn is_feed_uri(uri: &str) -> bool {
 }
 
 /// The `alf:liveFeedProps` element inside `p:cNvPicPr/a:extLst`, if the picture is a Cameo.
-pub(crate) fn live_feed_props(nv_pic_pr: Option<&crate::xml::El>) -> Option<&crate::xml::El> {
-    let exts = nv_pic_pr?.child("extLst")?;
+pub(crate) fn live_feed_props(cnv_pic_pr: Option<&El>) -> Option<&El> {
+    let exts = cnv_pic_pr?.child(Local("extLst"))?;
     for e in exts.elements() {
-        if e.is("ext")
-            && e.attr("uri").is_some_and(is_feed_uri)
-            && let Some(props) = e.find("liveFeedProps")
+        if e.is(Local("ext"))
+            && e.attr_local("uri").is_some_and(is_feed_uri)
+            && let Some(props) = e.find(Local("liveFeedProps"))
         {
             return Some(props);
         }
@@ -34,19 +39,12 @@ pub(crate) fn live_feed_props(nv_pic_pr: Option<&crate::xml::El>) -> Option<&cra
     None
 }
 
-/// Write the extension that makes PowerPoint read the picture as a Cameo. `raw` is the feed
-/// element read from the file, kept so its background settings survive; without one we write the
-/// empty feed PowerPoint writes for a plain camera.
-pub(crate) fn write_live_feed(w: &mut W, raw: Option<&str>) {
-    let feed = raw.and_then(clean_feed);
-    w.open0("a:extLst");
-    w.open("a:ext", A::new().a("uri", LIVE_FEED_URI));
-    match feed {
-        Some(xml) => w.raw(&xml),
-        None => w.empty("alf:liveFeedProps", A::new().a("xmlns:alf", NS_ALF)),
-    }
-    w.close("a:ext");
-    w.close("a:extLst");
+/// The `a:extLst` that makes PowerPoint read the picture as a Cameo. `raw` is the feed element
+/// read from the file, kept so its background settings survive; without one we write the empty
+/// feed PowerPoint writes for a plain camera.
+pub(crate) fn feed_ext(raw: Option<&str>) -> String {
+    let feed = raw.and_then(clean_feed).unwrap_or_else(|| format!(r#"<alf:liveFeedProps xmlns:alf="{NS_ALF}"/>"#));
+    format!(r#"<a:extLst><a:ext uri="{LIVE_FEED_URI}">{feed}</a:ext></a:extLst>"#)
 }
 
 /// Re-serialize the kept feed through the parser, so only a single `liveFeedProps` element (with
@@ -56,5 +54,65 @@ fn clean_feed(raw: &str) -> Option<String> {
     if doc.root.local() != "liveFeedProps" {
         return None;
     }
-    Some(crate::read::keep_xml(&doc.root, &doc.ns_decls()))
+    Some(doc.root.to_xml())
+}
+
+/// Insert [`feed_ext`] into the `p:cNvPicPr` of the picture starting at `start`, searching no
+/// further than `end`.
+pub(crate) fn add_feed_ext(xml: &mut String, start: usize, end: usize, raw: Option<&str>) -> bool {
+    let window = &xml[start..end];
+    let Some(cnv) = window.find("<p:cNvPicPr").map(|i| start + i) else { return false };
+    let Some(tag_end) = xml[cnv..end].find('>').map(|i| cnv + i) else { return false };
+    let ext = feed_ext(raw);
+    if xml[cnv..=tag_end].ends_with("/>") {
+        let open = xml[cnv..tag_end].trim_end_matches('/').trim_end().to_string();
+        xml.replace_range(cnv..=tag_end, &format!("{open}>{ext}</p:cNvPicPr>"));
+        return true;
+    }
+    match xml[tag_end..end].find("</p:cNvPicPr>").map(|i| tag_end + i) {
+        Some(close) => {
+            xml.insert_str(close, &ext);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Rewrite the picture's `a:blip` into the Cameo SVG form: the placeholder rides in
+/// `a:extLst/asvg:svgBlip` with no `r:embed` on the blip itself, as PowerPoint writes it. Returns
+/// `false` when the blip is not that form — linked media keeps the raster blip's `r:link`, and a
+/// raster placeholder (a recorded still, or an image the user swapped in) keeps the ordinary blip.
+pub(crate) fn to_svg_blip(xml: &mut String, start: usize, end: usize) -> bool {
+    let Some(blip) = xml[start..end].find("<a:blip").map(|i| start + i) else { return false };
+    let Some(tag_end) = xml[blip..end].find('>').map(|i| blip + i) else { return false };
+    let head = &xml[blip..=tag_end];
+    if head.contains("r:link") {
+        return false;
+    }
+    let Some(rid_start) = head.find("r:embed=\"") else { return false };
+    let rid_at = blip + rid_start + "r:embed=\"".len();
+    let Some(rid_len) = xml[rid_at..=tag_end].find('"') else { return false };
+    let rid = xml[rid_at..rid_at + rid_len].to_string();
+    let svg_ext = format!(r#"<a:extLst><a:ext uri="{SVG_BLIP_URI}"><asvg:svgBlip xmlns:asvg="{NS_ASVG}" r:embed="{rid}"/></a:ext></a:extLst>"#);
+    // Drop the blip's own `r:embed` (with the space before it), not the svgBlip's.
+    xml.replace_range(blip + rid_start - 1..rid_at + rid_len + 1, "");
+    let Some(tag_end) = xml[blip..].find('>').map(|i| blip + i) else { return false };
+    if xml[blip..=tag_end].ends_with("/>") {
+        xml.replace_range(tag_end - 1..=tag_end, &format!(">{svg_ext}</a:blip>"));
+    } else {
+        match xml[tag_end..].find("</a:blip>").map(|i| tag_end + i) {
+            Some(close) => xml.insert_str(close, &svg_ext),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The `r:embed` of the `asvg:svgBlip` inside one blip's content, when the blip is the SVG-only
+/// form PowerPoint writes for a Cameo.
+pub(crate) fn svg_blip_embed(inner: &str) -> Option<&str> {
+    let svg = inner.find("svgBlip")?;
+    let embed = inner[svg..].find("r:embed=\"")? + svg + "r:embed=\"".len();
+    let len = inner[embed..].find('"')?;
+    Some(&inner[embed..embed + len])
 }

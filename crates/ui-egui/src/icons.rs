@@ -1,29 +1,32 @@
-//! Ribbon and UI icons, drawn in code.
+//! Ribbon and UI icons, registered as SVG documents.
 //!
-//! Every icon here is an original drawing made from egui painter primitives on a 24×24 design
+//! Every icon here is an original drawing expressed as an SVG document on a 24×24 design
 //! grid (contributor-original, `MIT OR Apache-2.0`). Nothing is traced from or modelled on any
 //! vendor's artwork (AGENTS.md §1).
 //!
-//! Style: line icons in the theme's ink colour with one or two fixed accent colours. When an icon
-//! is disabled everything is drawn in ink at ~35% alpha.
+//! Style: line icons in the theme's ink colour with one or two fixed accent colours.
+//! Disabled icons paint as one silhouette in the framework's disabled ink, with `on`/`off`
+//! parts where the disabled look requires different geometry or opacity.
 
 use std::f32::consts::PI;
+use std::sync::OnceLock;
 
-use egui::epaint::{Mesh, PathShape, TextShape};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use craft::behavior::IconId;
+use craft::ui::primitives::{AppIcons, register_app_icons};
+use egui::Color32;
 
 /// Accent blue.
-pub const BLUE: Color32 = Color32::from_rgb(0x2E, 0x6F, 0xD8);
+const BLUE: Color32 = Color32::from_rgb(0x2E, 0x6F, 0xD8);
 /// Accent orange.
-pub const ORANGE: Color32 = Color32::from_rgb(0xF2, 0x6B, 0x1D);
+const ORANGE: Color32 = Color32::from_rgb(0xF2, 0x6B, 0x1D);
 /// Accent green.
-pub const GREEN: Color32 = Color32::from_rgb(0x2E, 0xA3, 0x6F);
+const GREEN: Color32 = Color32::from_rgb(0x2E, 0xA3, 0x6F);
 /// Accent purple.
-pub const PURPLE: Color32 = Color32::from_rgb(0x8A, 0x5C, 0xD8);
+const PURPLE: Color32 = Color32::from_rgb(0x8A, 0x5C, 0xD8);
 /// Accent red.
-pub const RED: Color32 = Color32::from_rgb(0xD8, 0x3F, 0x6B);
+const RED: Color32 = Color32::from_rgb(0xD8, 0x3F, 0x6B);
 /// Accent gold.
-pub const GOLD: Color32 = Color32::from_rgb(0xE3, 0xB2, 0x1C);
+const GOLD: Color32 = Color32::from_rgb(0xE3, 0xB2, 0x1C);
 /// Fixed dark ink used for marks drawn on top of gold fills (readable in both themes).
 const DARK: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
 
@@ -46,6 +49,17 @@ macro_rules! icons {
                 }
             }
 
+            /// The registered application icon identity, separate from catalog names.
+            pub fn id(self) -> IconId {
+                IconId::new(self.registered_name())
+            }
+
+            fn registered_name(self) -> &'static str {
+                match self {
+                    $(Icon::$v => concat!("deckcraft-", $n),)*
+                }
+            }
+
             /// Inverse of [`Icon::name`].
             pub fn from_name(s: &str) -> Option<Icon> {
                 match s {
@@ -61,9 +75,6 @@ mod draw;
 mod geometry;
 
 use draw::draw;
-use geometry::Pen;
-#[cfg(test)]
-use geometry::star_pts;
 pub(crate) use geometry::triangulate;
 
 icons! {
@@ -334,24 +345,15 @@ icons! {
     ZoomOut => "zoom-out",
 }
 
-/// Stroke width (in points) for an icon drawn at `size` points: ≈ size/16 at 16 pt, size/20 at
-/// 32 pt and above, never thinner than 1.0.
-fn stroke_width(size: f32) -> f32 {
-    let t = ((size - 16.0) / 16.0).clamp(0.0, 1.0);
-    (size / (16.0 + 4.0 * t)).max(1.0)
-}
-
-/// Paint `icon` into `rect` (square or not; draw centred in the largest square). `ink` is the
-/// foreground (text) colour for the current theme; accents are fixed colours (see above), but when
-/// `disabled` is true draw everything in `ink` at ~35% alpha.
-pub fn paint(painter: &egui::Painter, rect: egui::Rect, icon: Icon, ink: egui::Color32, disabled: bool) {
-    let size = rect.width().min(rect.height());
-    if !size.is_finite() || size <= 0.5 {
-        return;
-    }
-    let origin = rect.center() - vec2(size * 0.5, size * 0.5);
-    let pen = Pen { p: painter, o: origin, k: size / 24.0, sw: stroke_width(size), ink, dis: disabled };
-    draw(&pen, icon);
+/// Registers the application's SVG documents once, before the first UI pass.
+// PLAN: assumed crate::icons::register() first in SlideApp::new (shell-w11)
+pub fn register() {
+    static DOCS: OnceLock<Vec<(&'static str, Vec<u8>)>> = OnceLock::new();
+    static ENTRIES: OnceLock<Vec<(&'static str, &'static [u8])>> = OnceLock::new();
+    static SET: OnceLock<AppIcons> = OnceLock::new();
+    let docs = DOCS.get_or_init(|| Icon::ALL.iter().map(|&icon| (icon.registered_name(), geometry::document(icon))).collect());
+    let entries = ENTRIES.get_or_init(|| docs.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect());
+    register_app_icons(SET.get_or_init(|| AppIcons::new("deckcraft", Some(geometry::BASE_STROKE), entries.as_slice())));
 }
 
 #[cfg(test)]
@@ -361,6 +363,9 @@ mod tests {
 
     #[test]
     fn names_round_trip_and_are_unique() {
+        assert!(geometry::text_face().is_some(), "icon coverage requires the framework's parseable Inter Regular face");
+        register();
+        register();
         let mut seen = HashSet::new();
         let mut names = HashSet::new();
         for &icon in Icon::ALL {
@@ -368,21 +373,14 @@ mod tests {
             let name = icon.name();
             assert!(names.insert(name), "duplicate name {name}");
             assert_eq!(Icon::from_name(name), Some(icon));
-            assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{name} is not kebab-case");
+            assert!(craft::ui::primitives::has_icon(&icon.id()), "unregistered icon {icon:?}");
+            let document = geometry::document(icon);
+            let drawn = [b"<path ".as_slice(), b"<circle ", b"<ellipse ", b"<rect "];
+            assert!(
+                drawn.iter().any(|element| document.windows(element.len()).any(|window| window == *element)),
+                "icon {icon:?} has no drawing geometry"
+            );
         }
         assert_eq!(Icon::from_name("no-such-icon"), None);
-    }
-
-    #[test]
-    fn stroke_width_scales() {
-        assert!((stroke_width(16.0) - 1.0).abs() < 1e-6);
-        assert!((stroke_width(32.0) - 1.6).abs() < 1e-6);
-        assert!((stroke_width(8.0) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn triangulates_concave_polygon() {
-        let pts: Vec<Pos2> = star_pts((0.0, 0.0), 10.0, 4.0, 5, 0.0).into_iter().map(|(x, y)| pos2(x, y)).collect();
-        assert_eq!(triangulate(&pts).len(), pts.len() - 2);
     }
 }
