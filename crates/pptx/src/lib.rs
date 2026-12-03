@@ -735,21 +735,23 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
         let Some(slide_arc) = pres.slides.get_mut(slide_idx) else { break };
         let Some(shape) = std::sync::Arc::make_mut(slide_arc).shape_mut(id) else { continue };
         let mut recorded = recorded;
-        match shape.kind {
+        // Built as a value so the shape's kind is free to be replaced afterwards.
+        let new_kind = match &shape.kind {
             // The recording as a media shape: its blipFill poster (or a fallback for a file whose
             // poster part is gone) becomes the picture's fill.
             ShapeKind::Media(clip) => {
-                let Some(media) = clip.poster.or(poster).or(svg) else { continue };
+                let media = clip.poster.or(poster).or(svg);
+                let Some(media) = media else { continue };
                 recorded = Some(clip.media);
-                shape.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop: clip.crop, ..Default::default() } };
+                Some(ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop: clip.crop, ..Default::default() } })
             }
-            ShapeKind::Picture { .. } => {}
-            // A picture the importer could not fill (a `asvg:svgBlip`-only placeholder, or a
+            ShapeKind::Picture { .. } => None,
+            // A picture the importer could not fill (an `asvg:svgBlip`-only placeholder, or a
             // stripped poster): keep it a picture, with the SVG art or the raster fallback.
-            _ => {
-                let Some(media) = svg.or(poster) else { continue };
-                shape.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
-            }
+            _ => svg.or(poster).map(|media| ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } }),
+        };
+        if let Some(kind) = new_kind {
+            shape.kind = kind;
         }
         let c = shape.cameo.get_or_insert_with(deckcraft_model::Cameo::default);
         c.raw = Some(mark.raw);
