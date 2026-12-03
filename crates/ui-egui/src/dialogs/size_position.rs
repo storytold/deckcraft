@@ -1,17 +1,17 @@
-use super::{Dialog, SlideApp, Ui, Value, buttons, check, edited, exact_of, field_of, json, num_text, parse_shown, text_row};
+use craft::behavior::Mixed;
+use craft::ui::contract::{Bind, Show as _};
+use craft::ui::dialog::DialogHost;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::{LengthUnits, UnitKind};
+use craft::ui::text::{LinkMode, LinkedFields, LinkedLayout, follow_ratio};
+use egui::Context;
+use serde_json::{Value, json};
 
-fn put_dim(d: &mut Dialog, key: &str, exact: f64, shown: String) {
-    d.fields.insert(key.into(), shown.clone());
-    d.fields.insert(format!("seed{key}"), shown.clone());
-    d.fields.insert(format!("prev{key}"), shown);
-    d.fields.insert(format!("{key}Pt"), exact.to_string());
-}
+use crate::SlideApp;
 
-fn publish_dim(d: &mut Dialog, key: &str, exact: f64, shown: String) {
-    d.fields.insert(key.into(), shown.clone());
-    d.fields.insert(format!("seed{key}"), shown);
-    d.fields.insert(format!("{key}Pt"), exact.to_string());
-}
+// The component, opening bases and percentage companions share Height, Width order.
+const DIMENSIONS: [(&str, &str, &str, &str); 2] = [("h", "scaleH", "Height", "Scale Height"), ("w", "scaleW", "Width", "Scale Width")];
+const BASE_FIELDS: [&str; 2] = ["baseH", "baseW"];
 
 fn selection_xfrm(app: &SlideApp) -> Option<deckcraft_geom::Xfrm> {
     let st = app.session.active()?;
@@ -20,188 +20,108 @@ fn selection_xfrm(app: &SlideApp) -> Option<deckcraft_geom::Xfrm> {
     Some(deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh))
 }
 
-fn seed_size_position(app: &SlideApp, d: &mut Dialog) {
-    if d.fields.contains_key("baseW") {
-        return;
+/// Opens lengths in points with inch views and percentages of the opening dimensions.
+pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+    let selection = selection_xfrm(app);
+    let number = |key: &str, fallback| params[key].as_f64().filter(|value| value.is_finite()).unwrap_or(fallback);
+    let x = number("x", selection.map_or(0.0, |x| x.x));
+    let y = number("y", selection.map_or(0.0, |x| x.y));
+    let w = number("w", selection.map_or(72.0, |x| x.w));
+    let h = number("h", selection.map_or(72.0, |x| x.h));
+    let rot = number("rot", selection.map_or(0.0, |x| x.rot));
+    let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
+    fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
+    let base = [h, w];
+    for (key, value) in BASE_FIELDS.into_iter().zip(base) {
+        fields.set(key, value);
     }
-    let num = |k: &str| d.params.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
-    let sel = selection_xfrm(app);
-    let x = num("x").or_else(|| sel.map(|b| b.x)).unwrap_or(0.0);
-    let y = num("y").or_else(|| sel.map(|b| b.y)).unwrap_or(0.0);
-    let w = num("w").or_else(|| sel.map(|b| b.w)).unwrap_or(72.0);
-    let h = num("h").or_else(|| sel.map(|b| b.h)).unwrap_or(72.0);
-    let rot = num("rot").or_else(|| sel.map(|b| b.rot)).unwrap_or(0.0);
-    let sw = num("scaleW").unwrap_or(100.0);
-    let sh = num("scaleH").unwrap_or(100.0);
-    let lock = d.params.get("lockAspect").and_then(Value::as_bool).unwrap_or(false);
-    put_dim(d, "x", x, num_text(x / 72.0));
-    put_dim(d, "y", y, num_text(y / 72.0));
-    put_dim(d, "w", w, num_text(w / 72.0));
-    put_dim(d, "h", h, num_text(h / 72.0));
-    put_dim(d, "rot", rot, num_text(rot));
-    put_dim(d, "scaleW", sw, num_text(sw));
-    put_dim(d, "scaleH", sh, num_text(sh));
-    d.fields.insert("baseW".into(), w.to_string());
-    d.fields.insert("baseH".into(), h.to_string());
-    let bit = if lock { "1" } else { "0" };
-    d.fields.insert("lock".into(), bit.into());
-    d.fields.insert("prevlock".into(), bit.into());
-}
-
-fn scale_of(pt: f64, base: f64) -> f64 {
-    if base > 0.0 { pt / base * 100.0 } else { 100.0 }
-}
-
-fn current_points(d: &Dialog, key: &str) -> Option<f64> {
-    if edited(d, key) { parse_shown(&field_of(d, key)).map(|inches| inches * 72.0) } else { exact_of(d, key) }
-}
-
-/// Keep scale tied to size, and the other side tied when aspect is locked.
-fn reconcile_size_fields(d: &mut Dialog) {
-    let lock = field_of(d, "lock") == "1";
-    let was_locked = field_of(d, "prevlock") == "1";
-    let base_w = parse_shown(&field_of(d, "baseW")).unwrap_or(1.0);
-    let base_h = parse_shown(&field_of(d, "baseH")).unwrap_or(1.0);
-    let ar = if base_h > 0.0 { base_w / base_h } else { 1.0 };
-    let (w_s, h_s, sw_s, sh_s) = (field_of(d, "w"), field_of(d, "h"), field_of(d, "scaleW"), field_of(d, "scaleH"));
-    let (prev_w, prev_h, prev_sw, prev_sh) = (field_of(d, "prevw"), field_of(d, "prevh"), field_of(d, "prevscaleW"), field_of(d, "prevscaleH"));
-    if w_s != prev_w {
-        if let Some(inches) = parse_shown(&w_s) {
-            let w_pt = inches * 72.0;
-            d.fields.insert("wPt".into(), w_pt.to_string());
-            let pct = scale_of(w_pt, base_w);
-            publish_dim(d, "scaleW", pct, num_text(pct));
-            if lock {
-                let h_pt = if ar > 0.0 { w_pt / ar } else { w_pt };
-                publish_dim(d, "h", h_pt, num_text(h_pt / 72.0));
-                let hp = scale_of(h_pt, base_h);
-                publish_dim(d, "scaleH", hp, num_text(hp));
+    let units = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let rows = vec![
+        Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false),
+        Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false),
+        Param::section("Size"),
+        Param::custom("size", "Size", move |ui, fields, context| {
+            let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
+            let mut lock = fields.bool("lock").unwrap_or(false);
+            let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
+                .captions(DIMENSIONS.map(|(_, _, caption, _)| caption))
+                .mode(LinkMode::Ratio)
+                .layout(LinkedLayout::Column)
+                .lengths(units)
+                .scales(base, DIMENSIONS.map(|(_, _, _, caption)| caption.into()))
+                .show(ui);
+            context.gesture(&output.events);
+            context.gesture(&output.link);
+            context.unparsed(output.unparsed);
+            if fields.bool("lock") != Some(lock) {
+                fields.set("lock", lock);
             }
-        }
-    } else if h_s != prev_h {
-        if let Some(inches) = parse_shown(&h_s) {
-            let h_pt = inches * 72.0;
-            d.fields.insert("hPt".into(), h_pt.to_string());
-            let pct = scale_of(h_pt, base_h);
-            publish_dim(d, "scaleH", pct, num_text(pct));
-            if lock {
-                let w_pt = h_pt * ar;
-                publish_dim(d, "w", w_pt, num_text(w_pt / 72.0));
-                let wp = scale_of(w_pt, base_w);
-                publish_dim(d, "scaleW", wp, num_text(wp));
+            if !output.events.is_empty() {
+                couple(fields, base, sizes);
             }
-        }
-    } else if sw_s != prev_sw {
-        if let Some(pct) = parse_shown(&sw_s) {
-            let w_pt = base_w * pct / 100.0;
-            d.fields.insert("scaleWPt".into(), pct.to_string());
-            publish_dim(d, "w", w_pt, num_text(w_pt / 72.0));
-            if lock {
-                let h_pt = if ar > 0.0 { w_pt / ar } else { w_pt };
-                publish_dim(d, "h", h_pt, num_text(h_pt / 72.0));
-                publish_dim(d, "scaleH", pct, num_text(pct));
-            }
-        }
-    } else if sh_s != prev_sh {
-        if let Some(pct) = parse_shown(&sh_s) {
-            let h_pt = base_h * pct / 100.0;
-            d.fields.insert("scaleHPt".into(), pct.to_string());
-            publish_dim(d, "h", h_pt, num_text(h_pt / 72.0));
-            if lock {
-                let w_pt = h_pt * ar;
-                publish_dim(d, "w", w_pt, num_text(w_pt / 72.0));
-                publish_dim(d, "scaleW", pct, num_text(pct));
-            }
-        }
-    } else if lock
-        && !was_locked
-        && let Some(w_pt) = current_points(d, "w")
-    {
-        let h_pt = if ar > 0.0 { w_pt / ar } else { w_pt };
-        publish_dim(d, "h", h_pt, num_text(h_pt / 72.0));
-        let hp = scale_of(h_pt, base_h);
-        publish_dim(d, "scaleH", hp, num_text(hp));
-        let wp = scale_of(w_pt, base_w);
-        publish_dim(d, "scaleW", wp, num_text(wp));
-    }
-    for key in ["x", "y", "w", "h", "rot", "scaleW", "scaleH"] {
-        let v = field_of(d, key);
-        d.fields.insert(format!("prev{key}"), v);
-    }
-    d.fields.insert("prevlock".into(), if lock { "1".into() } else { "0".into() });
+            output.edit.response
+        })
+        .companions(["w", "h", "scaleW", "scaleH", "lock"])
+        .on_set(set_size_field)
+        .full_width(),
+        Param::new("rot", "Rotation", ParamKind::angle(rot)),
+        Param::section("Position"),
+        Param::read_only_text("origin", "", "From the top-left corner of the slide").full_width(),
+        Param::number("x", "Horizontal", x, 1.0, 2).length(units),
+        Param::number("y", "Vertical", y, 1.0, 2).length(units),
+    ];
+    HostedParamDialog::new(ctx, "sizePosition", fields, move |fields| {
+        ParamDialog::command("sizePosition", "Size and Position", rows.clone()).values(Bind::bound(fields))
+    })
 }
 
-fn shown_points(d: &Dialog, key: &str, label: &str) -> Result<f64, String> {
-    if edited(d, key) {
-        let n = parse_shown(&field_of(d, key)).ok_or_else(|| format!("{label} must be a number"))?;
-        return Ok(n * 72.0);
+fn couple(fields: &mut DialogFields, base: [f64; 2], sizes: [Mixed<Option<f64>>; 2]) {
+    for (i, (key, scale, _, _)) in DIMENSIONS.iter().enumerate() {
+        if let Mixed::Same(Some(size)) = sizes[i] {
+            fields.set(*key, size);
+            fields.set(*scale, if base[i] > 0.0 { size / base[i] * 100.0 } else { 100.0 });
+        }
     }
-    exact_of(d, key).ok_or_else(|| format!("{label} must be a number"))
 }
 
-fn shown_number(d: &Dialog, key: &str, label: &str) -> Result<f64, String> {
-    if edited(d, key) {
-        return parse_shown(&field_of(d, key)).ok_or_else(|| format!("{label} must be a number"));
+fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    if key == "lock" {
+        fields.set(key, value.as_bool().ok_or_else(|| "Lock aspect ratio must be true or false".to_owned())?);
+        return Ok(());
     }
-    exact_of(d, key).ok_or_else(|| format!("{label} must be a number"))
-}
-
-fn size_position_value(d: &Dialog) -> Result<Value, String> {
-    let x = shown_points(d, "x", "Horizontal")?;
-    let y = shown_points(d, "y", "Vertical")?;
-    let rot = shown_number(d, "rot", "Rotation")?;
-    let base_w = parse_shown(&field_of(d, "baseW")).unwrap_or(1.0);
-    let base_h = parse_shown(&field_of(d, "baseH")).unwrap_or(1.0);
-    let mut w = if edited(d, "w") {
-        shown_points(d, "w", "Width")?
-    } else if edited(d, "scaleW") {
-        base_w * shown_number(d, "scaleW", "Scale width")? / 100.0
+    let changed =
+        DIMENSIONS.iter().position(|(dimension, scale, _, _)| key == *dimension || key == *scale).ok_or_else(|| "Unknown size field".to_owned())?;
+    let value = value.as_f64().filter(|value| value.is_finite()).ok_or_else(|| "Size and scale must be finite numbers".to_owned())?;
+    let base = BASE_FIELDS.map(|key| fields.number(key).unwrap_or(0.0));
+    let mut sizes = DIMENSIONS.map(|(key, _, _, _)| fields.number(key).unwrap_or(0.0));
+    let is_scale = key == DIMENSIONS[changed].1;
+    let proposed = if is_scale {
+        if !base[changed].is_finite() || base[changed] <= 0.0 {
+            return Err("Scaling requires a positive opening dimension".to_owned());
+        }
+        base[changed] * value / 100.0
     } else {
-        shown_points(d, "w", "Width")?
+        value
     };
-    let mut h = if edited(d, "h") {
-        shown_points(d, "h", "Height")?
-    } else if edited(d, "scaleH") {
-        base_h * shown_number(d, "scaleH", "Scale height")? / 100.0
-    } else {
-        shown_points(d, "h", "Height")?
-    };
-    if field_of(d, "lock") == "1" {
-        let ar = if base_h > 0.0 { base_w / base_h } else { 1.0 };
-        let width_drives = edited(d, "w") || edited(d, "scaleW") || (!edited(d, "h") && !edited(d, "scaleH"));
-        if width_drives {
-            h = if ar > 0.0 { w / ar } else { h };
-        } else {
-            w = h * ar;
-        }
+    if !proposed.is_finite() {
+        return Err("The resulting size must be finite".to_owned());
     }
-    Ok(json!({"x": x, "y": y, "w": w, "h": h, "rot": rot, "lockAspect": field_of(d, "lock") == "1"}))
+    if is_scale && fields.bool("lock").unwrap_or(false) {
+        let ranges = std::array::from_fn(|_| f64::NEG_INFINITY..=f64::INFINITY);
+        sizes = follow_ratio(sizes, changed, proposed, &ranges);
+    } else {
+        sizes[changed] = proposed;
+    }
+    couple(fields, base, Mixed::each(sizes.map(Some)));
+    Ok(())
 }
 
-pub(super) fn size_position_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    seed_size_position(app, d);
-    ui.label(egui::RichText::new(tl!("Size")).strong());
-    text_row(ui, d, "Height (in):", "h");
-    text_row(ui, d, "Width (in):", "w");
-    text_row(ui, d, "Rotation (°):", "rot");
-    text_row(ui, d, "Scale height (%):", "scaleH");
-    text_row(ui, d, "Scale width (%):", "scaleW");
-    check(ui, d, "Lock aspect ratio", "lock", false);
-    ui.add_space(8.0);
-    ui.label(egui::RichText::new(tl!("Position")).strong());
-    ui.label(tl!("From the top-left corner of the slide"));
-    text_row(ui, d, "Horizontal (in):", "x");
-    text_row(ui, d, "Vertical (in):", "y");
-    reconcile_size_fields(d);
-    let (ok, cancel) = buttons(ui, "OK");
-    if ok {
-        match size_position_value(d) {
-            Ok(p) => return app.run("shape.sizePosition", p).is_ok(),
-            Err(msg) => {
-                app.set_status(msg);
-                return false;
-            }
-        }
-    }
-    cancel
+/// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
+pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    app.run(
+        "shape.sizePosition",
+        json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false}),
+    )
+    .map(|_| ())
 }

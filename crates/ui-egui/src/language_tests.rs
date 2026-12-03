@@ -9,15 +9,9 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.ui.tab = "Home".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).allow_missing_glyphs().build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let builder = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).allow_missing_glyphs();
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), builder, |_| {});
+    h.state_mut().ui.tab = "Home".into();
     h.run_steps(4);
     h
 }
@@ -59,15 +53,15 @@ fn the_preferences_picker_switches_the_interface_language() {
 
 #[test]
 fn interface_language_setting_takes_codes_or_auto_and_rejects_junk() {
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    assert_eq!(app.ui.language, "auto", "the default follows the system");
-    assert!(app.run("ui.language", json!({"value": "klingon"})).is_err());
-    assert_eq!(app.ui.language, "auto", "a hostile value changes nothing");
-    assert!(app.run("ui.language", json!({"value": 1})).is_err());
-    app.run("ui.language", json!({"value": "JA"})).unwrap();
-    assert_eq!(app.ui.language, "ja", "a code is stored in its canonical form");
-    app.run("ui.language", json!({"value": "auto"})).unwrap();
-    assert_eq!(app.ui.language, "auto");
+    let mut h = harness();
+    assert_eq!(h.state().ui.language, "auto", "the default follows the system");
+    assert!(h.state_mut().run("ui.language", json!({"value": "klingon"})).is_err());
+    assert_eq!(h.state().ui.language, "auto", "a hostile value changes nothing");
+    assert!(h.state_mut().run("ui.language", json!({"value": 1})).is_err());
+    h.state_mut().run("ui.language", json!({"value": "JA"})).unwrap();
+    assert_eq!(h.state().ui.language, "ja", "a code is stored in its canonical form");
+    h.state_mut().run("ui.language", json!({"value": "auto"})).unwrap();
+    assert_eq!(h.state().ui.language, "auto");
     // A string without a translation is drawn in English, never blank.
     assert_eq!(crate::i18n::t("A label no catalog has"), "A label no catalog has");
 }
