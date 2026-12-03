@@ -1,7 +1,17 @@
-use super::keys::keyboard;
-use super::render::{fit, next_rect};
-use super::zoom::{Zoom, grid_indices, paint_grid, see_all_hit, slide_aspect, toggle_blank, zoom_frame};
-use super::{Align2, Color32, CornerRadius, Presentation, Rect, RenderOpts, Sense, Show, Stroke, Ui, pos2, theme, vec2};
+use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::{Presentation, Show, ShowZoomInputs, Ui};
+use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
+use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
+use craft::behavior::kurbo::{Point, Rect, Size};
+use craft::i18n::Word;
+use craft::ui::contract::{Politeness, Show as _};
+use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
+use craft::ui::runtime::env::Env;
+use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
+use deckcraft_render::RenderOpts;
+use std::sync::Arc;
 
 pub(super) const NOTES_DEFAULT: f32 = 18.0;
 
@@ -61,250 +71,253 @@ fn finite_secs(n: f64) -> f64 {
     if n.is_finite() && n >= 0.0 { n } else { 0.0 }
 }
 
-pub(super) fn format_elapsed(secs: f64) -> String {
+/// Elapsed presenter time, bounded to two hour digits.
+pub(crate) fn format_elapsed(secs: f64) -> String {
     let s = finite_secs(secs) as u64;
     let s = s.min(99 * 3600 + 59 * 60 + 59);
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-/// Local wall clock for presenter view. `--:--` where there is no clock (wasm).
-pub(super) fn wall_clock() -> String {
-    match deckcraft_text::datetime::DateTime::now_local() {
-        Some(t) if t.hour < 24 && t.minute < 60 => format!("{:02}:{:02}", t.hour, t.minute),
-        _ => "--:--".to_string(),
+/// Shows one presenter pass and returns whether the audience show continues.
+pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64) -> bool {
+    // A companion window takes no page room; measuring the page must not drain its link or open a window.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return true;
     }
-}
+    // PLAN: assumed Show::presenter_viewport: Option<egui::ViewportId> (show-w4)
+    if !show.presenter || show.reading {
+        show.presenter_viewport = None;
+        return true;
+    }
+    let size = Size::new(doc.slide_size.width, doc.slide_size.height);
+    // The show page scopes the fitted, edge-to-edge scheme; both windows use those same zoom units.
+    let scheme = Env::of(ui).view().get::<craft::behavior::ZoomScheme>();
+    let zoom = ShowZoomInputs { size, pixels_per_point: ui.ctx().pixels_per_point(), scheme: &scheme };
+    show.frames.initialize(ui.ctx(), &app.host, super::frames::ShowFrameOptions::default());
 
-/// The Presenter View's preview of slide `n`, `size` pixels.
-fn render_preview(doc: &Presentation, n: usize, size: (u32, u32), threads: u16) -> egui::ColorImage {
-    let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
-    crate::textures::to_color_image(&deckcraft_render::render_slide(doc, n, &opts), false)
-}
-
-/// Render the presenter window and set `keep` false when the user ends or closes the show.
-pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::sync::Arc<Presentation>, now: f64, keep: &mut bool) {
-    let cur = show.state.slide;
-    let next = show.state.peek_next(doc);
-    let cur_tex = show.tex.as_ref().map(|(_, t)| t.clone());
-    // The preview wanted: slide `n` of this presentation (an edit replaces it).
-    let is = |d: &std::sync::Arc<Presentation>, k: usize, n: usize| std::sync::Arc::ptr_eq(d, doc) && k == n;
-    if let Some(n) = next
-        && show.next_tex.as_ref().is_none_or(|(d, k, _)| !is(d, *k, n))
-    {
-        // A very tall slide shape would otherwise ask for a picture taller than the GPU's limit.
-        let next_size = crate::textures::fit_size(
-            (480, (480.0 * doc.slide_size.height / doc.slide_size.width.max(1.0)).clamp(1.0, 1e9) as u32),
-            crate::textures::max_side(ctx),
-        );
-        // Rendered on another thread, so turning the page doesn't wait for the preview (#964). One
-        // render at a time: paging faster than it renders asks for the newest preview once it is
-        // done, and a finished one no longer wanted is dropped.
-        if let Some((d, k, rx)) = show.next_job.take() {
-            match rx.try_recv() {
-                Ok(ci) if is(&d, k, n) => show.next_tex = Some((d, k, crate::textures::upload(ctx, "presenter-next", ci))),
-                Ok(_) => {}
-                Err(std::sync::mpsc::TryRecvError::Empty) => show.next_job = Some((d, k, rx)),
-                // The worker died: render this one here, as before, rather than start another.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    show.next_tex = Some((doc.clone(), n, crate::textures::upload(ctx, "presenter-next", render_preview(doc, n, next_size, 0))));
-                }
-            }
+    let keep = if let Some(link) = app.services.presenter.as_mut() {
+        show.presenter_viewport = None;
+        let (keep, message) = remote_pass(ui, show, doc, now, &zoom, link.as_mut());
+        if let Some(message) = message {
+            app.set_status(message);
         }
-        if show.next_job.is_none() && show.next_tex.as_ref().is_none_or(|(d, k, _)| !is(d, *k, n)) {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let worker_doc = doc.clone();
-            // The web has no threads: render it here.
-            let spawned = !cfg!(target_arch = "wasm32")
-                && std::thread::Builder::new()
-                    .name("show-next-preview".into())
-                    .spawn(move || {
-                        let _ = tx.send(render_preview(&worker_doc, n, next_size, 1));
-                    })
-                    .is_ok();
-            if spawned {
-                #[cfg(test)]
-                {
-                    show.preview_spawns += 1;
-                }
-                show.next_job = Some((doc.clone(), n, rx));
-            } else {
-                show.next_tex = Some((doc.clone(), n, crate::textures::upload(ctx, "presenter-next", render_preview(doc, n, next_size, 0))));
-            }
-        }
-        if show.next_job.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        }
-    }
-    let next_tex = show.next_tex.as_ref().filter(|(d, k, _)| next.is_some_and(|n| is(d, *k, n))).map(|(_, _, t)| t.clone());
-    let no_notes = deckcraft_model::text::TextBody::default();
-    let notes = doc.slides.get(cur).map_or(&no_notes, |s| &s.notes);
-    let clock = wall_clock();
-    // The presenter clock only moves when this window is drawn again.
-    ctx.request_repaint_after(std::time::Duration::from_millis(500));
-    let mut actions = vec![];
-    let mut swap = false;
-    // The presenter window is dark; default buttons draw dark text on it (#221).
-    let button = |ui: &mut Ui, s: &str| {
-        ui.add(egui::Button::new(egui::RichText::new(s).size(15.0).color(Color32::WHITE)).fill(Color32::from_gray(60)).min_size(vec2(0.0, 30.0)))
-    };
-    let mut window = egui::ViewportBuilder::default().with_title("Presenter View — DeckCraft").with_inner_size([1100.0, 700.0]);
-    if let Some((_, screen)) = show.screens {
-        window = window.with_monitor(screen);
-    }
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("deckcraft_presenter"), window, |ui, _| {
-        if !keyboard(ui.ctx(), show, doc, now, true) {
-            *keep = false;
-        }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        let elapsed = show.timer.elapsed(now);
-        let paused = show.timer.paused();
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_gray(24)).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format_elapsed(elapsed)).size(22.0).color(if paused {
-                    Color32::from_gray(160)
-                } else {
-                    Color32::WHITE
-                }));
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(clock.clone()).size(16.0).color(Color32::from_gray(200)));
-                ui.add_space(20.0);
-                ui.label(egui::RichText::new(format!("Slide {} of {}", cur + 1, doc.slides.len())).size(16.0).color(Color32::from_gray(200)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if button(ui, "End Show").clicked() {
-                        *keep = false;
-                    }
-                    // As PowerPoint's Display Settings ▸ Swap Presenter View and Slide Show.
-                    if show.screens.is_some() && button(ui, "Swap Displays").clicked() {
-                        swap = true;
-                    }
-                    if button(ui, "Next ▶").clicked() {
-                        actions.push(show.state.next(doc));
-                    }
-                    if button(ui, "◀ Previous").clicked() {
-                        actions.push(show.state.prev(doc));
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                if button(ui, if paused { "Resume" } else { "Pause" }).clicked() {
-                    show.timer.toggle(now);
-                }
-                if button(ui, "Reset").clicked() {
-                    show.timer.reset(now);
-                }
-                if button(ui, if show.blank == Some(Color32::BLACK) { "Black on" } else { "Black" }).clicked() {
-                    toggle_blank(show, Color32::BLACK);
-                }
-                if button(ui, if show.blank == Some(Color32::WHITE) { "White on" } else { "White" }).clicked() {
-                    toggle_blank(show, Color32::WHITE);
-                }
-                if button(ui, if show.presenter_grid { "All slides on" } else { "All slides" }).clicked() {
-                    show.presenter_grid = !show.presenter_grid;
-                }
-                if button(ui, show.zoom_label()).clicked() {
-                    show.zoom_key();
-                }
-            });
-            ui.add_space(8.0);
-            let avail = ui.available_rect_before_wrap();
-            if show.presenter_grid {
-                // The grid fills this window; the audience keeps seeing the current slide.
-                paint_grid(ui.painter(), ui.ctx(), show, doc, avail);
-                let hit = ui.interact(avail, ui.scope_id().with("presenter_grid"), Sense::click());
-                if hit.clicked()
-                    && let Some(p) = hit.interact_pointer_pos()
-                    && let Some(n) = see_all_hit(avail, grid_indices(doc.slides.len()).len(), slide_aspect(doc), p)
-                    && let Some(&i) = grid_indices(doc.slides.len()).get(n)
-                {
-                    show.presenter_grid = false;
-                    show.blank = None;
-                    show.zoom = None;
-                    show.zoom_arm = false;
-                    actions.push(show.state.goto(doc, i));
-                }
-                return;
-            }
-            let left = Rect::from_min_max(avail.min, pos2(avail.min.x + avail.width() * 0.62, avail.max.y));
-            let right = Rect::from_min_max(pos2(left.max.x + 16.0, avail.min.y), avail.max);
-            let cr = fit(Rect::from_min_max(left.min, pos2(left.max.x, left.min.y + left.height() * 0.8)), doc);
-            let cr = Rect::from_min_size(left.min, cr.size());
-            if let Some(t) = &cur_tex {
-                ui.painter().image(t.id(), cr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            if let Some(z) = show.zoom {
-                let mark = zoom_frame(cr, z.uv());
-                ui.painter().rect_stroke(mark, CornerRadius::ZERO, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-            }
-            if show.zoom_arm {
-                let hit = ui.interact(cr, ui.scope_id().with("presenter_zoom"), Sense::click());
-                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Zoom"));
-                if hit.clicked()
-                    && let Some(p) = hit.interact_pointer_pos()
-                    && cr.width() > 1.0
-                    && cr.height() > 1.0
-                {
-                    show.zoom = Some(Zoom::at((p.x - cr.min.x) / cr.width(), (p.y - cr.min.y) / cr.height()));
-                    show.zoom_arm = false;
-                }
-            }
-            if let Some(c) = show.blank {
-                ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
-            }
-            let nr = next_rect(right, doc);
-            ui.painter().text(right.min, Align2::LEFT_TOP, "Next", theme::font(13.0), Color32::from_gray(170));
-            match &next_tex {
-                Some(t) => {
-                    ui.painter().image(t.id(), nr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                None => {
-                    ui.painter().rect_filled(nr, CornerRadius::ZERO, Color32::from_gray(40));
-                    // A next slide whose preview is still on its way is not the end.
-                    if next.is_none() {
-                        ui.painter().text(nr.center(), Align2::CENTER_CENTER, "End of slide show", theme::font(13.0), Color32::from_gray(170));
-                    }
-                }
-            }
-            let notes_head = Rect::from_min_size(pos2(right.min.x, nr.max.y + 12.0), vec2(right.width(), 28.0));
-            let mut head = ui.new_child(egui::UiBuilder::new().max_rect(notes_head));
-            head.horizontal(|ui| {
-                ui.label(egui::RichText::new("Notes").size(13.0).color(Color32::from_gray(170)));
-                if ui.button("A-").clicked() {
-                    show.nudge_notes(-NOTES_STEP);
-                }
-                ui.label(egui::RichText::new(format!("{}", show.notes_px as i32)).size(13.0).color(Color32::from_gray(200)));
-                if ui.button("A+").clicked() {
-                    show.nudge_notes(NOTES_STEP);
-                }
-            });
-            let notes_rect = Rect::from_min_max(pos2(right.min.x, notes_head.max.y + 4.0), right.max);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
-            egui::ScrollArea::vertical().show(&mut child, |ui| {
-                presenter_notes(ui, notes, show.notes_px);
-            });
-        });
-        if ui.input(|i| i.viewport().close_requested()) {
-            show.presenter = false;
-            // A grid left open in the closed window would hold auto-advance for the rest of the show.
-            show.presenter_grid = false;
-        }
-    });
-    if swap && let Some((slides, presenter)) = show.swap_screens() {
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::SetMonitor(slides));
-        ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of("deckcraft_presenter"), egui::ViewportCommand::SetMonitor(presenter));
-    }
-    for a in actions {
-        if !show.apply(a, doc, now) {
-            *keep = false;
-        }
-    }
-}
-
-/// The current slide's notes in the presenter's notes pane, `px` for 12 pt text.
-pub(super) fn presenter_notes(ui: &mut Ui, notes: &deckcraft_model::text::TextBody, px: f32) -> egui::Response {
-    let color = Color32::from_gray(230);
-    if notes.text().is_empty() {
-        ui.label(egui::RichText::new("No notes.").size(px).color(color))
+        keep
     } else {
-        crate::notes::view(ui, notes, &crate::notes::Look { size: px, color: Some(color) })
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), show.state.peek_next(doc));
+        let empty_notes = deckcraft_model::text::TextBody::default();
+        let source = crate::thumb_source::DeckThumbs::new(Arc::clone(doc), false);
+        let thumbs = crate::thumb_source::thumbnails(ui.ctx());
+        let mut out = Vec::new();
+        let mut viewport = None;
+        let closed = {
+            let next = show.state.peek_next(doc);
+            let model = PresenterModel {
+                aspect: slide_aspect((size.width / size.height) as f32),
+                slide: show.state.slide,
+                total: doc.slides.len(),
+                ended: show.ended,
+                elapsed: show.timer.elapsed(now),
+                paused: show.timer.paused(),
+                notes: doc.slides.get(show.state.slide).map_or(&empty_notes, |slide| &slide.notes),
+                notes_px: show.notes_px,
+                blank: show.blank,
+                grid: show.presenter_grid,
+                zoom_armed: show.zoom_arm,
+                zoomed: show.zoomed,
+                zoom_frame: show.zoom_window().and_then(|rect| {
+                    (size.width.is_finite() && size.width > 0.0 && size.height.is_finite() && size.height > 0.0)
+                        .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
+                }),
+                current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
+                next: match next {
+                    None => NextPic::End,
+                    Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
+                },
+                slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+                swap_displays: show.screens.is_some(),
+            };
+            ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
+                .kind(ViewportWindowKind::App)
+                // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
+                // notes and the grid scroll themselves.
+                .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)).body_scroll(false))
+                .takes_unfocused_keys()
+                .opens_over_full_screen()
+                .show(ui, |ui, cx| {
+                    if !craft::ui::runtime::measure::active(ui.ctx()) {
+                        viewport = Some(ui.ctx().viewport_id());
+                    }
+                    presenter_body(ui, cx, &model, &mut out);
+                })
+                .close_requested
+                .is_some()
+        };
+        show.presenter_viewport = viewport;
+        // Presenter View goes full screen on its own screen once its window exists, and again
+        // after Swap Displays.
+        if show.place_presenter
+            && let (Some(id), Some((_, screen))) = (viewport, show.screens)
+        {
+            show.place_presenter = false;
+            ui.ctx().send_viewport_cmd_to(id, egui::ViewportCommand::SetMonitor(screen));
+        }
+        let mut keep = true;
+        for command in out {
+            if !apply_command(show, doc, now, command, &zoom) {
+                keep = false;
+                break;
+            }
+        }
+        if closed {
+            show.presenter = false;
+            show.presenter_grid = false;
+            show.presenter_viewport = None;
+        }
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { show.state.peek_next(doc) } else { None });
+        keep
+    };
+    if !keep {
+        show.presenter_grid = false;
+        show.presenter_viewport = None;
     }
+    keep
+}
+
+fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>) -> bool {
+    match command {
+        Command::Run { command } => {
+            if let Some(command) = ShowCommands::from_ref(&CommandRef::new(command)) {
+                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
+            }
+        }
+        Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
+            let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
+            show.zoom_at(at, zoom);
+        }
+        Command::Goto { slide } if show.presenter_grid && slide < doc.slides.len() => {
+            show.presenter_grid = false;
+            show.blank = None;
+            show.dismiss_zoom(zoom);
+            show.zoom_arm = false;
+            let action = show.state.goto(doc, slide);
+            return show.apply(action, doc, now);
+        }
+        Command::Resync => show.remote_images.resend(),
+        _ => {}
+    }
+    true
+}
+
+fn remote_pass(
+    ui: &mut Ui,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    link: &mut dyn WindowLink,
+) -> (bool, Option<String>) {
+    let mut message = None;
+    if !show.remote_opened {
+        show.remote_opened = true;
+        if let Err(error) = link.open() {
+            message = Some(link_message(ui, error));
+        }
+    }
+    for payload in link.take() {
+        if let Some(command) = Command::from_payload(&payload)
+            && !apply_command(show, doc, now, command, zoom)
+        {
+            return (false, message);
+        }
+    }
+    if !matches!(link.state(), LinkState::Opening | LinkState::Open) {
+        show.presenter_grid = false;
+    }
+    if link.state() == LinkState::Blocked && retry_notice(ui) {
+        // Notice reports activation in this pass, keeping open inside the browser's user activation.
+        if let Err(error) = link.open() {
+            message = Some(link_message(ui, error));
+        }
+    }
+    let next = show.state.peek_next(doc);
+    show.frames.request_preview(ui.ctx(), Arc::clone(doc), next);
+    if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
+        update_remote_grid(show, doc);
+        let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
+        let current = preview(show.frames.current_source(ui.ctx())).filter(|_| !show.presenter_grid);
+        let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| next.is_some() && !show.presenter_grid);
+        let snapshot = Snapshot {
+            aspect: slide_aspect((zoom.size.width / zoom.size.height) as f32),
+            slide: show.state.slide,
+            total: doc.slides.len(),
+            ended: show.ended,
+            notes: doc.slides.get(show.state.slide).map(|slide| slide.notes.clone()).unwrap_or_default(),
+            elapsed: show.timer.elapsed(now),
+            paused: show.timer.paused(),
+            notes_px: show.notes_px,
+            blank: show.blank_name().map(str::to_owned),
+            grid: show.presenter_grid,
+            zoom_armed: show.zoom_arm,
+            zoomed: show.zoomed,
+            current,
+            next: next_preview,
+            slides: show.presenter_grid.then(|| show.remote_grid.clone()),
+        };
+        let refresh = link.take_ready();
+        let seq = show.remote_images.seq();
+        if let Err(error) = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
+            link.post(&SnapshotDelta { snapshot, current_changed, next_changed, seq }.to_payload())
+        }) {
+            message = Some(link_message(ui, error));
+        }
+        show.remote_sent = now;
+    }
+    (true, message)
+}
+
+/// Longest side of a thumbnail sent to the presenter popup.
+const REMOTE_THUMB: f64 = 96.0;
+
+fn update_remote_grid(show: &mut Show, doc: &Presentation) {
+    if !show.presenter_grid {
+        show.remote_grid.clear();
+        return;
+    }
+    for slide in super::zoom::grid_indices(doc.slides.len()).into_iter().skip(show.remote_grid.len()).take(4) {
+        let (width, height) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
+        let scale = REMOTE_THUMB / width.max(height);
+        let size = (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1));
+        let image = deckcraft_render::render_slide(doc, slide, &RenderOpts { scale, size: Some(size), ..Default::default() });
+        if let Some(preview) = Preview::from_image(&crate::textures::to_color_image(&image, false)) {
+            show.remote_grid.push(preview);
+        } else {
+            break;
+        }
+    }
+}
+
+fn retry_notice(ui: &mut Ui) -> bool {
+    let mut notice = Notice::new(craft::theme::variant::Tone::Warn, Word::plain("Popup blocked. Allow popups, then click to retry."))
+        .layout(NoticeLayout::Card)
+        .announce(Politeness::Polite)
+        .action(NoticeAction::new(Word::plain("Open presenter window")));
+    let room = ui.available_rect_before_wrap();
+    let size = notice.measure_in(ui, craft::behavior::Proposal::Width(room.width()));
+    let at = match Env::of(ui).view().direction() {
+        craft::i18n::Direction::Rtl => room.min,
+        _ => egui::pos2(room.max.x - size.x, room.min.y),
+    };
+    // No framework slot places the notice at the page's top end, where production's button sat.
+    notice.show_at(ui, egui::Rect::from_min_size(at, size)).action.is_some()
+}
+
+fn link_message(ui: &Ui, error: LinkError) -> String {
+    let text = match error {
+        LinkError::Blocked => "Presenter popup was blocked. Use Open presenter window to retry.",
+        LinkError::Closed => "Presenter window is closed.",
+        LinkError::TooLarge => "Presenter window update exceeds the message size limit.",
+        LinkError::Failed(message) => return message,
+        _ => "Presenter window is unavailable.",
+    };
+    Env::of(ui).view().resolve(&Word::plain(text).into()).as_str().to_owned()
 }
