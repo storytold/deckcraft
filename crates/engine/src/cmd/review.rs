@@ -270,11 +270,13 @@ fn is_file_name(alt: &str, file: Option<&str>) -> bool {
 }
 
 /// Whether a stem that ends in a picture extension has a file name's shape rather than a
-/// sentence's. A stem of three words or fewer is a name. A longer stem must be mostly name
-/// parts: digits, `_`, `-`, an internal `.`, or a capital letter.
+/// sentence's. A path is a name even when a folder has spaces. Otherwise a stem of three words or
+/// fewer is a name, and a longer stem must have at least two name parts: digits, `_`, `-`, an
+/// internal `.`, an uppercase after the first letter, or a multi-letter all-caps word.
 fn is_spaced_file_name(stem: &str) -> bool {
-    // A path is a file name even when a folder has spaces.
-    if stem.contains(['/', '\\']) {
+    // A path is a file name even when a folder has spaces; a slash inside a descriptive clause is
+    // not, so the clause check still follows for non-path stems.
+    if is_path_shaped(stem) {
         return true;
     }
     // Clause punctuation introduces a description: "A red square, from IMG_2041.png".
@@ -285,11 +287,33 @@ fn is_spaced_file_name(stem: &str) -> bool {
     if words.len() <= 3 {
         return !words.is_empty();
     }
-    let named = words
-        .iter()
-        .filter(|word| word.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | '.')) || word.chars().any(char::is_uppercase))
-        .count();
-    named * 2 > words.len()
+    words.iter().filter(|word| is_name_part(word)).count() >= 2
+}
+
+/// Whether the stem starts like a path: a root (`/`, `\`, `~`), a drive letter, or one unspaced
+/// first segment followed by a separator. `"A red square, from photos/IMG_2041"` is a clause, not a
+/// path, while `C:\Users\Jane, Doe\...` and `photos/IMG 2041` are paths.
+fn is_path_shaped(stem: &str) -> bool {
+    let Some(at) = stem.find(['/', '\\']) else {
+        return false;
+    };
+    let head = &stem[..at];
+    head.is_empty()
+        || head == "~"
+        || (head.len() == 2 && head.as_bytes()[0].is_ascii_alphabetic() && head.as_bytes()[1] == b':')
+        || !head.contains(char::is_whitespace)
+}
+
+/// Whether one word looks like part of a file name rather than ordinary prose: a digit, a
+/// separator, an internal dot, an uppercase after the first letter, or a multi-letter all-caps word.
+fn is_name_part(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    word.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+        || chars.any(char::is_uppercase)
+        || (word.len() > 1 && first.is_uppercase() && word.chars().all(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
 
 /// The name of the file a picture shape's picture came from, if it has one.
@@ -1171,6 +1195,7 @@ mod accessibility_contrast_tests {
             "rough draft preview.png",
             "Screen Shot 2024-11-30 at 09.41.12.png",
             r"C:\Users\Me\My Pictures\holiday.png",
+            r"C:\Users\Jane, Doe\Pictures\holiday.png",
         ] {
             assert!(is_file_name(name, None), "{name:?} is a file name");
         }
@@ -1180,7 +1205,9 @@ mod accessibility_contrast_tests {
         );
         for text in [
             "A red square, from IMG_2041.png",
+            "A red square, from photos/IMG_2041.png",
             "A red square from IMG_2041.png",
+            "A Red Square From IMG_2041.png",
             "Three markers in the upper corner of caption alt.png",
             "The chart shows revenue in 2024.png",
             "Version 2.0",
