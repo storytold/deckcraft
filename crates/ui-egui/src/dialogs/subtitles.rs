@@ -1,13 +1,13 @@
 //! Subtitle Settings: spoken and subtitle language, microphone, position, text size, and the
 //! Whisper model (source, size, licence, hashes, download and manual import).
 
-use super::{Dialog, SlideApp, Ui, buttons, json, theme};
+use crate::SlideApp;
+use crate::theme;
+use craft::host::{PickRequest, Picked};
 use deckcraft_asr::caption::{MAX_FONT_PT, MAX_LINES_CAP, MIN_FONT_PT};
 use deckcraft_asr::settings::{SPOKEN_LANGUAGES, SUBTITLE_LANGUAGES};
 use deckcraft_asr::{Accelerator, ModelState, Position, SubtitleSettings};
-
-/// Where the settings the dialog opened with are kept, so Cancel can put them back.
-const BASELINE: &str = "subtitles.baseline";
+use serde_json::json;
 
 /// The languages menu label for a tag; an unknown tag shows as itself.
 fn language_label(list: &[(&str, &str)], tag: &str) -> String {
@@ -19,143 +19,8 @@ fn size_label(bytes: u64) -> String {
 }
 
 /// A value the user may want to copy (a hash, a revision): full, wrapping and selectable.
-fn selectable(ui: &mut Ui, text: impl Into<String>) {
+fn selectable(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(text.into()).selectable(true));
-}
-
-/// The Subtitle Settings dialog. Changes apply as they are made (through `show.subtitles`), so
-/// the show and the status line follow without an OK step; Cancel restores the settings the
-/// dialog opened with, and Close keeps them.
-pub(super) fn subtitles_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    let current = app.session.prefs.subtitles.clone();
-    if !d.fields.contains_key(BASELINE) {
-        let baseline = serde_json::to_string(&current).unwrap_or_default();
-        d.fields.insert(BASELINE.to_string(), baseline);
-    }
-    let mut next = current.clone();
-    let mut changed = false;
-
-    ui.label(egui::RichText::new("Captions").font(theme::bold(13.0)));
-    changed |= ui.checkbox(&mut next.on, "Always use subtitles in the slide show").changed();
-
-    ui.horizontal(|ui| {
-        ui.label("Spoken language:");
-        craft_ui::ComboBox::from_id_salt("subs_spoken").selected_text(language_label(SPOKEN_LANGUAGES, &next.spoken)).show_ui(ui, |ui| {
-            for (tag, label) in SPOKEN_LANGUAGES {
-                if ui.selectable_label(next.spoken == *tag, *label).clicked() {
-                    next.spoken = (*tag).to_string();
-                    changed = true;
-                }
-            }
-        });
-    });
-    ui.horizontal(|ui| {
-        ui.label("Subtitle language:");
-        // Translation is not implemented, so the choice has no effect yet: showing it enabled
-        // would promise a behaviour the build does not have.
-        ui.add_enabled_ui(false, |ui| {
-            craft_ui::ComboBox::from_id_salt("subs_subtitle").selected_text(language_label(SUBTITLE_LANGUAGES, &next.subtitle)).show_ui(ui, |ui| {
-                for (tag, label) in SUBTITLE_LANGUAGES {
-                    if ui.selectable_label(next.subtitle == *tag, *label).clicked() {
-                        next.subtitle = (*tag).to_string();
-                        changed = true;
-                    }
-                }
-            });
-        });
-    });
-    ui.label(egui::RichText::new("Captions are shown in the spoken language; translating them is not implemented yet.").weak());
-
-    let devices = app.subtitles.microphones().to_vec();
-    ui.horizontal(|ui| {
-        ui.label("Microphone:");
-        let selected = match &next.microphone {
-            None => "System default".to_string(),
-            Some(name) if devices.iter().any(|d| d == name) => name.clone(),
-            Some(name) => format!("{name} (not available)"),
-        };
-        craft_ui::ComboBox::from_id_salt("subs_mic").selected_text(selected).show_ui(ui, |ui| {
-            if ui.selectable_label(next.microphone.is_none(), "System default").clicked() {
-                next.microphone = None;
-                changed = true;
-            }
-            if devices.is_empty() {
-                // The selector stays visible with an explanation rather than vanishing.
-                ui.add_enabled(false, egui::Label::new("No microphones found"));
-            }
-            for name in &devices {
-                if ui.selectable_label(next.microphone.as_deref() == Some(name.as_str()), name).clicked() {
-                    next.microphone = Some(name.clone());
-                    changed = true;
-                }
-            }
-        });
-    });
-    if let Some(name) = &next.microphone
-        && !devices.iter().any(|d| d == name)
-    {
-        let warn = theme::Tokens::get(ui.ctx()).warning;
-        ui.label(egui::RichText::new(format!("`{name}` is not available; choose System default or connect it.")).color(warn));
-    }
-    ui.horizontal(|ui| {
-        ui.label("Position:");
-        craft_ui::ComboBox::from_id_salt("subs_position").selected_text(next.position.label()).show_ui(ui, |ui| {
-            for p in Position::ALL {
-                if ui.selectable_label(next.position == p, p.label()).clicked() {
-                    next.position = p;
-                    changed = true;
-                }
-            }
-        });
-    });
-    ui.horizontal(|ui| {
-        ui.label("Processor:");
-        craft_ui::ComboBox::from_id_salt("subs_accelerator").selected_text(next.accelerator.label()).show_ui(ui, |ui| {
-            for a in Accelerator::ALL {
-                if ui.selectable_label(next.accelerator == a, a.label()).clicked() {
-                    next.accelerator = a;
-                    changed = true;
-                }
-            }
-        });
-    });
-    let tokens = theme::Tokens::get(ui.ctx());
-    if let Some(note) = app.subtitles.runtime_note() {
-        ui.label(egui::RichText::new(note).color(tokens.warning));
-    } else if !app.subtitles.accelerators().contains(&next.accelerator) {
-        ui.label(egui::RichText::new(format!("runs on CPU; {} not available", next.accelerator.label())).color(tokens.warning));
-    }
-    ui.horizontal(|ui| {
-        changed |= ui.add(egui::Slider::new(&mut next.font_pt, MIN_FONT_PT..=MAX_FONT_PT).text("Text size (pt)")).changed();
-        ui.label("  Lines:");
-        craft_ui::ComboBox::from_id_salt("subs_lines").selected_text(next.max_lines.to_string()).show_ui(ui, |ui| {
-            for n in 1..=MAX_LINES_CAP {
-                if ui.selectable_label(next.max_lines == n, n.to_string()).clicked() {
-                    next.max_lines = n;
-                    changed = true;
-                }
-            }
-        });
-    });
-
-    if changed {
-        apply(app, &next);
-    }
-
-    ui.separator();
-    model_block(app, ui);
-
-    let (ok, cancel) = buttons(ui, "Close");
-    if cancel {
-        // Cancel undoes what this dialog applied: the user asked for it explicitly.
-        if let Some(baseline) = d.fields.get(BASELINE).and_then(|raw| serde_json::from_str::<SubtitleSettings>(raw).ok()) {
-            apply(app, &baseline);
-        }
-    }
-    if ok || cancel {
-        d.fields.remove(BASELINE);
-    }
-    ok || cancel
 }
 
 fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
@@ -174,8 +39,188 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
     }
 }
 
+/// The Subtitle Settings window. Changes apply as they are made (through `show.subtitles`), so
+/// the show and the status line follow without an OK step; Cancel restores the settings the
+/// dialog opened with, and Close keeps them.
+pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
+    if !app.subtitles.dialog_open {
+        return;
+    }
+    // The desktop host's picker answers a few passes later; the folder holding the chosen file
+    // is the model directory.
+    if let Some(ticket) = app.dialogs.model_pick.take() {
+        match app.host.files().take_answer(ticket) {
+            Some(Picked::Paths(paths)) => {
+                if let Some(dir) = paths.first().and_then(|path| path.parent()) {
+                    app.subtitles.adopt_dir(dir.to_path_buf());
+                }
+            }
+            Some(Picked::Unavailable(error) | Picked::Failed(error)) => app.set_status(error),
+            _ => app.dialogs.model_pick = Some(ticket),
+        }
+    }
+    if app.subtitles.dialog_baseline.is_none() {
+        app.subtitles.dialog_baseline = Some(serde_json::to_string(&app.session.prefs.subtitles).unwrap_or_default());
+    }
+    let ctx = ui.ctx().clone();
+    let mut open = true;
+    let mut close = false;
+    let mut cancel = false;
+    egui::Window::new("Subtitle Settings")
+        .id(egui::Id::new("subtitles.settings"))
+        .collapsible(false)
+        .resizable(true)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -20.0))
+        .open(&mut open)
+        .show(&ctx, |ui| {
+            ui.set_min_width(420.0);
+            let current = app.session.prefs.subtitles.clone();
+            let mut next = current.clone();
+            let mut changed = false;
+
+            ui.label(egui::RichText::new("Captions").font(theme::bold(13.0)));
+            changed |= ui.checkbox(&mut next.on, "Always use subtitles in the slide show").changed();
+
+            ui.horizontal(|ui| {
+                ui.label("Spoken language:");
+                craft_ui::ComboBox::from_id_salt("subs_spoken").selected_text(language_label(SPOKEN_LANGUAGES, &next.spoken)).show_ui(ui, |ui| {
+                    for (tag, label) in SPOKEN_LANGUAGES {
+                        if ui.selectable_label(next.spoken == *tag, *label).clicked() {
+                            next.spoken = (*tag).to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Subtitle language:");
+                // Translation is not implemented, so the choice has no effect yet: showing it enabled
+                // would promise a behaviour the build does not have.
+                ui.add_enabled_ui(false, |ui| {
+                    craft_ui::ComboBox::from_id_salt("subs_subtitle").selected_text(language_label(SUBTITLE_LANGUAGES, &next.subtitle)).show_ui(
+                        ui,
+                        |ui| {
+                            for (tag, label) in SUBTITLE_LANGUAGES {
+                                if ui.selectable_label(next.subtitle == *tag, *label).clicked() {
+                                    next.subtitle = (*tag).to_string();
+                                    changed = true;
+                                }
+                            }
+                        },
+                    );
+                });
+            });
+            ui.label(egui::RichText::new("Captions are shown in the spoken language; translating them is not implemented yet.").weak());
+
+            let devices = app.subtitles.microphones().to_vec();
+            ui.horizontal(|ui| {
+                ui.label("Microphone:");
+                let selected = match &next.microphone {
+                    None => "System default".to_string(),
+                    Some(name) if devices.iter().any(|d| d == name) => name.clone(),
+                    Some(name) => format!("{name} (not available)"),
+                };
+                craft_ui::ComboBox::from_id_salt("subs_mic").selected_text(selected).show_ui(ui, |ui| {
+                    if ui.selectable_label(next.microphone.is_none(), "System default").clicked() {
+                        next.microphone = None;
+                        changed = true;
+                    }
+                    if devices.is_empty() {
+                        // The selector stays visible with an explanation rather than vanishing.
+                        ui.add_enabled(false, egui::Label::new("No microphones found"));
+                    }
+                    for name in &devices {
+                        if ui.selectable_label(next.microphone.as_deref() == Some(name.as_str()), name).clicked() {
+                            next.microphone = Some(name.clone());
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            if let Some(name) = &next.microphone
+                && !devices.iter().any(|d| d == name)
+            {
+                let warn = theme::Tokens::get(ui.ctx()).warning;
+                ui.label(egui::RichText::new(format!("`{name}` is not available; choose System default or connect it.")).color(warn));
+            }
+            ui.horizontal(|ui| {
+                ui.label("Position:");
+                craft_ui::ComboBox::from_id_salt("subs_position").selected_text(next.position.label()).show_ui(ui, |ui| {
+                    for p in Position::ALL {
+                        if ui.selectable_label(next.position == p, p.label()).clicked() {
+                            next.position = p;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Processor:");
+                craft_ui::ComboBox::from_id_salt("subs_accelerator").selected_text(next.accelerator.label()).show_ui(ui, |ui| {
+                    for a in Accelerator::ALL {
+                        if ui.selectable_label(next.accelerator == a, a.label()).clicked() {
+                            next.accelerator = a;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            let tokens = theme::Tokens::get(ui.ctx());
+            if let Some(note) = app.subtitles.runtime_note() {
+                ui.label(egui::RichText::new(note).color(tokens.warning));
+            } else if !app.subtitles.accelerators().contains(&next.accelerator) {
+                ui.label(egui::RichText::new(format!("runs on CPU; {} not available", next.accelerator.label())).color(tokens.warning));
+            }
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::Slider::new(&mut next.font_pt, MIN_FONT_PT..=MAX_FONT_PT).text("Text size (pt)")).changed();
+                ui.label("  Lines:");
+                craft_ui::ComboBox::from_id_salt("subs_lines").selected_text(next.max_lines.to_string()).show_ui(ui, |ui| {
+                    for n in 1..=MAX_LINES_CAP {
+                        if ui.selectable_label(next.max_lines == n, n.to_string()).clicked() {
+                            next.max_lines = n;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+
+            if changed {
+                apply(app, &next);
+            }
+
+            ui.separator();
+            model_block(app, ui);
+
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(72.0, 24.0))).clicked() {
+                    cancel = true;
+                }
+                if ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 24.0))).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    close = true;
+                }
+            });
+        });
+    if !open {
+        // The window's close box keeps the settings: only Cancel undoes them.
+        close = true;
+    }
+    if cancel {
+        if let Some(raw) = app.subtitles.dialog_baseline.take()
+            && let Ok(settings) = serde_json::from_str::<SubtitleSettings>(&raw)
+        {
+            apply(app, &settings);
+        }
+    } else if close {
+        app.subtitles.dialog_baseline = None;
+    }
+    app.subtitles.dialog_open = !(close || cancel);
+}
+
 /// The model: what it is, what it costs, where it goes, and how to get it.
-fn model_block(app: &mut SlideApp, ui: &mut Ui) {
+fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let tokens = theme::Tokens::get(ui.ctx());
     let manifest = app.subtitles.manifest();
     let status = app.subtitles.model().clone();
@@ -202,7 +247,7 @@ fn model_block(app: &mut SlideApp, ui: &mut Ui) {
         ui.label(egui::RichText::new(error).color(tokens.error));
     }
     let can_download = app.services.download_model.is_some();
-    let can_pick = app.services.pick_open.is_some();
+    let can_pick = app.host.files().can_pick();
     let folder = !app.subtitles.model_dir.as_os_str().is_empty();
     if let Some(adopted) = app.subtitles.adopted_dir() {
         ui.label(format!("Chosen folder (this session only): {}", adopted.display()));
@@ -234,15 +279,9 @@ fn model_block(app: &mut SlideApp, ui: &mut Ui) {
                 app.subtitles.cancel_download();
             }
         }
-        if ui.add_enabled(!busy && can_pick, egui::Button::new("Choose Files…")).clicked()
-            && let Some(pick) = app.services.pick_open.as_mut()
-            && let Some(path) = pick("model")
-        {
-            // The manifest lists plain file names: the folder holding them is the model.
-            let dir = std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf);
-            if let Some(dir) = dir {
-                app.subtitles.adopt_dir(dir);
-            }
+        if ui.add_enabled(!busy && can_pick, egui::Button::new("Choose Files…")).clicked() {
+            let request = PickRequest::open("model").filter("Speech model files", &["safetensors", "json"]);
+            app.dialogs.model_pick = Some(app.host.files().pick(request));
         }
         if ui.add_enabled(!busy, egui::Button::new("Check Again")).on_hover_text("Re-check the folder in use; a folder you chose is kept").clicked() {
             app.subtitles.recheck();
