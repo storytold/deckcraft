@@ -3,22 +3,6 @@ use super::editing::unlinked_at_link_end;
 use super::layout::text_frame;
 use super::{DocState, Paragraph, Result, Session, TextBody, TextSel, Value, bad, body_of, ed, edit_text, json, str_param};
 
-/// Maximum number of UTF-8 bytes in an outgoing IME surrounding-text query.
-///
-/// This matches `egui::output::MAX_IME_SURROUNDING_TEXT_BYTES`; keeping the bound here lets the
-/// engine answer without copying a whole body or document.
-pub const IME_SURROUNDING_MAX_BYTES: usize = 4000;
-
-/// Bounded committed text around an IME selection, in logical (not visual) order and with UTF-8
-/// byte offsets. The current input-method composition (pre-edit) is removed from both the text
-/// and the offsets.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImeSurrounding {
-    pub text: String,
-    pub cursor: usize,
-    pub anchor: usize,
-}
-
 /// How a soft line break reads in the IME view: a newline, like a paragraph break.
 ///
 /// The model stores it as `\u{b}` ([`RunKind::Break`]); publishing that control character would
@@ -166,77 +150,6 @@ pub(super) fn walk_backward(
     }
 }
 
-/// The committed logical text between two model positions (excluding `end`). `None` when it is
-/// longer than `cap` bytes: every caller only needs a bounded answer.
-fn logical_between(body: &TextBody, comp: Option<(usize, usize, usize)>, start: (usize, usize), end: (usize, usize), cap: usize) -> Option<String> {
-    let (a, b) = if start <= end { (start, end) } else { (end, start) };
-    let mut out = String::new();
-    for pi in a.0..=b.0 {
-        let Some(para) = body.paragraphs.get(pi) else { return Some(out) };
-        let from = if pi == a.0 { a.1 } else { 0 };
-        let to = if pi == b.0 { b.1 } else { usize::MAX };
-        for (i, ch) in committed_chars(para, comp_in(comp, pi)) {
-            if i < from || i >= to {
-                continue;
-            }
-            out.push(ch);
-            if out.len() > cap {
-                return None;
-            }
-        }
-        if pi < b.0 {
-            out.push('\n');
-            if out.len() > cap {
-                return None;
-            }
-        }
-    }
-    Some(out)
-}
-
-/// Committed surrounding text for the text being edited.
-///
-/// Returns `None` when the body or selection is invalid, or when the selection alone is wider
-/// than [`IME_SURROUNDING_MAX_BYTES`]. An empty body is `Some` with empty text, which is distinct
-/// from an unavailable context. `cursor > anchor` is preserved for a reversed selection.
-///
-/// Only a bounded window is measured and copied: the query walks at most the budget out from the
-/// selection on each side and does not copy the rest of the body. Finding the selection's
-/// character offsets inside one paragraph still scans that paragraph's prefix, so the time is not
-/// bounded independently of the paragraph length.
-pub fn ime_surrounding(st: &DocState, t: &TextSel) -> Option<ImeSurrounding> {
-    let body = body_of(st, t)?;
-    let comp = composition_range(body, st.composition.as_ref());
-    let caret = model_pos(body, t.caret)?;
-    let anchor = model_pos(body, t.anchor)?;
-    let (start, end) = if caret <= anchor { (caret, anchor) } else { (anchor, caret) };
-    let selected = logical_between(body, comp, start, end, IME_SURROUNDING_MAX_BYTES)?;
-    let selection_len = selected.len();
-    let budget = IME_SURROUNDING_MAX_BYTES.saturating_sub(selection_len);
-    let (_, _, before_available) = walk_backward(body, comp, start, budget, true);
-    let (_, _, after_available) = walk_forward(body, comp, end, budget, true);
-    let mut before = (budget / 2).min(before_available);
-    let mut after = (budget - before).min(after_available);
-    before = (budget - after).min(before_available);
-    after = (budget - before).min(after_available);
-    let (window_start, _, _) = walk_backward(body, comp, start, before, true);
-    let (window_end, _, _) = walk_forward(body, comp, end, after, true);
-    let before_text = logical_between(body, comp, window_start, start, budget)?;
-    let after_text = logical_between(body, comp, end, window_end, budget)?;
-    let before_len = before_text.len();
-    let mut text = before_text;
-    text.push_str(&selected);
-    text.push_str(&after_text);
-    // The budget arithmetic above already bounds this; refuse rather than publish more.
-    if text.len() > IME_SURROUNDING_MAX_BYTES {
-        return None;
-    }
-    // The caret and anchor are the selection's own endpoints, so their offsets inside the
-    // window are the window's start plus either end of the selected text.
-    let (cursor, anchor) = if caret >= anchor { (before_len + selection_len, before_len) } else { (before_len, before_len + selection_len) };
-    Some(ImeSurrounding { text, cursor, anchor })
-}
-
 /// Text an input method sends: no paragraph or line breaks (Enter is a key of its own).
 fn ime_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
@@ -273,6 +186,7 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
     match current {
         None if text.is_empty() => Ok(json!({"composing": false})),
         None => {
+            s.begin_text_edit_session()?;
             let st = s.doc()?;
             let (before, before_selection) = (st.doc.clone(), st.selection.clone());
             let (start, props) = edit_text(s, |body, t| {
@@ -356,39 +270,52 @@ pub fn cell_range_underlines(
     out
 }
 
-/// Underlines under an input method's composition (#101), in slide coordinates: `(from, to,
-/// thick)` per line, thick under the part being converted. Empty without a composition, or for
-/// notes (an egui text field draws its own composition).
-pub fn composition_underlines(st: &DocState) -> Vec<(deckcraft_geom::Point, deckcraft_geom::Point, bool)> {
-    let (Some(c), Some(t)) = (&st.composition, &st.selection.text) else { return vec![] };
-    if t.notes {
-        return vec![];
+/// Replaces the marked text without a selection command that would settle it first.
+pub(super) fn replace_marked(s: &mut Session, from: super::Pos, to: super::Pos, text: &str, committed: bool) -> Result<()> {
+    let st = s.doc()?;
+    let original_selection = st.selection.clone();
+    let had_composition = st.composition.is_some();
+    if let Some(c) = &st.composition {
+        if from != c.start || to != (c.start.0, c.start.1.saturating_add(c.len)) {
+            return Err(bad("text.replaceRange", "the range does not match the composition"));
+        }
+    } else if let Some(t) = s.doc_mut()?.selection.text.as_mut() {
+        t.anchor = from;
+        t.caret = to;
+        t.line_end = None;
     }
-    if let Some((row, col)) = t.cell {
-        let Some(placed) = cell_on_slide(st, t.shape, row, col) else { return vec![] };
-        return underline_segments(&placed.layout, placed.to_slide, c);
+    let params = json!({"text": text});
+    if committed && had_composition {
+        commit(s, &params)?;
+    } else {
+        compose(s, &params)?;
+        if !had_composition && let Some(c) = s.doc_mut()?.composition.as_mut() {
+            c.before_selection = original_selection;
+        }
+        if committed {
+            s.end_composition();
+        }
     }
-    let Some((l, m)) = text_frame(st, t) else { return vec![] };
-    underline_segments(&l, m, c)
+    Ok(())
 }
 
-fn underline_segments(
-    layout: &deckcraft_text::TextLayout,
-    to_slide: deckcraft_geom::Affine,
-    c: &crate::Composition,
-) -> Vec<(deckcraft_geom::Point, deckcraft_geom::Point, bool)> {
-    let pos = |ch: usize| deckcraft_text::Pos { para: c.start.0, ch: c.start.1 + ch };
-    let mut out = vec![];
-    let mut add = |a: usize, b: usize, thick: bool| {
-        for (x0, x1, y) in layout.composition_underlines(pos(a), pos(b)) {
-            out.push((to_slide * deckcraft_geom::Point::new(x0, y), to_slide * deckcraft_geom::Point::new(x1, y), thick));
-        }
+/// Removes an already normalized character range beside the live composition.
+pub(super) fn delete_range(s: &mut Session, range: std::ops::Range<usize>, text: &str) -> Result<()> {
+    let st = s.doc()?;
+    let t = st.selection.text.as_ref().ok_or_else(|| bad("text.replaceRange", "not editing text"))?;
+    let body = body_of(st, t).ok_or_else(|| bad("text.replaceRange", "the text being edited is gone"))?;
+    let c = st.composition.as_ref().ok_or_else(|| bad("text.replaceRange", "not composing"))?;
+    let start = super::flat_offset(body, c.start).ok_or_else(|| bad("text.replaceRange", "the composition is not in the text"))?;
+    let end = start.saturating_add(c.len);
+    let (before, after) = if text.is_empty() && range.end == start {
+        (range.len(), 0)
+    } else if text.is_empty() && range.start == end {
+        (0, range.len())
+    } else {
+        return Err(bad("text.replaceRange", "the deletion must be beside the composition"));
     };
-    add(0, c.len, false);
-    if let Some((a, b)) = c.active {
-        add(a, b.min(c.len), true);
-    }
-    out
+    super::caret::delete_surrounding(s, &json!({"before": before, "after": after}))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -460,65 +387,14 @@ mod ime_surrounding_tests {
         assert_eq!(text(&s, id), "aéb", "four bytes contain the whole emoji");
     }
 
-    /// The committed query is logical text with UTF-8 byte offsets; it keeps a reversed
-    /// selection, removes the model-stored pre-edit, and treats an empty body as available.
-    #[test]
-    fn surrounding_text_is_committed_logical_and_bounded() {
-        use super::{IME_SURROUNDING_MAX_BYTES, ime_surrounding};
-
-        let mut s = Session::with_new();
-        let id = edit(&mut s);
-        let st = s.doc().unwrap();
-        let t = st.selection.text.clone().unwrap();
-        let q = ime_surrounding(st, &t).unwrap();
-        assert_eq!((q.text.as_str(), q.cursor, q.anchor), ("aé😀b", 8, 8));
-
-        s.execute("text.select", &json!({"anchor": [0, 3], "caret": [0, 1]})).unwrap();
-        let st = s.doc().unwrap();
-        let t = st.selection.text.clone().unwrap();
-        let q = ime_surrounding(st, &t).unwrap();
-        assert_eq!((q.cursor, q.anchor), (1, 7), "reversed selection keeps caret before anchor");
-        assert_eq!(q.text, "aé😀b");
-
-        s.execute("text.set", &json!({"id": id, "text": "ab"})).unwrap();
-        s.execute("text.move", &json!({"to": "end"})).unwrap();
-        s.compose_text("日本", None).unwrap();
-        let st = s.doc().unwrap();
-        let t = st.selection.text.clone().unwrap();
-        let q = ime_surrounding(st, &t).unwrap();
-        assert_eq!((q.text.as_str(), q.cursor, q.anchor), ("ab", 2, 2), "pre-edit is not committed text");
-
-        s.execute("text.set", &json!({"id": id, "text": ""})).unwrap();
-        let st = s.doc().unwrap();
-        let t = st.selection.text.clone().unwrap();
-        let q = ime_surrounding(st, &t).unwrap();
-        assert_eq!((q.text.as_str(), q.cursor, q.anchor), ("", 0, 0), "empty body is available");
-
-        let long = "a".repeat(IME_SURROUNDING_MAX_BYTES + 1500);
-        s.execute("text.set", &json!({"id": id, "text": long})).unwrap();
-        s.execute("text.move", &json!({"to": "end"})).unwrap();
-        let st = s.doc().unwrap();
-        let t = st.selection.text.clone().unwrap();
-        let q = ime_surrounding(st, &t).unwrap();
-        assert!(q.text.len() <= IME_SURROUNDING_MAX_BYTES, "{}", q.text.len());
-        assert_eq!(q.cursor, q.text.len(), "caret stays at the end of the bounded window");
-    }
-
-    /// Paragraph marks are part of the logical text the platform sees (`\n`), so a deletion may
-    /// remove one and merge the paragraphs, exactly as the published offsets say.
+    /// A paragraph mark occupies one logical byte; deleting it merges its paragraphs.
     #[test]
     fn paragraph_marks_are_deletable_logical_text() {
-        use super::ime_surrounding;
-
         let mut s = Session::with_new();
         let id = edit(&mut s);
         s.execute("text.set", &json!({"id": id, "text": "ab\ncd"})).unwrap();
         // The caret at the start of the second paragraph: after "ab" and its paragraph mark.
         s.execute("text.select", &json!({"anchor": [1, 0], "caret": [1, 0]})).unwrap();
-        let st = s.doc().unwrap();
-        let q = ime_surrounding(st, &st.selection.text.clone().unwrap()).unwrap();
-        assert_eq!((q.text.as_str(), q.cursor, q.anchor), ("ab\ncd", 3, 3));
-
         // One byte before the caret is that paragraph mark.
         s.delete_surrounding(1, 0, true).unwrap();
         assert_eq!(text(&s, id), "abcd", "the mark goes and the paragraphs merge");
@@ -539,12 +415,9 @@ mod ime_surrounding_tests {
         assert_eq!(text(&s, id), "abcd");
     }
 
-    /// A soft line break (Shift+Enter) is published as a newline, like a paragraph break: the
-    /// platform must never see the model's `\u{b}`, which its own text filter would reject.
+    /// A soft line break occupies one logical byte even inside a single paragraph.
     #[test]
     fn soft_line_breaks_read_as_newlines() {
-        use super::ime_surrounding;
-
         let mut s = Session::with_new();
         let id = edit(&mut s);
         s.execute("text.autocorrect", &json!({"on": false})).unwrap(); // isolate logical line-break coordinates
@@ -553,10 +426,6 @@ mod ime_surrounding_tests {
         s.execute("text.select", &json!({"anchor": [0, 1], "caret": [0, 1]})).unwrap();
         s.execute("text.insert", &json!({"text": "\u{b}"})).unwrap();
         assert_eq!(text(&s, id), "a\u{b}b", "a line break inside one paragraph");
-        let st = s.doc().unwrap();
-        let q = ime_surrounding(st, &st.selection.text.clone().unwrap()).unwrap();
-        assert_eq!((q.text.as_str(), q.cursor, q.anchor), ("a\nb", 2, 2));
-
         // The break is one logical byte, so removing it removes one character.
         s.delete_surrounding(1, 0, true).unwrap();
         assert_eq!(text(&s, id), "ab");

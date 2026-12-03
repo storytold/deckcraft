@@ -129,22 +129,6 @@ impl Session {
         })
     }
 
-    /// The drawing guide within `tol` of `p` (only while guides are shown).
-    pub fn guide_at(&self, p: Point, tol: f64) -> Option<usize> {
-        if !self.tool.guides_visible {
-            return None;
-        }
-        let st = self.active()?;
-        st.doc
-            .guides
-            .iter()
-            .enumerate()
-            .map(|(i, g)| (i, if g.vertical { (p.x - g.pos).abs() } else { (p.y - g.pos).abs() }))
-            .filter(|(_, d)| *d <= tol.max(2.0))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
-    }
-
     /// Smart guides: snap `r` edges/centres to the slide and other shapes. Returns the offset to
     /// apply and the guides to draw.
     pub(super) fn snap_rect(&self, r: Rect, exclude: &[ShapeId], tol: f64, enabled: bool) -> (Vec2, Vec<Guide>) {

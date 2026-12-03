@@ -100,7 +100,6 @@ pub fn endpoints(x: &Xfrm) -> (Point, Point) {
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
-    let Some(list) = crate::shapes_mut(doc, sel) else { return };
     fn connectors(shapes: &[Shape], ids: &mut Vec<ShapeId>, depth: usize) {
         if depth > 64 {
             return;
@@ -113,10 +112,12 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         }
     }
     let mut ids = vec![];
-    connectors(list, &mut ids, 0);
+    // Read first so a slide without glued connectors stays shared. Include grouped descendants.
+    connectors(crate::shapes_of(doc, sel), &mut ids, 0);
     if ids.is_empty() {
         return;
     }
+    let Some(list) = crate::shapes_mut(doc, sel) else { return };
     let snapshot: Vec<Shape> = list.clone();
     let view = doc.clone();
     let site = |id: ShapeId, idx: u32| -> Option<Point> {
@@ -130,7 +131,7 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         let inverse = parent.inverse();
         // A collapsed group cannot express a slide site in child coordinates. Preserve its
         // connector and attachments until the parent has a finite inverse again.
-        if !inverse.is_finite() {
+        if !crate::cmd::parent_has_area(&view, sel, id) || !inverse.is_finite() {
             continue;
         }
         let ShapeKind::Connector { start, end } = &s.kind else { continue };

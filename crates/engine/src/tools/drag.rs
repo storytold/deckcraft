@@ -63,21 +63,19 @@ impl Session {
         }
         let Some(drag) = self.tool.drag.clone() else { return Ok(Value::Null) };
         match drag {
-            Drag::Guide { index } => {
-                let vertical = self.active().and_then(|d| d.doc.guides.get(index)).is_some_and(|g| g.vertical);
-                let pos = if vertical { p.x } else { p.y };
-                // Guides move in whole points unless snapping is off, as in PowerPoint.
-                let pos = if self.prefs.snap_to_grid && !mods.alt { pos.round() } else { pos };
-                self.tool.guide_drag = Some((index, pos));
-            }
             Drag::Move { ids, start, origs, moved, duplicate, enter_text } => {
                 return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate, enter_text }, p, mods, tol);
             }
             Drag::Resize { id, orig, ids, handle, origs, start } => {
-                let parent = cmd::parent_transform(self.doc()?, id);
+                let st = self.doc()?;
+                let parent = cmd::parent_transform(st, id);
                 let determinant = parent.determinant();
                 // Refitting can collapse a group during a resize; do not invert it on the next sample.
-                if determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite() {
+                if origs.iter().any(|(member, _)| !cmd::parent_has_area(&st.doc, &st.selection, *member))
+                    || determinant == 0.0
+                    || !determinant.is_finite()
+                    || !parent.inverse().is_finite()
+                {
                     return Ok(Value::Null);
                 }
                 let local = parent.inverse() * p;
@@ -124,10 +122,15 @@ impl Session {
                 }
             }
             Drag::LineEnd { id, end, orig } => {
-                let parent = cmd::parent_transform(self.doc()?, id);
+                let st = self.doc()?;
+                let parent = cmd::parent_transform(st, id);
                 let determinant = parent.determinant();
                 // The parent may collapse between pointer samples; preserve the line and glue.
-                if determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite() {
+                if !cmd::parent_has_area(&st.doc, &st.selection, id)
+                    || determinant == 0.0
+                    || !determinant.is_finite()
+                    || !parent.inverse().is_finite()
+                {
                     return Ok(Value::Null);
                 }
                 let a = orig.affine();
@@ -184,10 +187,15 @@ impl Session {
                 return Ok(Value::Null);
             }
             Drag::Warp { id, index, name, base, orig } => {
-                let parent = cmd::parent_transform(self.doc()?, id);
+                let st = self.doc()?;
+                let parent = cmd::parent_transform(st, id);
                 let determinant = parent.determinant();
                 // Preserve the adjustment if a later sample no longer has a unique mapping.
-                if determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite() {
+                if !cmd::parent_has_area(&st.doc, &st.selection, id)
+                    || determinant == 0.0
+                    || !determinant.is_finite()
+                    || !parent.inverse().is_finite()
+                {
                     return Ok(Value::Null);
                 }
                 let p = parent.inverse() * p;
@@ -213,6 +221,10 @@ impl Session {
             Drag::Create { start } => self.drag_create(start, p, mods, tol),
             Drag::TextSelect { shape, press, .. } => return self.drag_text_select(shape, press, p),
             Drag::TableBorder { id, column, index, start, size, frame, moved } => {
+                let st = self.doc()?;
+                if !cmd::parent_has_area(&st.doc, &st.selection, id) || !frame.inverse().is_finite() {
+                    return Ok(Value::Null);
+                }
                 let local = frame.inverse() * p;
                 let d = if column { local.x - start.x } else { local.y - start.y };
                 if !moved && d.abs() < tol.max(1.0) {
@@ -255,7 +267,8 @@ impl Session {
         let st = self.doc()?;
         // A parent may collapse after pointer-down. Skip the whole selection before any
         // member is changed, rather than applying a stale captured mapping to part of it.
-        if origs.iter().any(|(id, _, _)| !cmd::parent_transform(st, *id).inverse().is_finite()) {
+        if origs.iter().any(|(id, _, _)| !cmd::parent_has_area(&st.doc, &st.selection, *id) || !cmd::parent_transform(st, *id).inverse().is_finite())
+        {
             return Ok(());
         }
         let p = to_frame * p;
@@ -327,7 +340,7 @@ impl Session {
         if origs.iter().any(|(id, _)| {
             let parent = cmd::parent_transform(st, *id);
             let determinant = parent.determinant();
-            determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite()
+            !cmd::parent_has_area(&st.doc, &st.selection, *id) || determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite()
         }) {
             return Ok(Value::Null);
         }
@@ -387,10 +400,11 @@ impl Session {
 
     /// Map a slide-space drag into the adjusted member's group before changing its geometry.
     fn drag_adjust(&mut self, id: ShapeId, index: usize, orig: Xfrm, p: Point) -> Result<Value> {
-        let parent = cmd::parent_transform(self.doc()?, id);
+        let st = self.doc()?;
+        let parent = cmd::parent_transform(st, id);
         let determinant = parent.determinant();
         // A collapsed group has no unique slide-to-child mapping.
-        if determinant == 0.0 || !determinant.is_finite() {
+        if !cmd::parent_has_area(&st.doc, &st.selection, id) || determinant == 0.0 || !determinant.is_finite() || !parent.inverse().is_finite() {
             return Ok(Value::Null);
         }
         let p = parent.inverse() * p;

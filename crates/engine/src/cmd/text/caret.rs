@@ -98,8 +98,8 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     let t = st.selection.text.clone().ok_or_else(|| bad("text.deleteSurrounding", "not editing text"))?;
     let body = body_of(st, &t).ok_or_else(|| bad("text.deleteSurrounding", "the text being edited is gone"))?;
     let comp = composition_range(body, st.composition.as_ref());
-    // The ranges are in the same logical coordinates `ime_surrounding` publishes: one byte for a
-    // paragraph separator and for a soft line break. A range may therefore cross paragraphs.
+    // The ranges use the logical coordinates the editor publishes: one byte for a paragraph
+    // separator and for a soft line break. A range may therefore cross paragraphs.
     let ordered = {
         let a = model_pos(body, t.anchor).ok_or_else(|| bad("text.deleteSurrounding", "the selection is not in the text"))?;
         let b = model_pos(body, t.caret).ok_or_else(|| bad("text.deleteSurrounding", "the selection is not in the text"))?;

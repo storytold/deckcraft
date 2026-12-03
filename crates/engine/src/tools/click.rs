@@ -210,6 +210,9 @@ impl Session {
     pub(super) fn begin_table_border(&mut self, id: ShapeId, column: bool, index: usize, p: Point) -> Result<()> {
         let st = self.doc()?;
         let Some(f) = st.shape(id).and_then(|sh| cmd::table::table_frame(st, sh)) else { return Ok(()) };
+        if !cmd::parent_has_area(&st.doc, &st.selection, id) || !f.affine.inverse().is_finite() {
+            return Ok(());
+        }
         let size = if column { f.cols.get(index) } else { f.heights.get(index) }.copied().unwrap_or(0.0);
         let (start, frame) = (f.local(p), f.affine);
         if st.selection.text.as_ref().is_none_or(|t| t.shape != id) {

@@ -125,22 +125,33 @@ calls it.
     },
     Subcommand {
         name: "app",
-        usage: "app [--port PORT] COMMAND [PARAMS] | --method METHOD [PARAMS]",
+        usage: "app [--port PORT] [--control-token TOKEN | --control-token-file PATH] (COMMAND [PARAMS] | --method METHOD [PARAMS])",
         summary: "run a command in the DeckCraft app started with --control",
         details: "Sends one request to the DeckCraft app started with `deckcraft --control PORT` (port 7979 by default)
 and prints its answer as JSON. COMMAND [PARAMS] runs a command, as run --cmd does; --method METHOD
 [PARAMS] calls a control-channel method such as ui.screenshot. PARAMS is a JSON object.
 
-  deckcraft-cli app shape.insert '{\"preset\":\"star5\",\"rect\":[100,100,200,200]}'
-  deckcraft-cli app --method ui.screenshot '{\"path\":\"/tmp/shot.png\"}'",
+Authenticate with the app's per-launch token: --control-token-file PATH reads its token file;
+--control-token TOKEN supplies the token directly. DECKCRAFT_CONTROL_TOKEN and
+DECKCRAFT_CONTROL_TOKEN_FILE supply fallbacks when their corresponding flags are absent.
+Start the app with --control-token-file PATH to have it create or read that file.
+
+  deckcraft-cli app --control-token-file PATH shape.insert '{\"preset\":\"star5\",\"rect\":[100,100,200,200]}'
+  deckcraft-cli app --control-token-file PATH --method ui.screenshot '{\"path\":\"/tmp/shot.png\"}'",
     },
     Subcommand {
         name: "mcp",
-        usage: "mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
+        usage: "mcp [--connect PORT [--control-token TOKEN | --control-token-file PATH]] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
         summary: "serve the commands to an agent over MCP on stdio",
         details: "Runs a Model Context Protocol server on stdin and stdout. It works on its own presentation without a
 window, or with --connect PORT (or host:port) on the DeckCraft app started with --control PORT.
 --sample opens the sample presentation.
+
+Connected mode requires the app's per-launch token: --control-token-file PATH reads its token file,
+or --control-token TOKEN supplies it directly. DECKCRAFT_CONTROL_TOKEN and
+DECKCRAFT_CONTROL_TOKEN_FILE supply fallbacks when their corresponding flags are absent.
+Start the app with --control-token-file PATH to have it create or read that file.
+Headless mode does not resolve these credentials.
 
 --automation-read-root DIR and --automation-write-root DIR confine every file the agent's commands read
 (open, pictures, audio, video) and write (save, export, PDF) to those folders, links followed. Repeat either

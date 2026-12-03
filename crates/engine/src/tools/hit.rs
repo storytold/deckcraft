@@ -119,7 +119,7 @@ fn covers_point(st: &crate::DocState, sh: &Shape, p: Point, tol: f64, parent: Af
 /// The edited shape's frame and containing-group transform, excluding notes and table cells.
 pub(super) fn edited_box(st: &crate::DocState) -> Option<EditedBox> {
     let t = st.selection.text.as_ref()?;
-    if t.notes || t.cell.is_some() {
+    if t.notes || t.cell.is_some() || !cmd::parent_has_area(&st.doc, &st.selection, t.shape) {
         return None;
     }
     let sh = st.shape(t.shape)?;
