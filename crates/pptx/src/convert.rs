@@ -1786,7 +1786,7 @@ fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
         width: m.width,
         height: m.height,
         narration: false,
-        start_delay_ms: 0,
+        start_delay_ms: Some(0),
     }
 }
 
@@ -1839,7 +1839,7 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
         craft_pptx::ShapeKind::Ink { strokes } => deckcraft_model::ShapeKind::Ink {
             strokes: strokes
                 .into_iter()
-                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter, at_ms: s.at_ms.unwrap_or(0) })
+                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter, at_ms: 0 })
                 .collect(),
         },
         craft_pptx::ShapeKind::Model3d { media, poster } => {

@@ -676,8 +676,11 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
-        if need_cameo && let Some(slide_arc) = pres.slides.get_mut(i) {
+        if need_cameo {
             apply_cameo(&sb, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+        }
+        if let Some(trace) = read_slide_laser(&sb) {
+            std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
         }
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
         if need_media && has_media_shapes(&slide_arc.shapes) {
