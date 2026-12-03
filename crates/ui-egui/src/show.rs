@@ -22,6 +22,7 @@ mod zoom;
 
 pub(crate) use presenter::format_elapsed;
 use presenter::{NOTES_DEFAULT, PresenterTimer};
+pub(crate) use ui::sync_mic;
 pub(crate) use ui::ui;
 
 /// Playback state shared by the audience and presenter windows.
@@ -694,6 +695,12 @@ impl Show {
     /// cursor visible is on. Reading View always keeps it.
     fn hides_idle_cursor(&self, now: f64) -> bool {
         !self.pointer_awake(now) && !self.reading && !self.keep_cursor
+    }
+
+    /// Whether a slide's media clip starts when the show enters the slide: the clip is set to
+    /// autoplay, and a narration clip waits for "Play Narrations" to be on.
+    pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
+        clip.autoplay && !(clip.narration && without_narration)
     }
 
     /// Pen and laser are different pointers: turning one on puts the other away.

@@ -239,14 +239,13 @@ impl SlideApp {
                 let last = show.state.slide;
                 let now = show.command_now();
                 let doc = self.session.active().map(|d| d.doc.clone());
-                match (self.last_ctx.clone(), doc) {
-                    (Some(ctx), Some(doc)) => self.end_show(&ctx, show, &doc, now),
-                    _ => {
-                        // No pass has run yet (a headless client): nothing was captured either.
-                        self.stop_mic();
-                        self.media.stop_owned(media::Owner::Show);
-                    }
+                if let Some(doc) = doc {
+                    // The take's timings, narration, ink and laser are filed here; without a
+                    // document there is nothing to file them in.
+                    show.save_take(self, &doc, now);
                 }
+                self.stop_mic();
+                self.media.stop_owned(media::Owner::Show);
                 let _ = self.run("slide.go", json!({"index": last}));
                 return Ok(json!({"state": "ended", "slide": last}));
             }

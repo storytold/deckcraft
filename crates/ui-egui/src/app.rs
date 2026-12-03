@@ -410,6 +410,8 @@ impl SlideApp {
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
+        // The screen recorder's own window (the capture controls) rides on the app's pass.
+        screen::window(self, &ctx);
         self.sync_backstage();
         // The preview clock reads the frame's time once, in the pass that receives the frame's input; a rerun pass of
         // the same frame shows the same moment.

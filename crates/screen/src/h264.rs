@@ -28,6 +28,7 @@ pub struct EncodedPicture {
 
 impl EncodedPicture {
     /// Annex B byte stream (start codes).
+    #[cfg(test)]
     pub fn annex_b(&self) -> Vec<u8> {
         let mut out = vec![];
         for n in &self.nals {
