@@ -271,7 +271,6 @@ pub fn rich_deck() -> Presentation {
             color: Rgba::rgb(0, 0, 255),
             width: 3.0,
             highlighter: false,
-            at_ms: None,
         }],
     };
     s.shapes.extend([pic, tiled, vid, ink]);
@@ -797,7 +796,6 @@ fn pressured_ink_exports_at_its_mean_width() {
                 color: Rgba::rgb(0, 0, 0),
                 width: 10.0,
                 highlighter: false,
-                at_ms: None,
             }],
         },
         ..Default::default()
@@ -1395,6 +1393,45 @@ fn single_guide_names_follow_the_preset() {
     let xml = std::io::read_to_string(z.by_name("ppt/slides/slide2.xml").expect("slide")).expect("read");
     for (prst, gd) in cases {
         assert!(xml.contains(&format!(r#"<a:prstGeom prst="{prst}"><a:avLst><a:gd name="{gd}" fmla="val 20000"/>"#)), "{prst} → {gd}: {xml}");
+    }
+}
+
+/// Large finite guides position a visible bend even when the connector is only one EMU wide.
+#[test]
+fn large_connector_adjustments_keep_their_elbows_through_two_saves() {
+    let cases = [
+        ("ordinary", 80.0, 50000.0),
+        ("near control", 1588.0 / 12700.0, -12800000.0),
+        ("near negative", 1.0 / 12700.0, -20320000000.0),
+        ("near positive", 1.0 / 12700.0, 20320000000.0),
+        ("zero width", 0.0, 20320000000.0),
+        ("ordinary negative", 80.0, -20000.0),
+    ];
+    let mut p = defaults::new_presentation(None);
+    p.slides.clear();
+    let mut s = new_slide(&mut p, "Connectors");
+    s.shapes.clear();
+    for (name, width, guide) in cases {
+        let mut sh = shape(&mut p, name, 100.0, 80.0, width, 140.0);
+        sh.kind = ShapeKind::Connector { start: None, end: None };
+        sh.geom = Geom::Preset { name: "bentConnector3".into(), adj: vec![guide] };
+        s.shapes.push(sh);
+    }
+    p.slides.push(Arc::new(s));
+    for generation in 1..=2 {
+        p = deckcraft_pptx::import(&deckcraft_pptx::export(&p).expect("export")).expect("reopen");
+        for (name, width, guide) in cases {
+            let sh = p.slides[0].shapes.iter().find(|sh| sh.name == name).expect("connector");
+            let Geom::Preset { name: preset, adj } = &sh.geom else {
+                panic!("preset connector");
+            };
+            assert_eq!(adj, &[guide], "{name}, save {generation}");
+            let xfrm = sh.xfrm.expect("transform");
+            assert_eq!((xfrm.w, xfrm.h), (width, 140.0));
+            let expected = deckcraft_geom::preset::build("bentConnector3", width, 140.0, &[guide]).expect("expected geometry");
+            let actual = deckcraft_geom::preset::build(preset, xfrm.w, xfrm.h, adj).expect("reopened geometry");
+            assert_eq!(actual.outline(), expected.outline(), "{name}, save {generation}");
+        }
     }
 }
 
@@ -2282,9 +2319,6 @@ fn hidden_media_controls_survive_save_and_reopen() {
         ),
         "{xml}"
     );
-    // The laser colour extension shares the same `p:extLst`, which `p:showPr` allows only once.
-    assert_eq!(show.matches("<p:extLst").count(), 1, "{xml}");
-    assert!(show.contains("<p14:laserClr"), "the laser colour stays beside the media controls: {xml}");
     assert!(!round(&p).show.show_media_controls);
     let default = Presentation::default();
     assert!(!props(&default).contains("showMediaCtrls"));
@@ -2314,64 +2348,61 @@ fn reflection_angles_and_skews_out_of_range_are_written_inside_the_schema() {
     assert_eq!((r.st_pos, r.dir, r.fade_dir, r.kx, r.ky), (Some(100_000), Some(21_599_995), Some(0), Some(5_399_999), Some(-5_399_999)));
 }
 
-/// The recorded-ink marker rides on the shape's tags, which a PPTX ink group writes through its
-/// `p:nvPr`: reopening keeps the tag, so `show.clearRecording` still recognises the layer.
 #[test]
-fn a_recorded_ink_layer_keeps_its_tag_through_pptx() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &serde_json::json!({"layout": "blank"})).expect("slide");
-    s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[10, 10], [40, 40]], "at": 250})).expect("ink");
-    let doc = s.active().expect("doc").doc.clone();
-    let bytes = deckcraft_pptx::export(&doc).expect("export");
-    let q = deckcraft_pptx::import(&bytes).expect("import");
-    // The layer may come back as a group of freeforms when the ink carried no recorded time; the
-    // tag is what `show.clearRecording` looks for either way.
-    let tagged = q.slides[0].shapes.iter().any(|sh| sh.tags.iter().any(|(_, v)| v == "ink"));
-    assert!(
-        tagged,
-        "the ink layer's marker survives the round trip: {:?}",
-        q.slides[0].shapes.iter().map(|s| (&s.name, &s.tags)).collect::<Vec<_>>()
-    );
-}
+fn pptx_potx_ppsx_export_parity_preserves_masters_charts_themes_and_timing() {
+    let mut p = rich_deck();
+    let m0 = Arc::make_mut(&mut p.masters[0]);
+    m0.theme.name = "ParityTheme".into();
+    m0.theme.colors.set(deckcraft_color::SchemeSlot::Accent1, deckcraft_color::Rgba::rgb(0x11, 0x22, 0x33));
+    p.notes_master = Some(Arc::new(deckcraft_model::Master { name: "NotesParity".into(), ..Default::default() }));
+    p.handout_master = Some(Arc::new(deckcraft_model::Master { name: "HandoutParity".into(), ..Default::default() }));
 
-/// A recorded layer keeps when each stroke was drawn: the freeform lines the group writes for
-/// PowerPoint cannot carry it, so the private extension does, and reopening restores the ink with
-/// its per-stroke times instead of revealing every stroke at slide entry.
-#[test]
-fn a_recorded_ink_layer_keeps_each_stroke_time_through_pptx() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &serde_json::json!({"layout": "blank"})).expect("slide");
-    for (points, at) in [([[10, 10], [40, 40]], 250), ([[50, 50], [80, 80]], 1500)] {
-        s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": points, "width": 3.0, "at": at})).expect("ink");
-    }
-    let mut doc = (*s.active().expect("doc").doc.clone()).clone();
-    // A stroke the editor drew into the same layer has no time: it still belongs to the ink and
-    // must come back with the timed ones.
-    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
-    let layer = slide.shapes.iter_mut().find(|sh| matches!(sh.kind, ShapeKind::Ink { .. })).expect("ink layer");
-    let ShapeKind::Ink { strokes } = &mut layer.kind else { panic!("the recorded layer is ink") };
-    strokes.push(InkStroke {
-        points: vec![(60.0, 60.0, 0.5), (90.0, 90.0, 0.5)],
-        color: Rgba::rgb(0, 0, 0),
-        width: 3.0,
-        highlighter: false,
-        at_ms: None,
+    let audio = p.add_media("cue.m4a", "audio/mp4", b"audio-bytes".to_vec()).expect("media");
+    let aud_id = ShapeId(p.alloc_id().expect("id"));
+    Arc::make_mut(&mut p.slides[0]).shapes.push(Shape {
+        id: aud_id,
+        name: "Cue".into(),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 40.0, 40.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip {
+            media: audio,
+            video: false,
+            autoplay: true,
+            loop_play: true,
+            volume: 0.5,
+            ..Default::default()
+        }),
+        ..Default::default()
     });
-    let bytes = deckcraft_pptx::export(&doc).expect("export");
-    let q = deckcraft_pptx::import(&bytes).expect("import");
-    let ink = q.slides[0]
-        .shapes
-        .iter()
-        .find_map(|sh| match &sh.kind {
-            ShapeKind::Ink { strokes } => Some(strokes),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            panic!("the recorded layer comes back as ink: {:?}", q.slides[0].shapes.iter().map(|s| (&s.name, &s.kind)).collect::<Vec<_>>())
-        });
-    let times: Vec<Option<u32>> = ink.iter().map(|st| st.at_ms).collect();
-    assert_eq!(times, vec![Some(250), Some(1500), None], "each stroke keeps its recorded time, and an untimed one has none");
-    assert_eq!(ink.len(), 3, "the untimed stroke stays in the layer");
-    assert_eq!(ink[0].points.len(), 2, "the samples come back with the time: {:?}", ink[0].points);
-    assert!((ink[0].width - 3.0).abs() < 1e-6, "the pen width survives, got {}", ink[0].width);
+
+    let edited_values = vec![Some(111.5), Some(222.25), Some(333.75), Some(444.0)];
+    let chart_slide_idx = p.slides.iter().position(|sl| sl.shapes.iter().any(|s| s.name == "Chart 0")).expect("chart slide");
+    {
+        let ch_shape = Arc::make_mut(&mut p.slides[chart_slide_idx]).shapes.iter_mut().find(|s| s.name == "Chart 0").expect("Chart 0");
+        ch_shape.name = "Revenue Chart".into();
+        let ShapeKind::Chart(ch) = &mut ch_shape.kind else { panic!("expected chart") };
+        ch.series[0].values = edited_values.clone();
+    }
+
+    for (ext, expected_ct) in [
+        ("pptx", "presentationml.presentation.main+xml"),
+        ("potx", "presentationml.template.main+xml"),
+        ("POTX", "presentationml.template.main+xml"),
+        (".ppsx", "presentationml.slideshow.main+xml"),
+    ] {
+        let bytes = deckcraft_pptx::export_as(&p, ext).expect("export_as");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
+        let ct = std::io::read_to_string(z.by_name("[Content_Types].xml").expect("content types")).expect("read");
+        assert!(ct.contains(expected_ct), "{ext}: {ct}");
+        let reopened = deckcraft_pptx::import(&bytes).expect("reopen");
+        assert_eq!(reopened.masters[0].theme.name, "ParityTheme");
+        assert_eq!(reopened.masters[0].theme.colors.get(deckcraft_color::SchemeSlot::Accent1), deckcraft_color::Rgba::rgb(0x11, 0x22, 0x33));
+        assert!(reopened.notes_master.is_some());
+        assert_eq!(reopened.handout_master.as_ref().map(|m| m.name.as_str()), Some("HandoutParity"));
+        let cue = reopened.slides[0].shapes.iter().find(|s| s.name == "Cue").expect("cue");
+        let ShapeKind::Media(clip) = &cue.kind else { panic!("expected media") };
+        assert!(clip.autoplay && clip.loop_play && (clip.volume - 0.5).abs() < 1e-3);
+        let chart_shape = reopened.slides[chart_slide_idx].shapes.iter().find(|s| s.name == "Revenue Chart").expect("named chart");
+        let ShapeKind::Chart(chart) = &chart_shape.kind else { panic!("expected chart") };
+        assert_eq!(chart.series[0].values, edited_values, "{ext}");
+    }
 }

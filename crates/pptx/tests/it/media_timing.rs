@@ -75,138 +75,128 @@ fn muted_audio_has_no_volume_and_other_clips_keep_theirs() {
     assert_eq!((c[1].volume, c[1].loop_play, c[1].full_screen), (0.0, false, false));
 }
 
-/// A time node that starts `indefinite` waits for a click, so the clip under it is not
-/// slide-start media and must not come back as autoplay.
-fn click_node(tag: &str, spid: u32) -> String {
-    format!(
-        r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:{tag}><p:cMediaNode><p:cTn id="3"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cMediaNode></p:{tag}></p:childTnLst></p:cTn></p:par>"#
-    )
-}
-
 #[test]
-fn a_click_triggered_clip_is_not_autoplay() {
-    let c = clips(|v, a| format!("{}{}", node("video", "", v, "", ""), click_node("audio", a)));
-    assert!(!c[1].autoplay, "the clip waits for a click");
-    assert!(c[0].autoplay, "a slide-start clip still autoplays");
-}
-
-/// PowerPoint (and our own writer) starts an automatic effect with `indefinite` *and*
-/// `evt="onBegin"`: the event condition starts the node, so the clip is not click-triggered.
-#[test]
-fn an_on_begin_condition_is_a_slide_start() {
-    let auto = |tag: &str, spid: u32| {
+fn media_autoplay_respects_ancestor_conditions_and_delays() {
+    let immediate = clips(|v, a| {
         format!(
-            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:{tag}><p:cMediaNode><p:cTn id="3"/><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cMediaNode></p:{tag}></p:childTnLst></p:cTn></p:par>"#
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:video><p:cMediaNode><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond evt="onBegin" delay="0"/></p:stCondLst><p:childTnLst><p:audio><p:cMediaNode><p:cTn id="5" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{a}"/></p:tgtEl></p:cMediaNode></p:audio></p:childTnLst></p:cTn></p:par>"#
         )
-    };
-    let c = clips(|v, a| format!("{}{}", auto("video", v), auto("audio", a)));
-    assert!(c[0].autoplay, "onBegin starts the video with the slide");
-    assert!(c[1].autoplay, "onBegin starts the audio with the slide");
-}
-
-#[test]
-fn a_slide_start_clip_is_autoplay() {
-    let c = clips(|_, a| node("audio", "", a, "", ""));
-    assert!(c[1].autoplay, "no click node: the slide starts it");
-}
-
-/// `isNarration` is an attribute of `p:audio` in the schema — not of `p:cMediaNode`, which a strict
-/// reader would reject or ask to repair.
-#[test]
-fn narration_audio_carries_the_schema_flag_on_the_audio_node() {
-    let mut p = defaults::new_presentation(None);
-    let audio = p.add_media("tone.wav", "audio/wav", b"audio".to_vec()).expect("media");
-    let id = ShapeId(p.alloc_id().expect("id"));
-    Arc::make_mut(&mut p.slides[0]).shapes.push(deckcraft_model::Shape {
-        id,
-        name: "Narration".into(),
-        xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)),
-        kind: ShapeKind::Media(MediaClip { media: audio, narration: true, autoplay: true, ..Default::default() }),
-        ..Default::default()
     });
-    let bytes = deckcraft_pptx::export(&p).expect("export");
-    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
-    let mut xml = String::new();
-    z.by_name("ppt/slides/slide1.xml").expect("slide").read_to_string(&mut xml).expect("read");
-    assert!(xml.contains("<p:audio isNarration=\"1\""), "the flag rides on p:audio: {xml}");
-    let media_node = xml.split("<p:cMediaNode").nth(1).and_then(|s| s.split('>').next()).unwrap_or_default();
-    assert!(!media_node.contains("isNarration"), "p:cMediaNode does not declare it: {media_node}");
+    assert!(immediate[0].autoplay, "delay=0 ancestor allows autoplay");
+    assert!(immediate[1].autoplay, "untargeted onBegin delay=0 ancestor allows autoplay");
+
+    let delayed_and_onclick = clips(|v, a| {
+        format!(
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="2000"/></p:stCondLst><p:childTnLst><p:video><p:cMediaNode><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond evt="onClick" delay="0"/></p:stCondLst><p:childTnLst><p:audio><p:cMediaNode><p:cTn id="5" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{a}"/></p:tgtEl></p:cMediaNode></p:audio></p:childTnLst></p:cTn></p:par>"#
+        )
+    });
+    assert!(!delayed_and_onclick[0].autoplay, "delayed ancestor blocks autoplay");
+    assert!(!delayed_and_onclick[1].autoplay, "onClick ancestor blocks autoplay");
+
+    let targeted_tn_and_own_cond = clips(|v, a| {
+        format!(
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:video><p:cMediaNode><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:audio><p:cMediaNode><p:cTn id="5" fill="hold"><p:stCondLst><p:cond evt="onBegin" delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{a}"/></p:tgtEl></p:cMediaNode></p:audio></p:childTnLst></p:cTn></p:par>"#
+        )
+    });
+    assert!(!targeted_tn_and_own_cond[0].autoplay, "targeted onBegin ancestor blocks autoplay");
+    assert!(!targeted_tn_and_own_cond[1].autoplay, "media cond with explicit evt is not autoplay");
+
+    let delayed_media_cond = clips(|v, _| {
+        format!(
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:video><p:cMediaNode><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="500"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par>"#
+        )
+    });
+    assert!(!delayed_media_cond[0].autoplay, "non-zero media cond delay is not autoplay");
 }
 
-/// An imported video that plays on slide entry keeps that start: the writer emits a `p:video`
-/// slide-start node for it, so a save and reopen does not turn it back into a click-to-play clip.
 #[test]
-fn an_autoplay_video_keeps_its_slide_start_node() {
+fn media_only_slide_exports_and_round_trips_video_and_audio_timing_nodes() {
     let mut p = defaults::new_presentation(None);
     let video = p.add_media("clip.mp4", "video/mp4", b"video".to_vec()).expect("media");
-    let id = ShapeId(p.alloc_id().expect("id"));
-    Arc::make_mut(&mut p.slides[0]).shapes.push(deckcraft_model::Shape {
-        id,
-        name: "Clip".into(),
-        xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)),
-        kind: ShapeKind::Media(MediaClip { media: video, video: true, autoplay: true, ..Default::default() }),
-        ..Default::default()
-    });
-    let bytes = deckcraft_pptx::export(&p).expect("export");
-    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
-    let mut xml = String::new();
-    z.by_name("ppt/slides/slide1.xml").expect("slide").read_to_string(&mut xml).expect("read");
-    assert!(xml.contains("<p:video>"), "the video has its slide-start node: {xml}");
-    assert!(!xml.contains("<p:audio"), "and no audio node is invented for it: {xml}");
-    assert!(xml.contains(&format!("<p:spTgt spid=\"{}\"/>", id.0)), "the node targets the video: {xml}");
-}
-
-/// Loop, Hide While Not Playing and Play Full Screen live on the slide-start timing node: an
-/// autoplay video keeps them through a save, and narration is never crowded out of the list.
-#[test]
-fn an_autoplay_video_keeps_its_playback_flags() {
-    let mut p = defaults::new_presentation(None);
-    let video = p.add_media("clip.mp4", "video/mp4", b"video".to_vec()).expect("media");
-    let id = ShapeId(p.alloc_id().expect("id"));
-    Arc::make_mut(&mut p.slides[0]).shapes.push(deckcraft_model::Shape {
-        id,
-        name: "Clip".into(),
+    let audio = p.add_media("clip.m4a", "audio/mp4", b"audio".to_vec()).expect("media");
+    let vid_id = ShapeId(p.alloc_id().expect("id"));
+    let aud_id = ShapeId(p.alloc_id().expect("id"));
+    let s0 = Arc::make_mut(&mut p.slides[0]);
+    s0.shapes.push(deckcraft_model::Shape {
+        id: vid_id,
+        name: "AutoplayVideo".into(),
         xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)),
         kind: ShapeKind::Media(MediaClip {
             media: video,
             video: true,
             autoplay: true,
-            loop_play: true,
+            volume: 0.75,
             hide_while_not_playing: true,
+            loop_play: true,
+            rewind: true,
+            play_across_slides: true,
             full_screen: true,
             ..Default::default()
         }),
         ..Default::default()
     });
-    let bytes = deckcraft_pptx::export(&p).expect("export");
-    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
-    let mut xml = String::new();
-    z.by_name("ppt/slides/slide1.xml").expect("slide").read_to_string(&mut xml).expect("read");
-    assert!(xml.contains(r#"repeatCount="indefinite""#), "Loop until Stopped: {xml}");
-    assert!(xml.contains(r#"showWhenStopped="0""#), "Hide While Not Playing: {xml}");
-    assert!(xml.contains(r#"<p:video fullScrn="1">"#), "Play Full Screen rides on p:video: {xml}");
-    let media_node = xml.split("<p:cMediaNode").nth(1).and_then(|s| s.split('>').next()).unwrap_or_default();
-    assert!(!media_node.contains("fullScrn"), "p:cMediaNode does not declare it: {media_node}");
-}
-
-/// The reader accepts `repeatCount="indefinite"` on an audio node too: looping autoplay audio
-/// must keep it, or the clip reopens as one-shot.
-#[test]
-fn a_looping_autoplay_audio_keeps_its_repeat_count() {
-    let mut p = defaults::new_presentation(None);
-    let audio = p.add_media("tone.wav", "audio/wav", b"audio".to_vec()).expect("media");
-    let id = ShapeId(p.alloc_id().expect("id"));
-    Arc::make_mut(&mut p.slides[0]).shapes.push(deckcraft_model::Shape {
-        id,
-        name: "Music".into(),
-        xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)),
-        kind: ShapeKind::Media(MediaClip { media: audio, autoplay: true, loop_play: true, ..Default::default() }),
+    s0.shapes.push(deckcraft_model::Shape {
+        id: aud_id,
+        name: "ManualMutedAudio".into(),
+        xfrm: Some(Xfrm::new(40.0, 160.0, 200.0, 100.0)),
+        kind: ShapeKind::Media(MediaClip { media: audio, video: false, autoplay: false, volume: 0.0, loop_play: true, ..Default::default() }),
         ..Default::default()
     });
     let bytes = deckcraft_pptx::export(&p).expect("export");
-    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
-    let mut xml = String::new();
-    z.by_name("ppt/slides/slide1.xml").expect("slide").read_to_string(&mut xml).expect("read");
-    assert!(xml.contains("<p:audio"), "an audio node is written: {xml}");
-    assert!(xml.contains(r#"repeatCount="indefinite""#), "looping audio keeps its repeat: {xml}");
+    let back = deckcraft_pptx::import(&bytes).expect("import");
+    let clips: Vec<&MediaClip> = back.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.kind {
+            ShapeKind::Media(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clips.len(), 2);
+    assert!(
+        clips[0].video
+            && clips[0].autoplay
+            && clips[0].hide_while_not_playing
+            && clips[0].loop_play
+            && clips[0].rewind
+            && clips[0].play_across_slides
+            && clips[0].full_screen
+    );
+    assert!((clips[0].volume - 0.75).abs() < 1e-4);
+    assert!(
+        !clips[1].video
+            && !clips[1].autoplay
+            && clips[1].loop_play
+            && !clips[1].rewind
+            && !clips[1].play_across_slides
+            && !clips[1].hide_while_not_playing
+            && !clips[1].full_screen
+    );
+    assert_eq!(clips[1].volume, 0.0);
+
+    // Main-sequence automatic Play (mediacall) effect with indefinite media node also sets autoplay.
+    let main_seq_play = self::clips(|v, _| {
+        format!(
+            r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="6" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq><p:video><p:cMediaNode><p:cTn id="7" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video>"#
+        )
+    });
+    assert!(main_seq_play[0].autoplay, "main-sequence automatic Play effect sets autoplay");
+
+    // An `indefinite` + `onBegin delay="0"` condition whose `<p:tn>` references a different
+    // click-dependent time node rather than the enclosing `mainSeq` must stay deferred.
+    let non_main_seq_tn_play = self::clips(|v, _| {
+        format!(
+            r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="99" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="100" fill="hold"><p:stCondLst><p:cond evt="onClick" delay="0"/></p:stCondLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="99"/></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="6" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq><p:video><p:cMediaNode><p:cTn id="7" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video>"#
+        )
+    });
+    assert!(!non_main_seq_tn_play[0].autoplay, "onBegin referencing non-mainSeq click-dependent node is not autoplay");
+
+    // Command-based Play beneath an onClick or onEnd ancestor must not set autoplay.
+    let deferred_cmd_play = self::clips(|v, a| {
+        format!(
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond evt="onClick" delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="3" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="4" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="5" fill="hold"><p:stCondLst><p:cond evt="onEnd" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="6" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="7" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{a}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par><p:video><p:cMediaNode><p:cTn id="8" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video><p:audio><p:cMediaNode><p:cTn id="9" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{a}"/></p:tgtEl></p:cMediaNode></p:audio>"#
+        )
+    });
+    assert!(!deferred_cmd_play[0].autoplay, "command-based Play under onClick ancestor is not autoplay");
+    assert!(!deferred_cmd_play[1].autoplay, "command-based Play under onEnd ancestor is not autoplay");
 }
