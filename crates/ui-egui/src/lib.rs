@@ -13,8 +13,8 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 };
 
 pub mod backstage;
-pub mod canvas;
 pub mod camera;
+pub mod canvas;
 pub mod control;
 pub mod dialogs;
 pub mod doc_window;
@@ -46,9 +46,9 @@ pub mod uifonts;
 mod app;
 mod clock;
 mod icon_sheet;
+mod record;
 mod services;
 mod state;
-mod record;
 
 use std::collections::HashMap;
 
@@ -252,13 +252,11 @@ pub struct SlideApp {
 }
 
 #[cfg(test)]
-mod camera_format_tests;
-#[cfg(test)]
-mod record_tests;
-#[cfg(test)]
 mod animpane_tests;
 #[cfg(test)]
 mod browsetheme_tests;
+#[cfg(test)]
+mod camera_format_tests;
 #[cfg(test)]
 mod collection_scroll_tests;
 #[cfg(test)]
@@ -284,6 +282,8 @@ mod inbox_tests;
 mod last_color_tests;
 #[cfg(test)]
 mod presenter_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod reflection_pane_tests;
 #[cfg(test)]

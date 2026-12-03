@@ -10,13 +10,10 @@ pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Har
 /// A bare window for unit tests that only touch app state, with no eframe frame to render.
 pub(crate) fn test_app(session: Session, services: Services) -> SlideApp {
     let ctx = egui::Context::default();
-    let host = craft::host::Host::builder(craft::host::AppInfo {
-        id: "deckcraft",
-        name: crate::flavor::app_name(),
-        version: crate::flavor::version(),
-    })
-    .files(Arc::new(craft::host::ScriptedFiles::new()))
-    .build();
+    let host =
+        craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: crate::flavor::app_name(), version: crate::flavor::version() })
+            .files(Arc::new(craft::host::ScriptedFiles::new()))
+            .build();
     let platform = Platform {
         install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
             .app_id("deckcraft")

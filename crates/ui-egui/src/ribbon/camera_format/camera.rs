@@ -8,8 +8,8 @@
 
 use deckcraft_media::camera::CameraStatus;
 
-use super::{big_button, big_button_ex, enabled, group, run, widgets};
 use super::super::{Icon, SlideApp, Ui, json};
+use super::{big_button, big_button_ex, enabled, group, run, widgets};
 
 pub(super) fn camera_section(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {

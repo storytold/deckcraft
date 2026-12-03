@@ -56,7 +56,6 @@ impl Drop for CpalOut {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,4 +436,3 @@ impl AudioOut for CpalOut {
         Some(take_stream_error(&self.error).unwrap_or_else(|| "the audio device is no longer available".to_string()))
     }
 }
-
