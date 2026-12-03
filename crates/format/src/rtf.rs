@@ -215,8 +215,8 @@ impl Outline {
     fn run(&mut self, rtf: &str) {
         let mut tokens = craft_rtf::Tokens::new(rtf.as_bytes());
         while let Some(token) = tokens.next() {
-            // Decode consecutive escapes together, then finish the run before other text or controls.
-            if !matches!(token, craft_rtf::Token::Hex(_)) {
+            // Text can supply an unescaped trail byte. Controls end the run.
+            if !matches!(token, craft_rtf::Token::Hex(_) | craft_rtf::Token::Text(_)) {
                 self.hex_decoder.finish(&mut self.line);
             }
             match token {
@@ -365,6 +365,15 @@ impl Outline {
             }
         }
         if !self.st.skip {
+            // The decoder consumes the first ASCII byte as a trail only when the code page allows it.
+            // Any remaining text is already UTF-8.
+            if craft_rtf::codepage::multibyte_encoding_name(self.code_page).is_some()
+                && let Some(&first) = s.as_bytes().first().filter(|b| b.is_ascii())
+            {
+                self.hex_decoder.byte(first, self.code_page, &mut self.line);
+                s = &s[1..];
+            }
+            self.hex_decoder.finish(&mut self.line);
             self.line.push_str(s);
         }
     }
@@ -663,9 +672,22 @@ mod tests {
     }
 
     #[test]
+    fn raw_ascii_trail_bytes_match_hex_escaped_trail_bytes() {
+        for (cp, lead) in [(932, "83"), (936, "81"), (949, "81"), (950, "a4")] {
+            let mixed = format!(r"{{\rtf1\ansi\ansicpg{cp} \'{lead}A\par}}");
+            let escaped = format!(r"{{\rtf1\ansi\ansicpg{cp} \'{lead}\'41\par}}");
+            let decoded = rtf_to_outline(&mixed);
+            assert_eq!(decoded, rtf_to_outline(&escaped), "CP{cp}");
+            assert!(!decoded.contains('\u{fffd}'), "CP{cp}: {decoded:?}");
+        }
+        assert_eq!(rtf_to_outline(r"{\rtf1\ansi\ansicpg932 \'83AB界\par}"), "アB界\n");
+        assert_eq!(rtf_to_outline(r"{\rtf1\ansi\ansicpg932 \'83!\'83界\par}"), "\u{fffd}!\u{fffd}界\n");
+    }
+
+    #[test]
     fn multibyte_escapes_respect_unicode_fallback_and_group_boundaries() {
-        let rtf = r"{\rtf1\ansi\ansicpg932\outlinelevel0 \'93\'fa{\uc2\u26412\'96\'7b}\'8c\'ea\par\pard\outlinelevel1 {\'93}A\'93\'fa\par}";
-        assert_eq!(rtf_to_outline(rtf), "日本語\n\t\u{fffd}A日\n");
+        let rtf = r"{\rtf1\ansi\ansicpg932\outlinelevel0 \'93\'fa{\uc2\u26412\'96A}\'8c\'ea\par\pard\outlinelevel1 {\'93}A\'93\{\b \'93\'fa\par}";
+        assert_eq!(rtf_to_outline(rtf), "日本語\n\t\u{fffd}A\u{fffd}{日\n");
     }
 
     #[test]
