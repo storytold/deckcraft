@@ -270,7 +270,7 @@ pub fn rich_deck() -> Presentation {
             points: vec![(100.0, 350.0, 0.5), (150.0, 400.0, 0.5), (300.0, 360.0, 0.5)],
             color: Rgba::rgb(0, 0, 255),
             width: 3.0,
-            highlighter: false,
+            highlighter: false, at_ms: None,
         }],
     };
     s.shapes.extend([pic, tiled, vid, ink]);
@@ -795,7 +795,7 @@ fn pressured_ink_exports_at_its_mean_width() {
                 points: vec![(10.0, 10.0, 1.0), (40.0, 10.0, 0.5), (80.0, 10.0, 0.0)],
                 color: Rgba::rgb(0, 0, 0),
                 width: 10.0,
-                highlighter: false,
+                highlighter: false, at_ms: None,
             }],
         },
         ..Default::default()
