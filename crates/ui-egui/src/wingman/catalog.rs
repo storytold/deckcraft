@@ -178,8 +178,8 @@ impl Kind {
 
 /// The doc's top-level `a | b` groups that carry the command's value. [`CommandSpec::params`] marks
 /// an optional key with `?`, so a group whose head is unmarked has no value the engine may fall back
-/// on: `{text | body}` writes notes, while a value shape written with a spaced ` | `
-/// (`{after?: ms | null}`) keeps its optional head and is not a group.
+/// on: `{text | body}` writes notes, `{color? | none?}` keeps its default. The head decides, because a
+/// value shape mis-spaced with a spaced ` | ` (`ms | null`) invents a key onto an optional head.
 fn value_groups(params: &[Param<'static>]) -> Vec<Vec<&'static str>> {
     let top: Vec<&Param<'static>> = params.iter().filter(|p| p.object == 0).collect();
     let mut groups = Vec::new();
@@ -317,16 +317,22 @@ mod tests {
         assert!(command("format_paragraph", &json!({"lineSpacingPt":"14.5"})).is_err());
     }
     /// A params doc writes the value a command must be given as `a | b`, leaving the head unmarked
-    /// when the engine has no default; a group with an optional head keeps that default and stays
-    /// callable without one, as does a value shape written with a spaced ` | `.
+    /// when the engine has no default; a group with an optional head (`{color? | none?}`) keeps that
+    /// default and stays callable without one.
     #[test]
     fn notes_calls_name_their_text_while_optional_groups_do_not() {
         assert!(command("slide_notes", &json!({"index": 0})).is_err(), "index alone must not blank the notes");
         for args in [json!({"index": 0, "text": ""}), json!({"index": 0, "body": {"paragraphs": []}})] {
             assert_eq!(command("slide_notes", &args), Ok("slide.notes"), "{args}");
         }
-        assert_eq!(command("transition_timing", &json!({"duration": 500})), Ok("transition.timing"), "`after?: ms | null` is a value shape");
         assert_eq!(command("table_cellFill", &json!({"id": 3})), Ok("table.cellFill"), "`color? | none?` stays optional");
+    }
+    /// Alternative *values* are written unspaced (`ms|null`), so the timing commands advertise the
+    /// value they take: `after` still accepts the null that clears the delay, and no `null` key is there.
+    #[test]
+    fn timing_docs_advertise_their_values_not_a_null_key() {
+        assert_eq!(command("transition_timing", &json!({"after": null})), Ok("transition.timing"), "an explicit null still clears the delay");
+        assert!(command("transition_timing", &json!({"null": true})).is_err(), "no key named `null` is advertised");
     }
     #[test]
     fn inspected_layouts_and_missing_chart_observations_round_trip() {
