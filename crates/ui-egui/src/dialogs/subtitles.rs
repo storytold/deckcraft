@@ -64,7 +64,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     }
     let ctx = ui.ctx().clone();
     let mut open = true;
-    let mut close = false;
+    let mut closed = false;
     let mut cancel = false;
     egui::Window::new("Subtitle Settings")
         .id(egui::Id::unique(("subtitles", "settings")))
@@ -197,15 +197,15 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                     cancel = true;
                 }
                 if ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 24.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    close = true;
+                    closed = true;
                 }
             });
         });
     if !open {
         // The window's close box keeps the settings: only Cancel undoes them.
-        close = true;
+        closed = true;
     }
-    close(app, cancel);
+    close(app, cancel || closed);
 }
 
 /// Close the window; Cancel restores the settings it opened with, Close keeps them.
