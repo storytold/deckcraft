@@ -1785,6 +1785,8 @@ fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
         duration_ms: m.duration_ms,
         width: m.width,
         height: m.height,
+        narration: false,
+        start_delay_ms: 0,
     }
 }
 
@@ -1837,7 +1839,7 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
         craft_pptx::ShapeKind::Ink { strokes } => deckcraft_model::ShapeKind::Ink {
             strokes: strokes
                 .into_iter()
-                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter })
+                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter, at_ms: s.at_ms.unwrap_or(0) })
                 .collect(),
         },
         craft_pptx::ShapeKind::Model3d { media, poster } => {
@@ -1915,6 +1917,7 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         tags: s.tags,
         raw_ext: s.raw_ext,
         diagram: s.diagram.map(diagram_from),
+        cameo: None,
     }
 }
 
@@ -1997,6 +2000,7 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         color_map: s.color_map,
         tags: s.tags,
         raw_ext: s.raw_ext,
+        laser: None,
     }
 }
 
