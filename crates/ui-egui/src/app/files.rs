@@ -551,7 +551,7 @@ impl SlideApp {
         self.apply_external_file(FileOperation::Apply(purpose_of("drop")), target, name, &bytes);
     }
 
-    fn capture_file_target(&self) -> FileTarget {
+    pub(crate) fn capture_file_target(&self) -> FileTarget {
         let Some(d) = self.session.active() else {
             return FileTarget::Absent;
         };

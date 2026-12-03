@@ -48,7 +48,7 @@ use craft::ui::shell::app::{AppSpec, native_options};
 use craft::ui::shell::embed;
 use craft::window::Prefix;
 use craft::window::policy::{Frame, TitleBarPref, decide_for};
-use deckcraft_ui_egui::{Platform, SlideApp};
+use deckcraft_ui_egui::{Platform, Services, SlideApp};
 
 const NAMES: LogNames = LogNames::new("deckcraft");
 const PREFIX: Prefix = Prefix::new("DECKCRAFT");
@@ -96,7 +96,11 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     .files(Arc::new(service))
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    let services = Services {
+        mic: std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalIn::default()) as Box<dyn deckcraft_media::MicIn>),
+        ..Default::default()
+    };
+    (Platform { install, host, settings, intake: None, audio_out: None, services, control: None, frame, at_exit }, panels)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {

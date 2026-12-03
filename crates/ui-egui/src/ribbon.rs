@@ -14,6 +14,7 @@ use crate::SlideApp;
 use crate::icons::Icon;
 
 mod animations;
+mod camera_format;
 mod arrange;
 mod chart;
 mod design;
@@ -247,6 +248,9 @@ pub(crate) fn scroll_position(app: &SlideApp, ctx: &egui::Context) -> craft::beh
     }
     Ribbon::<TabKey>::scroll_position(ctx, ribbon_id(), &current_key(app))
 }
+
+#[cfg(test)]
+mod camera_format_tests;
 
 #[cfg(test)]
 mod master_layout_tests;

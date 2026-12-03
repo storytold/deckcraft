@@ -186,6 +186,13 @@ impl SlideApp {
         self.services.mic.is_some()
     }
 
+    /// Stop the microphone after a take has been saved or cancelled.
+    pub(crate) fn stop_mic(&mut self) {
+        if let Some(mic) = self.services.mic.as_mut() {
+            mic.stop();
+        }
+    }
+
     pub(crate) fn audio_recording(&self) -> bool {
         self.record.is_recording()
     }
