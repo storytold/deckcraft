@@ -487,7 +487,8 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));
     let need_ole = pres.slides.iter().any(|s| has_unpreviewed_ole_shapes(&s.shapes));
-    if !need_builds && !need_media && !need_ole {
+    let need_cameo = pres.slides.iter().any(|s| has_cameo_host_shapes(&s.shapes));
+    if !need_builds && !need_media && !need_ole && !need_cameo {
         return;
     }
     let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
@@ -512,6 +513,9 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
+        if need_cameo {
+            apply_cameo_marks(&mut pkg, &target, &se, pres, i);
+        }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
         if need_media && has_media_shapes(&slide_arc.shapes) {
@@ -530,6 +534,248 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
                 }
             }
             fold_slide_paragraph_builds(std::sync::Arc::make_mut(slide_arc), &info);
+        }
+    }
+}
+
+/// Whether a slide may hold a Cameo: only pictures and media shapes can carry one (a Cameo is
+/// a picture whose marker the shared crate does not model; a recording arrives as a media shape).
+fn has_cameo_host_shapes(shapes: &[Shape]) -> bool {
+    let mut found = false;
+    deckcraft_model::walk(shapes, &mut |sh, _| {
+        found |= matches!(sh.kind, ShapeKind::Picture { .. } | ShapeKind::Media(..));
+    });
+    found
+}
+
+/// What the slide XML says about one Cameo picture: its id, the kept `liveFeedProps` element, and
+/// the parts a recording and an SVG placeholder live in (resolved to part names via the rels).
+struct CameoMark {
+    spid: u32,
+    raw: String,
+    recorded: Option<String>,
+    svg: Option<String>,
+}
+
+fn rel_part(rels: &craft_opc::Rels, slide_path: &str, rid: Option<&str>) -> Option<String> {
+    let rid = rid?.trim();
+    if rid.is_empty() {
+        return None;
+    }
+    let rel = rels.by_id(rid)?;
+    if rel.external {
+        return None;
+    }
+    let dir = &slide_path[..slide_path.rfind('/').unwrap_or(0)];
+    Some(craft_opc::normalize(&craft_opc::resolve(dir, &rel.target)))
+}
+
+fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, slide_path: &str, ns: &[(String, String)]) -> Vec<CameoMark> {
+    let mut out = Vec::new();
+    for pic in se.find_all(craft_xml::Local("pic")).take(10_000) {
+        let nvp = pic.child(craft_xml::Local("nvPicPr"));
+        let Some(props) = crate::cameo::live_feed_props(nvp.and_then(|n| n.child(craft_xml::Local("cNvPicPr")))) else {
+            continue;
+        };
+        let Some(spid) = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")) else {
+            continue;
+        };
+        let nvpr = nvp.and_then(|n| n.child(craft_xml::Local("nvPr")));
+        let recorded = nvpr
+            .and_then(|n| n.child(craft_xml::Local("extLst")))
+            .and_then(|x| x.find(craft_xml::Local("media")))
+            .and_then(|m| m.attr("r:embed"))
+            .or_else(|| nvpr.and_then(|n| n.child(craft_xml::Local("videoFile"))).and_then(|f| f.attr("r:link")))
+            .and_then(|rid| rel_part(rels, slide_path, Some(rid)));
+        let svg = pic
+            .child(craft_xml::Local("blipFill"))
+            .and_then(|bf| bf.child(craft_xml::Local("blip")))
+            .and_then(|b| b.child(craft_xml::Local("extLst")))
+            .and_then(|x| x.find(craft_xml::Local("svgBlip")))
+            .and_then(|bl| bl.attr("r:embed"))
+            .and_then(|rid| rel_part(rels, slide_path, Some(rid)));
+        out.push(CameoMark { spid, raw: craft_drawingml::xmlx::keep_with(&props, &[ns], None), recorded, svg });
+    }
+    out
+}
+
+fn media_by_part(pres: &Presentation, part: &str) -> Option<deckcraft_model::MediaId> {
+    let file = part.rsplit('/').next().unwrap_or(part);
+    pres.media.iter().find(|m| m.name == file && m.link.is_none()).map(|m| m.id)
+}
+
+/// The raster camera placeholder, registered once per import and reused by content (an imported
+/// deck may hold an unrelated `cameo-poster.png`).
+fn ensure_cameo_poster(pres: &mut Presentation) -> Option<deckcraft_model::MediaId> {
+    use std::sync::Arc;
+    let data = Arc::new(crate::cameo::cameo_poster());
+    if let Some(m) = pres.media.iter().find(|m| m.content_type == "image/png" && m.data == data) {
+        return Some(m.id);
+    }
+    let id = deckcraft_model::MediaId(pres.alloc_id()?);
+    pres.media.push(deckcraft_model::MediaItem { id, name: "cameo-poster.png".into(), content_type: "image/png".into(), data, link: None });
+    Some(id)
+}
+
+/// An SVG placeholder the shared importer could not read (PowerPoint embeds it as `asvg:svgBlip`
+/// with no `r:embed` on the blip): register the part as image media, bounded like any XML part.
+fn register_svg(pkg: &mut craft_opc::LazyPackage, pres: &mut Presentation, part: &str) -> Option<deckcraft_model::MediaId> {
+    if let Some(id) = media_by_part(pres, part) {
+        return Some(id);
+    }
+    if !part.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+    let bytes = pkg.read_limited(part, craft_pptx::MAX_XML_PART as u64)?.unwrap_or_default();
+    let id = deckcraft_model::MediaId(pres.alloc_id()?);
+    pres.media.push(deckcraft_model::MediaItem {
+        id,
+        name: part.rsplit('/').next().unwrap_or(part).to_string(),
+        content_type: "image/svg+xml".into(),
+        data: std::sync::Arc::new(bytes),
+        link: None,
+    });
+    Some(id)
+}
+
+/// Does this time node wait for a click? Every condition in its start list must: a list that also
+/// names `onBegin` (or a zero delay) starts on its own.
+fn starts_on_click(e: &craft_xml::El) -> bool {
+    let Some(conds) = e.child(craft_xml::Local("stCondLst")) else { return false };
+    let conds: Vec<craft_xml::El> = conds.elements().filter(|c| c.is(craft_xml::Local("cond"))).cloned().collect();
+    !conds.is_empty() && conds.iter().all(|c| c.attr("delay").is_some_and(|d| d.trim() == "indefinite") || c.attr("evt") == Some("onClick"))
+}
+
+/// A time node that only waits: every alternative in its start list is a click or a measured
+/// delay. One immediate alternative (`delay="0"`, `onBegin`) makes it part of the slide's entry.
+fn starts_late(e: &craft_xml::El) -> bool {
+    let Some(conds) = e.child(craft_xml::Local("stCondLst")) else { return false };
+    let conds: Vec<craft_xml::El> = conds.elements().filter(|c| c.is(craft_xml::Local("cond"))).cloned().collect();
+    !conds.is_empty()
+        && conds.iter().all(|c| {
+            c.attr("evt") == Some("onClick")
+                || c.attr("delay").is_some_and(|d| {
+                    let d = d.trim();
+                    d == "indefinite" || d.parse::<f64>().is_ok_and(|ms| ms > 0.0)
+                })
+        })
+}
+
+/// Shapes a slide-entry media call starts (`p:cmd type="call" cmd="playFrom(0.0)"`), which is how
+/// PowerPoint writes an automatic video. A call inside a click step is not the slide's entry.
+fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>, click: bool, depth: usize) {
+    if depth > 32 || out.len() >= 10_000 {
+        return;
+    }
+    let click = click || starts_late(e);
+    if e.is(craft_xml::Local("cmd"))
+        && !click
+        && e.attr("cmd").is_some_and(|c| c.trim().starts_with("playFrom"))
+        && let Some(spid) =
+            e.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("tgtEl"), craft_xml::Local("spTgt")]).and_then(|t| t.attr_u32("spid"))
+    {
+        out.insert(spid);
+    }
+    for c in e.elements() {
+        entry_media_calls(c, out, click, depth + 1);
+    }
+}
+
+/// The `p:video`/`p:audio` node targeting `spid`, with whether an enclosing time node waits for a
+/// click.
+fn media_node_for<'a>(e: &'a craft_xml::El, click: bool, spid: u32, depth: usize) -> Option<(&'a craft_xml::El, bool)> {
+    if depth > 32 {
+        return None;
+    }
+    let click = click || starts_on_click(e);
+    if (e.is(craft_xml::Local("video")) || e.is(craft_xml::Local("audio")))
+        && e.path(&[craft_xml::Local("tgtEl"), craft_xml::Local("spTgt")]).and_then(|t| t.attr_u32("spid")) == Some(spid)
+    {
+        return Some((e, click));
+    }
+    e.elements().find_map(|c| media_node_for(c, click, spid, depth + 1))
+}
+
+/// Read the Cameo markers out of a slide's XML back into the model the shared importer produced:
+/// a recorded clip arrives as a media shape (PowerPoint's own form) or as a picture whose video
+/// the importer ignored; both become `ShapeKind::Picture` with a [`deckcraft_model::Cameo`], so
+/// cropping, formatting and the show's click behaviour keep working.
+fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &craft_xml::El, pres: &mut Presentation, slide_idx: usize) {
+    let Ok(rels) = pkg.rels(slide_path) else { return };
+    let ns = craft_drawingml::xmlx::ns_decls(se);
+    let marks = cameo_marks(se, &rels, slide_path, &ns);
+    if marks.is_empty() {
+        return;
+    }
+    let timing = se.child(craft_xml::Local("timing"));
+    let mut started = std::collections::HashSet::new();
+    if let Some(timing) = timing {
+        entry_media_calls(timing, &mut started, false, 0);
+    }
+    let mut poster: Option<deckcraft_model::MediaId> = None;
+    for mark in marks {
+        let id = deckcraft_model::ShapeId(mark.spid);
+        // Resolve every media id before the mutable shape pass below borrows the document.
+        let recorded = mark.recorded.as_deref().and_then(|part| media_by_part(pres, part));
+        let svg = mark
+            .svg
+            .as_deref()
+            .and_then(|part| if media_by_part(pres, part).is_some() { media_by_part(pres, part) } else { register_svg(pkg, pres, part) });
+        let needs_poster = match pres.slides.get(slide_idx).and_then(|sl| sl.shape(id)) {
+            Some(sh) => match &sh.kind {
+                ShapeKind::Media(clip) => clip.poster.is_none(),
+                ShapeKind::Picture { .. } => false,
+                _ => true,
+            },
+            None => continue,
+        };
+        if needs_poster && poster.is_none() {
+            poster = ensure_cameo_poster(pres);
+        }
+        let Some(slide_arc) = pres.slides.get_mut(slide_idx) else { break };
+        let Some(shape) = std::sync::Arc::make_mut(slide_arc).shape_mut(id) else { continue };
+        let mut recorded = recorded;
+        match shape.kind {
+            // The recording as a media shape: its blipFill poster (or a fallback for a file whose
+            // poster part is gone) becomes the picture's fill.
+            ShapeKind::Media(clip) => {
+                let Some(media) = clip.poster.or(poster).or(svg) else { continue };
+                recorded = Some(clip.media);
+                shape.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop: clip.crop, ..Default::default() } };
+            }
+            ShapeKind::Picture { .. } => {}
+            // A picture the importer could not fill (a `asvg:svgBlip`-only placeholder, or a
+            // stripped poster): keep it a picture, with the SVG art or the raster fallback.
+            _ => {
+                let Some(media) = svg.or(poster) else { continue };
+                shape.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
+            }
+        }
+        let c = shape.cameo.get_or_insert_with(deckcraft_model::Cameo::default);
+        c.raw = Some(mark.raw);
+        if let Some(rec) = recorded {
+            c.live = false;
+            c.recorded = Some(rec);
+            if let Some(timing) = timing {
+                if let Some((node, click)) = media_node_for(timing, false, mark.spid, 0) {
+                    let cm = node.child(craft_xml::Local("cMediaNode"));
+                    // It autoplays only when its own condition starts at slide entry and no
+                    // enclosing step waits for a click; a slide-entry media call starts it even
+                    // when its own node says indefinite.
+                    let own = cm
+                        .and_then(|m| m.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")]))
+                        .is_some_and(|cond| cond.attr("delay") == Some("0") && cond.attr("evt") != Some("onClick"));
+                    c.autoplay = (own && !click) || started.contains(&mark.spid);
+                    c.duration_ms = cm.and_then(|m| m.child(craft_xml::Local("cTn"))).and_then(|t| t.attr_u32("dur")).filter(|ms| *ms > 0);
+                    c.volume = match cm {
+                        Some(m) if m.attr_bool("mute") == Some(true) => Some(0.0),
+                        Some(m) => m.attr_f64("vol").map(|v| (v / 100_000.0).clamp(0.0, 1.0)),
+                        None => None,
+                    };
+                }
+            }
+        } else {
+            c.live = true;
         }
     }
 }
@@ -889,6 +1135,278 @@ fn patch_pic_grp_fill(xml_bytes: &[u8], spids: &std::collections::HashSet<u32>) 
     xml.into_bytes()
 }
 
+/// One Cameo the export must mark on a slide, keyed by the shape id the writer assigned.
+struct CameoOut {
+    spid: u32,
+    /// The built `a:extLst` (liveFeedProps) fragment, kept feed or plain.
+    feed: String,
+    recorded: Option<deckcraft_model::MediaId>,
+    autoplay: bool,
+    dur: Option<u32>,
+    vol: Option<f64>,
+    /// A clip that waits for a click gets the shape's PlayMedia action.
+    click_wait: bool,
+    /// The fill is an embedded SVG placeholder: PowerPoint keeps it as `asvg:svgBlip`.
+    svg_fill: bool,
+}
+
+fn is_svg_item(m: &deckcraft_model::MediaItem) -> bool {
+    m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg")
+}
+
+fn collect_export_cameos(p: &Presentation, shapes: &[Shape]) -> Vec<CameoOut> {
+    let mut out = Vec::new();
+    assign_spids(shapes, |spid, sh| {
+        let Some(c) = &sh.cameo else { return };
+        let (svg_fill, recorded) = match &sh.kind {
+            ShapeKind::Picture { fill } => {
+                let svg = p.media(fill.media).is_some_and(|m| is_svg_item(m) && !(m.data.is_empty() && m.link.is_some()));
+                (svg, c.recorded)
+            }
+            _ => (false, c.recorded),
+        };
+        out.push(CameoOut {
+            spid,
+            feed: crate::cameo::feed_ext(c.raw.as_deref()),
+            recorded,
+            autoplay: c.autoplay,
+            dur: c.duration_ms,
+            vol: c.volume,
+            click_wait: c.recorded.is_some() && !c.autoplay && sh.click.is_none(),
+            svg_fill,
+        });
+    });
+    out
+}
+
+/// Package-level state the Cameo patches share: media item names to part names, new parts, and
+/// the (once-patched) content types.
+struct CameoPkg<'a> {
+    pres: &'a Presentation,
+    names: Vec<String>,
+    by_id: std::collections::HashMap<u32, String>,
+    extra: Vec<(String, Vec<u8>)>,
+    ct: String,
+    ct_dirty: bool,
+}
+
+/// The `ppt/media/mediaN.ext` part holding a recording, added once per media item; its extension
+/// gets a `Default` in `[Content_Types].xml` if the writer left it out.
+fn cameo_media_part(cp: &mut CameoPkg<'_>, id: deckcraft_model::MediaId) -> Option<String> {
+    if let Some(part) = cp.by_id.get(&id.0) {
+        return Some(part.clone());
+    }
+    let item = cp.pres.media(id)?;
+    let stem = item.name.rfind('.').filter(|i| *i + 1 < item.name.len());
+    let ext = match stem {
+        Some(i) if item.name[i + 1..].len() <= 5 && item.name[i + 1..].chars().all(|c| c.is_ascii_alphanumeric()) => {
+            item.name[i + 1..].to_ascii_lowercase()
+        }
+        _ => match item.content_type.as_str() {
+            "video/mp4" | "audio/mp4" | "audio/x-m4a" => "mp4",
+            "video/quicktime" => "mov",
+            _ => "bin",
+        }
+        .to_string(),
+    };
+    let mut n = 1u32;
+    for name in &cp.names {
+        if let Some(rest) = name.strip_prefix("ppt/media/media") {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(k) = digits.parse::<u32>() {
+                n = n.max(k + 1);
+            }
+        }
+    }
+    let part = format!("ppt/media/media{n}.{ext}");
+    let mut target_ext = ext.clone();
+    if target_ext == "bin" {
+        target_ext = "mp4".into();
+    }
+    let part = if ext == "bin" { format!("ppt/media/media{n}.{}", target_ext) } else { part };
+    cp.extra.push((part.clone(), item.data.to_vec()));
+    cp.names.push(part.clone());
+    cp.by_id.insert(id.0, part.clone());
+    if !cp.ct.is_empty() && !cp.ct.contains(&format!("Extension=\"{target_ext}\"")) {
+        let ctype = if item.content_type.is_empty() { "video/mp4".to_string() } else { item.content_type.clone() };
+        if let Some(pos) = cp.ct.rfind("</Types>") {
+            cp.ct.insert_str(pos, &format!("<Default Extension=\"{target_ext}\" ContentType=\"{ctype}\"/>"));
+            cp.ct_dirty = true;
+        }
+    }
+    Some(part)
+}
+
+/// The next free `rIdN` in a rels part.
+fn next_rid(rels: &str, taken: &mut Vec<u32>) -> u32 {
+    let mut max = taken.iter().copied().chain(rels_match_ids(rels)).max().unwrap_or(0);
+    max += 1;
+    taken.push(max);
+    max
+}
+
+fn rels_match_ids(rels: &str) -> impl Iterator<Item = u32> + '_ {
+    let mut pos = 0usize;
+    std::iter::from_fn(move || {
+        let rel = rels[pos..].find("Id=\"rId")?;
+        let start = pos + rel + "Id=\"rId".len();
+        let end = rels[start..].find('"')?;
+        pos = start + end;
+        rels[start..start + end].parse::<u32>().ok()
+    })
+}
+
+/// Mark a slide's Cameo pictures in the exported XML: the `liveFeedProps` extension, the recorded
+/// clip's video and media relationships (and its part), the SVG placeholder blip form, the
+/// PlayMedia click, and the `p:video` timing nodes. Shapes the writer itself dropped (past its
+/// depth cap) are absent and get no timing either.
+fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, cp: &mut CameoPkg<'_>) -> Vec<u8> {
+    let Ok(mut xml) = String::from_utf8(xml_bytes.to_vec()) else {
+        return xml_bytes.to_vec();
+    };
+    let mut next_id = 1u32;
+    if let Ok(el) = craft_drawingml::xmlx::parse(&xml) {
+        max_ctn_id(&el, &mut next_id, 0);
+    }
+    let mut taken: Vec<u32> = Vec::new();
+    let mut nodes = craft_xml::Writer::new();
+    for cam in cameos {
+        let needle = format!(r#"<p:cNvPr id="{}""#, cam.spid);
+        let Some(anchor) = xml.find(&needle) else { continue };
+        let after = anchor + needle.len();
+        let Some((ShapeOwner::Pic, pic_end)) = owning_shape_end(&xml, anchor, after) else { continue };
+        if cam.click_wait {
+            if let Some(gt) = xml[anchor..pic_end].find('>') {
+                let gt = anchor + gt;
+                if xml.as_bytes().get(gt.wrapping_sub(1)) == Some(&b'/') {
+                    xml.replace_range(gt - 1..gt + 1, &format!(">{}</p:cNvPr>", crate::cameo::play_media_link()));
+                } else {
+                    xml.insert_str(gt + 1, &crate::cameo::play_media_link());
+                }
+            }
+        }
+        let feed_at = xml[anchor..pic_end].find("<p:cNvPicPr").map(|o| anchor + o);
+        if let Some(fc) = feed_at {
+            let closed = xml[fc..pic_end].find("/>").map(|o| fc + o);
+            let opened = xml[fc..pic_end].find(">").map(|o| fc + o);
+            if closed.is_some() && opened == closed.map(|c| c + 1) {
+                let end = closed.unwrap();
+                xml.replace_range(fc..end + 2, &format!("<p:cNvPicPr>{}</p:cNvPicPr>", cam.feed));
+            } else if let Some(re) = xml[fc..pic_end].find("</p:cNvPicPr>") {
+                xml.insert_str(fc + re, &cam.feed);
+            }
+        }
+        if let Some(media) = cam.recorded {
+            let (Some(anchor2), Some(part)) = (xml.find(&needle), cameo_media_part(cp, media)) else { continue };
+            let a2 = anchor2 + needle.len();
+            let target = format!("../{}", &part[part.find("media/").unwrap_or(0)..]);
+            let r1 = next_rid(rels, &mut taken);
+            let r2 = next_rid(rels, &mut taken);
+            if let Some(pos) = rels.rfind("</Relationships>") {
+                rels.insert_str(
+                    pos,
+                    &format!(
+                        "<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target}\"/><Relationship Id=\"rId{r2}\" Type=\"{}\" Target=\"{target}\"/>",
+                        crate::cameo::RT_VIDEO,
+                        crate::cameo::RT_MEDIA
+                    ),
+                );
+            }
+            let vf = format!(r#"<a:videoFile r:link="rId{r1}"/>"#);
+            let ext_frag = format!(
+                "<p:extLst><p:ext uri=\"{}\"><p14:media xmlns:p14=\"{}\" r:embed=\"rId{r2}\"/></p:ext></p:extLst>",
+                crate::cameo::P14_MEDIA_URI,
+                crate::cameo::NS_P14
+            );
+            let nv_at = xml.get(a2..).and_then(|r| r.find("<p:nvPr")).map(|o| o + a2);
+            if let Some(nv) = nv_at {
+                let self_close = xml[nv..].find("/>").map(|o| nv + o).filter(|sc| xml[*sc + 1..].starts_with('>'));
+                if self_close.is_some() {
+                    let sc = self_close.unwrap();
+                    xml.replace_range(nv..sc + 2, &format!("<p:nvPr>{vf}{ext_frag}</p:nvPr>"));
+                } else if let Some(open) = xml[nv..].find('>').map(|o| nv + o) {
+                    xml.insert_str(open + 1, &vf);
+                    if let Some(close) = xml[open..].find("</p:nvPr>").map(|o| open + o) {
+                        xml.insert_str(close, &ext_frag);
+                    }
+                }
+            }
+            write_cameo_video_node(&mut nodes, &mut next_id, cam.spid, cam.autoplay, cam.dur, cam.vol);
+        }
+        if cam.svg_fill {
+            let needle2 = format!(r#"<a:blip r:embed="rId"#);
+            let pe = xml[after..].find("</p:pic>").map(|o| after + o).unwrap_or(xml.len());
+            let Some(bl) = xml[after.min(pe)..pe].find(&needle2).map(|o| o + after.min(pe)).filter(|b| *b < pe) else { continue };
+            let rid_end = xml[bl..].find('"').map(|o| bl + o);
+            let Some(re) = rid_end else { continue };
+            let rid = &xml[bl + needle2.len()..re];
+            if let Some(gt) = xml[re..].find('>').map(|o| re + o)
+                && xml.as_bytes().get(gt - 1) == Some(&b'/')
+            {
+                let tag_start = bl;
+                xml.replace_range(tag_start..gt + 1, &crate::cameo::svg_blip(rid));
+            }
+        }
+    }
+    let timing = nodes.finish();
+    if !timing.is_empty() {
+        if let Some(tn_end) = xml.rfind("</p:tnLst>")
+            && let Some(pos) = xml[..tn_end].rfind("</p:childTnLst>")
+        {
+            xml.insert_str(pos, &timing);
+        } else if let Some(pos) = xml.rfind("</p:sld>") {
+            let syn = format!(
+                r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>{timing}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+            );
+            xml.insert_str(pos, &syn);
+        }
+    }
+    xml.into_bytes()
+}
+
+/// One `p:video` time node for a recorded Cameo. `entry` starts it with the slide (and adds the
+/// media-call step PowerPoint writes for automatic videos); otherwise it waits for a click and
+/// keeps the poster visible until it starts. `dur` limits playback; `vol` is an imported level.
+fn write_cameo_video_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, entry: bool, dur: Option<u32>, vol: Option<f64>) {
+    let level = vol.map(|v| (v.clamp(0.0, 1.0) * 100_000.0).round() as u32).unwrap_or(100_000).to_string();
+    let spid_s = spid.to_string();
+    let delay = if entry { "0" } else { "indefinite" };
+    let show = if entry { "0" } else { "1" };
+    w.open("p:video", &[]);
+    w.open("p:cMediaNode", &[("vol", level.as_str()), ("showWhenStopped", show)]);
+    *id = id.saturating_add(1);
+    let node_id = id.to_string();
+    let dur_s = dur.filter(|d| *d > 0).map(|d| d.to_string());
+    let mut ctn_attrs: Vec<(&str, &str)> = vec![("id", node_id.as_str()), ("fill", "hold"), ("display", "0")];
+    if let Some(d) = dur_s.as_deref() {
+        ctn_attrs.push(("dur", d));
+    }
+    w.open("p:cTn", &ctn_attrs);
+    w.open("p:stCondLst", &[]);
+    w.empty("p:cond", &[("delay", delay)]);
+    w.close();
+    if entry {
+        w.open("p:childTnLst", &[]);
+        w.open("p:cmd", &[("type", "call"), ("cmd", "playFrom(0.0)")]);
+        w.open("p:cBhvr", &[]);
+        *id = id.saturating_add(1);
+        let call_id = id.to_string();
+        w.empty("p:cTn", &[("id", call_id.as_str()), ("dur", "1"), ("fill", "hold")]);
+        w.open("p:tgtEl", &[]);
+        w.empty("p:spTgt", &[("spid", spid_s.as_str())]);
+        w.close();
+        w.close();
+        w.close();
+        w.close();
+    }
+    w.close();
+    w.open("p:tgtEl", &[]);
+    w.empty("p:spTgt", &[("spid", spid_s.as_str())]);
+    w.close();
+    w.close();
+    w.close();
+}
+
 fn collect_large_geom_adjs(shapes: &[Shape]) -> Vec<(u32, &[f64])> {
     let mut out = Vec::new();
     assign_spids(shapes, |spid, s| {
@@ -953,7 +1471,12 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
+    let slide_cameos: Vec<Vec<CameoOut>> = p.slides.iter().map(|s| collect_export_cameos(p, &s.shapes)).collect();
+    let has_cameos = slide_cameos.iter().any(|c| !c.is_empty());
+    if slide_media.iter().all(Vec::is_empty)
+        && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
+        && slide_adjs.iter().all(Vec::is_empty)
+        && !has_cameos
     {
         return Ok(bytes);
     }
@@ -962,16 +1485,26 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let pres_rels = pkg.rels(&pres_path);
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    let mut extra: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(pres_bytes) = pkg.get(&pres_path)
         && let Ok(pres_el) = craft_drawingml::xmlx::parse(pres_bytes)
         && let Some(list) = pres_el.child(craft_xml::Local("sldIdLst"))
     {
+        let mut cameo_pkg = CameoPkg {
+            pres: p,
+            names: pkg.names().map(str::to_string).collect(),
+            by_id: std::collections::HashMap::new(),
+            extra: Vec::new(),
+            ct: pkg.get("[Content_Types].xml").map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(),
+            ct_dirty: false,
+        };
         for (i, s) in list.children(craft_xml::Local("sldId")).enumerate() {
             let media = slide_media.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let cameos = slide_cameos.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
-            if media.is_empty() && !need_grp && adjs.is_empty() {
+            if media.is_empty() && !need_grp && adjs.is_empty() && cameos.is_empty() {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
@@ -986,20 +1519,36 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 if !adjs.is_empty() {
                     patched = patch_large_geom_adjs(&patched, adjs);
                 }
+                if !cameos.is_empty() {
+                    let rels_name = craft_opc::rels_path(target);
+                    let mut rels = pkg
+                        .get(&rels_name)
+                        .map(|b| String::from_utf8_lossy(b).into_owned())
+                        .unwrap_or_else(|| {
+                            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_string()
+                        });
+                    patched = patch_slide_cameo(&patched, cameos, &mut rels, &mut cameo_pkg);
+                    patches.insert(rels_name, rels.into_bytes());
+                }
                 patches.insert(target.to_string(), patched);
             }
         }
+        if cameo_pkg.ct_dirty && !cameo_pkg.ct.is_empty() {
+            patches.insert("[Content_Types].xml".to_string(), cameo_pkg.ct.clone().into_bytes());
+        }
+        extra.extend(std::mem::take(&mut cameo_pkg.extra));
     }
-    if patches.is_empty() {
+    if patches.is_empty() && extra.is_empty() {
         return Ok(bytes);
     }
-    let entries: Vec<(String, Vec<u8>)> = pkg
+    let mut entries: Vec<(String, Vec<u8>)> = pkg
         .names()
         .filter_map(|name| {
             let data = patches.remove(name).or_else(|| pkg.get(name).map(<[u8]>::to_vec))?;
             Some((name.to_string(), data))
         })
         .collect();
+    entries.extend(extra);
     craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
 }
 
