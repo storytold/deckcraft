@@ -77,6 +77,11 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})),
         CommandState::new().enabled(has_doc).checked(app.ui.pane.as_deref() == Some("comments")),
     );
+    // The Library opens without a presentation: it lists folders; inserting waits for one.
+    states.set(
+        CommandRef::with_params("view.pane", json!({"pane": "library", "toggle": true})),
+        CommandState::new().checked(app.ui.pane.as_deref() == Some("library")),
+    );
 }
 
 fn checked(states: &mut CommandStates, command: CommandRef, on: bool) {

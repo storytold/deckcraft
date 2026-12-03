@@ -197,6 +197,7 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
+            library: Default::default(),
             align_to: None,
             doc_window: None,
             sorter: Default::default(),

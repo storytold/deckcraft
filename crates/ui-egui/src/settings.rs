@@ -256,4 +256,37 @@ mod tests {
         std::fs::remove_dir_all(absent)?;
         Ok(())
     }
+
+    /// The Library's folders are kept with the preferences: a fresh session that loads them
+    /// browses them again, and a saved list longer than the Library takes is cut to its bound.
+    #[test]
+    fn library_folders_are_saved_with_the_preferences() -> TestResult {
+        let path = dir("library")?;
+        let decks = path.join("decks");
+        std::fs::create_dir_all(&decks)?;
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("library.addFolder", &serde_json::json!({"path": decks.to_string_lossy()}))?;
+        let (mut store, _) = SettingsStore::open_with(options(&path));
+        store.set(DeckSettings { prefs: session.prefs.clone(), ..Default::default() });
+        store.flush()?;
+        drop(store);
+        let (store, _) = SettingsStore::open_with(options(&path));
+        let mut fresh = deckcraft_engine::Session::with_new();
+        fresh.prefs = store.get().clone().sanitized().prefs;
+        let listed = fresh.execute("library.folders", &serde_json::json!({}))?;
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+        assert!(listed[0].get("error").is_none(), "{listed}");
+        drop(store);
+        let many = Prefs { library_folders: (0..500).map(|i| format!("/library/{i}")).collect(), ..Default::default() };
+        let (mut store, _) = SettingsStore::open_with(options(&path));
+        store.set(DeckSettings { prefs: many.clone(), ..Default::default() });
+        store.flush()?;
+        drop(store);
+        let (store, _) = SettingsStore::open_with(options(&path));
+        let kept = store.get().clone().sanitized().prefs.library_folders;
+        assert!(kept.len() < many.library_folders.len() && kept.len() <= deckcraft_engine::library::MAX_FOLDERS);
+        drop(store);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
 }

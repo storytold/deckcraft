@@ -4,7 +4,7 @@ use super::{Icon, SlideApp, states};
 use craft::keymap::CommandRef;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::pages::ui::TableSizePicker;
-use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, ToggleButton};
 use craft::ui::contract::{Bind, BodyCx, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
@@ -42,6 +42,14 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::NewSlide.id())
             .arrangement(Arrangement::Stacked)
             .arrow_label("New Slide options")
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("library", "Library", Icon::Library.id().into()), |ui| {
+        ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "library", "toggle": true})))
+            .icon(Icon::Library.id())
+            .label("Library")
+            .arrangement(Arrangement::Stacked)
+            .tooltip(TooltipSpec::new("Library: slides and elements from your folders of presentations"))
             .show(ui);
     });
     row.group(RibbonGroup::new("tables", "Tables", Icon::Table.id().into()), |ui| {

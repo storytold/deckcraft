@@ -31,6 +31,8 @@ pub(crate) enum FileOperation {
     },
     /// Finish a document save or an exported copy.
     Save(SaveTransfer),
+    /// Insert ▸ Library ▸ Add Folder…: add the chosen folder to the Library.
+    LibraryFolder,
 }
 
 /// Serialized files and the completion shared by every copy in an export.
@@ -428,6 +430,14 @@ impl SlideApp {
         self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params });
     }
 
+    /// Insert ▸ Library ▸ Add Folder…: the folder picked joins the Library and the pane shows it,
+    /// once the picker answers.
+    pub(crate) fn pick_library_folder(&mut self) {
+        let target = self.capture_file_target();
+        let ticket = self.host.files().pick(PickRequest::folder("library"));
+        self.pending_files.push(PendingFile { ticket, operation: FileOperation::LibraryFolder, target });
+    }
+
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
         let target = self.capture_file_target();
         let ticket = self.host.files().pick(open_request(purpose));
@@ -623,7 +633,7 @@ impl SlideApp {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
             }
-            FileOperation::Save(_) => return,
+            FileOperation::Save(_) | FileOperation::LibraryFolder => return,
         };
         if cmd == "picture.change"
             && let Err(e) = command_for(FilePurpose::ChangePicture, name, bytes)
@@ -789,6 +799,10 @@ impl SlideApp {
             self.finish_save(transfer, answer);
             return;
         }
+        if let FileOperation::LibraryFolder = pending.operation {
+            self.add_library_folder(answer);
+            return;
+        }
         match answer {
             Picked::Paths(paths) => {
                 for path in paths {
@@ -811,6 +825,22 @@ impl SlideApp {
             Picked::Failed(e) | Picked::Unavailable(e) => self.set_status(e),
             Picked::Cancelled => {}
             _ => self.set_status("The file picker did not return an open file"),
+        }
+    }
+
+    /// The answer of [`pick_library_folder`](Self::pick_library_folder). The command reports its
+    /// own refusal (a folder outside the read roots, the folder limit) in the status bar.
+    fn add_library_folder(&mut self, answer: Picked) {
+        match answer {
+            Picked::Paths(paths) => {
+                let Some(path) = paths.first() else { return };
+                if let Ok(added) = self.run("library.addFolder", json!({"path": path.to_string_lossy()})) {
+                    self.library.folder = added["path"].as_str().map(String::from);
+                }
+            }
+            Picked::Failed(e) | Picked::Unavailable(e) => self.set_status(e),
+            Picked::Cancelled => {}
+            _ => self.set_status("The folder picker did not return a folder"),
         }
     }
 

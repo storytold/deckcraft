@@ -157,6 +157,39 @@ fn open(s: &mut Session, input: Option<&str>, sample: bool) -> Result<(), String
     }
 }
 
+/// The Library folders the desktop app keeps in its preferences, so `run` and `mcp` browse the
+/// same Library. Only those: the app's other preferences don't change what the CLI does.
+/// `DECKCRAFT_NO_PREFS` (as for the app) leaves them out. They come from the app's `config.toml`
+/// (its `[prefs]` table), or from the `prefs.json` the app imports while it has none. The files
+/// are the app's own, only read, before any automation root is in force; the folders are checked
+/// against the roots when they are read.
+fn saved_library_folders() -> Vec<String> {
+    if std::env::var_os("DECKCRAFT_NO_PREFS").is_some() {
+        return vec![];
+    }
+    let Some(dir) = deckcraft_engine::settings_dir() else { return vec![] };
+    let folders = match settings_text(&dir.join(craft::settings::store::CONFIG_FILE)) {
+        Some(text) => text.parse::<craft::settings::DocumentMut>().ok().map(|doc| {
+            let list = doc.get("prefs").and_then(|prefs| prefs.get("libraryFolders")).and_then(|list| list.as_array());
+            list.map(|list| list.iter().filter_map(|folder| folder.as_str().map(String::from)).collect()).unwrap_or_default()
+        }),
+        None => settings_text(&dir.join(deckcraft_engine::PREFS_FILE))
+            .and_then(|text| serde_json::from_str::<deckcraft_engine::Prefs>(&text).ok())
+            .map(|prefs| prefs.library_folders),
+    };
+    deckcraft_engine::Prefs { library_folders: folders.unwrap_or_default(), ..Default::default() }.sanitized().library_folders
+}
+
+/// The text of one of the app's settings files; `None` when there is none. Larger files are not
+/// settings (the app's limit).
+fn settings_text(path: &std::path::Path) -> Option<String> {
+    let sane = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 4 << 20);
+    if !sane {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
 /// Say on stderr what a file lost on opening, so a saved copy doesn't silently miss it (#203).
 fn warn_if_damaged(path: &str, opened: &serde_json::Value) {
     let count = |key: &str| opened.get(key).and_then(|v| v.as_array()).map_or(0, |a| a.len());
@@ -591,6 +624,7 @@ fn run(args: &[String]) -> Result<(), String> {
         output_format(p)?;
     }
     let mut s = Session::new();
+    s.prefs.library_folders = saved_library_folders();
     open(&mut s, input.as_deref(), sample)?;
     for source in cmds {
         match source {
@@ -778,6 +812,7 @@ so drop --connect (or use --connect without the roots)"
         }
         None => {
             let mut h = Headless::new();
+            h.session.prefs.library_folders = saved_library_folders();
             // `--sample` is the operator's own choice, made before the roots come into force.
             if sample {
                 deckcraft_engine::sample::open_sample(&mut h.session).map_err(|e| e.to_string())?;

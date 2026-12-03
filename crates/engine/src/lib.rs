@@ -19,6 +19,7 @@ pub mod icons;
 pub mod inkshape;
 pub mod io;
 pub mod keys;
+pub mod library;
 pub mod links;
 pub mod media_refs;
 pub mod recovery;
@@ -369,6 +370,9 @@ pub struct Prefs {
     /// The unit the rulers, the Format pane and the size dialogs show (Preferences); the deck
     /// itself always stores points.
     pub units: deckcraft_geom::Unit,
+    /// The folders of presentations the Library pane browses (`library.addFolder`), absolute,
+    /// at most [`library::MAX_FOLDERS`].
+    pub library_folders: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -393,6 +397,7 @@ impl Default for Prefs {
             undo_limit: 500,
             recovery_minutes: 1.0,
             units: deckcraft_geom::Unit::Inches,
+            library_folders: Vec::new(),
         }
     }
 }
@@ -413,7 +418,29 @@ impl Prefs {
         if self.author.chars().count() > 256 {
             self.author = self.author.chars().take(256).collect();
         }
+        self.library_folders = library::sanitized_folders(std::mem::take(&mut self.library_folders));
         self
+    }
+}
+
+/// The older preferences file ([`Prefs`]) in [`settings_dir`], which the desktop app imports while
+/// it has no `config.toml` there.
+pub const PREFS_FILE: &str = "prefs.json";
+
+/// The per-user settings folder the stable desktop app keeps its `config.toml` and logs in (a
+/// Nightly profile keeps its own); the CLI reads the Library folders from there too. Only the
+/// path: nothing is read here.
+pub fn settings_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/DeckCraft"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("DeckCraft"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|c| c.join("deckcraft"))
     }
 }
 
@@ -535,6 +562,8 @@ pub struct Session {
     next_loaded: u64,
     /// Compositions the application settled itself (see [`Session::composition_settles`]).
     composition_settles: u64,
+    /// What the Library pane has read from its folders (indexes, decks, thumbnails), bounded.
+    pub(crate) library: library::Cache,
     active_generation: u64,
     text_edit_session: Option<TextEditSession>,
 }
@@ -571,6 +600,7 @@ impl Session {
             loaded: vec![],
             next_loaded: 0,
             composition_settles: 0,
+            library: library::Cache::default(),
             active_generation: 0,
             text_edit_session: None,
         }

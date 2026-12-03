@@ -225,6 +225,8 @@ pub struct SlideApp {
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.
     pub selpane: selpane::State,
+    /// The Library pane's tabs, folder, search and thumbnails.
+    pub library: panels::library::State,
     pub(crate) align_to: Option<(Vec<deckcraft_model::ShapeId>, bool)>,
     /// The second document window, while open.
     pub doc_window: Option<doc_window::DocWindow>,
