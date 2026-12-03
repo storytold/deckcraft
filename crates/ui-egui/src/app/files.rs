@@ -319,11 +319,12 @@ impl SlideApp {
                 if let Some(store) = &self.services.store_font {
                     store(name, bytes);
                 }
-                if added > 0 {
-                    self.set_status(format!("Installed font {name} ({added} faces)."));
+                let msg = if added > 0 {
+                    format!("Installed font {name} ({added} faces).")
                 } else {
-                    self.set_status(format!("Font {name} is already available."));
-                }
+                    format!("Font {name} is already available.")
+                };
+                self.set_status(crate::i18n::message(&self.host, &msg));
             }
             Err(err) => self.set_status(format!("Couldn't install font {name}: {err}")),
         }

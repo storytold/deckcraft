@@ -81,7 +81,9 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
         app.session = session;
         app.services = services;
         let generation = app.catalog.generation().wrapping_add(1);
-        app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
+        app.catalog =
+            super::app::catalog::build(&app.session, generation, &app.host).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
+        app.catalog_gen = generation;
         app
     }
 }

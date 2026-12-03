@@ -147,12 +147,10 @@ pub(crate) fn preferred_cjk_ui_face() -> Option<Arc<FontFace>> {
 }
 
 /// Dynamic `egui::FontProvider` backed by `FontDb::global()` so runtime-loaded web fonts
-/// (IndexedDB shared store, host manifest, local OS fonts) immediately resolve missing glyphs
-/// without copying every installed face into `FontDefinitions` upfront.
-#[cfg(any(target_arch = "wasm32", test))]
+/// (IndexedDB shared store, host manifest, local OS fonts) and native installed fonts
+/// resolve missing glyphs on demand without copying every installed face into `FontDefinitions` upfront.
 pub(crate) struct FontDbProvider;
 
-#[cfg(any(target_arch = "wasm32", test))]
 impl egui::FontProvider for FontDbProvider {
     fn font_for(&self, request: &egui::FallbackRequest<'_>) -> Option<egui::FontInsert> {
         let first = request.cluster.chars().next()?;

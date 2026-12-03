@@ -359,12 +359,18 @@ impl SlideApp {
                 return Ok(json!({"discord": DISCORD, "website": WEBSITE, "apps": APPS, "appPage": APP_PAGE, "github": GITHUB}));
             }
             "app.addFontDialog" => self.pick_and_add_font(),
+            "app.language" => {
+                let requested = p.get("language").and_then(Value::as_str).unwrap_or("auto");
+                self.ui.language = crate::i18n::normalize_language(requested).map(str::to_owned);
+                self.language_synced_gen = None;
+                return Ok(json!({"language": self.desired_language()}));
+            }
             "font.loadSystem" => {
                 if let Some(load) = &self.services.load_system_fonts {
                     load();
                 } else {
                     let count = deckcraft_fonts::FontDb::global().load_system_fonts();
-                    self.set_status(format!("Scanned installed fonts ({count} faces)."));
+                    self.set_status(crate::i18n::message(&self.host, &format!("Scanned installed fonts ({count} faces).")));
                 }
             }
             _ => return Err(format!("unknown UI command `{id}`")),
