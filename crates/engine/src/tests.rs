@@ -4730,6 +4730,13 @@ fn keyframes_export_as_a_custom_path_through_their_keys() {
     let path = deckcraft_anim::MotionPath::parse(b.path.as_deref().unwrap_or_default());
     let (x, y) = path.at(1.0);
     assert!(x > 0.0 && y > 0.0, "the path ends where the last key moved the shape");
+
+    // An effect at a keyframe reaches the file as a With Previous effect delayed to the keyframe.
+    s.execute("animation.keyframeAction", &json!({"index": 0, "at": 1000, "effect": "pulse"})).unwrap();
+    let p = s.doc().unwrap().doc.as_ref().clone();
+    let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).unwrap()).unwrap();
+    let anims: Vec<_> = back.slides.iter().flat_map(|sl| &sl.animations).collect();
+    assert!(anims.iter().any(|a| a.effect == "pulse" && a.start == deckcraft_model::AnimStart::WithPrevious && a.delay_ms >= 1000), "{anims:?}");
 }
 
 /// Bullets and Numbering dialog: numbering takes a colour and a size like bullets do, and sizes

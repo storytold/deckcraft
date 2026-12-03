@@ -368,9 +368,51 @@ impl KeyEase {
     }
 }
 
+/// Something that happens when a keyframes effect reaches a keyframe: effect `effect` (an
+/// entrance, emphasis, exit or media id from [`ANIMATIONS`]) plays on `shape`, or on the keyframed shape
+/// itself when `shape` is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeyAction {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeId>,
+    pub effect: String,
+    /// Length in milliseconds; `None` takes the effect's own default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+}
+
+/// Most actions one keyframe keeps.
+pub const MAX_KEY_ACTIONS: usize = 32;
+
+/// The effect a keyframe action plays, as an animation of its own: `parent` is the keyframes
+/// effect, and the result starts `key.at_ms` after it (its `delay_ms`, counted from where the
+/// parent's group starts, as a With Previous effect placed right after the parent). `None` for an
+/// unknown id or a motion path.
+pub fn key_action_animation(parent: &Animation, key: &Keyframe, action: &KeyAction) -> Option<Animation> {
+    let info = ANIMATIONS.iter().find(|a| a.0 == action.effect && !matches!(a.2, AnimClass::Path))?;
+    Some(Animation {
+        shape: action.shape.unwrap_or(parent.shape),
+        class: info.2,
+        effect: info.0.to_string(),
+        option: info.5.first().map(|o| o.to_string()).unwrap_or_default(),
+        start: AnimStart::WithPrevious,
+        duration_ms: action.duration_ms.unwrap_or(info.4).min(600_000),
+        delay_ms: parent.delay_ms.saturating_add(key.at_ms).min(600_000),
+        preset_id: Some(info.3),
+        trigger: parent.trigger,
+        amount: match info.0 {
+            "spin" => Some(360.0),
+            "growShrink" => Some(1.5),
+            _ => None,
+        },
+        ..Default::default()
+    })
+}
+
 /// One keyframe: where and how the shape is at `at_ms` after its effect starts. Values are
 /// relative to the shape at rest: an offset in points, a scale factor, degrees, an opacity.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Keyframe {
     pub at_ms: u32,
@@ -382,11 +424,14 @@ pub struct Keyframe {
     pub opacity: f64,
     /// Easing toward the next keyframe.
     pub ease: KeyEase,
+    /// What happens when the effect reaches this keyframe.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<KeyAction>,
 }
 
 impl Default for Keyframe {
     fn default() -> Self {
-        Keyframe { at_ms: 0, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate: 0.0, opacity: 1.0, ease: KeyEase::Linear }
+        Keyframe { at_ms: 0, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate: 0.0, opacity: 1.0, ease: KeyEase::Linear, actions: Vec::new() }
     }
 }
 

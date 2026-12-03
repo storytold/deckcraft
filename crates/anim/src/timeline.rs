@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use deckcraft_model::anim::{BuildRole, TextBuild, paragraph_build_roles};
+use deckcraft_model::anim::{BuildRole, KEYFRAMES_EFFECT, TextBuild, key_action_animation, paragraph_build_roles};
 use deckcraft_model::style::Fill;
 use deckcraft_model::{AnimClass, AnimStart, Animation, ColorScheme, Rgba, SchemeSlot, Shape, ShapeId, Slide, Xfrm};
 
@@ -352,6 +352,34 @@ impl Timeline {
                         spec: Arc::clone(&spec),
                         after: after.clone(),
                     });
+                    if k == 0 && a.effect == KEYFRAMES_EFFECT {
+                        let at = KeyActionsAt { anim: ai, sequence: seq, step, start };
+                        push_key_actions(
+                            &mut tl.effects,
+                            steps.last_mut(),
+                            a,
+                            at,
+                            &|id| {
+                                let target = shapes.get(&id).copied();
+                                KeyTarget {
+                                    xf: sanitize_xfrm(
+                                        xfrm_of(id).or_else(|| target.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(
+                                            sw / 4.0,
+                                            sh / 4.0,
+                                            sw / 2.0,
+                                            sh / 2.0,
+                                        )),
+                                        sw,
+                                        sh,
+                                    ),
+                                    has_text: carries_text(target),
+                                    grays_own_fill: target.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. }))),
+                                }
+                            },
+                            (sw, sh),
+                            &resolve,
+                        );
+                    }
                 }
             }
             match seq {
@@ -611,6 +639,68 @@ fn shape_index(shapes: &[Shape]) -> HashMap<ShapeId, &Shape> {
     let mut out = HashMap::new();
     walk(shapes, 0, &mut out);
     out
+}
+
+/// The shape a keyframe action plays on: its box, and what Desaturate needs to know of it.
+struct KeyTarget {
+    xf: Xfrm,
+    has_text: bool,
+    grays_own_fill: bool,
+}
+
+/// Where a keyframes effect sits: its index, sequence, step and start (seconds into the step).
+struct KeyActionsAt {
+    anim: usize,
+    sequence: Sequence,
+    step: usize,
+    start: f64,
+}
+
+/// What a keyframes effect's keyframes do on arrival, as effects of their own timed from the
+/// effect's start, in its step; they lengthen the step but don't hold back After Previous.
+fn push_key_actions(
+    effects: &mut Vec<Effect>,
+    mut step_info: Option<&mut StepInfo>,
+    a: &Animation,
+    at: KeyActionsAt,
+    target_of: &dyn Fn(ShapeId) -> KeyTarget,
+    (sw, sh): (f64, f64),
+    resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba,
+) {
+    for key in &a.keyframes {
+        for action in &key.actions {
+            if effects.len() >= MAX_EFFECTS {
+                return;
+            }
+            let Some(ev) = key_action_animation(a, key, action) else { continue };
+            let t = target_of(ev.shape);
+            let spec = Arc::new(build_spec(&ev, t.xf, sw, sh, t.has_text, t.grays_own_fill, resolve));
+            let start = at.start + secs(key.at_ms);
+            let duration = secs(ev.duration_ms);
+            if let Some(s) = step_info.as_deref_mut() {
+                s.duration = s.duration.max(start + duration);
+            }
+            effects.push(Effect {
+                timing: EffectTiming {
+                    anim: at.anim,
+                    shape: ev.shape,
+                    paragraph: None,
+                    sequence: at.sequence,
+                    step: at.step,
+                    start,
+                    duration,
+                    iterations: 1.0,
+                    until_next_click: false,
+                    auto_reverse: false,
+                    rewind: false,
+                    span: duration,
+                    class: ev.class,
+                },
+                spec,
+                after: After::None,
+            });
+        }
+    }
 }
 
 /// Does the shape show text? A text box, or any shape whose text body has content (a title or body

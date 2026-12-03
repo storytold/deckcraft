@@ -1709,3 +1709,19 @@ fn keyframe_evaluation_survives_hostile_numbers() {
     assert!(crate::keyframe_state(&[], 5.0).is_identity());
     assert!(crate::keyframe_track(&keys, usize::MAX).iter().all(|(x, y)| x.is_finite() && y.is_finite()));
 }
+
+#[test]
+fn a_keyframe_action_brings_its_shape_in_when_the_motion_reaches_the_keyframe() {
+    use deckcraft_model::anim::{KEYFRAMES_EFFECT, KeyAction, KeyEase::Linear};
+    let mut a = anim(1, AnimClass::Path, KEYFRAMES_EFFECT, AnimStart::OnClick);
+    a.duration_ms = 2000;
+    let mut k = key(1000, 100.0, Linear);
+    k.actions = vec![KeyAction { shape: Some(ShapeId(2)), effect: "appear".into(), duration_ms: None }];
+    a.keyframes = vec![key(0, 0.0, Linear), k, key(2000, 200.0, Linear)];
+    let tl = Timeline::new(&slide_with(vec![a]), W, H);
+    assert!(!tl.state(ShapeId(2), None, 0, 0.5).visible, "hidden before the keyframe");
+    assert!(tl.state(ShapeId(2), None, 0, 1.5).visible, "shown once the motion passes it");
+    assert!(tl.step_duration(0) >= 2.0);
+    let bars: Vec<_> = tl.effects().into_iter().filter(|e| e.anim == 0).collect();
+    assert!(bars.first().is_some_and(|e| e.shape == ShapeId(1)), "the keyframes effect keeps its place first");
+}

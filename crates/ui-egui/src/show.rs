@@ -585,11 +585,19 @@ impl Show {
         }
         let slide = self.state.slide;
         let cues = self.timeline(doc).media_cues(step, from, t);
-        let effects: Vec<(ShapeId, String)> =
-            cues.iter().filter_map(|e| doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, a.effect.clone()))).collect();
+        let effects: Vec<(ShapeId, String)> = cues
+            .iter()
+            .filter_map(|e| doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, media_cue_effect(a))))
+            .collect();
         self.media_cues.extend(effects);
         self.media_clock = if t.is_finite() { Some((k, t)) } else { None };
     }
+}
+
+/// What a media cue does: its effect's id, or Play for a keyframes effect, whose only media cues are
+/// the sounds and videos its keyframes start.
+fn media_cue_effect(a: &deckcraft_model::Animation) -> String {
+    if a.effect == deckcraft_model::anim::KEYFRAMES_EFFECT { "play".into() } else { a.effect.clone() }
 }
 
 fn state_for(tl: &Timeline, id: ShapeId, step: usize, t: f64, plays: &[TriggerPlay], stamps: &[StepStamp]) -> ShapeState {

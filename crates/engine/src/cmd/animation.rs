@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use deckcraft_model::anim::{
-    ANIMATIONS, AnimClass, AnimStart, Animation, KEYFRAMES_EFFECT, KeyEase, Keyframe, MAX_KEYFRAMES, TextBuild, animation_info, keyframes_path,
+    ANIMATIONS, AnimClass, AnimStart, Animation, KEYFRAMES_EFFECT, KeyAction, KeyEase, Keyframe, MAX_KEY_ACTIONS, MAX_KEYFRAMES, TextBuild,
+    animation_info, keyframes_path,
 };
 use serde_json::{Value, json};
 
@@ -79,6 +80,33 @@ pub fn specs() -> Vec<CommandSpec> {
             "{at: ms, to: ms, index?} — moves the keyframe at `at` to `to`, replacing one already there",
             has_slide,
             keyframe_move
+        ),
+        cmd!(
+            "animation.keyframeAction",
+            "Add Effect at Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms, effect: entrance|emphasis|exit|media effect id (animation.list), shape?: id (else the keyframed shape), duration?: ms, index?} — the effect plays when the keyframes effect reaches the keyframe at `at` (added there if missing)",
+            has_slide,
+            keyframe_action
+        ),
+        cmd!(
+            "animation.keyframeActionRemove",
+            "Remove Effect at Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms, action: n (0-based), index?}",
+            has_slide,
+            keyframe_action_remove
+        ),
+        cmd!(
+            "animation.keyframeMedia",
+            "Add Media at Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms, kind: picture|video|audio, path? | data: base64, name?, rect?, index?} — inserts the picture, video or sound and has it appear (a picture or video) and play (a video or sound) when the keyframes effect reaches `at` → {id, effects}",
+            has_slide,
+            keyframe_media
         ),
         cmd!("animation.clear", "Remove All Animations", [], None, "{index?: slide}", has_slide, clear),
         cmd!(
@@ -574,18 +602,8 @@ fn keyframe_set(s: &mut Session, p: &Value) -> Result<Value> {
     let rotate = num("rotate", -1.0e5, 1.0e5)?;
     let opacity = num("opacity", 0.0, 1.0)?;
     each_keyed(s, p, CMD, |keys| {
-        let i = match keys.iter().position(|k| k.at_ms == at) {
-            Some(i) => i,
-            None => {
-                if keys.len() >= MAX_KEYFRAMES {
-                    return Err(bad(CMD, format!("an effect keeps at most {MAX_KEYFRAMES} keyframes")));
-                }
-                // A new key holds what the shape shows there, so adding one changes nothing yet.
-                let now = key_now(keys, at);
-                keys.push(now);
-                keys.len() - 1
-            }
-        };
+        // A new key holds what the shape shows there, so adding one changes nothing yet.
+        let i = key_at(keys, at, CMD)?;
         let Some(k) = keys.get_mut(i) else { return Ok(()) };
         k.x = x.unwrap_or(k.x);
         k.y = y.unwrap_or(k.y);
@@ -602,7 +620,126 @@ fn keyframe_set(s: &mut Session, p: &Value) -> Result<Value> {
 fn key_now(keys: &[Keyframe], at: u32) -> Keyframe {
     let st = deckcraft_anim::keyframe_state(keys, f64::from(at));
     let ease = keys.iter().rev().find(|k| k.at_ms <= at).map_or(KeyEase::Linear, |k| k.ease);
-    Keyframe { at_ms: at, x: st.offset_x, y: st.offset_y, scale_x: st.scale_x, scale_y: st.scale_y, rotate: st.rotate, opacity: st.opacity, ease }
+    Keyframe {
+        at_ms: at,
+        x: st.offset_x,
+        y: st.offset_y,
+        scale_x: st.scale_x,
+        scale_y: st.scale_y,
+        rotate: st.rotate,
+        opacity: st.opacity,
+        ease,
+        actions: Vec::new(),
+    }
+}
+
+/// The keyframe at `at`, added (from where the shape is then) when missing.
+fn key_at(keys: &mut Vec<Keyframe>, at: u32, cmd: &str) -> Result<usize> {
+    if let Some(i) = keys.iter().position(|k| k.at_ms == at) {
+        return Ok(i);
+    }
+    if keys.len() >= MAX_KEYFRAMES {
+        return Err(bad(cmd, format!("an effect keeps at most {MAX_KEYFRAMES} keyframes")));
+    }
+    keys.push(key_now(keys, at));
+    Ok(keys.len() - 1)
+}
+
+/// The action `p` describes, checked against the gallery and the slide's shapes.
+fn action_param(s: &Session, p: &Value, cmd: &str) -> Result<KeyAction> {
+    let effect = str_param(p, "effect").ok_or_else(|| bad(cmd, "missing `effect`"))?;
+    if !ANIMATIONS.iter().any(|a| a.0 == effect && !matches!(a.2, AnimClass::Path)) {
+        return Err(bad(cmd, format!("`{effect}` is not an entrance, emphasis, exit or media effect (animation.list)")));
+    }
+    let shape = id_param(p, "shape", cmd)?;
+    if let Some(id) = shape
+        && s.doc()?.current_slide().is_none_or(|sl| deckcraft_model::find_shape(&sl.shapes, id).is_none())
+    {
+        return Err(bad(cmd, format!("no shape {id} on this slide")));
+    }
+    let duration_ms = p.get("duration").and_then(Value::as_u64).map(|v| v.min(600_000) as u32);
+    Ok(KeyAction { shape, effect: effect.to_string(), duration_ms })
+}
+
+fn push_actions(keys: &mut Vec<Keyframe>, at: u32, actions: &[KeyAction], cmd: &str) -> Result<()> {
+    let i = key_at(keys, at, cmd)?;
+    let Some(k) = keys.get_mut(i) else { return Ok(()) };
+    if k.actions.len() + actions.len() > MAX_KEY_ACTIONS {
+        return Err(bad(cmd, format!("a keyframe keeps at most {MAX_KEY_ACTIONS} effects")));
+    }
+    k.actions.extend_from_slice(actions);
+    Ok(())
+}
+
+fn keyframe_action(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframeAction";
+    let at = key_ms(p, "at", CMD)?;
+    let action = action_param(s, p, CMD)?;
+    each_keyed(s, p, CMD, |keys| push_actions(keys, at, std::slice::from_ref(&action), CMD))
+}
+
+fn keyframe_action_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframeActionRemove";
+    let at = key_ms(p, "at", CMD)?;
+    let n = usize_param(p, "action").ok_or_else(|| bad(CMD, "missing `action` (its 0-based place on the keyframe)"))?;
+    each_keyed(s, p, CMD, |keys| {
+        let k = keys.iter_mut().find(|k| k.at_ms == at).ok_or_else(|| bad(CMD, format!("no keyframe at {at} ms")))?;
+        if n >= k.actions.len() {
+            return Err(bad(CMD, format!("the keyframe at {at} ms has no effect {n}")));
+        }
+        k.actions.remove(n);
+        Ok(())
+    })
+}
+
+fn keyframe_media(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframeMedia";
+    let at = key_ms(p, "at", CMD)?;
+    let kind = str_param(p, "kind").ok_or_else(|| bad(CMD, "missing `kind` (picture, video or audio)"))?;
+    let insert = match kind {
+        "picture" => "insert.picture",
+        "video" => "insert.video",
+        "audio" => "insert.audio",
+        other => return Err(bad(CMD, format!("`kind` must be picture, video or audio: {other}"))),
+    };
+    // The keyframes effect is found before the insert selects the new shape.
+    let index = match opt_usize_param(p, "index", CMD)? {
+        Some(i) => i,
+        None => {
+            let ids = targets(s, p)?;
+            let sl = s.doc()?.current_slide().ok_or_else(|| bad(CMD, "no slide"))?;
+            sl.animations
+                .iter()
+                .position(|a| a.effect == KEYFRAMES_EFFECT && ids.contains(&a.shape))
+                .ok_or_else(|| bad(CMD, "select a shape with a keyframes effect or give `index`"))?
+        }
+    };
+    if s.doc()?.current_slide().and_then(|sl| sl.animations.get(index)).is_none_or(|a| a.effect != KEYFRAMES_EFFECT) {
+        return Err(bad(CMD, format!("animation {index} is not a keyframes effect")));
+    }
+    let selected = s.doc()?.selection.shapes.clone();
+    let mut params = p.clone();
+    if let Some(o) = params.as_object_mut() {
+        for key in ["at", "kind", "index", "ids", "id"] {
+            o.remove(key);
+        }
+    }
+    let inserted = s.execute(insert, &params)?;
+    let id = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).map(deckcraft_model::ShapeId);
+    let Some(id) = id else { return Err(bad(CMD, "the insert gave no shape id")) };
+    let action = |effect: &str| KeyAction { shape: Some(id), effect: effect.into(), duration_ms: None };
+    let actions = match kind {
+        "picture" => vec![action("fade")],
+        "video" => vec![action("fade"), action("play")],
+        _ => vec![action("play")],
+    };
+    let out = each_keyed(s, &json!({"index": index}), CMD, |keys| push_actions(keys, at, &actions, CMD))?;
+    // Keep working on the keyframed shape.
+    s.select(|_, sel| {
+        sel.shapes = selected.clone();
+        sel.text = None;
+    })?;
+    Ok(json!({"id": id, "effects": out["effects"]}))
 }
 
 fn keyframe_remove(s: &mut Session, p: &Value) -> Result<Value> {
@@ -781,6 +918,40 @@ mod tests {
         assert!(s.execute("animation.keyframeRemove", &json!({"at": at})).is_err());
         assert!(s.execute("animation.keyframeRemove", &json!({"at": 12345})).is_err(), "no key there");
         Ok(())
+    }
+
+    #[test]
+    fn keyframe_effects_and_media_land_on_their_keyframe() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        let other = s.execute("shape.insert", &json!({"preset": "ellipse"}))?["id"].as_u64().unwrap_or_default();
+        s.execute("edit.select", &json!({"ids": [keys_shape(&s)]}))?;
+        s.execute("animation.keyframeAction", &json!({"index": 0, "at": 700, "effect": "pulse"}))?;
+        s.execute("animation.keyframeAction", &json!({"index": 0, "at": 700, "effect": "fade", "shape": other}))?;
+        let k = keys(&s).into_iter().find(|k| k.at_ms == 700).expect("a key was added for the action");
+        assert_eq!(k.actions.len(), 2);
+        assert!(s.execute("animation.keyframeAction", &json!({"index": 0, "at": 700, "effect": "lines"})).is_err(), "a motion path is no key effect");
+        assert!(s.execute("animation.keyframeAction", &json!({"index": 0, "at": 700, "effect": "fade", "shape": 99_999})).is_err());
+        s.execute("animation.keyframeActionRemove", &json!({"index": 0, "at": 700, "action": 0}))?;
+        assert_eq!(keys(&s).into_iter().find(|k| k.at_ms == 700).map(|k| k.actions.len()), Some(1));
+        // A picture added at a keyframe fades in there, and the keyframed shape stays selected.
+        let png = crate::cmd::base64_encode(&tiny_png());
+        let r = s.execute("animation.keyframeMedia", &json!({"index": 0, "at": 1500, "kind": "picture", "data": png, "name": "p.png"}))?;
+        let pic = r["id"].as_u64().unwrap_or_default();
+        let k = keys(&s).into_iter().find(|k| k.at_ms == 1500).expect("a key for the picture");
+        assert!(k.actions.iter().any(|a| a.shape.map(|id| u64::from(id.0)) == Some(pic) && a.effect == "fade"));
+        assert_eq!(s.doc()?.selection.shapes, vec![deckcraft_model::ShapeId(keys_shape(&s) as u32)]);
+        Ok(())
+    }
+
+    fn keys_shape(s: &Session) -> u64 {
+        s.doc().ok().and_then(|d| d.current_slide().map(|sl| u64::from(sl.animations[0].shape.0))).unwrap_or_default()
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png);
+        out.into_inner()
     }
 
     #[test]

@@ -287,3 +287,28 @@ fn a_value_changed_at_the_playhead_shows_on_the_canvas_at_once() {
     let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
     assert!(crate::canvas::preview::shape_state_at(&tl, id, t).rotate > 0.0, "the held frame shows the new rotation");
 }
+
+/// Right-clicks the last keyframe on the lane.
+fn right_click_last_key(h: &mut Harness<'_, SlideApp>) {
+    let key = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|n| n.rect()).next_back().expect("a keyframe on the lane");
+    h.hover_at(key.center());
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: key.center(), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn the_keyframe_menu_adds_an_effect_that_plays_at_the_keyframe() {
+    let mut h = keyed_harness();
+    right_click_last_key(&mut h);
+    for row in ["Add Effect Here", "On This Shape", "Pulse"] {
+        h.get_by_label(row).click();
+        h.run_steps(4);
+    }
+    let a = &h.state().session.active().unwrap().current_slide().unwrap().animations[0];
+    let last = a.keyframes.last().unwrap();
+    assert!(last.actions.iter().any(|x| x.effect == "pulse" && x.shape.is_none()), "{:?}", last.actions);
+}
