@@ -74,18 +74,11 @@ impl Session {
             let r = match k {
                 "enter" | "return" => Some(self.execute("text.insert", &json!({"text": if mods.shift { "\u{b}" } else { "\n" }}))),
                 "escape" | "esc" => Some(self.execute("text.exit", &json!({}))),
-                "tab" => {
-                    // Tab at the start of a paragraph changes the list level; elsewhere it types a tab.
-                    let at_start = self.active().and_then(|d| d.selection.text.as_ref()).is_some_and(|t| t.ordered().0.1 == 0 || t.is_range());
-                    let in_cell = self.active().and_then(|d| d.selection.text.as_ref()).is_some_and(|t| t.cell.is_some());
-                    if in_cell {
-                        Some(self.next_cell(mods.shift))
-                    } else if at_start {
-                        Some(self.execute(if mods.shift { "format.outdent" } else { "format.indent" }, &json!({})))
-                    } else {
-                        Some(self.execute("text.insert", &json!({"text": "\t"})))
-                    }
-                }
+                "tab" => match self.text_tab(mods.shift) {
+                    Ok(true) => Some(Ok(Value::Null)),
+                    Ok(false) => Some(self.execute("text.insert", &json!({"text": "\t"}))),
+                    Err(error) => Some(Err(error)),
+                },
                 _ => None,
             };
             if let Some(r) = r {
@@ -293,6 +286,14 @@ impl Session {
         Ok(true)
     }
 
+    /// Whether Tab has something to do here: text is being edited (it indents, types a tab or goes to the next table
+    /// cell), or the slide has an object after the selected one. Past the last object it has nothing left to select.
+    pub fn tab_has_work(&self) -> bool {
+        let Some(st) = self.active() else { return false };
+        let last = st.shapes().iter().rev().find(|s| !s.hidden).map(|s| s.id);
+        st.selection.text.is_some() || (last.is_some() && st.selection.shapes.first().copied() != last)
+    }
+
     fn cycle_selection(&mut self, forward: bool) -> Result<()> {
         let st = self.doc()?;
         let ids: Vec<_> = st.shapes().iter().filter(|s| !s.hidden).map(|s| s.id).collect();
@@ -312,6 +313,21 @@ impl Session {
             sel.shapes = id.into_iter().collect();
             sel.text = None;
         })
+    }
+
+    /// Tab (`back`: Shift+Tab) in edited text where it is not a tab character: in a table cell it goes to the next or
+    /// previous cell, at the start of a paragraph or over a range it changes the list level. `false` elsewhere, where
+    /// Tab types a tab.
+    pub fn text_tab(&mut self, back: bool) -> Result<bool> {
+        let Some(t) = self.active().and_then(|d| d.selection.text.clone()) else { return Ok(false) };
+        if t.cell.is_some() {
+            self.next_cell(back)?;
+        } else if t.ordered().0.1 == 0 || t.is_range() {
+            self.execute(if back { "format.outdent" } else { "format.indent" }, &json!({}))?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn next_cell(&mut self, back: bool) -> Result<Value> {
