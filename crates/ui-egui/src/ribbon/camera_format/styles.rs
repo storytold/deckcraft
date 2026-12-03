@@ -6,18 +6,18 @@ use std::sync::LazyLock;
 
 use craft::keymap::CommandRef;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
-use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Button, SplitButton, SplitMenu};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::controls::disclosure::DisclosureGlyph;
 use craft::ui::layout_components::Stack;
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands;
 use craft::ui::style::UiTokens;
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
-use egui::{Color32, Rect, Ui, vec2};
+use egui::{Color32, Rect, vec2};
 use serde_json::json;
 
 use super::super::galleries::{apply_line_answer, effects_menu, mask_gallery, outline_menu, paint_preset};
