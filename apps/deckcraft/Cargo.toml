@@ -11,10 +11,12 @@ default-run = "deckcraft"
 workspace = true
 
 [dependencies]
+craft-nightly = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
 deckcraft-asr = { workspace = true }
+craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
 # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
 # the app; the egui 0.37 migration (#1350) dropped it from this list.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
@@ -22,6 +24,7 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
+thiserror = { workspace = true }
 
 [build-dependencies]
 # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.
@@ -30,17 +33,16 @@ winresource = "0.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
 rfd = { workspace = true }
-arboard = { workspace = true, features = ["image-data"] }
 image = { workspace = true }
 cpal = "0.16"
 ureq = "3"
 
+[target.'cfg(windows)'.dependencies]
+# An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
+winsafe = { version = "0.0.29", features = ["user", "shell"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# Finder double-click, Open With, Dock drops and `open -a DeckCraft deck.pptx` arrive as a
-# kAEOpenDocuments Apple event, which winit 0.30 doesn't handle. This audited crate (also used by
-# GridCraft, PdfCraft and PhotoCraft) registers the handler (Objective-C interop needs unsafe, which
-# our workspace forbids) behind a safe API. Pinned exactly: review the diff before bumping.
-fmv-macos-events = "=0.1.0"
+craft = { workspace = true, features = ["platform-apple-events"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }

@@ -84,6 +84,10 @@ pub struct Subtitles {
     microphones: Option<Vec<String>>,
     /// The layout the last frame drew, reused while its key is unchanged.
     pub caption_cache: RefCell<CaptionCache>,
+    /// Whether Subtitle Settings is open.
+    pub dialog_open: bool,
+    /// The settings the dialog opened with, so Cancel can put them back.
+    pub dialog_baseline: Option<String>,
 }
 
 impl Default for Subtitles {
@@ -104,6 +108,8 @@ impl Default for Subtitles {
             verify_error: None,
             microphones: None,
             caption_cache: RefCell::new(CaptionCache::default()),
+            dialog_open: false,
+            dialog_baseline: None,
         }
     }
 }
