@@ -73,7 +73,7 @@ fn fill_with(ctx: &mut dyn Canvas, p: &Paint, r: Rect, m: Affine) {
             ctx.fill_rect(&r);
         }
         Paint::Pattern(name, fg, bg) => {
-            crate::canvas::pixels(ctx, m.transform_rect_bbox(r), &mut |v, pre| crate::pattern::fill(v, name, *fg, *bg, 1.0, &r.to_path(0.1), pre * m))
+            crate::canvas::pixels(ctx, m.transform_rect_bbox(r), &mut |v, pre| crate::pattern::fill(v, name, *fg, *bg, &r.to_path(0.1), m, pre))
         }
         Paint::Nothing => {}
         Paint::Line(c, width, marker) => {

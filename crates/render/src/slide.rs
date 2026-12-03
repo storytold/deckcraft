@@ -128,6 +128,7 @@ pub fn draw_slide(canvas: &mut dyn Canvas, pres: &Presentation, index: usize, op
     }));
     if drawn.is_err() {
         log::error!("drawing slide {index} panicked; the page stops there");
+        note_panic();
         RENDERER.with(|r| *r.borrow_mut() = Renderer::default());
     }
 }

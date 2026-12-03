@@ -113,6 +113,10 @@ pub trait Canvas {
     fn set_paint_to(&mut self, p: Paint);
     fn set_stroke(&mut self, s: kurbo::Stroke);
     fn set_fill_rule(&mut self, r: FillRule);
+    /// The rule [`Self::set_fill_rule`] set last, which local rasters start from.
+    fn fill_rule(&self) -> FillRule {
+        FillRule::NonZero
+    }
     fn fill_path(&mut self, p: &BezPath);
     fn stroke_path(&mut self, p: &BezPath);
     fn fill_rect(&mut self, r: &Rect) {
@@ -131,6 +135,9 @@ pub trait Canvas {
     fn glyph_run(&mut self, _run: &GlyphRun, _text: &str, _at: Affine, _opacity: f64) -> bool {
         false
     }
+    /// Place a run drawn glyph by glyph (a gradient fill) as invisible text, so it can still be
+    /// searched, selected and copied; arguments as for [`Self::glyph_run`].
+    fn invisible_text(&mut self, _run: &GlyphRun, _text: &str, _at: Affine) {}
     /// The pixel context, for effects only pixels can show.
     fn raster(&mut self) -> Option<&mut RenderContext> {
         None
@@ -161,6 +168,9 @@ impl Canvas for RenderContext {
     }
     fn set_fill_rule(&mut self, r: FillRule) {
         RenderContext::set_fill_rule(self, r);
+    }
+    fn fill_rule(&self) -> FillRule {
+        *RenderContext::fill_rule(self)
     }
     fn fill_path(&mut self, p: &BezPath) {
         RenderContext::fill_path(self, p);
@@ -206,7 +216,7 @@ const MAX_PIXELS: f64 = 40.0e6;
 
 /// On a vector canvas, run `draw` on a transparent pixmap covering `bounds` (canvas units, cut to
 /// the fallback's clip) and place the result. `draw` gets the canvas → pixmap transform to prepend
-/// to its own.
+/// to its own, and starts with the canvas's fill rule, as it would drawing on pixels.
 pub(crate) fn rasterize(ctx: &mut dyn Canvas, fb: Fallback, bounds: Rect, draw: &mut dyn FnMut(&mut RenderContext, Affine)) {
     let b = bounds.intersect(fb.clip);
     if !(b.is_finite() && b.width() > 0.0 && b.height() > 0.0) {
@@ -220,6 +230,7 @@ pub(crate) fn rasterize(ctx: &mut dyn Canvas, fb: Fallback, bounds: Rect, draw: 
     let w = (b.width() * k).ceil().clamp(1.0, MAX_SIDE as f64) as u16;
     let h = (b.height() * k).ceil().clamp(1.0, MAX_SIDE as f64) as u16;
     let mut v = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+    v.set_fill_rule(ctx.fill_rule());
     draw(&mut v, Affine::scale(k) * Affine::translate(-b.origin().to_vec2()));
     v.flush();
     let mut pixels = vec![0u8; w as usize * h as usize * 4];

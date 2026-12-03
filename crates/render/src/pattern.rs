@@ -91,24 +91,24 @@ pub fn is_fg(tile: &[u8; 8], x: usize, y: usize) -> bool {
     tile.get(y % 8).is_some_and(|row| row & (0x80 >> (x % 8)) != 0)
 }
 
-fn premul(c: Rgba, alpha: f64) -> vello_cpu::color::PremulRgba8 {
-    let a = (c.a as f64 * alpha.clamp(0.0, 1.0)).round().clamp(0.0, 255.0);
+fn premul(c: Rgba) -> vello_cpu::color::PremulRgba8 {
+    let a = c.a as f64;
     let m = |v: u8| (v as f64 * a / 255.0).round().clamp(0.0, 255.0) as u8;
     vello_cpu::color::PremulRgba8 { r: m(c.r), g: m(c.g), b: m(c.b), a: a as u8 }
 }
 
-/// Fill `path` (in the space `m` maps to the output) with preset `name` in `fg` on `bg`, faded by
-/// `alpha`.
-pub fn fill(ctx: &mut RenderContext, name: &str, fg: Rgba, bg: Rgba, alpha: f64, path: &BezPath, m: Affine) {
-    let det = m.determinant();
+/// Fill `path` (in the space `m` maps to the output) with preset `name` in `fg` on `bg`. `pre` maps
+/// the output to `ctx` (the identity, or a local raster's placement).
+pub fn fill(ctx: &mut RenderContext, name: &str, fg: Rgba, bg: Rgba, path: &BezPath, m: Affine, pre: Affine) {
+    let det = (pre * m).determinant();
     if !det.is_finite() || det.abs() <= 1e-12 {
         return;
     }
     let t = tile(name);
-    let (f, b) = (premul(fg, alpha), premul(bg, alpha));
+    let (f, b) = (premul(fg), premul(bg));
     let data: Vec<vello_cpu::color::PremulRgba8> = (0..64).map(|i| if is_fg(&t, i % 8, i / 8) { f } else { b }).collect();
     let pm = Arc::new(Pixmap::from_parts(data, 8, 8));
-    ctx.set_transform(m);
+    ctx.set_transform(pre * m);
     ctx.set_paint(vello_cpu::Image {
         image: vello_cpu::ImageSource::Pixmap(pm),
         sampler: peniko::ImageSampler {
@@ -122,10 +122,10 @@ pub fn fill(ctx: &mut RenderContext, name: &str, fg: Rgba, bg: Rgba, alpha: f64,
         },
     });
     // Cells are laid out on the output from its origin (the slide's top-left corner), so
-    // neighbouring shapes' patterns line up, as in PowerPoint.
+    // neighbouring shapes' patterns line up, as in PowerPoint; a local raster keeps that grid.
     let k = crate::scale_of(m);
     let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
-    ctx.set_paint_transform(m.inverse() * Affine::scale(CELL * k));
+    ctx.set_paint_transform((pre * m).inverse() * pre * Affine::scale(CELL * k));
     ctx.fill_path(path);
     ctx.reset_paint_transform();
 }

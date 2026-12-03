@@ -178,6 +178,34 @@ fn vector_text_is_extractable() {
     assert_eq!(count(&pdf, b"3 Tr"), 0);
 }
 
+/// A gradient-filled run is drawn as outlines, over invisible text that keeps it searchable.
+#[test]
+fn gradient_text_stays_searchable() {
+    let mut p = deck(1);
+    let mut t = TextBody::from_text("Grand");
+    t.paragraphs[0].runs[0].props.size = Some(48.0);
+    t.paragraphs[0].runs[0].props.fill = Some(ShapeFill::Gradient(Gradient {
+        stops: vec![
+            GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::rgb(255, 0, 0)) },
+            GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::rgb(0, 0, 255)) },
+        ],
+        shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    }));
+    add(
+        &mut p,
+        0,
+        Shape { id: ShapeId(905), xfrm: Some(Xfrm::new(100.0, 300.0, 600.0, 100.0)), text_box: true, text: Some(t), ..Default::default() },
+    );
+    let pdf = plain(&p, &opts(PageLayout::Slides));
+    // Letters the slide's own title ("Slide title") doesn't have.
+    for c in "Grn".chars() {
+        assert!(count(&pdf, format!("<{:04X}>", c as u32).as_bytes()) > 0, "{c}");
+    }
+}
+
 #[test]
 fn vector_pdf_is_much_smaller_than_raster() {
     let mut p = deck(5);

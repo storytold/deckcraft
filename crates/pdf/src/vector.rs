@@ -229,6 +229,9 @@ impl Canvas for PdfCanvas<'_, '_> {
     fn set_fill_rule(&mut self, r: Rule) {
         self.even_odd = matches!(r, Rule::EvenOdd);
     }
+    fn fill_rule(&self) -> Rule {
+        if self.even_odd { Rule::EvenOdd } else { Rule::NonZero }
+    }
     fn fill_path(&mut self, p: &BezPath) {
         let (paint, opacity) = paint(&self.paint);
         if opacity == NormalizedF32::ZERO {
@@ -295,7 +298,9 @@ impl Canvas for PdfCanvas<'_, '_> {
         self.s.pop();
     }
     fn glyph_run(&mut self, run: &GlyphRun, text: &str, at: Affine, opacity: f64) -> bool {
-        let (Some(first), true) = (run.glyphs.first(), run.size > 0.0 && run.size.is_finite()) else { return true };
+        if run.glyphs.is_empty() || !(run.size > 0.0 && run.size.is_finite()) {
+            return true;
+        }
         // Bullets (glyphs without characters) stay outlines: they aren't text to copy.
         if run.cells.len() != run.glyphs.len() {
             return false;
@@ -308,53 +313,14 @@ impl Canvas for PdfCanvas<'_, '_> {
                 return true;
             }
         };
-        let (x0, y0) = (first.1, first.2);
-        // The characters the run covers, and each glyph's cluster within them.
-        let chars: Vec<char> = text.chars().collect();
-        let lo = run.chars.0.min(chars.len());
-        let hi = run.chars.1.clamp(lo, chars.len());
-        let sub: String = chars.get(lo..hi).unwrap_or_default().iter().collect();
-        let mut offs: Vec<usize> = sub.char_indices().map(|(b, _)| b).collect();
-        offs.push(sub.len());
-        let mut heads: Vec<usize> = run.cells.iter().map(|c| c.0.clamp(lo, hi)).collect();
-        heads.sort_unstable();
-        heads.dedup();
-        let range = |gi: usize| {
-            let Some(&(h, _)) = run.cells.get(gi) else { return 0..0 };
-            let h = h.clamp(lo, hi);
-            let end = heads.iter().copied().find(|x| *x > h).unwrap_or(hi);
-            let (a, b) = (offs.get(h - lo).copied().unwrap_or(0), offs.get(end - lo).copied().unwrap_or(sub.len()));
-            a.min(b)..b
-        };
-        let upem = run.face.upem.max(1.0);
-        let glyphs: Vec<KrillaGlyph> = run
-            .glyphs
-            .iter()
-            .enumerate()
-            .map(|(gi, g)| {
-                let adv = match run.glyphs.get(gi + 1) {
-                    Some(n) => (n.1 - g.1) / run.size,
-                    None => run.face.advance(g.0) / upem,
-                };
-                KrillaGlyph::new(GlyphId::new(g.0), adv as f32, 0.0, (-(g.2 - y0) / run.size) as f32, 0.0, range(gi), None)
-            })
-            .collect();
-        let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
-        let t = at * Affine::translate((x0, y0)) * skew;
-        if !finite(t) {
-            return true;
-        }
+        let Some((glyphs, sub, t)) = krilla_glyphs(run, text, at) else { return true };
         // A named instance of a variable font (Bold, Light…) other than the default one: krilla
         // embeds the default instance only; and upright glyphs in vertical text (East Asian
         // `eaVert`, stacked WordArt), each turned about its own em box, which a PDF text run
         // can't express. The renderer draws those glyphs as outlines and the text goes
         // underneath, invisible, for search, selection and copy.
         if run.upright || run.face.location().coords().iter().any(|c| c.to_f32() != 0.0) {
-            self.s.push_transform(&tf(t));
-            self.s.set_fill(Some(Fill { opacity: NormalizedF32::ZERO, ..Default::default() }));
-            self.s.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, &sub, run.size as f32, false);
-            self.s.set_fill(None);
-            self.s.pop();
+            self.invisible(&glyphs, font, &sub, t, run.size);
             return false;
         }
         let alpha = run.alpha * opacity;
@@ -387,6 +353,16 @@ impl Canvas for PdfCanvas<'_, '_> {
         self.s.pop();
         true
     }
+    fn invisible_text(&mut self, run: &GlyphRun, text: &str, at: Affine) {
+        if run.glyphs.is_empty() || !(run.size > 0.0 && run.size.is_finite()) || run.cells.len() != run.glyphs.len() {
+            return;
+        }
+        // The run is drawn anyway (as outlines); without its font it just isn't searchable.
+        let Ok(font) = self.cache.font(&run.face) else { return };
+        if let Some((glyphs, sub, t)) = krilla_glyphs(run, text, at) {
+            self.invisible(&glyphs, font, &sub, t, run.size);
+        }
+    }
     fn fallback(&self) -> Option<Fallback> {
         Some(self.fallback)
     }
@@ -397,4 +373,56 @@ impl Canvas for PdfCanvas<'_, '_> {
         self.s.draw_image(image, size);
         self.s.pop();
     }
+}
+
+impl PdfCanvas<'_, '_> {
+    /// Text drawn fully transparent, for search, selection and copy over what is drawn as outlines.
+    fn invisible(&mut self, glyphs: &[KrillaGlyph], font: Font, text: &str, t: Affine, size: f64) {
+        self.s.push_transform(&tf(t));
+        self.s.set_fill(Some(Fill { opacity: NormalizedF32::ZERO, ..Default::default() }));
+        self.s.draw_glyphs(Point::from_xy(0.0, 0.0), glyphs, font, text, size as f32, false);
+        self.s.set_fill(None);
+        self.s.pop();
+    }
+}
+
+/// `run` as krilla glyphs over the characters of paragraph `text` it covers, and the transform
+/// that puts its first glyph's origin in place (`at`, plus the fake italic's slant). `None` when
+/// that transform isn't finite.
+fn krilla_glyphs(run: &GlyphRun, text: &str, at: Affine) -> Option<(Vec<KrillaGlyph>, String, Affine)> {
+    let first = run.glyphs.first()?;
+    let (x0, y0) = (first.1, first.2);
+    // The characters the run covers, and each glyph's cluster within them.
+    let chars: Vec<char> = text.chars().collect();
+    let lo = run.chars.0.min(chars.len());
+    let hi = run.chars.1.clamp(lo, chars.len());
+    let sub: String = chars.get(lo..hi).unwrap_or_default().iter().collect();
+    let mut offs: Vec<usize> = sub.char_indices().map(|(b, _)| b).collect();
+    offs.push(sub.len());
+    let mut heads: Vec<usize> = run.cells.iter().map(|c| c.0.clamp(lo, hi)).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    let range = |gi: usize| {
+        let Some(&(h, _)) = run.cells.get(gi) else { return 0..0 };
+        let h = h.clamp(lo, hi);
+        let end = heads.iter().copied().find(|x| *x > h).unwrap_or(hi);
+        let (a, b) = (offs.get(h - lo).copied().unwrap_or(0), offs.get(end - lo).copied().unwrap_or(sub.len()));
+        a.min(b)..b
+    };
+    let upem = run.face.upem.max(1.0);
+    let glyphs: Vec<KrillaGlyph> = run
+        .glyphs
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            let adv = match run.glyphs.get(gi + 1) {
+                Some(n) => (n.1 - g.1) / run.size,
+                None => run.face.advance(g.0) / upem,
+            };
+            KrillaGlyph::new(GlyphId::new(g.0), adv as f32, 0.0, (-(g.2 - y0) / run.size) as f32, 0.0, range(gi), None)
+        })
+        .collect();
+    let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+    let t = at * Affine::translate((x0, y0)) * skew;
+    finite(t).then_some((glyphs, sub, t))
 }

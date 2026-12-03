@@ -146,9 +146,16 @@ pub fn draw_layout_with(ctx: &mut dyn Canvas, l: &deckcraft_text::TextLayout, tr
         }
         let m = m * Affine::translate(ps.offset);
         // Vector canvases draw plain runs as real text; gradient fills and colour glyphs (emoji)
-        // are drawn below, glyph by glyph.
-        if run.gradient.is_none() && !run.face.is_color() && ctx.glyph_run(run, l.texts.get(run.para).map_or("", String::as_str), m, ps.opacity) {
-            continue;
+        // are drawn below, glyph by glyph, gradient runs over invisible text.
+        let text = l.texts.get(run.para).map_or("", String::as_str);
+        if !run.face.is_color() {
+            if run.gradient.is_none() {
+                if ctx.glyph_run(run, text, m, ps.opacity) {
+                    continue;
+                }
+            } else {
+                ctx.invisible_text(run, text, m);
+            }
         }
         // A gradient fill starts over on every line and spans that line's text (from its top to
         // its bottom, from its first to its last character), as in PowerPoint.

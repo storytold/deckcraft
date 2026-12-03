@@ -53,6 +53,9 @@ impl Canvas for Replay {
     fn set_fill_rule(&mut self, r: canvas::FillRule) {
         Canvas::set_fill_rule(&mut self.px, r);
     }
+    fn fill_rule(&self) -> canvas::FillRule {
+        Canvas::fill_rule(&self.px)
+    }
     fn fill_path(&mut self, p: &BezPath) {
         Canvas::fill_path(&mut self.px, p);
     }
@@ -320,4 +323,36 @@ fn gradient_lines_and_heads_stay_vector() {
         ..Default::default()
     };
     assert_same("gradient line", &deck_with(vec![sh]), 0);
+}
+
+/// Pattern fills, rasterized per element on vector canvases, keep the slide's cell grid: shapes
+/// off the grid, and a pattern in a chart's legend key, match the pixel route.
+#[test]
+fn pattern_cells_stay_on_the_slide_grid_on_vector_canvases() {
+    let pat = Fill::Pattern(deckcraft_model::style::PatternFill { preset: "dkDnDiag".into(), fg: rgb(0, 0, 0), bg: rgb(255, 255, 255) });
+    let mut a = box_shape(60, pat.clone());
+    a.xfrm = Some(Xfrm::new(103.0, 101.0, 200.0, 100.0));
+    let mut b = box_shape(61, pat);
+    b.xfrm = Some(Xfrm::new(305.0, 207.0, 200.0, 100.0));
+    assert_same("patterns off the grid", &deck_with(vec![a, b]), 2);
+}
+
+/// An even-odd shape's hole stays open when its fill is rasterized per element (patterns,
+/// rectangle path gradients), as on the pixel route.
+#[test]
+fn rasterized_fills_keep_an_even_odd_hole_on_vector_canvases() {
+    let donut = |fill: Fill| Shape { geom: deckcraft_model::Geom::preset("donut"), ..box_shape(62, fill) };
+    let pat = Fill::Pattern(deckcraft_model::style::PatternFill { preset: "pct50".into(), fg: rgb(0, 0, 160), bg: rgb(255, 200, 0) });
+    let rect = Fill::Gradient(Gradient {
+        stops: two_stops(),
+        shape: GradientShape::Path { path: "rect".into(), focus: [0.5, 0.5, 0.5, 0.5] },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    });
+    for (name, fill) in [("pattern", pat), ("rect gradient", rect)] {
+        let (_, vector, _) = assert_close(name, &deck_with(vec![donut(fill)]), 1, 400);
+        let hole = vector.pixel(300, 200);
+        assert!(hole.iter().take(3).all(|c| *c > 245), "{name}: hole filled {hole:?}");
+    }
 }
