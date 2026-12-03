@@ -16,7 +16,7 @@ deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
 deckcraft-screen = { workspace = true }
-craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
+craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "platform-screen", "automation", "settings", "font-catalog"] }
 # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
 # the app; the egui 0.37 migration (#1350) dropped it from this list.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
@@ -39,13 +39,6 @@ cpal = "0.16"
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
-# scap 0.0.8 calls the five-argument `WCSettings::new`; windows-capture 1.5 changed it.
-windows-capture = "=1.4.0"
-
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
-# Native screen capture (MIT): ScreenCaptureKit on macOS, Graphics Capture on Windows, PipeWire
-# on Linux. FreeBSD and wasm get the NoScreen stub.
-scap = "0.0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 craft = { workspace = true, features = ["platform-apple-events"] }
