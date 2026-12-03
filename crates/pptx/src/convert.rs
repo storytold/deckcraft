@@ -1999,6 +1999,8 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         color_map: s.color_map,
         tags: s.tags,
         raw_ext: s.raw_ext,
+        // craft-pptx models no laser trace, so an imported slide carries none.
+        laser: None,
     }
 }
 
