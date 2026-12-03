@@ -132,6 +132,13 @@ pub struct DocWindows {
     quit: Option<Quit>,
 }
 
+impl DocWindows {
+    /// Closes the File view's window: the last one, so the app runs with no window, as macOS allows.
+    pub(crate) fn close_home(&mut self) {
+        self.home_closed = true;
+    }
+}
+
 /// ⌘Q: each unsaved presentation asks in its own window, brought to the front, one at a time. Cancel stops the quit;
 /// once every one is answered the rest close and the app quits.
 #[derive(Default)]
@@ -457,6 +464,63 @@ mod tests {
         h.run_steps(2);
         assert_eq!(keys(&mut h), [Key::Home], "with no presentation the File view has a window");
         assert!(h.state_mut().backstage.is_some(), "showing the File view");
+    }
+
+    /// The File view's close button, as its user presses it in the fallback layer, closes the last window.
+    #[test]
+    fn the_file_views_close_button_closes_the_last_window() {
+        let mut h = two_presentations();
+        h.state_mut().run("file.close", json!({})).expect("close the presentation");
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home], "the File view's window");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "no window is left");
+    }
+
+    /// File › Close (⌘W) with no presentation open closes the File view's window, the last one: the app stays open
+    /// with no window, as macOS allows.
+    #[test]
+    fn close_with_no_presentation_closes_the_last_window() {
+        let mut h = two_presentations();
+        h.state_mut().run("file.close", json!({})).expect("close the presentation");
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home], "the File view's window");
+        let ctx = h.ctx.clone();
+        assert!(craft::ui::runtime::commands::fire(&ctx, CommandRef::from("file.close"), FireSource::Menu), "File › Close is allowed");
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "the File view's window goes");
+    }
+
+    /// ⌘Q with every window closed quits the app: macOS lets an app run with no window, and quitting still works.
+    #[test]
+    fn quit_with_every_window_closed_quits() {
+        let mut h = two_presentations();
+        h.state_mut().run("file.close", json!({})).expect("close the presentation");
+        h.run_steps(2);
+        let mut windows = take_windows(&mut h);
+        windows.home_closed = true;
+        h.state_mut().doc_windows = Some(windows);
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "every window closed");
+        let ctx = h.ctx.clone();
+        assert!(craft::quit::on_menu_event(&ctx, craft::quit::QUIT_MENU_ID), "the Quit menu item");
+        h.step();
+        assert!(
+            h.output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close)),
+            "the quit asks the root to close"
+        );
+        h.input_mut()
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("the root's info")
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.step();
+        assert!(h.state().has_left(), "the app quits");
     }
 
     /// Every window closed, the File view's too: File › New from the menu bar opens a presentation in a window, and a

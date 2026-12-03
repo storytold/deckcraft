@@ -264,4 +264,4 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
 }
 
 /// Commands admitted while no document is open.
-pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new"];
+pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new", "file.close"];

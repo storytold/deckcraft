@@ -236,6 +236,12 @@ impl SlideApp {
         }
     }
 
+    /// Whether the app has left its run loop; tests quits by it.
+    #[cfg(test)]
+    pub(crate) fn has_left(&self) -> bool {
+        self.left
+    }
+
     /// Completes the platform exit record, settings, update and preview cleanup once.
     pub fn leave(&mut self) {
         if std::mem::replace(&mut self.left, true) {
