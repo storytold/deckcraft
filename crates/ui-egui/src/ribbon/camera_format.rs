@@ -7,8 +7,8 @@ mod arrange;
 mod camera;
 mod size;
 mod styles;
-use serde_json::{Value, json};
 use super::{Icon, SlideApp, Ui};
+use serde_json::{Value, json};
 
 /// The Cameos in the selection, in selection order. The tab also shows for a mixed selection, so a
 /// section that formats Cameos addresses these ids instead of every selected shape.
@@ -57,13 +57,27 @@ pub(super) fn big_button(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui
     ui.add_enabled(on, egui::Button::new(format!("{icon:?}\n{label}")))
 }
 
-pub(super) fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, on: bool, _split: bool, selected: bool) -> (egui::Response, Option<egui::Response>) {
+pub(super) fn big_button_ex(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    on: bool,
+    _split: bool,
+    selected: bool,
+) -> (egui::Response, Option<egui::Response>) {
     let main = ui.add_enabled(on, egui::Button::new(format!("{icon:?}\n{label}")).selected(selected));
     let arrow = ui.button("▾");
     (main, Some(arrow))
 }
 
-pub(super) fn small_button_ex(ui: &mut Ui, icon: Icon, label: &str, on: bool, _toggle: bool, split: bool) -> (egui::Response, Option<egui::Response>) {
+pub(super) fn small_button_ex(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    on: bool,
+    _toggle: bool,
+    split: bool,
+) -> (egui::Response, Option<egui::Response>) {
     let main = ui.add_enabled(on, egui::Button::new(format!("{icon:?} {label}")));
     (main, split.then(|| ui.button("▾")))
 }

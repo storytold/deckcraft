@@ -12,8 +12,8 @@ use deckcraft_model::Presentation;
 use egui::{Color32, Ui};
 use serde_json::json;
 
-use crate::SlideApp;
 use super::{Draft, Look, editor as notes_editor};
+use crate::SlideApp;
 
 use super::RecordView;
 

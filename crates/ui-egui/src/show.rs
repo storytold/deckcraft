@@ -5,14 +5,14 @@
 use craft::behavior::canvas::zoom as view_zoom;
 use craft::behavior::kurbo::{Point, Size};
 use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, Source, StepStamp, Timeline, TriggerPlay};
+use deckcraft_color::Rgba;
+use deckcraft_media::MicIn;
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
+use egui::Pos2;
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
-use deckcraft_color::Rgba;
-use deckcraft_media::MicIn;
-use egui::Pos2;
 
 /// What the pointer draws in a recorded show: the arrow selects, the pen and highlighter leave
 /// ink, the eraser removes whole strokes.
@@ -514,7 +514,6 @@ impl Show {
         self.ink_mode = InkMode::Arrow;
     }
 
-
     /// A Record preview plays the deck's narration even when Play Narrations is off.
     fn without_narration(&self, doc: &Presentation) -> bool {
         doc.show.without_narration && !self.recording_preview
@@ -999,8 +998,8 @@ pub(crate) mod bars;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
-pub(crate) mod tool;
 pub(crate) mod record;
+pub(crate) mod tool;
 
 /// The show command scope shared with the browser presenter shell.
 pub const SHOW_SCOPE: craft::ui::runtime::commands::CommandScope = <commands::ShowCommands as craft::ui::runtime::commands::CommandSet>::SCOPE;

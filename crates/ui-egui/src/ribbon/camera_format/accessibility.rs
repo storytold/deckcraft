@@ -2,8 +2,8 @@
 //! description is written. The description is the picture's `descr`, so it round trips and is
 //! read by screen readers like any other object's.
 
-use super::{big, group};
 use super::super::{Icon, SlideApp, Ui, json};
+use super::{big, group};
 
 pub(super) fn accessibility_section(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {

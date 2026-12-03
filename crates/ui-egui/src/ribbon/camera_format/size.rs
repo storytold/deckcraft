@@ -6,9 +6,9 @@
 //! writes a Cameo with `a:picLocks/@noChangeAspect`, so the height and width spinners keep the
 //! frame's aspect ratio and the Size and Position dialog opens with "Lock aspect ratio" ticked.
 
+use super::super::{Icon, SlideApp, Ui, json};
 use super::galleries::shapes_gallery;
 use super::{big_button, enabled, group, rows, run, widgets};
-use super::super::{Icon, SlideApp, Ui, json};
 
 /// Smallest frame side the spinners allow, in points: below this a Cameo cannot be grabbed again.
 const MIN_SIDE: f64 = 1.0;

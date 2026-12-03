@@ -2,12 +2,12 @@
 //! All Slides, Camera Shape, Camera Border, Camera Effects and Format Object. A style is plain
 //! DrawingML on the picture, so every other picture command keeps working on a styled cameo.
 
+use super::super::{Icon, SlideApp, json};
 use super::galleries::{effects_menu, outline_menu, shapes_gallery};
 use super::{enabled, group, rows, run, scheme, small, small_button_ex, widgets};
-use super::super::{Icon, SlideApp, json};
 use crate::theme::Tokens;
-use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
+use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 const TILE: egui::Vec2 = vec2(36.0, 34.0);
 
