@@ -128,14 +128,21 @@ pub struct DocWindows {
     last_active: Option<u64>,
     /// The File view's window was closed with no presentation open (macOS: the app keeps running with its menu bar).
     home_closed: bool,
+    /// When `home_closed` became true: a reopen that arrives within the grace window is the close's echo, not a Dock click.
+    home_closed_at: Option<std::time::Instant>,
     /// A quit going through the presentations' windows.
     quit: Option<Quit>,
 }
 
 impl DocWindows {
+    /// A reopen (Dock click) that arrives within this long of the File view's window closing is the close's own echo
+    /// (macOS delivers the reopen Apple event right after the last window closes), not a click.
+    const REOPEN_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
     /// Closes the File view's window: the last one, so the app runs with no window, as macOS allows.
     pub(crate) fn close_home(&mut self) {
         self.home_closed = true;
+        self.home_closed_at = Some(std::time::Instant::now());
     }
 }
 
@@ -193,6 +200,7 @@ impl DocWindows {
                     Key::Doc(_) => app.close_presentation(),
                     Key::Home => {
                         self.home_closed = true;
+                        self.home_closed_at = Some(std::time::Instant::now());
                         if LastWindow::platform() == LastWindow::Quit {
                             ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                         }
@@ -232,7 +240,12 @@ impl DocWindows {
     /// hidden root for the pass that makes its window.
     pub(crate) fn keep_root_running(&mut self, app: &SlideApp, ctx: &egui::Context) {
         if craft::ui::shell::take_reopened(ctx) && self.windows.is_empty() {
-            self.home_closed = false;
+            // macOS sends the reopen Apple event in the same breath as the user's close of the last window; only
+            // honor a reopen that comes a beat later, as a Dock click does.
+            if self.home_closed_at.is_none_or(|at| at.elapsed() >= Self::REOPEN_GRACE) {
+                self.home_closed = false;
+                self.home_closed_at = None;
+            }
         }
         if self.wanted(app) != self.windows.keys() {
             craft::ui::shell::wake_root(ctx);
@@ -255,6 +268,7 @@ impl DocWindows {
     fn sync(&mut self, app: &SlideApp) {
         if !app.session.documents().is_empty() {
             self.home_closed = false;
+            self.home_closed_at = None;
         }
         let keys = self.wanted(app);
         for gone in self.windows.sync(&keys) {
@@ -554,6 +568,33 @@ mod tests {
         craft::ui::shell::reopen(&ctx);
         h.run_steps(2);
         assert_eq!(keys(&mut h), [Key::Home], "the Dock icon brings back the File view's window");
+    }
+
+    /// A Dock click right after the File view's window closed is the close's own echo (macOS delivers the reopen
+    /// Apple event with the close), not a click: the window stays closed. A later click reopens it.
+    #[test]
+    fn a_reopen_right_after_the_file_view_closed_is_the_close_not_a_dock_click() {
+        let mut h = two_presentations();
+        h.state_mut().run("file.close", json!({})).expect("close the presentation");
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home]);
+        let ctx = h.ctx.clone();
+        let mut windows = take_windows(&mut h);
+        windows.home_closed = true;
+        windows.home_closed_at = Some(std::time::Instant::now());
+        h.state_mut().doc_windows = Some(windows);
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "every window closed");
+        craft::ui::shell::reopen(&ctx);
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "the close's own reopen is ignored, not a Dock click");
+        let mut windows = take_windows(&mut h);
+        windows.home_closed_at =
+            Some(std::time::Instant::now() - DocWindows::REOPEN_GRACE - std::time::Duration::from_millis(1));
+        h.state_mut().doc_windows = Some(windows);
+        craft::ui::shell::reopen(&ctx);
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home], "a later Dock click reopens the File view");
     }
 
     /// ⌘` and ⇧⌘` go to the next and the previous presentation's window, and the choice stands.
