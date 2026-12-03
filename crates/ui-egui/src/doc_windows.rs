@@ -110,6 +110,18 @@ pub struct DocWindows {
     last_active: Option<u64>,
     /// The main window had the focus in the last pass.
     main_focused: bool,
+    /// A quit going through the presentations' windows.
+    quit: Option<Quit>,
+}
+
+/// ⌘Q with several windows: the clean presentations close, then each unsaved one asks in its own window, brought to
+/// the front, one at a time. Cancel stops the quit; once every presentation is answered the app quits.
+#[derive(Default)]
+struct Quit {
+    /// The presentation being asked about.
+    asking: Option<u64>,
+    /// Its window has its question open.
+    asked: bool,
 }
 
 impl DocWindows {
@@ -190,6 +202,53 @@ impl DocWindows {
         }
     }
 
+    /// Starts a quit through the windows (⌘Q), unless one is running.
+    pub(crate) fn start_quit(&mut self) {
+        self.quit.get_or_insert_default();
+    }
+
+    /// Whether a quit is going through the windows.
+    pub(crate) fn quitting(&self) -> bool {
+        self.quit.is_some()
+    }
+
+    /// Moves a running quit one step, in the app's logic before the windows are drawn: closes the clean
+    /// presentations, makes the next unsaved one active (its window comes forward when drawn), asks in its window once
+    /// it is in front, and when its question ends with the presentation still open (Cancel, a cancelled Save As)
+    /// stops. With nothing left it asks the main window to close, and the app quits.
+    pub(crate) fn step_quit(&mut self, app: &mut SlideApp, ctx: &egui::Context) {
+        let Some(quit) = &mut self.quit else { return };
+        ctx.request_repaint();
+        let open = |app: &SlideApp, uid: u64| app.session.documents().iter().position(|doc| doc.uid == uid);
+        if let Some(uid) = quit.asking
+            && open(app, uid).is_some()
+        {
+            if !quit.asked {
+                if self.last_active == Some(uid) {
+                    quit.asked = true;
+                    self.with_window(app, uid, |app| app.start_closing(craft::quit::CloseScope::Close, vec![uid]));
+                }
+                return;
+            }
+            if !self.with_window(app, uid, |app| app.dialogs.closing.is_some()) {
+                self.quit = None;
+            }
+            return;
+        }
+        while let Some(i) = app.session.documents().iter().position(|doc| !doc.is_dirty()) {
+            app.session.close_document(i);
+        }
+        let next = app.session.documents().first().map(|doc| doc.uid);
+        *quit = Quit { asking: next, asked: false };
+        match next {
+            Some(_) => app.session.set_active(0),
+            None => {
+                self.quit = None;
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     /// The presentation the main window shows.
     pub fn main(&self) -> Option<u64> {
         self.main
@@ -232,6 +291,7 @@ mod tests {
     use super::*;
     use crate::Services;
     use deckcraft_engine::Session;
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
     fn two_presentations() -> egui_kittest::Harness<'static, SlideApp> {
@@ -319,7 +379,7 @@ mod tests {
             h.run();
         }
         let uids: Vec<u64> = h.state_mut().session.documents().iter().map(|doc| doc.uid).collect();
-        let mut active = |h: &mut egui_kittest::Harness<'static, SlideApp>, id: &str| {
+        let active = |h: &mut egui_kittest::Harness<'static, SlideApp>, id: &str| {
             h.state_mut().run(id, json!({})).expect(id);
             h.run();
             h.state_mut().session.active().map(|doc| doc.uid)
@@ -328,6 +388,69 @@ mod tests {
         assert_eq!(active(&mut h, "window.next"), Some(uids[1]));
         assert_eq!(active(&mut h, "window.previous"), Some(first));
         assert_eq!(active(&mut h, "window.previous"), Some(uids[2]), "before the first comes the last");
+    }
+
+    /// The keys themselves: ⌘` runs Next Window and ⇧⌘` Previous Window.
+    #[test]
+    fn cmd_backtick_from_the_keyboard_cycles_the_windows() {
+        let mut h = two_presentations();
+        for _ in 0..2 {
+            h.state_mut().run("file.new", json!({})).expect("a new presentation");
+            h.run();
+        }
+        let uids: Vec<u64> = h.state_mut().session.documents().iter().map(|doc| doc.uid).collect();
+        assert_eq!(uids.len(), 3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backtick);
+        h.run();
+        assert_eq!(h.state_mut().session.active().map(|doc| doc.uid), Some(uids[1]), "⌘` goes to the next window");
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Backtick);
+        h.run();
+        assert_eq!(h.state_mut().session.active().map(|doc| doc.uid), Some(uids[0]), "⇧⌘` goes back");
+    }
+
+    /// ⌘Q with several windows quits: the clean presentation closes, each unsaved one asks in its own window in turn,
+    /// Cancel stops the quit, and once every one is answered the main window is asked to close.
+    #[test]
+    fn quit_asks_each_unsaved_window_in_turn() {
+        let mut h = two_presentations();
+        for _ in 0..2 {
+            h.state_mut().run("file.new", json!({})).expect("new presentation");
+            h.run();
+        }
+        let uids: Vec<u64> = h.state_mut().session.documents().iter().map(|doc| doc.uid).collect();
+        for &uid in &uids[1..] {
+            let i = h.state_mut().session.documents().iter().position(|doc| doc.uid == uid).expect("open");
+            h.state_mut().session.set_active(i);
+            h.state_mut().run("slide.new", json!({})).expect("an edit");
+        }
+        let asking = |h: &mut egui_kittest::Harness<'static, SlideApp>| {
+            let mut windows = take_windows(h);
+            let app = h.state_mut();
+            let open: Vec<u64> = app.session.documents().iter().map(|doc| doc.uid).collect();
+            let asking: Vec<u64> = open.iter().copied().filter(|&uid| windows.with_window(app, uid, |app| app.dialogs.closing.is_some())).collect();
+            app.doc_windows = Some(windows);
+            (open, asking)
+        };
+        let quit = |h: &mut egui_kittest::Harness<'static, SlideApp>| {
+            h.state_mut().doc_windows.as_mut().expect("windows").start_quit();
+            h.run_steps(4);
+        };
+        quit(&mut h);
+        assert_eq!(asking(&mut h), (uids[1..].to_vec(), vec![uids[1]]), "the clean one closed; the first unsaved one asks");
+        // Cancel: the question goes and the quit stops.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+        h.run_steps(4);
+        assert_eq!(asking(&mut h), (uids[1..].to_vec(), vec![]), "Cancel stops the quit");
+        assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting());
+        // Don't Save on each in turn.
+        quit(&mut h);
+        for (k, &uid) in uids[1..].iter().enumerate() {
+            assert_eq!(asking(&mut h).1, vec![uid], "presentation {k} asks in its window");
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
+            h.run_steps(4);
+        }
+        assert!(h.state_mut().session.documents().is_empty(), "every presentation answered");
+        assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting(), "the app quits");
     }
 
     /// A relaunched window opens on Home and keeps a hidden ribbon hidden.

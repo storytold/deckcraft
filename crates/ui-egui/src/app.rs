@@ -388,9 +388,16 @@ impl SlideApp {
         self.autosave_if_due(ctx);
         self.tick_media_clock(ctx);
         // With a window per presentation, closing the main window closes its presentation while others stay open.
-        if self.doc_windows.as_ref().is_some_and(|windows| !windows.others().is_empty()) && craft::ui::runtime::windows::root_close_requested(ctx) {
+        // ⌘Q (the Quit menu item) asks the main window to close too: then every window's presentation is asked about.
+        let close_asked = craft::ui::runtime::windows::root_close_requested(ctx);
+        let quit_asked = close_asked && craft::quit::take_quit_asked(ctx);
+        if self.doc_windows.as_ref().is_some_and(|windows| !windows.others().is_empty() || windows.quitting()) && close_asked {
             craft::ui::runtime::windows::hold_close(ctx);
-            if self.dialogs.closing.is_none() {
+            if quit_asked && self.dialogs.closing.is_none() {
+                if let Some(windows) = self.doc_windows.as_mut() {
+                    windows.start_quit();
+                }
+            } else if self.dialogs.closing.is_none() && !self.doc_windows.as_ref().is_some_and(crate::doc_windows::DocWindows::quitting) {
                 if let Some(i) = self
                     .doc_windows
                     .as_ref()
@@ -401,6 +408,10 @@ impl SlideApp {
                 }
                 self.close_presentation();
             }
+        }
+        if let Some(mut windows) = self.doc_windows.take() {
+            windows.step_quit(self, ctx);
+            self.doc_windows = Some(windows);
         }
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
