@@ -26,15 +26,14 @@ use autocorrect::autocorrect_options;
 pub use autocorrect::{AUTOCORRECT, AutoList, correct_word};
 pub(crate) use caret::{apply_leading_tabs, delete_dir};
 use caret::{delete, delete_surrounding, get, insert, move_caret, select, select_all, select_para, select_word, set};
-use editing::{edit, exit};
 pub(crate) use editing::{insert_field, insert_text, paste_body};
 pub use formatting::format_range;
 use formatting::{fonts_used, replace_font};
 pub(crate) use formatting::{format_body, format_para, format_run, format_run_levels, link_text};
-pub use ime::{IME_SURROUNDING_MAX_BYTES, ImeSurrounding, cell_range_underlines, composition_underlines, ime_surrounding, range_underlines};
+pub use ime::{cell_range_underlines, range_underlines};
 use ime::{commit, compose};
 pub(crate) use layout::ctx_for;
-pub use layout::{caret_color, caret_line, fit_text_box, layout_for, text_frame, text_pos_at};
+pub use layout::{caret_line, fit_text_box, layout_for, text_frame, text_pos_at};
 
 /// Catalogue text-editing, selection, autocorrect, font, IME, and surrounding-deletion commands
 /// with their parameter docs and enabled predicates.
@@ -95,8 +94,8 @@ pub fn specs() -> Vec<CommandSpec> {
         // An input method asks for text around the caret to be removed (macOS press-and-hold,
         // dictation, Wayland text-input). Internal: the keyboard and control protocol keep the
         // existing text.delete spelling. `bytes` says the counts are UTF-8 bytes (winit's
-        // `Ime::DeleteSurrounding`), otherwise characters, both in the logical text
-        // `ime_surrounding` publishes: a paragraph mark or soft line break is one `\n` byte, so a
+        // `Ime::DeleteSurrounding`), otherwise characters, both in the logical coordinates
+        // the editor publishes: a paragraph mark or soft line break is one `\n` byte, so a
         // range may cross paragraphs. The selection and pre-edit are kept; byte ranges round
         // inward to whole scalars. A deletion while composing stays in the composition's single
         // undo step.
@@ -132,6 +131,128 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(query "text.get", "Get Text", [], None, "{id?} → {text, paragraphs, slide: the index of the slide the shape is on} (any slide; moves nothing)", has_slide, get),
     ]
+}
+
+/// Applies one replacement inside the session's guarded, rollback-capable transaction.
+/// The handler records per-insert history; live preedits retain their original undo snapshot.
+pub(crate) fn replace_text_range(
+    s: &mut Session,
+    range: std::ops::Range<usize>,
+    text: &str,
+    kind: crate::TextReplaceKind,
+) -> Result<crate::TextReplaceResult> {
+    use crate::TextReplaceKind;
+
+    let st = s.doc()?;
+    let selection = st.selection.text.clone().ok_or_else(|| bad("text.replaceRange", NO_TEXT_POINT))?;
+    if !selection.notes && st.shape(selection.shape).is_none_or(|shape| shape.locked) {
+        return Err(bad("text.replaceRange", "the text being edited is unavailable or locked"));
+    }
+    let body = body_of(st, &selection).ok_or_else(|| bad("text.replaceRange", "the text being edited is gone"))?;
+    let invalid = || bad("text.replaceRange", "the range is not in the text");
+    if range.start > range.end {
+        return Err(invalid());
+    }
+    let from = flat_pos(body, range.start).ok_or_else(invalid)?;
+    let to = flat_pos(body, range.end).ok_or_else(invalid)?;
+    let old_text = (kind == TextReplaceKind::Typed).then(|| body.text());
+    let composing = st.composition.is_some();
+    if range.is_empty() && text.is_empty() && !composing {
+        return Ok(crate::TextReplaceResult { range, selection });
+    }
+    s.begin_text_edit_session()?;
+    if !matches!(kind, TextReplaceKind::Composing | TextReplaceKind::Committed | TextReplaceKind::Deleted) {
+        s.settle_composition();
+    }
+    let st = s.doc()?;
+    let (before, before_selection) = (st.doc.clone(), st.selection.clone());
+    let vertex_kind = s.tool.vertex_kind.clone();
+    match kind {
+        TextReplaceKind::Composing | TextReplaceKind::Committed => ime::replace_marked(s, from, to, text, kind == TextReplaceKind::Committed)?,
+        TextReplaceKind::Deleted if composing => ime::delete_range(s, range.clone(), text)?,
+        TextReplaceKind::Typed | TextReplaceKind::Pasted | TextReplaceKind::Deleted => {
+            if let Some(t) = s.doc_mut()?.selection.text.as_mut() {
+                // Setting the replacement endpoints is part of this edit, not a selection command
+                // that could settle composition or seal the session's cancellation boundary.
+                t.anchor = from;
+                t.caret = to;
+                t.line_end = None;
+            }
+            if kind == TextReplaceKind::Typed {
+                insert_text(s, text, None)?;
+            } else if from != to || !text.is_empty() {
+                editing::replace_selection(s, text, None)?;
+            }
+            let st = s.doc_mut()?;
+            if !Arc::ptr_eq(&before, &st.doc) {
+                let command = match kind {
+                    TextReplaceKind::Pasted => "edit.paste",
+                    TextReplaceKind::Deleted => "text.delete",
+                    _ => "text.insert",
+                };
+                let label = super::find_command(command).ok_or_else(|| bad("text.replaceRange", "the edit command is not registered"))?.label;
+                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind });
+            }
+        }
+    }
+    let st = s.doc()?;
+    let selection = st.selection.text.clone().ok_or_else(|| bad("text.replaceRange", NO_TEXT_POINT))?;
+    let body = body_of(st, &selection).ok_or_else(|| bad("text.replaceRange", "the text being edited is gone"))?;
+    let caret = flat_offset(body, selection.caret).ok_or_else(invalid)?;
+    let inserted = if kind == TextReplaceKind::Composing && !text.is_empty() {
+        let c = st.composition.as_ref().ok_or_else(|| bad("text.replaceRange", "the composition was refused"))?;
+        let start = flat_offset(body, c.start).ok_or_else(invalid)?;
+        start..start + c.len
+    } else if kind == TextReplaceKind::Deleted {
+        range.start..range.start
+    } else if text.is_empty() {
+        caret..caret
+    } else if let Some(old_text) = old_text {
+        // AutoCorrect can replace text preceding the requested insertion, such as (c) plus Space.
+        let after = body.text();
+        let unchanged = old_text.chars().zip(after.chars()).take_while(|(a, b)| a == b).count();
+        range.start.min(unchanged).min(caret)..caret
+    } else {
+        range.start.min(caret)..caret
+    };
+    Ok(crate::TextReplaceResult { range: inserted, selection })
+}
+
+/// Character offsets count each paragraph separator once, including empty paragraphs.
+fn flat_pos(body: &TextBody, mut offset: usize) -> Option<Pos> {
+    if body.paragraphs.is_empty() {
+        return (offset == 0).then_some((0, 0));
+    }
+    for (pi, para) in body.paragraphs.iter().enumerate() {
+        let len = para.char_len();
+        if offset <= len {
+            return Some((pi, offset));
+        }
+        offset = offset.checked_sub(len.checked_add(1)?)?;
+    }
+    None
+}
+
+fn flat_offset(body: &TextBody, pos: Pos) -> Option<usize> {
+    if body.paragraphs.is_empty() {
+        return (pos == (0, 0)).then_some(0);
+    }
+    let para = body.paragraphs.get(pos.0)?;
+    if pos.1 > para.char_len() {
+        return None;
+    }
+    body.paragraphs.iter().take(pos.0).try_fold(pos.1, |offset, para| offset.checked_add(para.char_len())?.checked_add(1))
+}
+
+fn edit(s: &mut Session, p: &Value) -> Result<Value> {
+    let result = editing::edit(s, p)?;
+    s.begin_text_edit_session()?;
+    Ok(result)
+}
+
+fn exit(s: &mut Session, p: &Value) -> Result<Value> {
+    s.finish_text_edit_session(false)?;
+    editing::exit(s, p)
 }
 
 /// The text body a text selection edits.

@@ -29,7 +29,8 @@ use master_view::{
 pub use master_view::{handout_placeholder, notes_placeholder};
 use slide_background::{background, hide_bg_graphics};
 pub(crate) use slide_setup::apply_header_footer;
-pub use slide_setup::{civil, date_field_text, today};
+// PLAN: assumed slide_setup::SLIDE_SIZE_RANGE: RangeInclusive<f64> (dialogs-w8)
+pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, today};
 use slide_setup::{header_footer, scale_shapes, slide_size};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -80,7 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Background",
             ["Design", "Customize"],
             None,
-            "{color? | gradient? | picture?: base64 | pattern? | style?: 1..12 | reset?, all?: bool, index?, transparency?: 0..1, pictureProps?: {tile?, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0.01..10, align?, mirror?, stretch?: [l,t,r,b], rotateWithShape?}, copy?: bool}",
+            "{color? | gradient? | picture?: base64 | pattern? | style?: 1..12 | reset?, all?: bool, index?, name?: the picture's file name, transparency?: 0..1, pictureProps?: {tile?, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0.01..10, align?, mirror?, stretch?: [l,t,r,b], rotateWithShape?}, copy?: bool}",
             has_slide,
             background
         ),
@@ -103,13 +104,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             header_footer
         ),
-        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index}", has_doc, master_view),
+        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index, toggle?: bool}", has_doc, master_view),
         cmd!(
             "view.handoutMaster",
             "Handout Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the handout master with header, date, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the handout master with header, date, footer and page number if the deck has none)",
             has_doc,
             handout_view
         ),
@@ -127,7 +128,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Notes Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
             has_doc,
             notes_view
         ),
@@ -327,3 +328,25 @@ mod tests;
 
 #[cfg(test)]
 mod browse_theme_tests;
+
+#[cfg(test)]
+mod master_view_tests;
+
+/// A master view whose shown state is shared by commands and the ribbon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasterView {
+    /// Any master view.
+    Slide,
+    /// The handout master view.
+    Handout,
+    /// The notes master view.
+    Notes,
+}
+/// Reports whether the requested master view is shown, or false without a document.
+pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
+    s.active().is_some_and(|st| match which {
+        MasterView::Slide => st.selection.target != Target::Slides,
+        MasterView::Handout => st.selection.target == Target::Handout,
+        MasterView::Notes => st.selection.target == Target::NotesMaster,
+    })
+}

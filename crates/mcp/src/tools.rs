@@ -134,7 +134,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "all": boolean("All slides (images): one file per slide, numbered from 1 (the displayed slide number), while `slide` is a 0-based index"),
                     "scale": num("Pixels per point for images (default 2)"),
                     "layout": {"type": "string", "enum": ["slides", "notes", "handouts"], "description": "PDF page layout (default slides)"},
-                    "perPage": {"type": "integer", "enum": [1, 2, 3, 4, 6, 9], "description": "PDF handouts: slides per page (default 6)"},
+                    "perPage": {"type": "integer", "description": "PDF handouts: slides per page (1, 2, 3, 4, 6 or 9; default 6)"},
                     "dpi": num("PDF: raster resolution of slide artwork, 36-600 (default 200)"),
                     "slides": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "PDF and GIF: slide indices to export, in order (default all)"},
                     "includeHidden": boolean("PDF and GIF: include hidden slides (default false)"),
@@ -662,9 +662,9 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
                 a.get("key").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref(),
                 Some("arrowleft" | "arrowright" | "arrowup" | "arrowdown" | "left" | "right" | "up" | "down")
             );
-            wrap(b.call("ui.key", p).map(|v| with_selected(b, v, nudge)))
+            wrap(b.call("engine.key", p).map(|v| with_selected(b, v, nudge)))
         }
-        "type_text" => wrap(b.call("ui.text", a)),
+        "type_text" => wrap(b.call("engine.text", a)),
         "screenshot" => {
             if !b.has_ui() {
                 return ToolResult::error(format!(
@@ -675,10 +675,10 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             // behind a text-only bridge can read (it used to have to guess call_app ui.screenshot).
             let params = match a.get("path").and_then(Value::as_str) {
                 Some(path) => json!({"path": path}),
-                None => json!({"base64": true}),
+                None => json!({}),
             };
             match b.call("ui.screenshot", params) {
-                Ok(v) => match v.get("png").and_then(Value::as_str) {
+                Ok(v) => match v.get("base64").and_then(Value::as_str) {
                     Some(png) => ToolResult::image(png.to_string(), &json!({"width": v.get("width"), "height": v.get("height")})),
                     None => ToolResult::json(&v),
                 },

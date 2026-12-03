@@ -21,6 +21,9 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f
     }
 }
 
+/// The supported slide dimensions in points.
+pub const SLIDE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 72.0..=4032.0;
+
 pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
     let size = if let Some(pre) = str_param(p, "preset") {
         let k = pre.to_ascii_lowercase();
@@ -29,8 +32,8 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
         Size::new(*w, *h)
     } else {
         Size::new(
-            f64_param(p, "w").ok_or_else(|| bad("design.slideSize", "missing `w`"))?.clamp(72.0, 4032.0),
-            f64_param(p, "h").ok_or_else(|| bad("design.slideSize", "missing `h`"))?.clamp(72.0, 4032.0),
+            f64_param(p, "w").ok_or_else(|| bad("design.slideSize", "missing `w`"))?.clamp(*SLIDE_SIZE_RANGE.start(), *SLIDE_SIZE_RANGE.end()),
+            f64_param(p, "h").ok_or_else(|| bad("design.slideSize", "missing `h`"))?.clamp(*SLIDE_SIZE_RANGE.start(), *SLIDE_SIZE_RANGE.end()),
         )
     };
     let size = match str_param(p, "orientation") {

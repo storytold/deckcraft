@@ -9,6 +9,8 @@ mod help;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
 use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -57,6 +59,10 @@ fn main() -> ExitCode {
         outln!("{page}");
         return ExitCode::SUCCESS;
     }
+    craft::font_catalog::app::configure(craft::font_catalog::app::AppFonts {
+        dirs: craft::font_catalog::office_font_dirs(&craft::font_catalog::FontEnv::from_process()),
+        ..Default::default()
+    });
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => match rest.first() {
             None => {
@@ -715,16 +721,35 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn control_token(flags: ControlOptions) -> Result<String, String> {
+    let names = EnvNames::for_app("DECKCRAFT");
+    let options = ControlOptions::resolve_tokens(flags, &names).map_err(|error| error.to_string())?;
+    craft::automation::security::client_token(options.token.as_deref(), options.token_file.as_deref(), &FlagNames::default(), &names)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn app(_args: &[String]) -> Result<(), String> {
+    Err("app: connecting to a desktop app requires a native build of deckcraft-cli".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn app(args: &[String]) -> Result<(), String> {
     use deckcraft_mcp::{Backend, Remote, control_addr};
     let mut port = deckcraft_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
     let mut rest = vec![];
-    let mut it = args.iter();
+    let mut tokens = ControlOptions::default();
+    let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
-            "--port" => port = it.next().cloned().ok_or("--port needs a value")?,
-            "--method" => method = Some(it.next().cloned().ok_or("--method needs a name")?),
+            "--port" => port = it.next().ok_or("--port needs a value")?,
+            "--method" => method = Some(it.next().ok_or("--method needs a name")?),
             "--help" | "-h" => {
                 outln!("{}", help_page("app"));
                 return Ok(());
@@ -732,8 +757,14 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let mut r = Remote::connect(&control_addr(&port))
-        .map_err(|e| format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}`"))?;
+    let token = control_token(tokens)?;
+    let mut r = Remote::connect(&control_addr(&port), &token).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!("DeckCraft app on port {port} refused the control token: {e}")
+        } else {
+            format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN")
+        }
+    })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -750,13 +781,22 @@ fn app(args: &[String]) -> Result<(), String> {
 
 fn mcp(args: &[String]) -> Result<(), String> {
     use deckcraft_engine::file_access::{self, AutomationRoots};
-    use deckcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use deckcraft_mcp::{Backend, Headless, Server};
+    #[cfg(not(target_arch = "wasm32"))]
+    use deckcraft_mcp::{Remote, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut tokens = ControlOptions::default();
     let mut roots_args = automation_args::AutomationArgs::new(None, None);
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
         if roots_args.consume(&a, &mut it)? {
+            continue;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
             continue;
         }
         match a.as_str() {
@@ -776,7 +816,15 @@ so drop --connect (or use --connect without the roots)"
             .into());
     }
     let backend: Box<dyn Backend> = match connect {
-        Some(c) => Box::new(Remote::connect(&control_addr(&c)).map_err(|e| format!("can't reach the app at {c}: {e}"))?),
+        Some(c) => {
+            #[cfg(target_arch = "wasm32")]
+            return Err(format!("can't connect to the app at {c}: connected MCP requires a native build of deckcraft-cli"));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let token = control_token(tokens)?;
+                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
+            }
+        }
         None => {
             let mut h = Headless::new();
             // `--sample` is the operator's own choice, made before the roots come into force.

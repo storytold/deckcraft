@@ -268,7 +268,11 @@ fn export_tool_lists_pdf_and_its_options() {
         assert!(formats.iter().any(|x| x == f), "format {f}: {export}");
     }
     assert_eq!(props["layout"]["enum"], json!(["slides", "notes", "handouts"]));
-    assert_eq!(props["perPage"]["enum"], json!([1, 2, 3, 4, 6, 9]));
+    // Gemini function declarations accept only string enums (#2211): perPage stays a plain integer
+    // and the allowed values are spelled out in the description (the engine validates the set).
+    assert_eq!(props["perPage"]["type"], "integer");
+    assert!(props["perPage"].get("enum").is_none(), "{export}");
+    assert!(props["perPage"]["description"].as_str().unwrap().contains("1, 2, 3, 4, 6 or 9"), "{export}");
     for p in ["dpi", "slides", "includeHidden", "textLayer", "frame", "paper", "orientation"] {
         assert!(props.get(p).is_some(), "{p}: {export}");
     }
@@ -590,9 +594,9 @@ impl crate::backend::Backend for FakeApp {
         match method {
             "ui.screenshot" => Ok(match params.get("path").and_then(Value::as_str) {
                 Some(p) => json!({"path": p, "width": 1280, "height": 800}),
-                None => json!({"png": "iVBORw0KGgo=", "width": 1280, "height": 800}),
+                None => json!({"base64": "iVBORw0KGgo=", "width": 1280, "height": 800}),
             }),
-            "ui.key" => Ok(json!({"handled": true})),
+            "engine.key" => Ok(json!({"handled": true})),
             "engine.execute" if params["command"] == "edit.selection" => {
                 Ok(json!({"slide": 0, "ids": [7], "selected": [{"id": 7, "rect": [1.0, 2.0, 3.0, 4.0]}]}))
             }
@@ -632,7 +636,7 @@ fn screenshot_with_a_path_answers_text_and_headless_refuses() {
     // Without a path: image content, as before.
     let r = call(&mut s, 3, "tools/call", json!({"name": "screenshot", "arguments": {}}));
     assert_eq!(r["result"]["content"][0]["type"], "image", "{r}");
-    assert_eq!(calls.borrow().last().unwrap().1, json!({"base64": true}));
+    assert_eq!(calls.borrow().last().unwrap().1, json!({}));
     let tools = call(&mut s, 4, "tools/list", json!({}));
     let shot = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "screenshot").unwrap();
     assert!(shot["inputSchema"]["properties"].get("path").is_some() && shot["description"].as_str().unwrap().contains("path"), "{shot}");
@@ -740,7 +744,7 @@ fn key_and_pointer_answer_the_selected_boxes() {
     let r = tool(&mut s, "key", json!({"key": "ArrowLeft"}));
     assert_eq!(r, json!({"handled": true, "selected": [{"id": 7, "rect": [1.0, 2.0, 3.0, 4.0]}]}), "{r}");
     let methods: Vec<String> = calls.borrow().iter().map(|(m, _)| m.clone()).collect();
-    assert_eq!(methods, ["ui.key", "engine.execute"], "one follow-up");
+    assert_eq!(methods, ["engine.key", "engine.execute"], "one follow-up");
     assert_eq!(calls.borrow()[1].1["command"], "edit.selection");
 }
 

@@ -65,8 +65,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Animation Painter",
             ["Animations", "Advanced Animation"],
             Some("Alt+Shift+C"),
-            "{sticky?: bool, id?}",
-            has_selection,
+            "{sticky?: bool, on?: bool, id?}",
+            painter_enabled,
             painter_pick
         ),
         cmd!("animation.painterApply", "Apply Animation", [], Some("Alt+Shift+V"), "{ids?}", has_selection, painter_apply),
@@ -600,7 +600,15 @@ fn get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Array(list))
 }
 
+fn painter_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.anim_painter.is_some() { Ok(()) } else { has_selection(s) }
+}
+
 fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("on").and_then(Value::as_bool) == Some(false) {
+        s.anim_painter = None;
+        return Ok(json!({"armed": false}));
+    }
     let st = s.doc()?;
     let id = id_param(p, "id", "animation.painter")?
         .or_else(|| st.selection.shapes.first().copied())
@@ -673,6 +681,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_armed_animation_painter_can_disarm_without_a_source_but_cannot_rearm() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        let source = s.execute("shape.insert", &json!({"preset": "rect"}))?["id"].clone();
+        s.execute("animation.add", &json!({"effect": "fade"}))?;
+        s.execute("animation.painter", &json!({"sticky": true}))?;
+        s.select(|_, sel| {
+            sel.shapes.clear();
+            sel.text = None;
+        })?;
+        assert!(s.execute("animation.painter", &json!({})).is_err());
+        assert!(s.anim_painter.is_some());
+        s.execute("animation.painter", &json!({"on": false, "id": "invalid"}))?;
+        assert!(s.anim_painter.is_none(), "disarming precedes even explicit source validation");
+        assert!(s.execute("animation.painter", &json!({})).is_err());
+        s.execute("animation.painter", &json!({"id": source}))?;
+        assert!(s.anim_painter.is_some(), "an explicit animated source needs no selection");
+        s.execute("animation.painter", &json!({"on": false}))?;
+        s.execute("animation.clear", &json!({}))?;
+        assert!(s.execute("animation.painter", &json!({"id": source})).is_err());
+        assert!(s.anim_painter.is_none());
+        Ok(())
+    }
 
     #[test]
     fn clear_rejects_invalid_index() {
