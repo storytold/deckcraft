@@ -33,6 +33,30 @@ impl SlideApp {
                 }
             });
         }
+        // ⌘`: craft-keymap reserves it for the system's window cycling, so the catalogue drops the binding (⇧⌘` it keeps);
+        // with a window per presentation the app cycles its own windows. Once per pass: the other windows are drawn
+        // inside the main window's pass and see the same press.
+        let next = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::Backtick, pressed: true, modifiers, .. }
+                    if modifiers.command && !modifiers.shift && !modifiers.alt)
+            })
+        });
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        let id = egui::Id::unique("deckcraft.window-cycle-pass");
+        let first = ctx.data_mut(|d| {
+            d.get_temp::<u64>(id) != Some(pass) && {
+                d.insert_temp(id, pass);
+                true
+            }
+        });
+        if next
+            && first
+            && self.session.documents().len() > 1
+            && let Err(error) = self.run("window.next", serde_json::json!({}))
+        {
+            self.set_status(error);
+        }
         if self.session.active().is_none() || self.backstage_open() {
             return;
         }
