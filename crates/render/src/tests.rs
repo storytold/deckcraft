@@ -1488,6 +1488,27 @@ fn blend_backdrop_distinguishes_different_masters() {
 }
 
 #[test]
+fn blend_backdrop_preserves_transparent_midpoint() {
+    let mut p = deck_with(vec![]);
+    std::sync::Arc::make_mut(&mut p.masters[0]).shapes.push(Shape {
+        id: ShapeId(752),
+        xfrm: Some(Xfrm::new(10.0, 10.0, 120.0, 80.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba { r: 220, g: 40, b: 40, a: 128 }))),
+        ..Default::default()
+    });
+    p.slides.push(std::sync::Arc::new((*p.slides[0]).clone()));
+    let o = RenderOpts { scale: 0.5, transparent_background: true, ..Default::default() };
+    let end = render_slide(&p, 0, &o);
+    let mid = render_blend(&p, (0, 1), 0.5, &[], &[], &[], &o);
+    let end_a = end.pixel(30, 25)[3];
+    let mid_a = mid.pixel(30, 25)[3];
+    assert!(end_a > 0 && end_a < 255, "translucent master shape alpha {end_a}");
+    assert!(mid_a > end_a, "transparent midpoint preserves dual-backdrop compositing: {mid_a} vs {end_a}");
+    assert_eq!(render_blend(&p, (0, 1), 0.0, &[], &[], &[], &o).pixels, end.pixels, "mix 0 matches endpoint");
+    assert_eq!(render_blend(&p, (0, 1), 1.0, &[], &[], &[], &o).pixels, end.pixels, "mix 1 matches endpoint");
+}
+
+#[test]
 fn pattern_fills_draw_powerpoints_tiles() {
     // dkVert at one output pixel per pattern cell (0.75 pt): columns 11001100… across, as
     // PowerPoint's export draws it; pct50 is a checkerboard.

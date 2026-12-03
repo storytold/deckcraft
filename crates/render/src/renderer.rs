@@ -228,7 +228,8 @@ impl Renderer {
             (None, None) => true,
             _ => false,
         };
-        let same_backdrop = std::ptr::eq(co.master, cn.master)
+        let same_backdrop = !opts.transparent_background
+            && std::ptr::eq(co.master, cn.master)
             && same_layout
             && old.0.background == new.0.background
             && old.0.color_map == new.0.color_map
