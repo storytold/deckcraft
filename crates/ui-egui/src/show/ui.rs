@@ -512,7 +512,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc);
+    show_media(app, show, doc_uid, doc, now);
     run_media_cues(app, show, doc_uid, doc);
 }
 

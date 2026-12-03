@@ -7,7 +7,7 @@
 use deckcraft_model::text::TextBody;
 use egui::{Color32, CornerRadius, Rect, Response, RichText, Ui, UiBuilder};
 
-use crate::panels::notes::{self as notes_panel, Look};
+use super::{Look, view as notes_view};
 
 use super::teleprompter::State as TeleprompterState;
 use super::{INSET, NOTES_DEFAULT, NOTES_MAX, NOTES_MIN};
@@ -31,7 +31,7 @@ pub(super) fn script(ui: &mut Ui, body: &TextBody, px: f32) -> Response {
     if body.is_empty() {
         return empty(ui, px);
     }
-    notes_panel::view(ui, body, &Look { size: clamp_px(px), color: Some(SCRIPT) })
+    notes_view(ui, body, &Look { size: clamp_px(px), color: Some(SCRIPT) })
 }
 
 /// The Teleprompter script on a rounded dark panel, clipped to `rect`.

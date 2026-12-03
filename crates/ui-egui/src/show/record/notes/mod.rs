@@ -34,6 +34,56 @@ pub(crate) use edit::State as EditState;
 pub(crate) use sizing::{NOTES_DEFAULT, NOTES_MAX, NOTES_MIN, clamp_size};
 pub(crate) use teleprompter::State as TeleprompterState;
 
+/// How the Record pane draws notes. Kept here because upstream's editor pane no longer exposes
+/// these view helpers; the Record shell draws its own dark-surface notes.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub size: f32,
+    pub color: Option<Color32>,
+}
+
+/// The Record pane's notes draft: plain text and the formatted body it came from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Draft {
+    pub text: String,
+    pub body: deckcraft_model::text::TextBody,
+    pub edited: bool,
+}
+
+impl Draft {
+    pub(super) fn new(body: &deckcraft_model::text::TextBody) -> Self {
+        Draft { text: body.text(), body: body.clone(), edited: false }
+    }
+}
+
+/// Draw read-only notes text at the pane's chosen size.
+pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
+    let mut text = egui::RichText::new(body.text()).size(look.size);
+    if let Some(color) = look.color {
+        text = text.color(color);
+    }
+    ui.add(egui::Label::new(text).wrap())
+}
+
+/// Draw the editable note field and record whether its text changed.
+pub(super) fn editor(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    look: &Look,
+    configure: impl for<'a> FnOnce(egui::TextEdit<'a>) -> egui::TextEdit<'a>,
+) -> egui::text_edit::TextEditOutput {
+    let before = draft.text.clone();
+    let mut edit = configure(egui::TextEdit::multiline(&mut draft.text));
+    if let Some(color) = look.color {
+        edit = edit.text_color(color);
+    }
+    let out = edit.font_id(egui::FontId::proportional(look.size)).show(ui);
+    if draft.text != before {
+        draft.edited = true;
+    }
+    out
+}
+
 /// Draw the notes pane. `show` supplies the current slide index; `doc` its notes.
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, doc: &Arc<Presentation>, layout: &RecordLayout) {
     let rect = layout.notes;
