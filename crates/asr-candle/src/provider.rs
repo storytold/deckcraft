@@ -138,13 +138,7 @@ impl Transcriber for WhisperTranscriber {
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())
             .spawn(move || {
-                run(
-                    dir,
-                    settings,
-                    worker_stop,
-                    WorkerState { status, model_status: worker_model, current: worker_generation, generation },
-                    tx,
-                )
+                run(dir, settings, worker_stop, WorkerState { status, model_status: worker_model, current: worker_generation, generation }, tx)
             })
             .map_err(|e| {
                 let message = format!("cannot start the subtitle worker: {e}");
@@ -204,7 +198,6 @@ impl Drop for WhisperTranscriber {
         self.stop();
     }
 }
-
 
 /// The shared state the worker owns: status, its own model check, and the generation that
 /// decides which status writes still count. Bundled so `run` stays within clippy's argument limit.
