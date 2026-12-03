@@ -666,4 +666,36 @@ mod tests {
         assert!(cues(0, f64::NAN, 1.0).is_empty());
         assert_eq!(cues(1, f64::NEG_INFINITY, f64::INFINITY), [6]);
     }
+
+    #[test]
+    fn playback_follows_pane_order_and_the_order_triggers_were_clicked() {
+        let shape = ShapeId(1);
+        let (first_trigger, second_trigger) = (ShapeId(2), ShapeId(3));
+        let fade = Animation { shape, effect: "fade".into(), duration_ms: 1000, ..Default::default() };
+        let slide = Slide {
+            animations: vec![
+                Animation { class: AnimClass::Exit, trigger: Some(first_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, trigger: Some(second_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, ..fade },
+            ],
+            ..Default::default()
+        };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+
+        // The first effect in the Animation Pane is an exit, so the shape starts out visible even though
+        // the main sequence, which the index lists first, enters it.
+        assert!(timeline.state_at(shape, None, 0.0).visible);
+        let entering = timeline.state_at(shape, None, 0.5);
+        assert!(entering.visible && entering.opacity > 0.0 && entering.opacity < 1.0);
+
+        // Both triggered steps are played: the click that came later decides if the shape stays.
+        let played = [TriggerPlay { trigger: first_trigger, step: 1, t: 0.0 }, TriggerPlay { trigger: second_trigger, step: 1, t: 0.0 }];
+        let visible_after = |first_click, second_click| {
+            let stamps =
+                [StepStamp { trigger: first_trigger, step: 0, at: first_click }, StepStamp { trigger: second_trigger, step: 0, at: second_click }];
+            timeline.state_ordered(shape, None, 1, 0.0, &played, &stamps).visible
+        };
+        assert!(visible_after(0, 1));
+        assert!(!visible_after(1, 0));
+    }
 }
