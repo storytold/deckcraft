@@ -56,60 +56,6 @@ impl Drop for CpalOut {
     }
 }
 
-impl AudioOut for CpalOut {
-    fn start(&mut self, mut fill: Box<dyn FnMut(&mut [f32], usize, u32) + Send>) -> Result<(), String> {
-        self.stop();
-        let dev = cpal::default_host().default_output_device().ok_or("no audio output device")?;
-        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
-        let channels = cfg.channels() as usize;
-        let rate = cfg.sample_rate().0;
-        let config: cpal::StreamConfig = cfg.clone().into();
-        let slot = self.error.clone();
-        let dead = Arc::new(AtomicBool::new(false));
-        self.dead = dead.clone();
-        let err = move |e: cpal::StreamError| {
-            if matches!(e, cpal::StreamError::DeviceNotAvailable) {
-                dead.store(true, Ordering::Relaxed);
-            }
-            keep_stream_error(&slot, &e);
-        };
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_output_stream(&config, move |buf: &mut [f32], _| fill(buf, channels, rate), err, None),
-            cpal::SampleFormat::I16 => {
-                let mut tmp = Vec::new();
-                dev.build_output_stream(
-                    &config,
-                    move |buf: &mut [i16], _| {
-                        tmp.resize(buf.len(), 0.0);
-                        fill(&mut tmp, channels, rate);
-                        for (o, s) in buf.iter_mut().zip(&tmp) {
-                            *o = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        }
-                    },
-                    err,
-                    None,
-                )
-            }
-            other => return Err(format!("unsupported sample format {other:?}")),
-        }
-        .map_err(|e| e.to_string())?;
-        stream.play().map_err(|e| e.to_string())?;
-        self.stream = Some(stream);
-        Ok(())
-    }
-
-    fn stop(&mut self) {
-        self.stream = None;
-        self.report();
-    }
-
-    fn failure(&mut self) -> Option<String> {
-        if !self.dead.swap(false, Ordering::Relaxed) {
-            return None;
-        }
-        Some(take_stream_error(&self.error).unwrap_or_else(|| "the audio device is no longer available".to_string()))
-    }
-}
 
 #[cfg(test)]
 mod tests {
