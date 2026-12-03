@@ -411,6 +411,49 @@ fn line_transparency_slider_finds_a_later_solid_member_line() -> TestResult {
     Ok(())
 }
 
+/// A group with a solid line of its own, a solid member line and a gradient member line shows
+/// the row enabled, with the note that the gradient member keeps its line.
+#[test]
+fn line_transparency_row_notes_a_gradient_member_beside_a_groups_own_line() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    let gradient = deckcraft_model::style::Gradient {
+        stops: vec![
+            deckcraft_model::style::GradientStop { pos: 0.0, color: ColorRef::scheme(SchemeSlot::Accent1) },
+            deckcraft_model::style::GradientStop { pos: 1.0, color: ColorRef::scheme(SchemeSlot::Accent2) },
+        ],
+        shape: deckcraft_model::style::GradientShape::Linear { angle: 90.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    };
+    session.edit(|doc, sel| {
+        if let Some(g) = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(sel.shapes[0])
+            && let Some(children) = g.children_mut()
+            && let Some(l) = children.get_mut(1).and_then(|m| m.line.as_mut())
+        {
+            l.fill = Some(Fill::Gradient(gradient.clone()));
+        }
+        Ok(())
+    })?;
+    let own = session.active().ok_or("no active document")?.selected_shapes()[0].line.as_ref().and_then(|l| l.fill.clone());
+    assert!(matches!(own, Some(Fill::Solid { .. })), "the group has a solid line of its own: {own:?}");
+    let h = pane(session);
+    let rows = h.query_all_by_role_and_label(Role::Slider, "Transparency").map(|n| n.accesskit_node().is_disabled()).collect::<Vec<_>>();
+    assert_eq!(rows.last(), Some(&false), "the group's own solid line has an enabled row: {rows:?}");
+    assert!(h.query_by_label("Transparency applies to solid lines").is_some(), "the row says the gradient member keeps its line");
+    Ok(())
+}
+
 /// A line that changes from solid to a gradient keeps its Transparency row, disabled, with a
 /// note that the setting applies to solid lines; a click on it changes nothing.
 #[test]

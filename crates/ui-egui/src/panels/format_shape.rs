@@ -78,15 +78,34 @@ const LINE_TRANSPARENCY_SOLID_ONLY: &str = "Transparency applies to solid lines"
 
 /// Format Shape ▸ Line's Transparency row. `shape.line {transparency}` changes a solid line (an
 /// automatic one through its effective color); a gradient, pattern or picture line shows the row
-/// disabled. A group with no line of its own shows its first member with a solid line (or, with
-/// none, its first member with a gradient, pattern or picture line), since `shape.line` on a
-/// group formats its members; members whose lines are not solid keep them, and the row says so.
+/// disabled. A group with a line of its own shows that line. A group with none shows its first
+/// member with a solid line (or, with none, its first member with a gradient, pattern or picture
+/// line), since `shape.line` on a group formats its members. When members with gradient, pattern
+/// or picture lines sit beside a solid line (the group's own or a member's), those members keep
+/// their lines, and the row says so.
 fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     let (sh, effective_line, skips_members) = {
         let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_line_fill(&st.doc, &st.selection, s));
         let own = sh.line.as_ref().and_then(|l| l.fill.as_ref());
+        let own_solid = matches!(own, Some(Fill::Solid { .. }));
         let (mut solid, mut other) = (None, None);
-        if sh.is_group() && own.is_none() {
+        if sh.is_group() && own_solid {
+            // The group's own line seeds the row; a member whose line (its own or inherited) is not
+            // solid adds the note. The scan stops at the first such member.
+            deckcraft_model::walk(sh.children(), &mut |m, _| {
+                if other.is_some() || m.is_group() {
+                    return;
+                }
+                let not_solid = |f: Option<&Fill>| matches!(f, Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_)));
+                let found = match m.line.as_ref().and_then(|l| l.fill.as_ref()) {
+                    Some(f) => not_solid(Some(f)),
+                    None => not_solid(effective(m).as_ref()),
+                };
+                if found {
+                    other = Some((m, None));
+                }
+            });
+        } else if sh.is_group() && own.is_none() {
             deckcraft_model::walk(sh.children(), &mut |m, _| {
                 if m.is_group() {
                     return;
@@ -99,8 +118,8 @@ fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
                 }
             });
         }
-        let skips = solid.is_some() && other.is_some();
-        let (m, e) = solid.or(other).unwrap_or_else(|| (sh, effective(sh)));
+        let skips = other.is_some() && (solid.is_some() || own_solid);
+        let (m, e) = if own.is_some() { (sh, effective(sh)) } else { solid.or(other).unwrap_or_else(|| (sh, effective(sh))) };
         (m, e, skips)
     };
     let effective_line = effective_line.as_ref();
