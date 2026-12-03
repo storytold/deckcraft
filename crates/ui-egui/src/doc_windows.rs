@@ -10,9 +10,6 @@ use craft::ui::contract::{Props as _, ShowContainer as _};
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::shell::{DocumentWindow, DocumentWindows, LastWindow};
 
-/// A window saves its placement under its own key: two windows would otherwise share one saved place, and moving one
-/// would move the other with it, pass after pass.
-const PLACEMENT_KEY: &str = "deckcraft.window";
 /// The interface state each window keeps for itself. The app's own fields hold the state of the window being drawn,
 /// and the main window's between passes; the other windows' state waits here.
 pub(crate) struct WindowUi {
@@ -180,15 +177,8 @@ impl DocWindows {
                 Key::Home => "DeckCraft".to_owned(),
             };
             let raise = self.windows.take_raise(id);
-            let slot = match key {
-                Key::Home => "main".to_owned(),
-                // shortcut: a document's key follows its session uid, so a relaunch restores it only while the
-                // session hands the same uid back; key it by its file to keep it across launches.
-                Key::Doc(uid) => format!("doc{uid}"),
-            };
             let mut window = DocumentWindow::new(title)
                 .id_salt(("deckcraft.window", key))
-                .remember(craft::ui::contract::SaveKey::named(format!("{PLACEMENT_KEY}.{slot}")))
                 .in_list(self.windows.list_mut(), id);
             if raise {
                 window = window.raise();
