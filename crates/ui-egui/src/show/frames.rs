@@ -591,7 +591,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         } else {
             Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
         };
-        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop);
+        // @rcmola 2026-12-03 (#2455): the show never fades; Isolate is an editing-canvas view.
+        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop, 1.0);
     }
     cx.painter.extend(shapes);
     if let Some(texture) = frame.overlay.as_ref().and_then(texture) {

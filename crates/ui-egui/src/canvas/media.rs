@@ -24,10 +24,13 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     if d.selection.target != Target::Slides || !app.media.any_active() {
         return;
     }
+    // @rcmola 2026-12-03 (#2455): a playing frame is drawn over the faded picture, so it takes
+    // Isolate's fade too (`slide_media` lists top-level shapes, the ids the fade lists).
+    let fade = super::canvas_fade(app);
     let mut shapes = Vec::new();
     for (id, x, clip) in crate::media::slide_media(&d.doc, d.selection.slide) {
         if clip.video {
-            crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
+            crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop, fade.opacity_of(id) as f32);
         }
     }
     space.paint_picture(ui.ctx(), shapes);
