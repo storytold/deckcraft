@@ -1,14 +1,55 @@
 # MCP server
 
-`deckcraft-cli mcp` runs a Model Context Protocol server on stdio. By default it drives its own
-headless engine (no window); with `--connect PORT --control-token-file PATH` it drives a running
-DeckCraft started with `--control PORT --control-token-file PATH`, so an agent and a person can
-work on the same deck. The client authenticates with the app's per-launch token. Alternatively,
-use `--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
+`deckcraft-cli mcp` runs a Model Context Protocol server on stdio. Every tool call goes to the open
+DeckCraft window while AI agents may use it, and otherwise to the server's own headless engine (no
+window). `--headless` always uses the headless engine; `--sample` opens the sample deck in it. Stdio
+request frames are limited to 16 MiB including the newline; oversized frames receive a JSON-RPC
+error and are drained so the next request can still be handled. Invalid UTF-8 frames receive a
+parse error.
+
+## Agents in the open window
+
+One switch serves every Craft app: *ArtCraft Launcher › Settings › AI agents*. With the suite's
+`AI-MCP` flag on, DeckCraft lets agents into its open window while that switch names it; the
+launcher also adds one `ArtCraft` entry to the MCP clients (Claude Desktop, Claude Code, Cursor,
+LM Studio), so DeckCraft writes no client configuration of its own.
+
+- **The window** (`crates/ui-egui/src/agents.rs`, over the framework's `AgentLink`): while the
+  switch allows it, DeckCraft serves its [control protocol](control-protocol.md) on `127.0.0.1`,
+  with a token in its settings folder, and publishes the port in `agent-connection.json` there. It
+  stops and removes the file when the switch turns off; a file a crashed run left is removed at the
+  next start. Port 0 (any free port) is the default; a taken port is tried again every few seconds.
+- **The client**: plain `deckcraft-cli mcp` reads that file on every tool call (the framework's
+  `Live`), checks that the process it names is still running, and makes the window prove it holds
+  the token before it proves it holds it too (`auth.challenge`), so the token never crosses the
+  wire. A window opened after the session started is found too. A session that went headless stays
+  headless.
+- **While DeckCraft is closed**, the choice in *Preferences › AI Integrations* applies: open
+  DeckCraft and wait for it, work without a window, or answer with an error. `--when-closed
+  launch|headless|error` overrides it for one session.
+- **Folders**: an agent's requests in the window open and save files only in the agent folders set
+  in *Preferences › AI Integrations* (`Documents/ArtCraft/Agents/DeckCraft` when none is set). That
+  covers the engine's commands, the window's own reads and writes (`app.open`, `ui.render` and
+  screenshots with a `path`, Save to a presentation's own path) and the commands the keys and
+  clicks an agent queues fire later. The `agent_folders` tool names the folders; a headless session
+  without automation roots answers `unrestricted: true`. Agents can't change the agent settings
+  (`app.agents` refuses them from a confined request).
+- With the switch off, or without the `AI-MCP` flag, nothing listens and plain `mcp` runs headless.
+  A window started with `--control` serves that channel for the whole run instead, and Preferences
+  says the launch options manage it. A nightly and a run with `DECKCRAFT_NO_PREFS` let no agents in.
+
+The settings live in `agents.json` in the settings folder (`%APPDATA%\DeckCraft`,
+`~/Library/Application Support/DeckCraft`, `~/.config/deckcraft`), written by the app and read by
+the CLI.
+
+## `--connect` (deprecated)
+
+`deckcraft-cli mcp --connect PORT --control-token-file PATH` still drives a DeckCraft started with
+`--control PORT --control-token-file PATH` for one more release, and says on stderr that it is
+deprecated. The client authenticates with the app's per-launch token. Alternatively, use
+`--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
 fallbacks when their corresponding flags are absent. Headless mode does not resolve these
-credentials. `--sample` opens the sample deck. Stdio request frames are limited to 16 MiB including
-the newline; oversized frames receive a JSON-RPC error and are drained so the next request can
-still be handled. Invalid UTF-8 frames receive a parse error.
+credentials. Agent folders don't apply to it: nothing confines a `--control` window.
 
 Connected mode uses the framework's `ControlClient` for reply reading and framing, with a
 256 MiB reply cap including the newline. CRLF is accepted. Unparseable or unterminated replies,
@@ -24,14 +65,6 @@ craft-libs' `crates/automation/src/client_tests.rs`: `replies_are_matched_by_id`
 `an_unasked_line_makes_the_connection_unusable_before_sending`. DeckCraft's
 `crates/mcp/src/backend.rs` keeps `lost_reply_is_not_resent` and
 `connection_closed_before_the_call_is_retried` to guard its replay and reconnect policy.
-
-```json
-{
-  "mcpServers": {
-    "deckcraft": { "command": "deckcraft-cli", "args": ["mcp", "--connect", "7990", "--control-token-file", "PATH"] }
-  }
-}
-```
 
 ## Confining file access
 
@@ -71,9 +104,9 @@ folders:
   to allow access to another folder; both `--flag <dir>` and `--flag=<dir>` forms work.
 
 The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. DeckCraft's desktop app has no equivalent flags
-yet, so a running app (`deckcraft --control`) is not confined. `--sample` is the operator's own
-choice and is opened before the roots apply.
+would otherwise talk to an app that isn't confined. With them, plain `mcp` always runs headless; the
+open window keeps to its own agent folders (above). A running app started with `deckcraft --control`
+is not confined. `--sample` is the operator's own choice and is opened before the roots apply.
 
 What the roots do not cover: commands that take no path still read and change the open deck, and
 `inspect_document` and `inspect_slide` return it. The system font scan and the app's own recovery
@@ -99,8 +132,9 @@ files it was given rather than guarding against other software on the computer.
 | `add_shape`, `add_text_box`, `set_text` | Shapes and text |
 | `insert_picture`, `insert_table`, `insert_chart` | Content |
 | `select`, `pointer`, `select_tool`, `key`, `type_text` | The same selection, mouse and keyboard paths as the UI |
-| `screenshot` | The whole window, UI included (connected mode) |
-| `call_app` | Any [control protocol](control-protocol.md) method (connected mode) |
+| `screenshot` | The whole window, UI included (open window) |
+| `call_app` | Any [control protocol](control-protocol.md) method (open window) |
+| `agent_folders` | Where the app opens and saves files for agents (`read_folder`, `write_folder`) |
 
 A tool refuses an argument that is not in its schema (`insert_chart: unknown argument "data" (expected: categories, h, series, title, type, w, x, y)`). Keys inside `run_command`'s `params` are that command's parameters.
 

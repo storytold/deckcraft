@@ -141,17 +141,23 @@ Start the app with --control-token-file PATH to have it create or read that file
     },
     Subcommand {
         name: "mcp",
-        usage: "mcp [--connect PORT [--control-token TOKEN | --control-token-file PATH]] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
+        usage: "mcp [--headless] [--when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
         summary: "serve the commands to an agent over MCP on stdio",
-        details: "Runs a Model Context Protocol server on stdin and stdout. It works on its own presentation without a
-window, or with --connect PORT (or host:port) on the DeckCraft app started with --control PORT.
---sample opens the sample presentation.
+        details: "Runs a Model Context Protocol server on stdin and stdout. Every tool call goes to the open DeckCraft
+window while AI agents may use it (ArtCraft Launcher > Settings > AI agents), found through the
+connection file the window publishes in its settings folder: no port or token to configure, and a
+window opened after the session started is found too. Otherwise the call runs on a presentation
+without a window. While agents may use DeckCraft but it is closed, the choice in Preferences > AI
+Integrations applies (open DeckCraft, work without a window in the agent folders, or an error);
+--when-closed overrides it. Files the open window opens and saves for agents stay in the agent
+folders set there (Documents/ArtCraft/Agents/DeckCraft when none is set); the agent_folders tool
+names them. --headless always works without a window. --sample opens the sample presentation
+without a window.
 
-Connected mode requires the app's per-launch token: --control-token-file PATH reads its token file,
-or --control-token TOKEN supplies it directly. DECKCRAFT_CONTROL_TOKEN and
+--connect PORT (or host:port; deprecated, removed in a later release) drives the DeckCraft app
+started with --control PORT. It requires the app's per-launch token: --control-token-file PATH
+reads its token file, or --control-token TOKEN supplies it directly. DECKCRAFT_CONTROL_TOKEN and
 DECKCRAFT_CONTROL_TOKEN_FILE supply fallbacks when their corresponding flags are absent.
-Start the app with --control-token-file PATH to have it create or read that file.
-Headless mode does not resolve these credentials.
 
 --automation-read-root DIR and --automation-write-root DIR confine every file the agent's commands read
 (open, pictures, audio, video) and write (save, export, PDF) to those folders, links followed. Repeat either

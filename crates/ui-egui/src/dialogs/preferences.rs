@@ -197,6 +197,56 @@ impl AutoCorrectForm {
     }
 }
 
+/// Preferences › AI Integrations: the agent settings, saved apart from the preferences where
+/// `deckcraft-cli mcp` reads them (`app.agents`), and the link's state the page shows.
+#[cfg(not(target_arch = "wasm32"))]
+struct AgentsPart {
+    /// The settings as the page edits them, under [`crate::agents::PAGE`].
+    draft: craft::ui::patterns::preferences::SettingsDraft,
+    /// The settings last applied.
+    saved: craft::automation::agents::AgentSettings,
+    /// The settings when Preferences opened, which Cancel puts back.
+    opening: craft::automation::agents::AgentSettings,
+    /// Applied and not yet saved by [`pump`].
+    applied: Option<craft::automation::agents::AgentSettings>,
+    status: craft::automation::agents::AgentLinkStatus,
+    mcp_flag: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AgentsPart {
+    fn new(settings: craft::automation::agents::AgentSettings, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
+        let mut part = Self { draft: Default::default(), saved: settings.clone(), opening: settings, applied: None, status, mcp_flag };
+        part.reset();
+        part
+    }
+
+    /// The draft back to the settings last applied.
+    fn reset(&mut self) {
+        self.draft.set(crate::agents::PAGE, &self.saved);
+    }
+
+    /// The settings the draft holds.
+    fn edited(&self) -> craft::automation::agents::AgentSettings {
+        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    }
+
+    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
+    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
+    /// says so, as DeckCraft had no agent settings before the switch. Returns whether the draft changed.
+    fn show(&mut self, ui: &mut Ui) -> bool {
+        if !self.mcp_flag {
+            craft::ui::display::Text::new(Word::plain(
+                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on.",
+            ))
+            .shade(craft::ui::display::Shade::Muted)
+            .show(ui);
+            return false;
+        }
+        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+    }
+}
+
 struct PreferencesDialog {
     state: PreferencesState,
     draft: PrefDraft,
@@ -205,6 +255,9 @@ struct PreferencesDialog {
     scale_shown: f64,
     autocorrect: Option<AutoCorrectForm>,
     actions: Vec<Value>,
+    /// The AI Integrations page, where agents may use the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<AgentsPart>,
 }
 
 impl PreferencesModel for PreferencesDialog {
@@ -243,7 +296,14 @@ impl PreferencesModel for PreferencesDialog {
         );
         let mut page = PageSpec::new("preferences", "Preferences", Vec::new()).resettable(false);
         page.groups = vec![general, editing];
-        vec![page]
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut pages = vec![page];
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.is_some() {
+            let keywords = "agents AI MCP ArtCraft Launcher control port folders";
+            pages.push(PageSpec::custom(crate::agents::PAGE, crate::agents::PAGE_TITLE).keywords(keywords).resettable(false));
+        }
+        pages
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
@@ -288,7 +348,14 @@ impl PreferencesModel for PreferencesDialog {
         }
     }
 
-    fn custom_page(&mut self, _ui: &mut Ui, _page: &str) -> bool {
+    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if page == crate::agents::PAGE
+            && let Some(agents) = self.agents.as_mut()
+        {
+            return agents.show(ui);
+        }
+        let _ = (ui, page);
         false
     }
 
@@ -311,18 +378,34 @@ impl PreferencesModel for PreferencesDialog {
 
 impl PreferencesDraft for PreferencesDialog {
     fn differs(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.as_ref().is_some_and(|agents| agents.edited() != agents.saved) {
+            return true;
+        }
         self.draft != self.saved
     }
 
     fn apply(&mut self) -> Result<(), String> {
         self.applied = Some(self.draft.clone());
         self.saved = self.draft.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_mut() {
+            let edited = agents.edited();
+            if edited != agents.saved {
+                agents.saved = edited.clone();
+                agents.applied = Some(edited);
+            }
+        }
         Ok(())
     }
 
     fn cancel(&mut self) {
         self.draft = self.saved.clone();
         self.scale_shown = self.draft.ui_scale;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_mut() {
+            agents.reset();
+        }
     }
 }
 
@@ -412,6 +495,8 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
             draft,
             autocorrect: None,
             actions: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: crate::agents::page_state(app).map(|(settings, status, mcp_flag)| AgentsPart::new(settings, status, mcp_flag)),
         });
     }
     Ok(Some(dialog_id("preferences")))
@@ -445,6 +530,8 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
     if let Some(draft) = applied {
         write(app, &draft);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pump_agents(app, host);
     if let Some(result) = host.take_by_id::<PreferencesDialog>(dialog_id("preferences")) {
         match result {
             DialogResult::Ok(draft) => {
@@ -452,13 +539,57 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
                     write(app, &draft);
                 }
                 app.dialogs.preferences_opening = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.dialogs.agents_opening = None;
+                }
             }
             DialogResult::Cancel => {
                 if let Some(opening) = app.dialogs.preferences_opening.take() {
                     write(app, &opening);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(opening) = app.dialogs.agents_opening.take() {
+                    save_agents(app, &opening);
+                }
             }
             _ => {}
         }
+    }
+}
+
+/// Saves the agent settings the AI Integrations page applied, and shows the link's state as it is
+/// now. A refused save (an agent's input clicked it) puts the page back to the saved settings.
+#[cfg(not(target_arch = "wasm32"))]
+fn pump_agents(app: &mut SlideApp, host: &mut DialogHost) {
+    let Some(agents) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_mut()) else { return };
+    if app.dialogs.agents_opening.is_none() {
+        app.dialogs.agents_opening = Some(agents.opening.clone());
+    }
+    if let Some(applied) = agents.applied.take() {
+        save_agents(app, &applied);
+    }
+    if let Some((settings, status, mcp_flag)) = crate::agents::page_state(app) {
+        if settings != agents.saved {
+            agents.saved = settings;
+            agents.reset();
+        }
+        agents.status = status;
+        agents.mcp_flag = mcp_flag;
+    }
+}
+
+/// Saves `settings` as the agent settings (`app.agents`), unless they are saved already; a refusal
+/// shows in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_agents(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) {
+    if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
+        return;
+    }
+    // Allow Agent Control belongs to the time before the launcher's switch; the page never sets it.
+    let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    given.remove("allowAgentControl");
+    if let Err(error) = crate::agents::command(app, &Value::Object(given)) {
+        app.set_status(error);
     }
 }
