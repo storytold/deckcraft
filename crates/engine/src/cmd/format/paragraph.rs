@@ -1,6 +1,6 @@
 use super::{
     Align, Anchor, AutoFit, Bullet, Result, Session, Spacing, TextDir, Value, bad, bool_or, color_param, current_para, f64_or, f64_param,
-    format_body, format_para, json, ok, on_param, resolve, str_param,
+    format_body, format_para, json, ok, on_param, require_any, resolve, str_param,
 };
 
 pub(super) fn align_to(s: &mut Session, a: Align) -> Result<Value> {
@@ -114,12 +114,31 @@ pub(super) fn level(s: &mut Session, d: i32) -> Result<Value> {
 }
 
 pub(super) fn line_spacing(s: &mut Session, p: &Value) -> Result<Value> {
-    let sp =
-        if let Some(pt) = f64_param(p, "pt") { Spacing::Pts(pt.clamp(0.0, 1584.0)) } else { Spacing::Pct(f64_or(p, "lines", 1.0).clamp(0.0, 9.99)) };
+    let sp = if let Some(pt) = f64_param(p, "pt") { Spacing::Pts(clamp_pt(pt)) } else { Spacing::Pct(f64_or(p, "lines", 1.0).clamp(0.0, 9.99)) };
     format_para(s, &move |para| para.props.line_spacing = Some(sp))
 }
 
 pub(super) fn paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    // The Paragraph dialog's other fields are format.paragraphDialog's; say so instead of
+    // calling the call empty.
+    if let Some(k) =
+        ["special", "specialBy", "indentRight", "spaceBeforeKind", "spaceAfterKind"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        // The dialog applies a kind or `specialBy` only with the value it qualifies.
+        let with = match k {
+            "spaceBeforeKind" => " together with `spaceBefore`",
+            "spaceAfterKind" => " together with `spaceAfter`",
+            "specialBy" => " together with `special`",
+            _ => "",
+        };
+        return Err(bad(
+            "format.paragraph",
+            format!(
+                "`{k}` is a field of format.paragraphDialog (the whole Paragraph dialog); pass it there{with}. format.paragraph does not read it"
+            ),
+        ));
+    }
+    require_any(p, "format.paragraph", &["align", "indentLeft", "indentFirst", "spaceBefore", "spaceAfter", "lineSpacing", "lineSpacingPt"])?;
     let a = str_param(p, "align").map(|a| parse_align("format.paragraph", a)).transpose()?;
     let ml = f64_param(p, "indentLeft");
     let ind = f64_param(p, "indentFirst");
@@ -182,6 +201,12 @@ pub(super) fn finite_key(p: &Value, cmd: &str, key: &str) -> Result<Option<f64>>
     }
 }
 
+/// The supported paragraph spacing in points.
+pub const PARAGRAPH_PT_RANGE: std::ops::RangeInclusive<f64> = 0.0..=1584.0;
+
+/// The supported first-line and hanging indent in points: the paragraph spacing range on both sides of zero.
+pub const PARAGRAPH_INDENT_RANGE: std::ops::RangeInclusive<f64> = -*PARAGRAPH_PT_RANGE.end()..=*PARAGRAPH_PT_RANGE.end();
+
 fn bool_key(p: &Value, cmd: &str, key: &str) -> Result<Option<bool>> {
     match p.get(key) {
         None => Ok(None),
@@ -191,7 +216,7 @@ fn bool_key(p: &Value, cmd: &str, key: &str) -> Result<Option<bool>> {
 }
 
 pub(super) fn clamp_pt(v: f64) -> f64 {
-    v.clamp(0.0, 1584.0)
+    v.clamp(*PARAGRAPH_PT_RANGE.start(), *PARAGRAPH_PT_RANGE.end())
 }
 
 fn parse_align(cmd: &str, s: &str) -> Result<Align> {
@@ -286,7 +311,7 @@ pub(super) fn paragraph_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     let indent_right = finite_key(p, CMD, "indentRight")?.map(clamp_pt);
     let special_by = finite_key(p, CMD, "specialBy")?.map(|v| clamp_pt(v.max(0.0)));
     let indent = match p.get("special") {
-        None => finite_key(p, CMD, "indentFirst")?.map(|v| v.clamp(-1584.0, 1584.0)),
+        None => finite_key(p, CMD, "indentFirst")?.map(|v| v.clamp(*PARAGRAPH_INDENT_RANGE.start(), *PARAGRAPH_INDENT_RANGE.end())),
         Some(Value::String(kind)) => {
             let by = special_by.unwrap_or(0.0);
             Some(match kind.as_str() {
@@ -416,8 +441,11 @@ fn current_columns(s: &Session) -> (u32, f64) {
         Some(c) => resolve::body(&c, sh),
         None => sh.text.as_ref().map(|b| b.body.clone()).unwrap_or_default(),
     };
-    (body.columns.unwrap_or(1).clamp(1, 16), body.col_spacing.unwrap_or(0.0).max(0.0))
+    (body.columns.unwrap_or(1).clamp(*COLUMN_COUNT_RANGE.start(), *COLUMN_COUNT_RANGE.end()), body.col_spacing.unwrap_or(0.0).max(0.0))
 }
+
+/// The supported text column counts.
+pub const COLUMN_COUNT_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
 
 pub(super) fn columns(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "format.columns";
@@ -426,8 +454,10 @@ pub(super) fn columns(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => {
             let n = v
                 .as_f64()
-                .filter(|n| n.fract() == 0.0 && (1.0..=16.0).contains(n))
-                .ok_or_else(|| bad(CMD, "`count` must be a whole number from 1 to 16"))?;
+                .filter(|n| n.fract() == 0.0 && (f64::from(*COLUMN_COUNT_RANGE.start())..=f64::from(*COLUMN_COUNT_RANGE.end())).contains(n))
+                .ok_or_else(|| {
+                    bad(CMD, format!("`count` must be a whole number from {} to {}", COLUMN_COUNT_RANGE.start(), COLUMN_COUNT_RANGE.end()))
+                })?;
             Some(n as u32)
         }
     };
@@ -462,6 +492,7 @@ pub(super) fn wrap(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn margins(s: &mut Session, p: &Value) -> Result<Value> {
+    require_any(p, "format.margins", &["left", "top", "right", "bottom"])?;
     let (l, t, r, b) = (f64_param(p, "left"), f64_param(p, "top"), f64_param(p, "right"), f64_param(p, "bottom"));
     format_body(s, &move |bp| {
         if l.is_some() {

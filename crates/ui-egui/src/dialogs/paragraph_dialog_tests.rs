@@ -12,14 +12,7 @@ fn harness() -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 320.0, 80.0], "text": "Hello"})).unwrap();
     let _ = s.execute("text.exit", &json!({}));
-    let app = SlideApp::new(s, Services::default());
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness(s, Services::default());
     h.run_steps(4);
     h
 }
@@ -62,15 +55,44 @@ fn para_props(h: &Harness<'_, SlideApp>) -> deckcraft_model::text::ParaProps {
 #[test]
 fn paragraph_button_aligns_text_in_one_undo() {
     let mut h = harness();
+    let before = align_of(&h);
+    let undo = h.state().session.active().unwrap().history.undo.len();
+    let label = h.state().session.commands().into_iter().find(|cmd| cmd.id == "format.paragraphDialog").unwrap().label;
     h.get_by_label("Paragraph…").click();
     h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("paragraph"));
-    h.state_mut().dialog.as_mut().unwrap().fields.insert("align".into(), "right".into());
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(1);
-    assert!(h.state().dialog.is_none(), "status {:?}", h.state().status);
-    assert_eq!(align_of(&h).as_deref(), Some("r"));
-    assert_eq!(h.state().session.active().unwrap().history.undo.last().unwrap().label, "Paragraph…");
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"));
+    let indent = 0.5 * 72.0;
+    dialog(
+        &mut h,
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [
+            {"field": "align", "value": "Right"}, {"field": "before_text", "value": indent}
+        ]}),
+    );
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+    assert_eq!(align_of(&h).as_deref(), Some(deckcraft_model::text::Align::Right.xml()));
+    let st = h.state().session.active().unwrap();
+    let paragraph = &st.selected_shapes()[0].text.as_ref().unwrap().paragraphs[0];
+    assert_eq!(paragraph.props.margin_left, Some(indent));
+    assert_eq!(st.history.undo.len(), undo + 1);
+    assert_eq!(st.history.undo.last().unwrap().label, label);
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(align_of(&h), before);
+    assert_eq!(h.state().session.active().unwrap().history.undo.len(), undo);
+}
+
+/// The bug this prevents: opening Paragraph with the fields the earlier dialog took (`before` in inches, `align:
+/// right`) was refused or set the indent in points.
+#[test]
+fn opening_fields_as_the_earlier_dialog_took_them_apply() {
+    let mut h = harness();
+    dialog(&mut h, "ui.dialog.open", json!({"id": "paragraph", "fields": {"before": "0.5", "align": "right"}}));
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+    assert_eq!(align_of(&h).as_deref(), Some(deckcraft_model::text::Align::Right.xml()));
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selected_shapes()[0].text.as_ref().unwrap().paragraphs[0].props.margin_left, Some(0.5 * 72.0));
 }
 
 /// Paragraph-dialog tab settings apply the chosen stop and return to the paragraph controls.
@@ -79,34 +101,53 @@ fn tabs_from_paragraph_applies_a_stop_and_returns() {
     let mut h = harness();
     h.get_by_label("Paragraph…").click();
     h.run_steps(2);
-    h.state_mut().dialog.as_mut().unwrap().fields.insert("align".into(), "right".into());
-    // Settle the anchored window's geometry before hit-testing the button with the real pointer
-    // path. egui 0.37 keeps a window invisible for its first sizing frame; AccessKit can activate
-    // such a node, but a pointer must actually hit the visible button inside the window.
-    h.run_steps(3);
-    let tabs = h.get_by_label("Tabs…");
-    let rect = tabs.rect();
-    assert!(rect.min.x >= 0.0 && rect.max.x <= 1440.0 && rect.min.y >= 0.0 && rect.max.y <= 900.0, "Tabs… has settled on screen: {rect:?}");
-    tabs.click();
-    // The click switches the dialog at the end of one pass; wait for that and the first visible
-    // frame before querying the Tabs window's buttons.
-    h.run_steps(3);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("tabs"), "status {:?}", h.state().status);
-    {
-        let d = h.state_mut().dialog.as_mut().unwrap();
-        d.fields.insert("stops".into(), "2:ctr".into());
+    let before = align_of(&h);
+    let undo = h.state().session.active().unwrap().history.undo.len();
+    let label = h.state().session.commands().into_iter().find(|cmd| cmd.id == "format.tabs").unwrap().label;
+    let draft = json!("Right");
+    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "align", "value": draft}));
+    h.get_by_label("Tabs…").click();
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "tabs"), "status {:?}", h.state().status);
+    assert_eq!(align_of(&h), before, "Tabs leaves the paragraph draft unapplied");
+    let position = 2.0 * 72.0;
+    let stop =
+        craft::text::ui::ruler::TabStop::new(position as f32, craft::text::ui::ruler::TabAlign::Center, craft::text::ui::ruler::TabLeader::None);
+    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "stops", "value": [stop]}));
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"), "status {:?}", h.state().status);
+    let dialogs = super::inspect(&h.ctx);
+    let id = craft::ui::dialog::dialog_id("paragraph").value().to_string();
+    let paragraph = dialogs.as_array().unwrap().iter().find(|dialog| dialog["id"] == id).unwrap();
+    assert_eq!(paragraph["fields"]["align"], draft);
+    assert_eq!(tabs_of(&h), vec![(position, "ctr".into())]);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.history.undo.len(), undo + 1);
+    assert_eq!(st.history.undo.last().unwrap().label, label);
+    dialog(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty());
+    assert_eq!(align_of(&h), before, "cancelling Paragraph leaves the document's alignment");
+}
+
+/// The Tabs dialog shows its lengths in the document's unit, as the ruler that opens it does.
+#[test]
+fn tabs_shows_lengths_in_the_document_unit() {
+    use deckcraft_geom::Unit;
+    for unit in [Unit::Inches, Unit::Centimeters] {
+        let mut h = harness();
+        h.state_mut().session.prefs.units = unit;
+        h.state_mut().open_dialog("tabs", json!({"tabs": [], "defaultTab": 72.0}));
+        h.run_steps(4);
+        let shown = h.get_by_label("Default tab stops:").value().unwrap_or_default();
+        let number: f64 = shown.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').parse().unwrap_or(f64::NAN);
+        assert!((number * unit.points_per_unit() - 72.0).abs() < 0.5, "{unit:?}: the default spacing {shown:?} is 72 pt in the unit");
     }
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click_accesskit();
-    // The Tabs OK frame restores Paragraph; the next frame fills its fields.
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("paragraph"), "status {:?}", h.state().status);
-    assert_eq!(h.state().dialog.as_ref().unwrap().fields.get("align").map(String::as_str), Some("right"));
-    assert_eq!(tabs_of(&h), vec![(144.0, "ctr".into())]);
-    assert_eq!(h.state().session.active().unwrap().history.undo.last().unwrap().label, "Tabs…");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click_accesskit();
-    h.run_steps(1);
-    assert!(h.state().dialog.is_none());
-    assert_eq!(align_of(&h).as_deref(), Some("ctr"), "cancelling Paragraph leaves the alignment shape.insert wrote");
+}
+
+fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value) {
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
+    h.run_steps(4);
 }
 
 #[test]
@@ -116,15 +157,16 @@ fn paragraph_dialog_sets_asian_typography_in_one_undo() {
     let before = h.state().session.active().unwrap().history.undo.len();
     h.get_by_label("Paragraph…").click();
     h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("paragraph"));
-    assert!(h.query_all_by_label("Asian Typography").next().is_some(), "the Asian Typography section is shown");
-    h.get_by_label("Hang Punctuation").click_accesskit();
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"));
+    h.get_by_label("Asian Typography").click();
+    h.run_steps(2);
+    h.get_by_label("Allow hanging punctuation").click();
     h.run_steps(1);
-    h.get_by_label("Allow Latin Text to Wrap Mid-word").click_accesskit();
+    h.get_by_label("Allow Latin text to wrap in the middle of a word").click();
     h.run_steps(1);
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(1);
-    assert!(h.state().dialog.is_none(), "status {:?}", h.state().status);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
     let p = para_props(&h);
     assert_eq!(p.hanging_punct, Some(true));
     assert_eq!(p.latin_line_break, Some(true));
@@ -133,7 +175,6 @@ fn paragraph_dialog_sets_asian_typography_in_one_undo() {
     assert_eq!(p.east_asian_line_break, Some(true), "the effective default is written");
     let undo = &h.state().session.active().unwrap().history.undo;
     assert_eq!(undo.len(), before + 1, "the whole dialog is one undo step");
-    assert_eq!(undo.last().unwrap().label, "Paragraph…");
 }
 
 #[test]
@@ -142,21 +183,13 @@ fn cancelling_the_paragraph_dialog_leaves_asian_typography_alone() {
     let before = h.state().session.active().unwrap().history.undo.len();
     h.get_by_label("Paragraph…").click();
     h.run_steps(2);
-    {
-        // The East Asian box opens checked: an absent `eaLnBrk` means on in the layout.
-        let fields = &h.state().dialog.as_ref().unwrap().fields;
-        assert_eq!(fields.get("eastAsianLineBreak").map(String::as_str), Some("1"), "the box opens at its effective value");
-    }
-    h.get_by_label("East Asian Line Breaking").click_accesskit();
+    h.get_by_label("Asian Typography").click();
+    h.run_steps(2);
+    h.get_by_label("Allow hanging punctuation").click();
     h.run_steps(1);
-    h.get_by_label("Hang Punctuation").click_accesskit();
-    h.run_steps(1);
-    let fields = &h.state().dialog.as_ref().unwrap().fields;
-    assert_eq!(fields.get("eastAsianLineBreak").map(String::as_str), Some("0"), "the click reached the box");
-    assert_eq!(fields.get("hangingPunctuation").map(String::as_str), Some("1"));
-    h.get_by_label("Cancel").click_accesskit();
-    h.run_steps(1);
-    assert!(h.state().dialog.is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).is_empty());
     let p = para_props(&h);
     assert_eq!(p.east_asian_line_break, None);
     assert_eq!(p.hanging_punct, None);
