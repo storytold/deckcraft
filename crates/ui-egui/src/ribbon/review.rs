@@ -1,58 +1,76 @@
-use super::{Icon, SlideApp, Ui, Value, big, big_button, big_button_ex, enabled, group, json, rows, run, small_button, tip};
+use super::{Icon, SlideApp, json};
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, ToggleButton};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::layout_components::Stack;
+use craft::ui::runtime::commands;
 
-fn comment_nav(app: &mut SlideApp, ui: &mut Ui, forward: bool) {
-    let (icon, label, id) = if forward { (Icon::NextComment, "Next", "comment.next") } else { (Icon::PrevComment, "Previous", "comment.prev") };
-    if small_button(ui, icon, label, enabled(app, id), false).on_hover_text(tip(id, label)).clicked() {
-        let params = match app.ui.comment_focus {
-            Some((slide, index)) if app.session.active().is_some_and(|d| d.selection.slide == slide) => json!({"slide": slide, "index": index}),
-            _ => json!({}),
-        };
-        if let Ok(v) = app.run(id, params)
-            && let (Some(slide), Some(index)) = (v.get("slide").and_then(Value::as_u64), v.get("index").and_then(Value::as_u64))
-            && let (Ok(slide), Ok(index)) = (usize::try_from(slide), usize::try_from(index))
+/// Opens proofing, comparison and comment commands.
+pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("review.proofing", "Proofing", Icon::Spelling.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "spelling"})))
+            .icon(Icon::Spelling.id())
+            .label(tl!("Spelling"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command("review.thesaurusPane").icon(Icon::Thesaurus.id()).label(tl!("Thesaurus")).arrangement(Arrangement::Stacked).show(ui);
+    });
+    row.group(RibbonGroup::new("review.accessibility", "Accessibility", Icon::Accessibility.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "accessibility"})))
+            .icon(Icon::Accessibility.id())
+            .label("Check Accessibility")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("review.language", tl!("Language"), Icon::Language.id().into()), |ui| {
+        Button::new(tl!("Translate"))
+            .icon(Icon::Translate.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(false)
+            .tooltip(TooltipSpec::new("Translate").disabled_text("Translation needs a language model (not bundled)"))
+            .show(ui);
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "language"})))
+            .icon(Icon::Language.id())
+            .label(tl!("Language"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("review.compare", tl!("Compare"), Icon::Compare.id().into()), |ui| {
+        Button::command("app.compareDialog").icon(Icon::Compare.id()).label(tl!("Compare")).arrangement(Arrangement::Stacked).show(ui);
+        let comparing = commands::resolve(ui.ctx(), "review.endCompare").enabled;
+        Button::command(CommandRef::with_params("review.accept", json!({"all": true})))
+            .icon(Icon::Check.id())
+            .label("Accept All")
+            .enabled(comparing)
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        if Button::command("review.endCompare").icon(Icon::Close.id()).label("End Review").arrangement(Arrangement::Stacked).show(ui).clicked()
+            && app.ui.pane.as_deref() == Some("revisions")
         {
-            app.ui.comment_focus = Some((slide, index));
-            app.ui.pane = Some("comments".into());
-        }
-    }
-}
-
-pub(super) fn review(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        big(app, ui, Icon::Spelling, "Spelling", "app.dialog", json!({"id": "spelling"}));
-        big(app, ui, Icon::Thesaurus, "Thesaurus", "review.thesaurusPane", json!({}));
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Accessibility, "Check\nAccessibility", "app.dialog", json!({"id": "accessibility"}));
-    });
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Translate, "Translate", false);
-        let _ = r.on_hover_text(tl!("Translation needs a language model (not bundled)"));
-        big(app, ui, Icon::Language, "Language", "app.dialog", json!({"id": "language"}));
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Compare, "Compare", "app.compareDialog", json!({}));
-        let comparing = enabled(app, "review.endCompare");
-        if big_button(ui, Icon::Check, "Accept\nAll", comparing).clicked() {
-            run(app, "review.accept", json!({"all": true}));
-        }
-        if big_button(ui, Icon::Close, "End\nReview", comparing).clicked() {
-            run(app, "review.endCompare", json!({}));
-            if app.ui.pane.as_deref() == Some("revisions") {
-                app.ui.pane = None;
-            }
+            // The pane close follows End Review in the bound command's dispatch queue.
+            let _ = commands::fire(ui.ctx(), CommandRef::with_params("view.pane", json!({"pane": null})), commands::FireSource::Pointer);
         }
     });
-    group(ui, |ui| {
-        big(app, ui, Icon::NewComment, "New\nComment", "app.dialog", json!({"id": "comment"}));
-        rows(ui, |ui| {
-            comment_nav(app, ui, false);
-            comment_nav(app, ui, true);
+    row.group(RibbonGroup::new("review.comments", tl!("Comments"), Icon::ShowComments.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
+            .icon(Icon::NewComment.id())
+            .label(tl!("New Comment"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Stack::new().show(ui, |ui, _| {
+            let params = match app.ui.comment_focus {
+                Some((slide, index)) if app.session.active().is_some_and(|d| d.selection.slide == slide) => json!({"slide": slide, "index": index}),
+                _ => json!({}),
+            };
+            Button::command(CommandRef::with_params("comment.prev", params.clone())).icon(Icon::PrevComment.id()).label("Previous").show(ui);
+            Button::command(CommandRef::with_params("comment.next", params)).icon(Icon::NextComment.id()).label("Next").show(ui);
         });
-        big(app, ui, Icon::DeleteComment, "Delete", "comment.delete", json!({}));
-        let show = app.ui.pane.as_deref() == Some("comments");
-        if big_button_ex(ui, Icon::ShowComments, "Show\nComments", true, false, show).0.clicked() {
-            let _ = app.run("view.pane", json!({"pane": "comments", "toggle": true}));
-        }
+        Button::command("comment.delete").icon(Icon::DeleteComment.id()).label(tl!("Delete")).arrangement(Arrangement::Stacked).show(ui);
+        ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})))
+            .icon(Icon::ShowComments.id())
+            .label("Show Comments")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
