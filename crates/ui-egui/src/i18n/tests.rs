@@ -363,3 +363,44 @@ fn rtl_layout_mirrors_panels_backstage_ribbon_and_status() {
     assert!(center_x("he", false, "Fit slide to current window") < 700.0);
     assert!(center_x("he", true, "Back") > 700.0);
 }
+
+#[test]
+fn rtl_zoom_slider_ends_match_zoom_buttons() {
+    let _reset = ResetLang::arm();
+    let _he = use_fixture("he", HE);
+
+    let sample_ends = |lang: &str| -> (f32, f32, f32, f32, f32) {
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let mut app = SlideApp::new(session, Services::default());
+        app.run("app.language", json!({"language": lang})).unwrap();
+        let mut h = harness(app);
+        h.run_steps(3);
+
+        let slider = h.get_by_role_and_label(egui::accesskit::Role::Slider, t("Zoom")).rect();
+        let zoom_in_x = h.get_by_role_and_label(egui::accesskit::Role::Button, t("Zoom In")).rect().center().x;
+        let zoom_out_x = h.get_by_role_and_label(egui::accesskit::Role::Button, t("Zoom Out")).rect().center().x;
+
+        let drag_to = |h: &mut Harness<'_, SlideApp>, x: f32| -> f32 {
+            let pos = egui::pos2(x, slider.center().y);
+            h.event(egui::Event::PointerMoved(pos));
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.run_steps(2);
+            h.state().ui.zoom.unwrap_or(h.state().canvas_scale)
+        };
+
+        let left_zoom = drag_to(&mut h, slider.left() + 2.0);
+        let right_zoom = drag_to(&mut h, slider.right() - 2.0);
+        (zoom_out_x, slider.center().x, zoom_in_x, left_zoom, right_zoom)
+    };
+
+    let (ltr_out_x, ltr_slider_x, ltr_in_x, ltr_left, ltr_right) = sample_ends("en");
+    assert!(ltr_out_x < ltr_slider_x && ltr_slider_x < ltr_in_x);
+    assert!(ltr_left < ltr_right, "LTR slider left ({ltr_left}) should be lower zoom than right ({ltr_right})");
+
+    let (rtl_out_x, rtl_slider_x, rtl_in_x, rtl_left, rtl_right) = sample_ends("he");
+    assert!(rtl_in_x < rtl_slider_x && rtl_slider_x < rtl_out_x);
+    assert!(rtl_left > rtl_right, "RTL slider left ({rtl_left}) next to Zoom In should be higher zoom than right ({rtl_right})");
+}

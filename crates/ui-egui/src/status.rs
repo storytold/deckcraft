@@ -82,14 +82,16 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         if small_icon(&mut right, Icon::ZoomIn, "Zoom In", false).clicked() {
             let _ = app.run("view.zoomIn", json!({}));
         }
-        // Slider 10%–400% (log scale).
+        // Slider 10%–400% (log scale). In RTL Zoom In sits on the left and Zoom Out on the right,
+        // so reverse the rail range to keep slider drags aligned with the adjacent buttons.
         let mut z = app.ui.zoom.unwrap_or(app.canvas_scale).clamp(0.1, 4.0);
         let mut zp = z * 100.0;
+        let slider_range = if rtl { 400.0..=10.0 } else { 10.0..=400.0 };
         // egui 0.37 gives a slider its own width and the theme's control height; ask for exactly
         // those so the status row stays consistent with every other control without hard-coding
         // a size the slider would override anyway.
         let slider_size = vec2(right.spacing().slider_width, right.spacing().interact_size.y);
-        let s = right.add_sized(slider_size, egui::Slider::new(&mut zp, 10.0..=400.0).logarithmic(true).show_value(false));
+        let s = right.add_sized(slider_size, egui::Slider::new(&mut zp, slider_range).logarithmic(true).show_value(false));
         // The status bar has no room for a visible "Zoom" label; name the slider for assistive
         // technology only, leaving its geometry unchanged. Its value is the percentage shown.
         let shown = format!("{}%", zp.round());
@@ -98,6 +100,12 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
             current_text_value: Some(shown.clone()),
             ..egui::WidgetInfo::slider(enabled, f64::from(zp), tl!("Zoom"))
         });
+        if rtl {
+            right.ctx().accesskit_node_builder(s.id, |builder| {
+                builder.set_min_numeric_value(10.0);
+                builder.set_max_numeric_value(400.0);
+            });
+        }
         if s.changed() {
             z = zp / 100.0;
             app.ui.zoom = Some(z);
