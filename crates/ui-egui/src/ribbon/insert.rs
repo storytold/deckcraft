@@ -37,15 +37,15 @@ fn photo_album_button(app: &mut SlideApp, ui: &mut Ui) {
 
 /// Opens the groups for inserting slide content.
 pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("slides", "Slides", Icon::NewSlide.id().into()), |ui| {
+    row.group(RibbonGroup::new("slides", craft::i18n::Word::plain("Slides"), Icon::NewSlide.id().into()), |ui| {
         SplitButton::<()>::command("slide.new", SplitMenu::Body(Box::new(|ui, cx| layout_gallery(app, ui, cx, "slide.new"))))
             .icon(Icon::NewSlide.id())
             .arrangement(Arrangement::Stacked)
             .arrow_label("New Slide options")
             .show(ui);
     });
-    row.group(RibbonGroup::new("tables", "Tables", Icon::Table.id().into()), |ui| {
-        let button = Button::new("Table")
+    row.group(RibbonGroup::new("tables", craft::i18n::Word::plain("Tables"), Icon::Table.id().into()), |ui| {
+        let button = Button::new(craft::i18n::Word::plain("Table"))
             .icon(Icon::Table.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.table").enabled)
@@ -56,7 +56,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 cx.request_close();
             }
             Divider::horizontal().show(ui);
-            if MenuItem::new("Insert Table…").show(ui).ran {
+            if MenuItem::new(craft::i18n::Word::plain("Insert Table…")).show(ui).ran {
                 app.open_dialog("table", json!({}));
                 cx.request_close();
             }
@@ -65,18 +65,18 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
         });
     });
-    row.group(RibbonGroup::new("pictures", "Images", Icon::Picture.id().into()), |ui| {
+    row.group(RibbonGroup::new("pictures", craft::i18n::Word::plain("Images"), Icon::Picture.id().into()), |ui| {
         Button::command("app.insertPictureDialog").label("Pictures").icon(Icon::Picture.id()).arrangement(Arrangement::Stacked).show(ui);
         photo_album_button(app, ui);
-        Button::new("Screenshot")
+        Button::new(craft::i18n::Word::plain("Screenshot"))
             .icon(Icon::Screenshot.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
             .tooltip(TooltipSpec::new("Screenshot").disabled_text("Screenshot (not available yet)"))
             .show(ui);
     });
-    row.group(RibbonGroup::new("illustrations", "Illustrations", Icon::Shapes.id().into()), |ui| {
-        let shapes = Button::new("Shapes")
+    row.group(RibbonGroup::new("illustrations", craft::i18n::Word::plain("Illustrations"), Icon::Shapes.id().into()), |ui| {
+        let shapes = Button::new(craft::i18n::Word::plain("Shapes"))
             .icon(Icon::Shapes.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "shape.insert").enabled)
@@ -89,7 +89,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 cx.request_close();
             }
         });
-        let icons = Button::new("Icons")
+        let icons = Button::new(craft::i18n::Word::plain("Icons"))
             .icon(Icon::Icons.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.icon").enabled)
@@ -103,7 +103,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::SmartArt.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        let chart = Button::new("Chart")
+        let chart = Button::new(craft::i18n::Word::plain("Chart"))
             .icon(Icon::Chart.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.chart").enabled)
@@ -120,8 +120,8 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let _ = app.run("insert.chart", json!({"type": kind}));
         }
     });
-    row.group(RibbonGroup::new("links", "Links", Icon::Link.id().into()), |ui| {
-        let zoom = Button::new("Zoom")
+    row.group(RibbonGroup::new("links", craft::i18n::Word::plain("Links"), Icon::Link.id().into()), |ui| {
+        let zoom = Button::new(craft::i18n::Word::plain("Zoom"))
             .icon(Icon::Zoom.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.zoom").enabled)
@@ -135,7 +135,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::Link.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        let action = Button::new("Action")
+        let action = Button::new(craft::i18n::Word::plain("Action"))
             .icon(Icon::Action.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.actionButton").enabled)
@@ -149,27 +149,27 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
             Divider::horizontal().show(ui);
             let has_selection = app.session.active().is_some_and(|s| !s.selection.shapes.is_empty());
-            if MenuItem::new("Action Settings…").enabled(has_selection).show(ui).ran {
+            if MenuItem::new(craft::i18n::Word::plain("Action Settings…")).enabled(has_selection).show(ui).ran {
                 app.open_dialog("action", json!({}));
                 cx.request_close();
             }
         });
     });
-    row.group(RibbonGroup::new("comments", "Comments", Icon::Comment.id().into()), |ui| {
+    row.group(RibbonGroup::new("comments", craft::i18n::Word::plain("Comments"), Icon::Comment.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
             .label("Comment")
             .icon(Icon::Comment.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("text", "Text", Icon::TextBox.id().into()), |ui| {
+    row.group(RibbonGroup::new("text", craft::i18n::Word::plain("Text"), Icon::TextBox.id().into()), |ui| {
         Button::command("insert.textBox").icon(Icon::TextBox.id()).arrangement(Arrangement::Stacked).show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "headerFooter"})))
             .label("Header & Footer")
             .icon(Icon::HeaderFooter.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        let decorative = Button::new("Decorative Text")
+        let decorative = Button::new(craft::i18n::Word::plain("Decorative Text"))
             .icon(Icon::WordArt.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.wordArt").enabled)
@@ -184,7 +184,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Button::command("insert.dateTime").icon(Icon::DateTime.id()).arrangement(Arrangement::Stacked).show(ui);
         Button::command("insert.slideNumber").icon(Icon::SlideNumber.id()).arrangement(Arrangement::Stacked).show(ui);
     });
-    row.group(RibbonGroup::new("symbols", "Symbols", Icon::Symbol.id().into()), |ui| {
+    row.group(RibbonGroup::new("symbols", craft::i18n::Word::plain("Symbols"), Icon::Symbol.id().into()), |ui| {
         for (id, icon, label) in [("equation", Icon::Equation, "Equation"), ("symbol", Icon::Symbol, "Symbol")] {
             Button::command(CommandRef::with_params("app.dialog", json!({"id": id})))
                 .label(label)
@@ -193,7 +193,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
         }
     });
-    row.group(RibbonGroup::new("media", "Media", Icon::Video.id().into()), |ui| {
+    row.group(RibbonGroup::new("media", craft::i18n::Word::plain("Media"), Icon::Video.id().into()), |ui| {
         Button::command("app.insertVideoDialog").label("Video").icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);
         Button::command("app.insertAudioDialog").label("Audio").icon(Icon::Audio.id()).arrangement(Arrangement::Stacked).show(ui);
     });

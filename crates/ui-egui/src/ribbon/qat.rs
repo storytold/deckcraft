@@ -144,7 +144,7 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         && let Some(q) = saved.iter().find(|q| q.same(&request.key.id, &request.key.params))
     {
         Menu::context("Quick Access Toolbar", &output.response).show(ui, |ui, _| {
-            if MenuItem::new("Remove from Quick Access Toolbar").show(ui).ran {
+            if MenuItem::new(craft::i18n::Word::plain("Remove from Quick Access Toolbar")).show(ui).ran {
                 let _ = command(app, &json!({"remove": q.id, "params": q.params}));
             }
         });
@@ -172,7 +172,7 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         }
         Divider::horizontal().show(ui);
         MenuItem::heading("Right-click any ribbon button to add it.").show(ui);
-        if MenuItem::new("Reset to Defaults").show(ui).ran {
+        if MenuItem::new(craft::i18n::Word::plain("Reset to Defaults")).show(ui).ran {
             let _ = command(app, &json!({"reset": true}));
         }
     });

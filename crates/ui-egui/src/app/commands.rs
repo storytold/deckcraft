@@ -292,6 +292,12 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.language" => {
+                let code = p.get("code").and_then(Value::as_str).ok_or("missing `code`")?;
+                let lang = crate::i18n::InterfaceLanguage::from_code(code).ok_or_else(|| format!("unknown language `{code}`"))?;
+                self.ui.interface_language = lang;
+                return Ok(json!({ "language": lang.code() }));
+            }
             "app.openDialog" => self.pick_and_open(),
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;

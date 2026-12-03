@@ -86,6 +86,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.find", label: "Find…", params: "{}" },
     UiCommand { id: "app.replace", label: "Replace…", params: "{}" },
     UiCommand { id: "app.links", label: "Community Links", params: "{}" },
+    UiCommand { id: "app.language", label: "Interface Language", params: "{code: system|pt-br|en}" },
     UiCommand { id: "tool.set", label: "Tool", params: "{kind: select|shape|textBox|ink, preset?, mode?, color?, width?, toggle?: bool}" },
     UiCommand { id: "view.handoutPerPage", label: "Slides per Handout Page", params: "{n: 1|2|3|4|6|9}" },
 ];

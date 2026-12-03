@@ -33,7 +33,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     ];
     let opening = Param::custom("opening", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false);
     HostedParamDialog::new(ctx, "action", fields, move |fields| {
-        ParamDialog::new("action", "Action Settings", vec![opening.clone()])
+        ParamDialog::new("action", craft::i18n::Word::plain("Action Settings"), vec![opening.clone()])
             .tabs(tabs.clone())
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
@@ -119,14 +119,14 @@ fn rows(on: &str, caption: &str, slides: &[(deckcraft_model::SlideId, String)], 
         .under_option("link")
         .enabled_when(key("kind"), "link"),
         linked(pick_list(key("slide"), "Slide", slides.iter().map(|(_, label)| label.clone()).collect(), true), "slide"),
-        linked(Param::new(key("url"), "Address:", ParamKind::text("https://")), "url"),
+        linked(Param::new(key("url"), craft::i18n::Word::plain("Address:"), ParamKind::text("https://")), "url"),
         linked(pick_list(key("show"), "Custom show", shows.to_vec(), false), "customShow"),
         linked(
             Param::read_only_text(key("noShows"), "", "This presentation has no custom shows.").full_width().shown(shows.is_empty()),
             "customShow",
         ),
-        Param::new(key("path"), "Program:", ParamKind::text("")).visible_when(key("kind"), "program"),
-        Param::new(key("highlight"), "Highlight click", ParamKind::bool(true)),
+        Param::new(key("path"), craft::i18n::Word::plain("Program:"), ParamKind::text("")).visible_when(key("kind"), "program"),
+        Param::new(key("highlight"), craft::i18n::Word::plain("Highlight click"), ParamKind::bool(true)),
     ]
 }
 

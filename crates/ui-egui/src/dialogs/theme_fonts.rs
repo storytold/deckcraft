@@ -46,11 +46,11 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
     HostedParamDialog::new(ctx, "themeFonts", fields, move |fields| {
         ParamDialog::new(
             "themeFonts",
-            "Create New Theme Fonts",
+            craft::i18n::Word::plain("Create New Theme Fonts"),
             vec![
                 font_row("major", "Heading font", Arc::clone(&rows)),
                 font_row("minor", "Body font", Arc::clone(&rows)),
-                Param::new("schemeName", "Name", ParamKind::text("Custom")),
+                Param::new("schemeName", craft::i18n::Word::plain("Name"), ParamKind::text("Custom")),
             ],
         )
         .layout(ParamLayout::Document)

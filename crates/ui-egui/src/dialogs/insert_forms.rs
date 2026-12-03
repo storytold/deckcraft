@@ -24,8 +24,8 @@ pub(crate) mod table {
             "Insert Table",
             DialogFields::new(),
             vec![
-                Param::new("cols", "Number of columns:", ParamKind::int(Some(1), None, 5)),
-                Param::new("rows", "Number of rows:", ParamKind::int(Some(1), None, 2)),
+                Param::new("cols", craft::i18n::Word::plain("Number of columns:"), ParamKind::int(Some(1), None, 5)),
+                Param::new("rows", craft::i18n::Word::plain("Number of rows:"), ParamKind::int(Some(1), None, 2)),
             ],
             "Insert",
         )
@@ -48,7 +48,7 @@ pub(crate) mod comment {
             "comment",
             "New Comment",
             DialogFields::new(),
-            vec![Param::new("text", "Comment", ParamKind::text("")).multiline(4).hint("Comment").full_width()],
+            vec![Param::new("text", craft::i18n::Word::plain("Comment"), ParamKind::text("")).multiline(4).hint("Comment").full_width()],
             "Post",
         )
     }
@@ -82,7 +82,7 @@ pub(crate) mod outline {
                     "Paste or type an outline. Unindented lines become slide titles; tab-indented lines become bullets.",
                 )
                 .full_width(),
-                Param::new("text", "Outline", ParamKind::text("")).multiline(10).mono().hint("Outline").full_width(),
+                Param::new("text", craft::i18n::Word::plain("Outline"), ParamKind::text("")).multiline(10).mono().hint("Outline").full_width(),
             ],
             "Insert",
         )
@@ -96,7 +96,7 @@ pub(crate) mod outline {
 
 fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, target: Option<&'static str>) -> HostedParamDialog {
     let mut fields = DialogFields::from_pairs([("name", params.get("name").and_then(Value::as_str).unwrap_or_default())]);
-    let mut rows = vec![Param::new("name", "Name:", ParamKind::text(""))];
+    let mut rows = vec![Param::new("name", craft::i18n::Word::plain("Name:"), ParamKind::text(""))];
     if let Some(key) = target {
         // The target travels with its answer, including section index zero.
         fields.set(key, FieldValue::Json(params.get(key).cloned().unwrap_or_default()));
@@ -176,7 +176,7 @@ pub(crate) mod equation {
             DialogFields::new(),
             vec![
                 Param::read_only_text("note", "", "Type an equation in linear form (e.g. a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).").full_width(),
-                Param::new("eq", "Equation", ParamKind::text("")).hint("Equation").full_width(),
+                Param::new("eq", craft::i18n::Word::plain("Equation"), ParamKind::text("")).hint("Equation").full_width(),
             ],
             "Insert",
         )
@@ -233,7 +233,10 @@ pub(crate) mod smartart {
             vec![
                 Param::read_only_text("note", "", "Pick a graphic; type one item per line.").full_width(),
                 kind,
-                Param::new("text", "Diagram items", ParamKind::text("Plan\nBuild\nLaunch")).multiline(5).hint("Diagram items").full_width(),
+                Param::new("text", craft::i18n::Word::plain("Diagram items"), ParamKind::text("Plan\nBuild\nLaunch"))
+                    .multiline(5)
+                    .hint("Diagram items")
+                    .full_width(),
             ],
             "Insert",
         )

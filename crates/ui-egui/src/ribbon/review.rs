@@ -8,7 +8,7 @@ use craft::ui::runtime::commands;
 
 /// Opens proofing, comparison and comment commands.
 pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("review.proofing", "Proofing", Icon::Spelling.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.proofing", craft::i18n::Word::plain("Proofing"), Icon::Spelling.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "spelling"})))
             .icon(Icon::Spelling.id())
             .label("Spelling")
@@ -16,15 +16,15 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Button::command("review.thesaurusPane").icon(Icon::Thesaurus.id()).label("Thesaurus").arrangement(Arrangement::Stacked).show(ui);
     });
-    row.group(RibbonGroup::new("review.accessibility", "Accessibility", Icon::Accessibility.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.accessibility", craft::i18n::Word::plain("Accessibility"), Icon::Accessibility.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "accessibility"})))
             .icon(Icon::Accessibility.id())
             .label("Check Accessibility")
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.language", "Language", Icon::Language.id().into()), |ui| {
-        Button::new("Translate")
+    row.group(RibbonGroup::new("review.language", craft::i18n::Word::plain("Language"), Icon::Language.id().into()), |ui| {
+        Button::new(craft::i18n::Word::plain("Translate"))
             .icon(Icon::Translate.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
@@ -36,7 +36,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.compare", "Compare", Icon::Compare.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.compare", craft::i18n::Word::plain("Compare"), Icon::Compare.id().into()), |ui| {
         Button::command("app.compareDialog").icon(Icon::Compare.id()).label("Compare").arrangement(Arrangement::Stacked).show(ui);
         let comparing = commands::resolve(ui.ctx(), "review.endCompare").enabled;
         Button::command(CommandRef::with_params("review.accept", json!({"all": true})))
@@ -52,7 +52,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let _ = commands::fire(ui.ctx(), CommandRef::with_params("view.pane", json!({"pane": null})), commands::FireSource::Pointer);
         }
     });
-    row.group(RibbonGroup::new("review.comments", "Comments", Icon::ShowComments.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.comments", craft::i18n::Word::plain("Comments"), Icon::ShowComments.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
             .icon(Icon::NewComment.id())
             .label("New Comment")

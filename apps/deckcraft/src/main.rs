@@ -93,6 +93,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
         version: env!("CARGO_PKG_VERSION"),
     })
     .icon_png(ICON_128)
+    .i18n(deckcraft_ui_egui::i18n::catalog())
     .files(Arc::new(service))
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());

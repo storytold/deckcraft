@@ -8,7 +8,7 @@ use craft::ui::layout_components::Stack;
 
 /// Opens the slide show's start, setup, rehearsal and playback controls.
 pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("slideShow.start", "Start", Icon::PlayFromStart.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.start", craft::i18n::Word::plain("Start"), Icon::PlayFromStart.id().into()), |ui| {
         Button::command("show.start").icon(Icon::PlayFromStart.id()).label("Play from Start").arrangement(Arrangement::Stacked).show(ui);
         Button::command("show.fromCurrent")
             .icon(Icon::PlayFromCurrent.id())
@@ -22,7 +22,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.setup", "Set Up", Icon::SetUpShow.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.setup", craft::i18n::Word::plain("Set Up"), Icon::SetUpShow.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "setupShow"})))
             .icon(Icon::SetUpShow.id())
             .label("Set Up Slide Show")
@@ -30,20 +30,20 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         ToggleButton::command("slide.hide").icon(Icon::HideSlide.id()).label("Hide Slide").arrangement(Arrangement::Stacked).show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.rehearse", "Rehearse", Icon::RehearseTimings.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.rehearse", craft::i18n::Word::plain("Rehearse"), Icon::RehearseTimings.id().into()), |ui| {
         Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
             .icon(Icon::RehearseTimings.id())
             .label("Rehearse Timings")
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        Button::new("Record")
+        Button::new(craft::i18n::Word::plain("Record"))
             .icon(Icon::Record.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
             .tooltip(TooltipSpec::new("Record").disabled_text("Recording narration needs audio capture (coming soon)"))
             .show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.options", "Show Options", Icon::SetUpShow.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.options", craft::i18n::Word::plain("Show Options"), Icon::SetUpShow.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             let timings = app.session.active().is_none_or(|d| d.doc.show.use_timings);
             let output = Checkbox::new(Bind::given(timings)).label("Use Timings").show(ui);
@@ -66,8 +66,8 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 /// Opens rehearsal recording and its help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
-        Button::new("Cameo")
+    row.group(RibbonGroup::new("record.start", craft::i18n::Word::plain("Start"), Icon::Record.id().into()), |ui| {
+        Button::new(craft::i18n::Word::plain("Cameo"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
@@ -85,8 +85,8 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
-        if Button::new("Learn More").icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+    row.group(RibbonGroup::new("record.help", craft::i18n::Word::plain("Learn More"), Icon::Help.id().into()), |ui| {
+        if Button::new(craft::i18n::Word::plain("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);
         }
     });

@@ -30,6 +30,8 @@ use crate::state::Brightness;
 pub(crate) struct PrefDraft {
     dark: bool,
     ui_scale: f64,
+    #[serde(default)]
+    language: crate::i18n::InterfaceLanguage,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
     smart_guides: bool,
@@ -81,6 +83,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
         ui_scale: f64::from(app.ui.ui_scale),
+        language: app.ui.interface_language,
         units: prefs.units,
         smart_guides: prefs.smart_guides,
         snap_to_grid: prefs.snap_to_grid,
@@ -107,6 +110,9 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     let scale = draft.ui_scale as f32;
     if app.ui.ui_scale != scale {
         app.ui.ui_scale = scale;
+    }
+    if app.ui.interface_language != draft.language {
+        app.ui.interface_language = draft.language;
     }
     let prefs = &mut app.session.prefs;
     macro_rules! assign {
@@ -215,6 +221,15 @@ impl PreferencesModel for PreferencesDialog {
             vec![
                 RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
                 RowSpec::new("uiScale", "Interface size", RowKind::Custom),
+                RowSpec::new(
+                    "language",
+                    "Interface language",
+                    RowKind::choice(
+                        d.language.code(),
+                        vec![Entry::new("system", "System"), Entry::new("pt-br", "Português (Brasil)"), Entry::new("en", "English")],
+                    ),
+                )
+                .pills(true),
                 RowSpec::new(
                     "units",
                     "Measurement units",
@@ -430,7 +445,7 @@ pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut Dia
 }
 
 /// Applies live settings and restores opening values for every external or window Cancel path.
-pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
+pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     for action in host.take_actions(dialog_id("preferences")) {
         match app.run("text.autocorrect", action) {
             Ok(reply) => {
@@ -459,6 +474,14 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
                 }
             }
             _ => {}
+        }
+    }
+    if app.host.i18n().is_some() {
+        let wanted = crate::i18n::resolve_lang(&app.host, app.ui.interface_language);
+        if app.host.lang() != wanted {
+            let updated = app.host.with_lang(wanted);
+            updated.clone().install(ctx);
+            app.host = updated;
         }
     }
 }

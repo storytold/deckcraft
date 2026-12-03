@@ -49,7 +49,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             })
             .full_width(),
         ];
-        ParamDialog::new("symbol", "Symbol", params)
+        ParamDialog::new("symbol", craft::i18n::Word::plain("Symbol"), params)
             .layout(ParamLayout::Document)
             .caption_column(true)
             .close_unchanged(true)

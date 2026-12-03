@@ -31,7 +31,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .map(|(i, (name, paint))| GalleryItem { key: i, label: name.clone().into(), face: GalleryFace::Paint(&**paint) })
         .collect();
     let selected = names.iter().position(|n| *n == current);
-    row.group(RibbonGroup::new("themes", "Themes", Icon::Themes.id().into()), |ui| {
+    row.group(RibbonGroup::new("themes", craft::i18n::Word::plain("Themes"), Icon::Themes.id().into()), |ui| {
         let mut more_pick = None;
         let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             if let Some(i) = grid_pick(ui, TileGrid::new("Themes").card_columns(4), themes.len(), selected, |i| {
@@ -68,7 +68,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enumerate()
             .map(|(i, (th, paint))| GalleryItem { key: i, label: th.colors.name.clone().into(), face: GalleryFace::Paint(&**paint) })
             .collect();
-        row.group(RibbonGroup::new("variants", "Variants", Icon::Themes.id().into()), |ui| {
+        row.group(RibbonGroup::new("variants", craft::i18n::Word::plain("Variants"), Icon::Themes.id().into()), |ui| {
             if let Some(index) = Gallery::new("Variants", &items, current.as_ref())
                 .tiles(4, 2)
                 .aspect(ThumbAspect::new(3, 2))
@@ -80,9 +80,13 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     }
-    row.group(RibbonGroup::new("theme-options", "Customize", Icon::Colors.id().into()), |ui| {
+    row.group(RibbonGroup::new("theme-options", craft::i18n::Word::plain("Customize"), Icon::Colors.id().into()), |ui| {
         ui.horizontal(|ui| {
-            let button = Button::new("Colors").icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            let button = Button::new(craft::i18n::Word::plain("Colors"))
+                .icon(Icon::Colors.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
             Menu::new("Colors").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for (i, cs) in deckcraft_model::theme::builtin_color_schemes().into_iter().enumerate() {
                     let colors = cs.colors;
@@ -99,22 +103,30 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         let _ = app.run("design.colors", json!({"name": cs.name}));
                     }
                 }
-                if MenuItem::new("Customize Colors…").show(ui).ran {
+                if MenuItem::new(craft::i18n::Word::plain("Customize Colors…")).show(ui).ran {
                     let _ = app.run("design.colors", json!({}));
                 }
             });
-            let button = Button::new("Fonts").icon(Icon::Fonts.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            let button = Button::new(craft::i18n::Word::plain("Fonts"))
+                .icon(Icon::Fonts.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
             Menu::new("Fonts").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for fs in deckcraft_model::theme::builtin_font_schemes() {
                     if MenuItem::new(fs.name.clone()).detail(format!("{} / {}", fs.major.latin, fs.minor.latin)).show(ui).ran {
                         let _ = app.run("design.fonts", json!({"name": fs.name}));
                     }
                 }
-                if MenuItem::new("Customize Fonts…").show(ui).ran {
+                if MenuItem::new(craft::i18n::Word::plain("Customize Fonts…")).show(ui).ran {
                     let _ = app.run("design.fonts", json!({}));
                 }
             });
-            let button = Button::new("Effects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            let button = Button::new(craft::i18n::Word::plain("Effects"))
+                .icon(Icon::ShapeEffects.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
             Menu::new("Effects").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for fs in deckcraft_model::theme::builtin_format_schemes() {
                     if MenuItem::new(fs.name.clone()).show(ui).ran {
@@ -122,8 +134,11 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     }
                 }
             });
-            let button =
-                Button::new("Background\nStyles").icon(Icon::BackgroundStyles.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            let button = Button::new(craft::i18n::Word::plain("Background\nStyles"))
+                .icon(Icon::BackgroundStyles.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
             Menu::new("Background Styles").opened_by(&button.response, Trigger::Click).show(ui, |ui, cx| {
                 let scheme = app.color_scheme();
                 let slots = [
@@ -153,22 +168,26 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
                     cx.request_close();
                 }
-                if MenuItem::new("Reset Slide Background").show(ui).ran {
+                if MenuItem::new(craft::i18n::Word::plain("Reset Slide Background")).show(ui).ran {
                     let _ = app.run("design.background", json!({"reset": true}));
                 }
             });
         });
     });
-    row.group(RibbonGroup::new("slide-size", "Slide Size", Icon::SlideSize.id().into()), |ui| {
+    row.group(RibbonGroup::new("slide-size", craft::i18n::Word::plain("Slide Size"), Icon::SlideSize.id().into()), |ui| {
         ui.horizontal(|ui| {
-            let button = Button::new("Slide\nSize").icon(Icon::SlideSize.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            let button = Button::new(craft::i18n::Word::plain("Slide\nSize"))
+                .icon(Icon::SlideSize.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
             Menu::new("Slide Size").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for (label, preset) in [("Standard (4:3)", "standard"), ("Widescreen (16:9)", "widescreen")] {
                     if MenuItem::new(label).show(ui).ran {
                         let _ = app.run("design.slideSize", json!({"preset": preset}));
                     }
                 }
-                if MenuItem::new("Page Setup…").show(ui).ran {
+                if MenuItem::new(craft::i18n::Word::plain("Page Setup…")).show(ui).ran {
                     app.open_dialog("slideSize", json!({}));
                 }
             });
@@ -179,7 +198,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
         });
     });
-    row.group(RibbonGroup::new("designer", "Design Ideas", Icon::DesignIdeas.id().into()), |ui| {
+    row.group(RibbonGroup::new("designer", craft::i18n::Word::plain("Design Ideas"), Icon::DesignIdeas.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "designer"})))
             .label("Design\nIdeas")
             .icon(Icon::DesignIdeas.id())

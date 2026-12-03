@@ -30,7 +30,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             _ => None,
         })
     });
-    row.group(RibbonGroup::new("table.options", "Table Style Options", Icon::Borders.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.options", craft::i18n::Word::plain("Table Style Options"), Icon::Borders.id().into()), |ui| {
         let flags = table.as_ref().map(|t| [t.first_row, t.first_col, t.last_row, t.last_col, t.band_row, t.band_col]).unwrap_or_default();
         let options = [
             ("Header Row", "headerRow", flags[0]),
@@ -52,7 +52,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     });
-    row.group(RibbonGroup::new("table.styles", "Table Styles", Icon::QuickStyles.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.styles", craft::i18n::Word::plain("Table Styles"), Icon::QuickStyles.id().into()), |ui| {
         let styles = deckcraft_model::table::table_styles();
         let sc = app.color_scheme();
         let current = table.as_ref().map(|t| t.style.clone()).unwrap_or_default();
@@ -95,7 +95,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(pick) = take_color_answer(app, shading_key) {
         apply_shading(app, pick);
     }
-    row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.shading", craft::i18n::Word::plain("Shading"), Icon::Shading.id().into()), |ui| {
         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
         // A small swatch split on the group's top row, as the font colour's.
@@ -118,8 +118,8 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(Some(color)) = take_color_answer(app, pen_key) {
         app.table_pen["color"] = cref_param(&color);
     }
-    row.group(RibbonGroup::new("table.borders", "Borders", Icon::Borders.id().into()), |ui| {
-        let opener = Button::new("Borders")
+    row.group(RibbonGroup::new("table.borders", craft::i18n::Word::plain("Borders"), Icon::Borders.id().into()), |ui| {
+        let opener = Button::new(craft::i18n::Word::plain("Borders"))
             .icon(Icon::Borders.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -175,7 +175,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         });
     });
-    row.group(RibbonGroup::new("table.draw", "Draw Borders", Icon::Pencil.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.draw", craft::i18n::Word::plain("Draw Borders"), Icon::Pencil.id().into()), |ui| {
         for (icon, label, kind) in draw_borders() {
             ToggleButton::command(states::tool_ref(&kind, true)).icon(icon.id()).label(label).arrangement(Arrangement::Stacked).show(ui);
         }
@@ -242,8 +242,8 @@ fn paint_table_style(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraf
 
 /// Opens table row, column, merge, distribution and cell alignment controls.
 pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("table.rows", "Rows & Columns", Icon::InsertAbove.id().into()), |ui| {
-        let opener = Button::new("Delete")
+    row.group(RibbonGroup::new("table.rows", craft::i18n::Word::plain("Rows & Columns"), Icon::InsertAbove.id().into()), |ui| {
+        let opener = Button::new(craft::i18n::Word::plain("Delete"))
             .icon(Icon::DeleteTable.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -265,18 +265,18 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             Button::command(id).icon(icon.id()).label(label).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    row.group(RibbonGroup::new("table.merge", "Merge", Icon::MergeCells.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.merge", craft::i18n::Word::plain("Merge"), Icon::MergeCells.id().into()), |ui| {
         for (icon, label, id) in [(Icon::MergeCells, "Merge\nCells", "table.merge"), (Icon::SplitCells, "Split\nCells", "table.split")] {
             Button::command(id).icon(icon.id()).label(label).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    row.group(RibbonGroup::new("table.distribute", "Cell Size", Icon::DistributeV.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.distribute", craft::i18n::Word::plain("Cell Size"), Icon::DistributeV.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             Button::command("table.distributeRows").icon(Icon::DistributeV.id()).label("Distribute Rows").show(ui);
             Button::command("table.distributeColumns").icon(Icon::DistributeH.id()).label("Distribute Columns").show(ui);
         });
     });
-    row.group(RibbonGroup::new("table.alignment", "Alignment", Icon::AlignLeft.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.alignment", craft::i18n::Word::plain("Alignment"), Icon::AlignLeft.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 for (icon, label, id) in [
@@ -294,7 +294,10 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         .tooltip(format!("Align text to the {position} of the cell"))
                         .show(ui);
                 }
-                let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
+                let opener = Button::new(craft::i18n::Word::plain("Cell Margins"))
+                    .trailing_icon(DisclosureGlyph::menu_button())
+                    .popup(PopupKind::Menu)
+                    .show(ui);
                 Menu::new("Cell Margins").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
                     for (label, preset) in [("Normal", "normal"), ("None", "none"), ("Narrow", "narrow"), ("Wide", "wide")] {
                         if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset}))).label(label).show(ui).ran {
