@@ -459,6 +459,14 @@ impl StackDialog for PreferencesDialog {
                 return Ok(());
             }
         }
+        if field == "language" {
+            let requested = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            let Some(choice) = crate::i18n::choice(requested) else {
+                return Err(FieldRefusal::Rejects(&value).message(field));
+            };
+            self.draft.language = choice;
+            return self.apply();
+        }
         set_serde_field(&mut self.draft, field, value)?;
         if field == "uiScale" {
             self.scale_shown = self.draft.ui_scale;

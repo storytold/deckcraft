@@ -149,6 +149,16 @@ mod tests {
     }
 
     #[test]
+    fn saved_language_is_normalized_to_a_valid_choice() {
+        let normalize = |language: &str| UiState { language: language.into(), ..Default::default() }.sanitized().language;
+        assert_eq!(normalize("ja"), "auto");
+        assert_eq!(normalize("zh-TW"), "zh-hant");
+        assert_eq!(normalize("auto"), "auto");
+        assert_eq!(normalize(""), "auto");
+        assert_eq!(normalize(&"x".repeat(100)), "auto");
+    }
+
+    #[test]
     fn the_window_opens_with_hostile_saved_state() -> TestResult {
         let hostile = DeckSettings {
             ui: UiState {

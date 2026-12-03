@@ -1,5 +1,7 @@
 //! Preferences applies live and restores its opening settings through both Cancel paths.
 
+use std::sync::Arc;
+
 use deckcraft_engine::Session;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, Node};
@@ -39,6 +41,22 @@ fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
 fn set(h: &mut Harness<'_, SlideApp>, field: &str, value: Value) {
     request(h, "ui.dialog.set", json!({ "dialog": "top", "field": field, "value": value }));
     h.run_steps(1);
+}
+
+fn try_set(h: &mut Harness<'_, SlideApp>, field: &str, value: Value) -> Result<Value, String> {
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({ "dialog": "top", "field": field, "value": value }))
+        .expect("ui.dialog.set must reply")
+}
+
+/// Preferences with the interface catalogs on the host, as the desktop app builds it.
+fn translated_options() -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |platform| {
+        platform.host = craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: "DeckCraft", version: "0" })
+            .files(Arc::new(craft::host::ScriptedFiles::new()))
+            .i18n(Arc::clone(crate::i18n::catalogs()))
+            .build();
+    })
 }
 
 /// Omitting any editing setting from the live writer or the opening snapshot loses either its preview or its rollback.
@@ -153,4 +171,71 @@ fn autocorrect_list_edits_survive_nested_and_preferences_cancel() {
         h.run_steps(2);
         assert_eq!(h.state().session.prefs.ac_entries.iter().any(|(key, _)| key == from), !remove, "neither Cancel undoes list edits");
     }
+}
+
+/// Setting language through the dialog API rejects an unavailable tag and canonicalizes a valid alias
+/// to the same choice `app.language` would store.
+#[test]
+fn preferences_language_set_rejects_unavailable_and_canonicalizes_aliases() {
+    let mut h = translated_options();
+    // The embedded faces without craft-fonts have no Han glyphs; the stored choice is what's checked.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.state_mut().run("app.language", json!({ "lang": "en" })).unwrap();
+    h.run_steps(2);
+    let expected = h.state_mut().run("app.language", json!({ "lang": "zh-TW" })).unwrap();
+    assert_eq!(expected["language"], "zh-hant");
+    h.state_mut().run("app.language", json!({ "lang": "en" })).unwrap();
+    h.run_steps(2);
+
+    open_options(&mut h);
+    let refused = try_set(&mut h, "language", json!("ja"));
+    assert!(refused.is_err(), "an unavailable tag is refused: {refused:?}");
+    assert!(refused.unwrap_err().contains("language"), "the refusal names the field");
+    assert_eq!(h.state().ui.language, "en", "the draft is left unchanged");
+
+    try_set(&mut h, "language", json!("zh-TW")).expect("a valid alias is accepted");
+    h.run_steps(1);
+    assert_eq!(h.state().ui.language, expected["language"], "the dialog stores the same choice as app.language");
+}
+
+/// An unrecognized saved language is normalized on load, so Cancel can restore the opening choice.
+#[test]
+fn cancel_restores_a_normalized_saved_language() {
+    let path = std::env::temp_dir().join(format!("deckcraft-prefs-lang-{}-{}", std::process::id(), "cancel"));
+    if path.exists() {
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+    std::fs::create_dir_all(&path).unwrap();
+    let mut settings = crate::settings::DeckSettings::default();
+    settings.ui.language = "ja".into();
+    let (mut store, _) = craft::settings::SettingsStore::open_with(craft::settings::OpenOptions::new(craft::settings::Location::Dir(path.clone())));
+    store.set(settings);
+    store.flush().unwrap();
+    drop(store);
+
+    let mut h = crate::test_harness::harness_with(
+        Session::with_new(),
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        |platform| {
+            platform.host = craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: "DeckCraft", version: "0" })
+                .files(Arc::new(craft::host::ScriptedFiles::new()))
+                .i18n(Arc::clone(crate::i18n::catalogs()))
+                .build();
+            platform.settings = craft::settings::Location::Dir(path.clone());
+        },
+    );
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.language, "auto", "the opening choice is a valid language");
+
+    open_options(&mut h);
+    try_set(&mut h, "language", json!("zh-hant")).expect("an offered language applies");
+    h.run_steps(1);
+    assert_eq!(h.state().ui.language, "zh-hant");
+    request(&mut h, "ui.dialog.cancel", json!({ "dialog": "top" }));
+    h.run_steps(1);
+    assert_eq!(h.state().ui.language, "auto", "Cancel restores the normalized opening choice");
+    drop(h);
+    let _ = std::fs::remove_dir_all(path);
 }

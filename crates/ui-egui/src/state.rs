@@ -161,9 +161,8 @@ impl UiState {
         if !short(&self.format_tab) {
             self.format_tab = d.format_tab;
         }
-        if !short(&self.language) || self.language.is_empty() {
-            self.language = d.language;
-        }
+        // Unknown or over-long tags become `auto`; aliases (`zh-TW`) become the offered code.
+        self.language = if short(&self.language) { crate::i18n::choice(&self.language).unwrap_or(d.language) } else { d.language };
         self.pane = self.pane.filter(short);
         self.recent.retain(|p| !p.is_empty() && p.len() <= 4096 && !p.contains('\0'));
         self.recent.dedup();
