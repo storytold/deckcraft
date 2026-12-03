@@ -1839,7 +1839,7 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
         craft_pptx::ShapeKind::Ink { strokes } => deckcraft_model::ShapeKind::Ink {
             strokes: strokes
                 .into_iter()
-                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter, at_ms: 0 })
+                .map(|s| deckcraft_model::InkStroke { points: s.points, color: s.color, width: s.width, highlighter: s.highlighter, at_ms: None })
                 .collect(),
         },
         craft_pptx::ShapeKind::Model3d { media, poster } => {
