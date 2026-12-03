@@ -124,15 +124,18 @@ fn a_short_layout_list_fits_without_scrolling() {
 fn a_scrollbar_click_keeps_the_layout_gallery_open() {
     let (mut h, _) = harness_with_layouts(76);
     click(&mut h, "Layout options");
+    // "Title Slide" also labels a node in the slide thumbnail pane at the left; the gallery tile is
+    // the right-most one, and the gallery scrollbar is the one to the right of that tile.
+    let tile_x = h.query_all_by_label("Title Slide").map(|n| n.rect().min.x).fold(f32::MIN, f32::max);
     let at = {
-        let bar = h.query_all_by_role(Role::ScrollBar).last().expect("the layout scrollbar");
+        let bar = h.query_all_by_role(Role::ScrollBar).find(|b| b.rect().min.x > tile_x).expect("the layout gallery scrollbar");
         bar.rect().center()
     };
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(3);
-    assert!(h.query_by_label("Title Slide").is_some(), "the layout gallery stays open after a scrollbar click");
+    assert!(h.query_all_by_label("Title Slide").any(|n| n.rect().min.x >= tile_x - 1.0), "the layout gallery stays open after a scrollbar click");
 }
 
 #[test]
