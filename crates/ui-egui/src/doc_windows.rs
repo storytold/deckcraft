@@ -114,8 +114,8 @@ pub struct DocWindows {
     quit: Option<Quit>,
 }
 
-/// ⌘Q with several windows: the clean presentations close, then each unsaved one asks in its own window, brought to
-/// the front, one at a time. Cancel stops the quit; once every presentation is answered the app quits.
+/// ⌘Q with several windows: each unsaved presentation asks in its own window, brought to the front, one at a time.
+/// Cancel stops the quit; once every one is answered the rest close and the app quits.
 #[derive(Default)]
 struct Quit {
     /// The presentation being asked about.
@@ -212,10 +212,10 @@ impl DocWindows {
         self.quit.is_some()
     }
 
-    /// Moves a running quit one step, in the app's logic before the windows are drawn: closes the clean
-    /// presentations, makes the next unsaved one active (its window comes forward when drawn), asks in its window once
-    /// it is in front, and when its question ends with the presentation still open (Cancel, a cancelled Save As)
-    /// stops. With nothing left it asks the main window to close, and the app quits.
+    /// Moves a running quit one step, in the app's logic before the windows are drawn: makes the next unsaved
+    /// presentation active (its window comes forward when drawn), asks in its window once it is in front, and when its
+    /// question ends with the presentation still open (Cancel, a cancelled Save As) stops. With none left unsaved it
+    /// closes the rest and asks the main window to close, and the app quits.
     pub(crate) fn step_quit(&mut self, app: &mut SlideApp, ctx: &egui::Context) {
         let Some(quit) = &mut self.quit else { return };
         ctx.request_repaint();
@@ -230,20 +230,23 @@ impl DocWindows {
                 }
                 return;
             }
+            // The question ended with the presentation open (Cancel, a cancelled Save As): the quit stops.
             if !self.with_window(app, uid, |app| app.dialogs.closing.is_some()) {
                 self.quit = None;
             }
             return;
         }
-        while let Some(i) = app.session.documents().iter().position(|doc| !doc.is_dirty()) {
-            app.session.close_document(i);
-        }
-        let next = app.session.documents().first().map(|doc| doc.uid);
-        *quit = Quit { asking: next, asked: false };
+        // The clean presentations close only once every unsaved one is answered: closing the main window's one earlier
+        // moves another presentation into the main window and takes the question's window away under it.
+        let next = app.session.documents().iter().position(|doc| doc.is_dirty());
+        *quit = Quit { asking: next.map(|i| app.session.documents()[i].uid), asked: false };
         match next {
-            Some(_) => app.session.set_active(0),
+            Some(i) => app.session.set_active(i),
             None => {
                 self.quit = None;
+                while !app.session.documents().is_empty() {
+                    app.session.close_document(0);
+                }
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
         }
@@ -408,8 +411,87 @@ mod tests {
         assert_eq!(h.state_mut().session.active().map(|doc| doc.uid), Some(uids[0]), "⇧⌘` goes back");
     }
 
-    /// ⌘Q with several windows quits: the clean presentation closes, each unsaved one asks in its own window in turn,
-    /// Cancel stops the quit, and once every one is answered the main window is asked to close.
+    /// The open presentations, those whose window is asking, and those with a window of their own.
+    fn quit_state(h: &mut egui_kittest::Harness<'static, SlideApp>) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+        let mut windows = take_windows(h);
+        let app = h.state_mut();
+        let open: Vec<u64> = app.session.documents().iter().map(|doc| doc.uid).collect();
+        let asking = open.iter().copied().filter(|&uid| windows.with_window(app, uid, |app| app.dialogs.closing.is_some())).collect();
+        let others = windows.others();
+        app.doc_windows = Some(windows);
+        (open, asking, others)
+    }
+
+    fn press_quit(h: &mut egui_kittest::Harness<'static, SlideApp>) {
+        h.state_mut().doc_windows.as_mut().expect("windows").start_quit();
+        h.run_steps(4);
+    }
+
+    /// Opens one more presentation after the main window's, in a window of its own, edits the ones `dirty` names (0
+    /// the main window's, 1 the other) and leaves the other one active.
+    fn main_and_other(dirty: [bool; 2]) -> (egui_kittest::Harness<'static, SlideApp>, [u64; 2]) {
+        let mut h = two_presentations();
+        h.state_mut().run("file.new", json!({})).expect("new presentation");
+        h.run();
+        let uids: Vec<u64> = h.state_mut().session.documents().iter().map(|doc| doc.uid).collect();
+        for (i, edit) in dirty.into_iter().enumerate() {
+            if edit {
+                h.state_mut().session.set_active(i);
+                h.state_mut().run("slide.new", json!({})).expect("an edit");
+            }
+        }
+        h.state_mut().session.set_active(1);
+        h.run_steps(2);
+        assert_eq!(h.state_mut().doc_windows.as_ref().expect("windows").others(), vec![uids[1]], "the second has a window of its own");
+        (h, [uids[0], uids[1]])
+    }
+
+    /// The owner's bug: ⌘Q with a clean presentation in the main window and an unsaved one in front in its own window
+    /// closed the clean one first, which moved the unsaved one into the main window and took its sheet's window away;
+    /// the question vanished unanswered and the quit stayed stuck. Now the question stays in its window, nothing
+    /// closes until it is answered, and Don't Save quits.
+    #[test]
+    fn quit_keeps_the_question_in_its_window_until_answered() {
+        let (mut h, [a, b]) = main_and_other([false, true]);
+        press_quit(&mut h);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![b], vec![b]), "B asks in its own window; A stays open meanwhile");
+        h.run_steps(4);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![b], vec![b]), "the question stays up");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
+        h.run_steps(4);
+        assert!(h.state_mut().session.documents().is_empty(), "every presentation closes");
+        assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting(), "the app quits");
+    }
+
+    /// Cancel stops the quit and leaves both presentations open; the next ⌘Q asks again.
+    #[test]
+    fn cancel_stops_the_quit_and_the_next_quit_asks_again() {
+        let (mut h, [a, b]) = main_and_other([false, true]);
+        press_quit(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+        h.run_steps(4);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![], vec![b]), "Cancel stops the quit");
+        assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting());
+        press_quit(&mut h);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![b], vec![b]), "a second ⌘Q asks again");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
+        h.run_steps(4);
+        assert!(h.state_mut().session.documents().is_empty() && !h.state_mut().doc_windows.as_ref().expect("windows").quitting());
+    }
+
+    /// The reverse: the main window's presentation is unsaved and the other window's clean.
+    #[test]
+    fn quit_asks_in_the_main_window_when_its_presentation_is_the_unsaved_one() {
+        let (mut h, [a, b]) = main_and_other([true, false]);
+        press_quit(&mut h);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![a], vec![b]), "A asks in the main window");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
+        h.run_steps(4);
+        assert!(h.state_mut().session.documents().is_empty() && !h.state_mut().doc_windows.as_ref().expect("windows").quitting());
+    }
+
+    /// ⌘Q with several unsaved windows asks each in its own window in turn; Cancel stops the quit, and once every one
+    /// is answered every presentation closes.
     #[test]
     fn quit_asks_each_unsaved_window_in_turn() {
         let mut h = two_presentations();
@@ -423,29 +505,16 @@ mod tests {
             h.state_mut().session.set_active(i);
             h.state_mut().run("slide.new", json!({})).expect("an edit");
         }
-        let asking = |h: &mut egui_kittest::Harness<'static, SlideApp>| {
-            let mut windows = take_windows(h);
-            let app = h.state_mut();
-            let open: Vec<u64> = app.session.documents().iter().map(|doc| doc.uid).collect();
-            let asking: Vec<u64> = open.iter().copied().filter(|&uid| windows.with_window(app, uid, |app| app.dialogs.closing.is_some())).collect();
-            app.doc_windows = Some(windows);
-            (open, asking)
-        };
-        let quit = |h: &mut egui_kittest::Harness<'static, SlideApp>| {
-            h.state_mut().doc_windows.as_mut().expect("windows").start_quit();
-            h.run_steps(4);
-        };
-        quit(&mut h);
-        assert_eq!(asking(&mut h), (uids[1..].to_vec(), vec![uids[1]]), "the clean one closed; the first unsaved one asks");
-        // Cancel: the question goes and the quit stops.
+        press_quit(&mut h);
+        assert_eq!(quit_state(&mut h).1, vec![uids[1]], "the first unsaved one asks");
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
         h.run_steps(4);
-        assert_eq!(asking(&mut h), (uids[1..].to_vec(), vec![]), "Cancel stops the quit");
+        assert_eq!(quit_state(&mut h).1, Vec::<u64>::new(), "Cancel stops the quit");
         assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting());
-        // Don't Save on each in turn.
-        quit(&mut h);
+        press_quit(&mut h);
         for (k, &uid) in uids[1..].iter().enumerate() {
-            assert_eq!(asking(&mut h).1, vec![uid], "presentation {k} asks in its window");
+            assert_eq!(quit_state(&mut h).1, vec![uid], "presentation {k} asks in its window");
+            assert!(quit_state(&mut h).0.contains(&uids[0]), "the clean one waits for the answers");
             h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
             h.run_steps(4);
         }
