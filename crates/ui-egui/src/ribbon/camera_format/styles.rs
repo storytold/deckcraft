@@ -2,16 +2,14 @@
 //! All Slides, Camera Shape, Camera Border, Camera Effects and Format Object. A style is plain
 //! DrawingML on the picture, so every other picture command keeps working on a styled cameo.
 
-use super::super::galleries::{effects_menu, outline_menu, shapes_gallery};
-use super::super::{
-    Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, enabled, group, json, pos2, rows, run, scheme, small, small_button_ex,
-    vec2, widgets,
-};
+use super::galleries::{effects_menu, outline_menu, shapes_gallery};
+use super::{enabled, group, rows, run, scheme, small, small_button_ex, widgets};
+use super::super::{Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, json, pos2, vec2};
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 
 const TILE: egui::Vec2 = vec2(36.0, 34.0);
 
-pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
+pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
     // Empty means "no preset tile matches", which covers both No Style and a hand-picked
     // border or effect: highlighting No Style for those would be wrong.
     let current = app.session.active().and_then(|d| d.selected_shapes().iter().find(|sh| sh.is_cameo()).and_then(|sh| style_of(sh))).unwrap_or("");
@@ -26,7 +24,7 @@ pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
             small(app, ui, Icon::ApplyToAll, "Apply to All Slides", "camera.applyToAll", json!({"ids": ids}));
             let r = widgets::small_button(ui, Icon::Shapes, "Camera Shape", en, false);
             egui::Popup::menu(&r).show(|ui| {
-                if let Some(p) = shapes_gallery(ui) {
+                if let Some(p) = shapes_gallery(ui, cx) {
                     // The drawing tools' gallery also lists freeform shapes; a Cameo can only take
                     // a preset `shape.change` knows.
                     submit_camera_shape(app, p, &ids);
@@ -36,7 +34,7 @@ pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
         });
         rows(ui, |ui| {
             let r = widgets::small_button(ui, Icon::ShapeEffects, "Camera Effects", en, false);
-            egui::Popup::menu(&r).show(|ui| effects_menu(app, ui, &ids));
+            egui::Popup::menu(&r).show(|ui| effects_menu(app, ui, cx, &ids));
             small(app, ui, Icon::FormatBackground, "Format Object…", "view.pane", json!({"pane": "format"}));
         });
     });
@@ -75,7 +73,7 @@ fn camera_border(app: &mut SlideApp, ui: &mut Ui, enabled: bool, ids: &[u32]) {
     }
     let Some(arrow) = arrow else { return };
     let sc = scheme(app);
-    widgets::arrow_color_popup(&main, &arrow).show(|ui| outline_menu(app, ui, &sc, ids));
+    widgets::arrow_color_popup(&main, &arrow).show(|ui| outline_menu(app, ui, cx, &sc, ids));
 }
 
 /// A gallery tile: the style's shape, frame and shadow over a camera-blue body.

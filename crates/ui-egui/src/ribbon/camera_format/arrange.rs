@@ -5,7 +5,7 @@
 //! shared `arrange.*` commands on the current selection. A multi-selection that holds a Cameo
 //! arranges every selected object, as PowerPoint does.
 
-use super::super::arrange::arrange_group;
+use super::arrange_group;
 use super::super::{SlideApp, Ui};
 
 pub(super) fn arrange_section(app: &mut SlideApp, ui: &mut Ui) {

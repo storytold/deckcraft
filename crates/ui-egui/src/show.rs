@@ -171,6 +171,8 @@ pub struct Show {
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
     media_cues: Vec<(ShapeId, String)>,
+    /// Automatic clips waiting for their slide-start delay: (shape, due time).
+    pub(crate) pending_media: Vec<(ShapeId, f64)>,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -336,6 +338,7 @@ impl Show {
             links: None,
             media_clock: None,
             media_cues: vec![],
+            pending_media: vec![],
             hidden_anchor: None,
         }
     }
@@ -511,6 +514,11 @@ impl Show {
         self.ink_mode = InkMode::Arrow;
     }
 
+
+    /// A Record preview plays the deck's narration even when Play Narrations is off.
+    fn without_narration(&self, doc: &Presentation) -> bool {
+        doc.show.without_narration && !self.recording_preview
+    }
     /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
     fn keeps_recording(&self) -> bool {
         if self.recording_preview {
@@ -1230,4 +1238,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     } else {
         app.set_status("Slide timings recorded.");
     }
+}
+
+/// Whether a clip's autoplay applies with the show's narration policy.
+pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
+    clip.autoplay && !(clip.narration && without_narration)
 }
