@@ -78,9 +78,31 @@ const LINE_TRANSPARENCY_SOLID_ONLY: &str = "Transparency applies to solid lines"
 
 /// Format Shape ▸ Line's Transparency row. `shape.line {transparency}` changes a solid line (an
 /// automatic one through its effective color); a gradient, pattern or picture line shows the row
-/// disabled.
+/// disabled. A group with no line of its own shows its first member with a solid line (or, with
+/// none, its first member with a gradient, pattern or picture line), since `shape.line` on a
+/// group formats its members; members whose lines are not solid keep them, and the row says so.
 fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
-    let effective_line = app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_line_fill(&st.doc, &st.selection, sh));
+    let (sh, effective_line, skips_members) = {
+        let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_line_fill(&st.doc, &st.selection, s));
+        let own = sh.line.as_ref().and_then(|l| l.fill.as_ref());
+        let (mut solid, mut other) = (None, None);
+        if sh.is_group() && own.is_none() {
+            deckcraft_model::walk(sh.children(), &mut |m, _| {
+                if m.is_group() {
+                    return;
+                }
+                let e = effective(m);
+                match m.line.as_ref().and_then(|l| l.fill.as_ref()).or(e.as_ref()) {
+                    Some(Fill::Solid { .. }) if solid.is_none() => solid = Some((m, e)),
+                    Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_)) if other.is_none() => other = Some((m, e)),
+                    _ => {}
+                }
+            });
+        }
+        let skips = solid.is_some() && other.is_some();
+        let (m, e) = solid.or(other).unwrap_or_else(|| (sh, effective(sh)));
+        (m, e, skips)
+    };
     let effective_line = effective_line.as_ref();
     let line_fill = sh.line.as_ref().and_then(|l| l.fill.as_ref());
     let Some(seed) = line_transparency_percent(line_fill, effective_line) else {
@@ -96,6 +118,9 @@ fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         && let Some(value) = fill_transparency_to_apply(shown as f32, seed)
     {
         run(app, "shape.line", json!({"transparency": value}));
+    }
+    if skips_members {
+        Text::new(Word::plain(LINE_TRANSPARENCY_SOLID_ONLY)).shade(Shade::Muted).show(ui);
     }
 }
 

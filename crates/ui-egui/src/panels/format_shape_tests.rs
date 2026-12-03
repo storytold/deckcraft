@@ -235,9 +235,8 @@ fn slide_background_fill_is_a_fill_option() -> TestResult {
         assert_eq!(undo_len(&h)?, undo + 1, "{kind}: one undo step");
         let selected = h.get_by_role_and_label(Role::RadioButton, "Slide background fill");
         assert_eq!(selected.accesskit_node().toggled(), Some(Toggled::True), "{kind}: the displayed radio follows members");
-        // The rectangle's line keeps its Transparency slider; a group has no line.
-        let line_rows = usize::from(kind == "rectangle");
-        assert_eq!(h.query_all_by_role_and_label(Role::Slider, "Transparency").count(), line_rows, "{kind}: only the line's Transparency");
+        // The line keeps its Transparency slider; a group shows its rectangle member's line.
+        assert_eq!(h.query_all_by_role_and_label(Role::Slider, "Transparency").count(), 1, "{kind}: only the line's Transparency");
         assert!(h.query_by_role_and_label(Role::Group, "Gradient").is_none(), "a retained group fill must not expose an editor");
         assert_eq!(shape_fill(&h, shape_id.ok_or("selection has no shape")?)?, Some(Fill::Background));
         if let Some(id) = picture_id {
@@ -339,6 +338,76 @@ fn line_transparency_slider_shows_and_sets_the_lines_transparency() -> TestResul
     h.state_mut().session.execute("shape.line", &json!({"none": true}))?;
     h.run_steps(3);
     assert_eq!(h.query_all_by_role_and_label(Role::Slider, "Transparency").count(), 0, "No line");
+    Ok(())
+}
+
+/// A selected group with no line of its own shows its members' solid line transparency, and the
+/// slider changes each member's line alpha while keeping its color.
+#[test]
+fn line_transparency_slider_sets_a_groups_member_lines() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    session.execute("edit.select", &json!({"ids": [a]}))?;
+    session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    session.execute("edit.select", &json!({"ids": [b]}))?;
+    session.execute("shape.line", &json!({"color": "#0000ff", "transparency": 0.4}))?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    let mut h = pane(session);
+    let members = |h: &Harness<'_, SlideApp>| -> Vec<Option<ColorRef>> {
+        let doc = h.state().session.active().unwrap();
+        doc.selected_shapes()[0]
+            .children()
+            .iter()
+            .map(|m| match m.line.as_ref().and_then(|l| l.fill.as_ref()) {
+                Some(Fill::Solid { color }) => Some(color.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = members(&h);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 40.0).abs() < 0.5), "the group's member lines are 40% transparent, got {shown:?}");
+
+    let rows = h.query_all_by_role_and_label(Role::Slider, "Transparency").count();
+    h.query_all_by_role_and_label(Role::Slider, "Transparency").nth(rows - 1).ok_or("no line Transparency row")?.click();
+    h.run_steps(2);
+    let after = members(&h);
+    assert_eq!(after.len(), 2);
+    for (old, new) in before.iter().zip(&after) {
+        let (old, new) = (old.as_ref().ok_or("member lost its solid line")?, new.as_ref().ok_or("member lost its solid line")?);
+        assert_eq!(old.base, new.base, "a member keeps its own line color");
+        assert!(new.mods.contains(&ColorTransform::Alpha(50_000)), "a member's line takes the new transparency: {new:?}");
+    }
+    Ok(())
+}
+
+/// A group whose first member has No line still shows the row from a later member's solid line.
+#[test]
+fn line_transparency_slider_finds_a_later_solid_member_line() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    session.execute("edit.select", &json!({"ids": [a]}))?;
+    session.execute("shape.line", &json!({"none": true}))?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    session.execute("edit.select", &json!({"ids": [b]}))?;
+    session.execute("shape.line", &json!({"color": "#0000ff", "transparency": 0.4}))?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    let h = pane(session);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 40.0).abs() < 0.5), "the later member's line is 40% transparent, got {shown:?}");
     Ok(())
 }
 
