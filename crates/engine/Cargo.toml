@@ -9,6 +9,9 @@ description = "DeckCraft engine: sessions, undo history, selection, the command 
 workspace = true
 
 [dependencies]
+craft-mime = { workspace = true }
+# Tells EMF from WMF when a picture is inserted (#2392).
+craft-metafile = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-model = { workspace = true }
@@ -18,6 +21,7 @@ deckcraft-render = { workspace = true }
 deckcraft-pdf = { workspace = true }
 deckcraft-format = { workspace = true }
 deckcraft-pptx = { workspace = true }
+deckcraft-ppt = { workspace = true }
 deckcraft-media = { workspace = true }
 deckcraft-screen = { workspace = true }
 serde = { workspace = true }
@@ -33,6 +37,7 @@ tempfile = { workspace = true }
 [dev-dependencies]
 deckcraft-anim = { workspace = true }
 zip = { workspace = true }
+craft-metafile = { workspace = true, features = ["write"] }
 
 # The browser clock for comment timestamps (wasm has no std::time::SystemTime).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

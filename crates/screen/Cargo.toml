@@ -9,7 +9,11 @@ description = "DeckCraft screen capture: the host screen-capture contract and th
 workspace = true
 
 [dependencies]
-deckcraft-h264 = { workspace = true }
-deckcraft-isobmff = { workspace = true }
+# The MP4 muxer and demuxer (craft-libs).
+craft-media = { workspace = true, features = ["isobmff"] }
 thiserror = { workspace = true }
 log = { workspace = true }
+
+[dev-dependencies]
+# The H.264 decoder the encoder tests decode their own output with (craft-libs).
+craft-video = { workspace = true }

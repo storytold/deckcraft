@@ -1,12 +1,21 @@
 use super::{AnimPreview, SlideApp, Value, ViewMode, json, media, preview, show};
+use craft::ui::runtime::{frame, windows::WindowHost};
+use craft::web_host::link::LinkState;
+
+/// The longest a hidden show waits between logic passes, in seconds: a hidden event loop has no
+/// draw to piggyback on, so a delayed repaint is the only thing that keeps its clock ticking.
+const HIDDEN_WAKE_CAP_SECS: f64 = 0.1;
+
+/// Whether a second display can take Presenter View. Like PowerPoint, one display shows only
+/// the slides: the presenter window would open on the same screen, and whichever of the two
+/// windows ends up behind the other stalls the show (the compositor stops pacing a hidden
+/// window). Hosts that can't count displays keep Presenter View.
+pub(crate) fn second_display(ctx: &egui::Context) -> bool {
+    let n = WindowHost::of(ctx).monitors().len();
+    n == 0 || n >= 2
+}
 
 impl SlideApp {
-    /// Whether ⌘A should act on the slide list: always in the sorter, in Normal view once the
-    /// thumbnail pane has been clicked.
-    pub(crate) fn slides_list_focused(&self) -> bool {
-        self.ui.view == ViewMode::Sorter || (self.ui.view == ViewMode::Normal && self.slides_focused)
-    }
-
     /// First slide Play from Start should open: the custom show or range, skipping hidden slides.
     pub fn show_start_index(&self) -> usize {
         self.session.active().and_then(|d| deckcraft_anim::show_order(&d.doc).first().copied()).unwrap_or(0)
@@ -27,52 +36,10 @@ impl SlideApp {
         Ok(Some(from))
     }
 
-    /// Stop the microphone, if the host gave us one. Recording ends through here so a
-    /// half-captured clip is dropped rather than left running.
-    pub(crate) fn stop_mic(&mut self) {
-        if let Some(mic) = self.services.mic.as_mut() {
-            mic.stop();
-        }
-    }
-
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
     pub fn start_show(&mut self, from: usize, reading: bool) {
-        self.anim_preview = None;
-        self.media.stop_owned(media::Owner::Editor);
-        // A show being replaced loses its take: save it if it captured one, then stop the
-        // microphone it started — the new instance knows nothing about that stream, so its
-        // samples would otherwise land on the next show's first slide.
-        if let Some(show) = self.show.take() {
-            let started = show.mic_started();
-            if show.take_captured() {
-                let now = show.command_now();
-                match (self.last_ctx.clone(), self.session.active().map(|d| d.doc.clone())) {
-                    (Some(ctx), Some(doc)) => self.end_show(&ctx, show, &doc, now),
-                    // No window to draw into, or no document to insert into: say the take went.
-                    _ => self.set_status("The recording was not saved: the window or presentation it was made for is gone"),
-                }
-            }
-            if started {
-                self.stop_mic();
-            }
-        }
-        let presenter = self.ui.presenter_view && !reading && self.second_display();
-        if let Some(d) = self.session.active() {
-            self.show_instance = self.show_instance.wrapping_add(1).max(1);
-            let mut show = show::Show::new(&d.doc, from, reading, presenter);
-            show.instance = self.show_instance;
-            show.keep_cursor = self.ui.show_keep_cursor;
-            self.show = Some(show);
-        }
-    }
-
-    /// Whether a second display can take Presenter View. Like PowerPoint, one display shows only
-    /// the slides: the presenter window would open on the same screen, and whichever of the two
-    /// windows ends up behind the other stalls the show (the compositor stops pacing a hidden
-    /// window). Hosts that can't count displays keep Presenter View.
-    fn second_display(&mut self) -> bool {
-        self.services.displays.as_mut().and_then(|f| f()).is_none_or(|n| n >= 2)
+        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
     }
 
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
@@ -122,6 +89,10 @@ impl SlideApp {
             return false;
         }
         let Some(p) = self.anim_preview.as_mut() else { return false };
+        if let Some(t) = p.held {
+            p.elapsed = t;
+            return true;
+        }
         let now = if now.is_finite() { now } else { p.started.unwrap_or(0.0) };
         let start = *p.started.get_or_insert(now);
         let elapsed = p.from + (now - start).max(0.0);
@@ -165,31 +136,10 @@ impl SlideApp {
         }
         self.close_backstage();
         let duration = timeline.total_duration();
-        self.anim_preview = Some(AnimPreview { uid, slide, slide_ptr: ptr, started: None, from: from_secs, elapsed: from_secs, timeline });
+        self.anim_preview =
+            Some(AnimPreview { held: None, uid, slide, slide_ptr: ptr, started: None, from: from_secs, elapsed: from_secs, timeline });
         self.set_status("Previewing animations");
         Ok(json!({"playing": true, "slide": slide, "duration": duration, "from": from_secs}))
-    }
-
-    /// Run the frame's microphone bookkeeping now: a `record.*` command that pauses or stops a
-    /// take between frames must not leave the microphone recording into the next slide.
-    pub(crate) fn sync_record_state(&mut self) {
-        let Some(mut show) = self.show.take() else { return };
-        show::ui::sync_mic(self, &mut show);
-        self.show = Some(show);
-    }
-
-    /// End the show now, through the path its last visible frame uses: close the presenter window,
-    /// stop show-owned media, leave fullscreen and save a take. A hidden show a command ended calls
-    /// this too, so its recording data is never dropped.
-    pub(crate) fn end_show(&mut self, ctx: &egui::Context, mut show: show::Show, doc: &std::sync::Arc<deckcraft_model::Presentation>, now: f64) {
-        if let Some(host) = self.services.presenter.as_mut() {
-            host.close();
-        }
-        self.media.stop_owned(media::Owner::Show);
-        if !show.reading {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
-        show.save_take(self, doc, now);
     }
 
     /// Keep a hidden show playing from logic alone. `run_logic` does not refresh
@@ -197,41 +147,70 @@ impl SlideApp {
     /// and advances from there. A forced hidden paint draws the current state but does not
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
-        let visible = show::viewport_visible(ctx);
+        let visible = WindowHost::of(ctx).visible();
         let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return };
         let Some(show) = self.show.as_mut() else { return };
-        if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !host.is_open()) {
+        if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
             show.presenter_grid = false;
         }
         if visible {
             // A visible logic-only pass (`run_logic`) carries the last full frame's input time.
             // Anchoring that stale time to `now` would move the hidden clock backwards if the
-            // window hides before the next full pass. `show::ui` already records the anchor on
-            // every visible full pass, where `InputState::time` is current.
+            // window hides before the next full pass. The show page body calls
+            // `observe_visible_frame` on every visible full pass with the current pass time.
             return;
         }
         if !show.hidden_started() {
             return;
         }
-        let input_time = ctx.input(|i| i.time);
+        let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
-        // Commands run between passes: a hidden show still needs a current clock for them.
-        show.last_now = show_time;
         let keep = show.advance_hidden(&doc, show_time);
-        let time_driven = show.hidden_time_driven(&doc);
         if !keep {
-            let Some(show) = self.show.take() else { return };
-            let last = show.state.slide;
-            self.end_show(ctx, show, &doc, show_time);
-            let _ = self.run("slide.go", json!({"index": last}));
+            self.show = None;
             return;
         }
-        if time_driven {
-            // A hidden event loop has no draw to piggyback on. A delayed repaint keeps the
-            // logic clock ticking; with no paint request pending eframe services it as a
-            // logic-only pass, not a visible frame.
-            ctx.request_repaint_after_for(std::time::Duration::from_millis(100), ctx.viewport_id());
+        if let Some(deadline) = show.next_wake(&doc, show_time) {
+            // A delayed repaint keeps the logic clock ticking; with no paint request pending
+            // eframe services it as a logic-only pass, not a visible frame.
+            frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
+        }
+    }
+}
+
+impl crate::SlideApp {
+    /// Holds animation preview at a requested time; `None` resumes from the playhead.
+    pub fn hold_anim_preview(&mut self, time: Option<f64>) -> Result<Value, String> {
+        if time.is_some() && self.anim_preview.is_none() {
+            self.start_anim_preview(None)?;
+        }
+        let Some(p) = self.anim_preview.as_mut() else { return Ok(json!({"held": false})) };
+        if let Some(t) = time {
+            let t = t.clamp(0.0, p.timeline.total_duration());
+            p.held = Some(t);
+            p.elapsed = t;
+        } else {
+            p.from = p.elapsed;
+            p.started = None;
+            p.held = None;
+        }
+        Ok(json!({"held": p.held.is_some(), "time": p.elapsed}))
+    }
+}
+
+impl crate::SlideApp {
+    /// Starts a show with an explicit presenter mode.
+    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+        self.anim_preview = None;
+        self.media.stop_owned(media::Owner::Editor);
+        if let Some(d) = self.session.active() {
+            self.show_instance = self.show_instance.wrapping_add(1).max(1);
+            let mut show = show::Show::new(&d.doc, from, reading, false);
+            show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+            show.instance = self.show_instance;
+            show.keep_cursor = self.ui.show_keep_cursor;
+            self.show = Some(show);
         }
     }
 }

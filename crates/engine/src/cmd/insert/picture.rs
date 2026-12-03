@@ -54,6 +54,12 @@ pub fn content_type(name: &str, bytes: &[u8]) -> &'static str {
         "image/bmp"
     } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
         "image/tiff"
+    } else if let Some(kind) = craft_metafile::sniff(bytes) {
+        // The MIME types the PPTX writer saves as `.emf` / `.wmf` parts (#2392).
+        match kind {
+            craft_metafile::Kind::Emf => "image/x-emf",
+            craft_metafile::Kind::Wmf => "image/x-wmf",
+        }
     } else if bytes.starts_with(b"fLaC") {
         "audio/flac"
     } else if bytes.starts_with(b"OggS") {
@@ -91,6 +97,19 @@ pub fn content_type(name: &str, bytes: &[u8]) -> &'static str {
         "audio/aac"
     } else {
         "application/octet-stream"
+    }
+}
+
+/// The audio MIME for a container whose bytes are audio-only, so the PPTX writer stores it as
+/// sound rather than a movie. Video-bearing containers keep their `video/*` type.
+fn audio_content_type(ct: &'static str) -> &'static str {
+    match ct {
+        "video/x-ms-wmv" => "audio/x-ms-wma",
+        "video/mp4" => "audio/mp4",
+        "video/webm" => "audio/webm",
+        "video/ogg" => "audio/ogg",
+        "video/quicktime" => "audio/mp4",
+        _ => ct,
     }
 }
 
@@ -199,6 +218,10 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
         Err(_) if !video && !ct.starts_with("audio/") => return Err(bad(cmd, format!("{name} is not a supported audio file ({ct})"))),
         _ => {}
     }
+    // The extension decides the container's MIME even when the probe finds only an audio stream
+    // (#2390): keep it `audio/*` so the writer stores sound, not a movie. The validation above
+    // still uses the original `ct`, because an unreadable file has no audio stream.
+    let ct = if !video && has_audio && !has_video { audio_content_type(ct) } else { ct };
     let (duration_ms, width, height, playable) = match &info {
         Ok(i) => {
             let (w, h) = i.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0));
@@ -272,6 +295,7 @@ pub(super) fn video(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::audio_content_type;
 
     /// A picture opened from a path takes its type from the file name: the display name need not
     /// carry the extension, and the sniffer cannot see an `<svg` tag past its first bytes.
@@ -288,5 +312,20 @@ mod tests {
             .execute("insert.picture", &json!({"path": path.to_string_lossy(), "name": "Drawing"}))
             .expect("an svg named only by its path is a picture");
         assert!(v.get("id").is_some(), "{v}");
+    }
+
+    #[test]
+    fn audio_content_type_maps_every_audio_only_container() {
+        for (video, audio) in [
+            ("video/x-ms-wmv", "audio/x-ms-wma"),
+            ("video/mp4", "audio/mp4"),
+            ("video/webm", "audio/webm"),
+            ("video/ogg", "audio/ogg"),
+            ("video/quicktime", "audio/mp4"),
+        ] {
+            assert_eq!(audio_content_type(video), audio, "{video}");
+        }
+        assert_eq!(audio_content_type("audio/mpeg"), "audio/mpeg");
+        assert_eq!(audio_content_type("application/octet-stream"), "application/octet-stream");
     }
 }

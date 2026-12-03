@@ -1,13 +1,57 @@
 use super::picture::{content_type, detect_name, media_bytes};
 use super::{NO_ID_SPACE, Result, Session, ShapeKind, Value, bad, base64_encode, json};
 
-const ALBUM_MAX_ITEMS: usize = 48;
+/// Maximum number of picture and text items a photo album can carry.
+pub const ALBUM_MAX_ITEMS: usize = 48;
 
-const ALBUM_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum decoded bytes in one album picture.
+pub const ALBUM_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-const ALBUM_MAX_TOTAL: usize = 64 * 1024 * 1024;
+/// Maximum decoded picture bytes in an album.
+pub const ALBUM_MAX_TOTAL: usize = 64 * 1024 * 1024;
 
-const ALBUM_MAX_TEXT: usize = 400;
+/// Maximum Unicode characters in an album text box.
+pub const ALBUM_MAX_TEXT: usize = 400;
+
+/// Checks the capacity of an album draft, which may still be empty.
+pub fn album_check_item_count(count: usize) -> std::result::Result<(), String> {
+    if count > ALBUM_MAX_ITEMS {
+        return Err(format!("A photo album holds at most {ALBUM_MAX_ITEMS} pictures or text boxes"));
+    }
+    Ok(())
+}
+
+/// Returns the trimmed text of a valid album text box.
+pub fn album_check_text(text: &str) -> std::result::Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("A text box needs some text".into());
+    }
+    if text.chars().count() > ALBUM_MAX_TEXT {
+        return Err(format!("Text is longer than {ALBUM_MAX_TEXT} characters"));
+    }
+    Ok(text)
+}
+
+/// Checks a picture's decoded byte count without decoding its media format.
+pub fn album_check_picture_bytes(name: &str, bytes: usize) -> std::result::Result<(), String> {
+    if bytes == 0 {
+        return Err("That file is empty".into());
+    }
+    if bytes > ALBUM_MAX_BYTES {
+        return Err(format!("{name} is larger than 32 MB"));
+    }
+    Ok(())
+}
+
+/// Adds a picture's bytes to an album draft, refusing aggregate overflow.
+pub fn album_check_total_bytes(total: usize, added: usize) -> std::result::Result<usize, String> {
+    let next = total.saturating_add(added);
+    if next > ALBUM_MAX_TOTAL {
+        return Err("The album is larger than 64 MB".into());
+    }
+    Ok(next)
+}
 
 #[derive(Clone, Copy)]
 struct AlbumLayout {
@@ -83,6 +127,12 @@ pub(super) fn photo_album_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = album_opts(p)?;
     let items = album_items(p)?;
     let (id, ids) = album_target(s, p)?;
+    // The editor is seeded within the album limits; replacing the album from a trimmed seed would
+    // delete what it left out, so refuse rather than lose it.
+    let st = s.doc()?;
+    if items_from_slides(&st.doc, &album_slides(st, &ids)).1 {
+        return Err(bad("insert.photoAlbumEdit", "this album holds more than the editor can carry; editing it would delete the rest"));
+    }
     commit_album(s, items, opts, Some((id, ids)))
 }
 
@@ -255,9 +305,7 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
     if arr.is_empty() {
         return Err(bad("insert.photoAlbum", "add at least one picture or text box"));
     }
-    if arr.len() > ALBUM_MAX_ITEMS {
-        return Err(bad("insert.photoAlbum", "a photo album holds at most 48 pictures or text boxes"));
-    }
+    album_check_item_count(arr.len()).map_err(|message| bad("insert.photoAlbum", message))?;
     let mut items = Vec::with_capacity(arr.len());
     let mut total = 0usize;
     for item in arr {
@@ -269,25 +317,13 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
             let Some(text) = obj.get("text").and_then(Value::as_str) else {
                 return Err(bad("insert.photoAlbum", "each album item needs `path`, `data` or `text`"));
             };
-            let text = text.trim();
-            if text.is_empty() {
-                return Err(bad("insert.photoAlbum", "a text box needs some text"));
-            }
-            if text.chars().count() > ALBUM_MAX_TEXT {
-                return Err(bad("insert.photoAlbum", "text is longer than 400 characters"));
-            }
+            let text = album_check_text(text).map_err(|message| bad("insert.photoAlbum", message))?;
             items.push(AlbumItem::Text(text.to_string()));
             continue;
         }
         let (name, bytes) = media_bytes(item, "insert.photoAlbum")?;
-        if bytes.len() > ALBUM_MAX_BYTES {
-            return Err(bad("insert.photoAlbum", format!("{name} is larger than 32 MB")));
-        }
-        let next = total.saturating_add(bytes.len());
-        if next > ALBUM_MAX_TOTAL {
-            return Err(bad("insert.photoAlbum", "the album is larger than 64 MB"));
-        }
-        total = next;
+        album_check_picture_bytes(&name, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
+        total = album_check_total_bytes(total, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
         // The type comes from the name the bytes came from; the display name stays as the user
         // gave it. The `insert.picture` that places the item gets inline `data` (no path), so the
         // source name travels with it as `typeName`.
@@ -553,6 +589,19 @@ fn album_target(s: &Session, p: &Value) -> Result<(u32, Vec<u64>)> {
     Err(bad("insert.photoAlbumEdit", "this slide is not part of a photo album"))
 }
 
+/// Whether a slide holds anything besides album items: shapes, notes, comments, a background, a
+/// transition, animations, a colour map or tags.
+fn has_slide_content(s: &deckcraft_model::Slide) -> bool {
+    !s.shapes.is_empty()
+        || !s.notes.text().trim().is_empty()
+        || !s.comments.is_empty()
+        || s.background.is_some()
+        || s.transition.is_some()
+        || !s.animations.is_empty()
+        || s.color_map.is_some()
+        || !s.tags.is_empty()
+}
+
 fn pic_count(slide: &deckcraft_model::Slide) -> usize {
     slide.shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).count()
 }
@@ -600,9 +649,16 @@ fn infer_album(slides: &[&deckcraft_model::Slide], theme_now: &str) -> (String, 
     (layout, frame.into(), captions, any && gray, theme_now.to_string())
 }
 
-fn items_from_slides(doc: &deckcraft_model::Presentation, slides: &[&deckcraft_model::Slide]) -> Vec<Value> {
+/// The album's items for the dialog, within the limits `insert.photoAlbum` itself takes (items,
+/// bytes per picture and in all), checked before a picture is encoded: an album slide set can
+/// name one large picture many times.
+///
+/// The flag is true when something was left out for a limit.
+fn items_from_slides(doc: &deckcraft_model::Presentation, slides: &[&deckcraft_model::Slide]) -> (Vec<Value>, bool) {
     let mut items = Vec::new();
-    for slide in slides {
+    let mut total = 0usize;
+    let mut omitted = false;
+    'slides: for slide in slides {
         let pics: Vec<&deckcraft_model::Shape> = slide.shapes.iter().filter(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).collect();
         if pics.is_empty() {
             let text = slide
@@ -613,13 +669,27 @@ fn items_from_slides(doc: &deckcraft_model::Presentation, slides: &[&deckcraft_m
                 .find(|t| !t.trim().is_empty())
                 .unwrap_or_default();
             if !text.trim().is_empty() {
+                if items.len() >= ALBUM_MAX_ITEMS {
+                    omitted = true;
+                    break 'slides;
+                }
                 items.push(json!({"text": text.trim()}));
+            } else if items.len() >= ALBUM_MAX_ITEMS && has_slide_content(slide) {
+                // Past the item limit, a slide with other content would be deleted by a replace.
+                omitted = true;
+                break 'slides;
             }
             continue;
         }
         for sh in pics {
             let ShapeKind::Picture { fill } = &sh.kind else { continue };
             let media = doc.media(fill.media);
+            let size = media.map_or(0, |m| m.data.len());
+            if items.len() >= ALBUM_MAX_ITEMS || size > ALBUM_MAX_BYTES || total.saturating_add(size) > ALBUM_MAX_TOTAL {
+                omitted = true;
+                break 'slides;
+            }
+            total += size;
             let name = if !sh.descr.is_empty() {
                 sh.descr.clone()
             } else {
@@ -641,14 +711,19 @@ fn items_from_slides(doc: &deckcraft_model::Presentation, slides: &[&deckcraft_m
             }));
         }
     }
-    items
+    (items, omitted)
+}
+
+/// The slides of album `ids` as the editor would seed them.
+fn album_slides<'a>(st: &'a crate::DocState, ids: &[u64]) -> Vec<&'a deckcraft_model::Slide> {
+    ids.iter().filter_map(|sid| u32::try_from(*sid).ok()).filter_map(|n| st.doc.slide(deckcraft_model::SlideId(n))).collect()
 }
 
 fn album_seed(s: &Session) -> Result<Value> {
     let (id, ids) = album_target(s, &Value::Null)?;
     let st = s.doc()?;
-    let slides: Vec<&deckcraft_model::Slide> =
-        ids.iter().filter_map(|sid| u32::try_from(*sid).ok()).filter_map(|n| st.doc.slide(deckcraft_model::SlideId(n))).collect();
+    let slides = album_slides(st, &ids);
+    let (items, _) = items_from_slides(&st.doc, &slides);
     let theme_now = st.doc.masters.first().map(|m| m.theme.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "DeckCraft".into());
     let inferred = infer_album(&slides, &theme_now);
     let mark = slides.first().and_then(|sl| sl.raw_ext.as_deref().and_then(parse_album_mark));
@@ -670,7 +745,7 @@ fn album_seed(s: &Session) -> Result<Value> {
         "captions": captions,
         "grayscale": grayscale,
         "theme": theme,
-        "items": items_from_slides(&st.doc, &slides),
+        "items": items,
     }))
 }
 
@@ -782,5 +857,107 @@ mod tests {
         assert!(first.get("typeName").and_then(Value::as_str).is_some_and(|t| t.ends_with(".svg")), "the seed says what the bytes are: {params}");
         let edited = s.execute("insert.photoAlbumEdit", &json!({"pictures": items, "layout": "1"})).expect("the reopened album re-inserts its svg");
         assert_eq!(edited["slides"], 1, "{edited}");
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use std::sync::Arc;
+
+    use deckcraft_model::style::PictureFill;
+    use deckcraft_model::{Shape, ShapeId, defaults};
+
+    use super::*;
+
+    #[test]
+    fn empty_svg_album_input_cannot_edit_the_document() {
+        let mut s = Session::with_new();
+        let before = s.active().unwrap().doc.clone();
+        assert!(s.execute("insert.photoAlbum", &json!({"pictures": [{"name": "empty.svg", "data": ""}]})).is_err());
+        assert!(Arc::ptr_eq(&s.active().unwrap().doc, &before));
+        assert!(s.active().unwrap().history.undo.is_empty());
+    }
+
+    #[test]
+    fn reopening_an_album_seeds_at_most_the_items_an_album_takes() {
+        // One picture named by 500 shapes: the dialog gets 48 items, not 500 encoded copies.
+        let mut p = defaults::new_presentation(None);
+        let img = p.add_media("a.png", "image/png", vec![1; 64 * 1024]).unwrap();
+        let pic = |k: u32| Shape {
+            id: ShapeId(10_000 + k),
+            kind: ShapeKind::Picture { fill: PictureFill { media: img, ..Default::default() } },
+            ..Default::default()
+        };
+        Arc::make_mut(&mut p.slides[0]).shapes = (0..500).map(pic).collect();
+        let slides: Vec<&deckcraft_model::Slide> = p.slides.iter().map(|s| s.as_ref()).collect();
+        let (items, omitted) = items_from_slides(&p, &slides);
+        assert_eq!(items.len(), ALBUM_MAX_ITEMS);
+        assert!(omitted);
+        let few: Vec<&deckcraft_model::Slide> = Vec::new();
+        assert!(!items_from_slides(&p, &few).1);
+    }
+
+    /// An album too big for the editor's seed cannot be replaced from that seed: the replace would
+    /// delete what the seed left out.
+    #[test]
+    fn editing_an_album_the_editor_cannot_hold_is_refused() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let texts: Vec<Value> = (0..ALBUM_MAX_ITEMS).map(|i| json!({"text": format!("t{i}")})).collect();
+        s.execute("insert.photoAlbum", &json!({"pictures": texts, "layout": "1"})).unwrap();
+        let st = s.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        let mut extra = doc.slides.last().unwrap().as_ref().clone();
+        extra.id = deckcraft_model::SlideId(doc.alloc_id().unwrap());
+        doc.slides.push(Arc::new(extra));
+        let n = doc.slides.len();
+        let e = s.execute("insert.photoAlbumEdit", &json!({"pictures": [{"text": "x"}], "layout": "1"})).unwrap_err().to_string();
+        assert!(e.contains("delete the rest"), "{e}");
+        assert_eq!(s.doc().unwrap().doc.slides.len(), n);
+    }
+
+    /// Past the item limit, a slide holding only a drawing counts as content the replace would delete.
+    #[test]
+    fn editing_an_album_with_a_drawing_slide_past_the_limit_is_refused() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let texts: Vec<Value> = (0..ALBUM_MAX_ITEMS).map(|i| json!({"text": format!("t{i}")})).collect();
+        s.execute("insert.photoAlbum", &json!({"pictures": texts, "layout": "1"})).unwrap();
+        let st = s.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        let mut extra = doc.slides.last().unwrap().as_ref().clone();
+        extra.id = deckcraft_model::SlideId(doc.alloc_id().unwrap());
+        extra.shapes = vec![Shape { id: ShapeId(90_000), ..Default::default() }];
+        doc.slides.push(Arc::new(extra));
+        let e = s.execute("insert.photoAlbumEdit", &json!({"pictures": [{"text": "x"}], "layout": "1"})).unwrap_err().to_string();
+        assert!(e.contains("delete the rest"), "{e}");
+    }
+
+    /// Notes or comments on a shapeless slide past the limit are content a replace would delete.
+    #[test]
+    fn editing_an_album_with_a_notes_only_slide_past_the_limit_is_refused() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let texts: Vec<Value> = (0..ALBUM_MAX_ITEMS).map(|i| json!({"text": format!("t{i}")})).collect();
+        s.execute("insert.photoAlbum", &json!({"pictures": texts, "layout": "1"})).unwrap();
+        let st = s.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        let mut extra = doc.slides.last().unwrap().as_ref().clone();
+        extra.id = deckcraft_model::SlideId(doc.alloc_id().unwrap());
+        extra.shapes.clear();
+        extra.notes = deckcraft_model::text::TextBody::from_text("speaker notes");
+        doc.slides.push(Arc::new(extra));
+        let e = s.execute("insert.photoAlbumEdit", &json!({"pictures": [{"text": "x"}], "layout": "1"})).unwrap_err().to_string();
+        assert!(e.contains("delete the rest"), "{e}");
+    }
+
+    /// A shapeless slide with a background, transition, colour map or tags counts as content; a plain empty one does not.
+    #[test]
+    fn slide_level_settings_count_as_slide_content() {
+        use deckcraft_model::Slide;
+        assert!(!has_slide_content(&Slide::default()));
+        assert!(has_slide_content(&Slide { tags: vec![("k".into(), "v".into())], ..Default::default() }));
+        assert!(has_slide_content(&Slide { color_map: Some(vec![("bg1".into(), "lt1".into())]), ..Default::default() }));
+        assert!(has_slide_content(&Slide { transition: Some(Default::default()), ..Default::default() }));
     }
 }

@@ -1,8 +1,8 @@
 //! The screen-recording encoder: BGRA frames in, a progressive MP4 out.
 //!
 //! Frames are converted to RGBA (stripping the backend's row padding), cropped to the selected
-//! region, trimmed to even sides and encoded with DeckCraft's H.264 encoder; the NAL units are
-//! muxed by the craft-media MP4 writer. Recording is streamed: the sink is a file in the engine
+//! region, trimmed to even sides and encoded with DeckCraft's own H.264 encoder; the NAL units
+//! are muxed by the craft-media MP4 writer. Recording is streamed: the sink is a file in the engine
 //! (not a growing `Vec`), so a long recording costs no more memory than one frame plus the
 //! encoder's reference picture.
 
@@ -10,8 +10,8 @@ use std::io::{Read, Seek, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use deckcraft_h264::{Encoder, EncoderConfig};
-use deckcraft_isobmff::{AvcConfig, Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use crate::h264::{Encoder, EncoderConfig};
+use craft_media::isobmff::{AvcConfig, Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 
 use crate::{CaptureRegion, ScreenFrame};
 
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(&bytes[4..8], b"ftyp", "an MP4 begins with ftyp");
         assert!(bytes.windows(4).any(|w| w == b"moov"));
         assert!(bytes.windows(4).any(|w| w == b"mdat"));
-        let file = deckcraft_isobmff::open(bytes.as_slice()).expect("our MP4 demuxes");
+        let file = craft_media::isobmff::open(bytes.as_slice()).expect("our MP4 demuxes");
         let track = file.tracks.first().expect("one track");
         assert_eq!((track.width, track.height), (320, 240));
         let _ = std::fs::remove_file(&path);
@@ -530,7 +530,7 @@ mod tests {
         let frame = ScreenFrame::solid(5120, 2880, [10, 20, 30, 255]);
         let (path, out) = record("downscale", &[frame], RecorderConfig::new(30));
         assert_eq!((out.width, out.height), (2560, 1440));
-        let file = deckcraft_isobmff::open(std::fs::read(&path).expect("read").as_slice()).expect("demux");
+        let file = craft_media::isobmff::open(std::fs::read(&path).expect("read").as_slice()).expect("demux");
         assert_eq!((file.tracks[0].width, file.tracks[0].height), (2560, 1440));
         let _ = std::fs::remove_file(&path);
     }
@@ -618,7 +618,7 @@ mod tests {
         let bytes = std::fs::read(&path).expect("read");
         assert!(bytes.len() as u64 <= cfg.max_bytes, "the finished file is within the cap: {} bytes", bytes.len());
         assert!(bytes.len() as u64 > cfg.max_bytes / 2, "and past half of it");
-        deckcraft_isobmff::open(bytes.as_slice()).expect("it demuxes");
+        craft_media::isobmff::open(bytes.as_slice()).expect("it demuxes");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -645,7 +645,7 @@ mod tests {
         assert_eq!(out.frames, frames);
         let bytes = std::fs::read(&path).expect("read");
         assert!(bytes.len() as u64 <= cfg.max_bytes, "the finished file stays within the cap: {} bytes", bytes.len());
-        deckcraft_isobmff::open(bytes.as_slice()).expect("a capped take demuxes");
+        craft_media::isobmff::open(bytes.as_slice()).expect("a capped take demuxes");
         let _ = std::fs::remove_file(&path);
     }
 
