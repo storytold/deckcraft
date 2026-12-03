@@ -286,6 +286,7 @@ mod slide_size_tests;
 mod split_button_tests;
 #[cfg(test)]
 mod subtitles_tests;
+#[cfg(test)]
 pub(crate) mod test_harness;
 #[cfg(test)]
 mod tests;

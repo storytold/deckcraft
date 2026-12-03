@@ -9,8 +9,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use deckcraft_asr::{
-    Accelerator, AsrError, AudioBuffer, Capabilities, Event, ModelState, ProviderState, ProviderStatus, SubtitleSettings, Transcriber, model,
-    whisper_tiny,
+    Accelerator, AsrError, AudioBuffer, Capabilities, Event, ModelState, ModelStatus, ProviderState, ProviderStatus, SubtitleSettings, Transcriber,
+    model, whisper_tiny,
 };
 
 use crate::capture::{self, Capture};
@@ -137,7 +137,7 @@ impl Transcriber for WhisperTranscriber {
         let worker_stop = stop.clone();
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())
-            .spawn(move || run(dir, settings, worker_stop, status, worker_generation, generation, worker_model, tx))
+            .spawn(move || run(dir, settings, worker_stop, status, worker_model, worker_generation, generation, tx))
             .map_err(|e| {
                 let message = format!("cannot start the subtitle worker: {e}");
                 self.set_status(ProviderStatus::failed(message.clone()));
@@ -263,6 +263,9 @@ fn run(
     publish(&status, &current, generation, running);
     let hint = settings.language_hint().map(str::to_string);
     let mut ring: Vec<f32> = Vec::with_capacity(WINDOW_SAMPLES);
+    // Voiced audio that arrived after a final line and has not been decoded yet. It must stay
+    // eligible for the next decode even after the two-second floor and the silence timeout.
+    let mut voiced_since_final = false;
     let mut new_samples = 0usize;
     let mut last_voice = Instant::now();
     let mut pending: Option<String> = None;
@@ -277,7 +280,7 @@ fn run(
         loop {
             let wait = if drained { Duration::ZERO } else { TICK };
             let Some(chunk) = capture.recv(wait) else { break };
-            absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
+            voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
             drained = true;
         }
         if !drained {
@@ -293,7 +296,7 @@ fn run(
         // Nothing has been said since the last final line: the window holds only silence, and a
         // decode could only repeat text that has already been shown. Keep the newest second so
         // the next decode starts near the speech instead of over 30 s of silence.
-        if is_idle(pending.as_deref(), last_voice) {
+        if trim_for_idle_window(pending.as_deref(), last_voice, voiced_since_final) {
             if ring.len() > MIN_WINDOW_SAMPLES {
                 let cut = ring.len() - MIN_WINDOW_SAMPLES;
                 ring.drain(..cut);
@@ -309,6 +312,7 @@ fn run(
             continue;
         }
         new_samples = 0;
+        voiced_since_final = false;
         match engine.transcribe(&ring, hint.as_deref()) {
             Ok(text) if !text.is_empty() => {
                 if pending.as_deref() != Some(text.as_str()) {
@@ -324,7 +328,7 @@ fn run(
         // queue. Fold it in before deciding the speaker paused: speech heard during the decode
         // must refresh `last_voice`, or continuous speech would be cut at every decode boundary.
         while let Some(chunk) = capture.recv(Duration::ZERO) {
-            absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
+            voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
         }
         // The caller folds in the audio that arrived during the decode first: speech heard
         // meanwhile refreshes `last_voice`, so this only fires after a real pause.
@@ -334,6 +338,7 @@ fn run(
             // what has been said since instead of sending the same line again.
             ring.clear();
             new_samples = 0;
+            voiced_since_final = false;
         }
     }
     publish(&status, &current, generation, ProviderStatus::stopped());
@@ -351,6 +356,12 @@ fn is_idle(pending: Option<&str>, last_voice: Instant) -> bool {
     pending.is_none() && last_voice.elapsed() >= FINAL_AFTER
 }
 
+/// The silence trim is safe only when nothing was spoken since the last final line that still
+/// waits for a decode. New speech during the cooldown must survive it.
+fn trim_for_idle_window(pending: Option<&str>, last_voice: Instant, voiced: bool) -> bool {
+    is_idle(pending, last_voice) && !voiced
+}
+
 /// The pending line when it has gone quiet since it was heard: `Some` to emit as the final
 /// line, `None` while speech is still arriving. Split out of the worker loop so the
 /// silence decision is testable without a microphone or a model.
@@ -360,16 +371,18 @@ fn finalize(pending: &mut Option<String>, last_voice: Instant) -> Option<String>
 
 /// Add a captured chunk (converted to 16 kHz mono) to the ring, remembering when speech was last
 /// heard.
-fn absorb(chunk: &AudioBuffer, ring: &mut Vec<f32>, new_samples: &mut usize, last_voice: &mut Instant) {
+fn absorb(chunk: &AudioBuffer, ring: &mut Vec<f32>, new_samples: &mut usize, last_voice: &mut Instant) -> bool {
     let mono = chunk.mono_16k();
     if mono.is_empty() {
-        return;
+        return false;
     }
-    if rms(&mono) > VOICE_RMS {
+    let voiced = rms(&mono) > VOICE_RMS;
+    if voiced {
         *last_voice = Instant::now();
     }
     *new_samples = new_samples.saturating_add(mono.len());
     ring.extend_from_slice(&mono);
+    voiced
 }
 
 fn rms(samples: &[f32]) -> f32 {
@@ -459,6 +472,13 @@ mod tests {
         assert!(!is_idle(Some("still pending"), quiet_for_a_while), "a pending line still has to be finalized");
         assert!(!is_idle(None, Instant::now()), "speech heard now keeps the decoder running");
     }
+
+    #[test]
+    fn speech_after_a_final_line_survives_the_silence_trim() {
+        let quiet_for_a_while = Instant::now() - FINAL_AFTER - Duration::from_millis(600);
+        assert!(trim_for_idle_window(None, quiet_for_a_while, false));
+        assert!(!trim_for_idle_window(None, quiet_for_a_while, true), "undecoded speech must reach the next decode");
+    }
     #[test]
     fn speech_heard_during_a_decode_holds_the_final_line_back() {
         // A decode takes seconds; the worker folds in the audio that arrived meanwhile before
@@ -538,7 +558,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(ProviderStatus::idle()));
-        run(dir, SubtitleSettings::default(), Arc::new(AtomicBool::new(false)), status.clone(), Arc::new(AtomicU64::new(1)), 1, tx);
+        run(
+            dir,
+            SubtitleSettings::default(),
+            Arc::new(AtomicBool::new(false)),
+            status.clone(),
+            Arc::new(Mutex::new(None::<ModelStatus>)),
+            Arc::new(AtomicU64::new(1)),
+            1,
+            tx,
+        );
         let first = rx.try_recv().expect("one error event");
         assert!(matches!(first, Event::Error { .. }), "{first:?}");
         assert!(rx.try_recv().is_err(), "the error is reported once");

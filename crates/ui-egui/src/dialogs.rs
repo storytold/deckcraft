@@ -332,6 +332,15 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
     if !matches!(method, "ui.dialog.open" | "ui.dialog.close" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel") {
         return None;
     }
+    if app.subtitles.dialog_open && matches!(method, "ui.dialog.close" | "ui.dialog.cancel") {
+        let named = params.get("dialog").and_then(Value::as_str);
+        let no_host_dialog = params.get("dialog").is_none()
+            && WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top().is_none());
+        if named == Some("subtitles") || no_host_dialog {
+            subtitles::close(app, method == "ui.dialog.cancel");
+            return Some(Ok(Value::Null));
+        }
+    }
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| match method {
         "ui.dialog.open" => Some((|| {
             let params = Params(params).only(None, &["id", "params", "fields"])?;

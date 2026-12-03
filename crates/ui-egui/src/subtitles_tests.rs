@@ -300,6 +300,21 @@ fn a_short_screen_shows_only_the_lines_that_fit() {
     assert!(fit as f64 * laid.line_height <= laid.rect.h + 0.001, "the drawn lines fit the capped box");
 }
 
+/// A box one float ulp short of `lines * line_height` still holds every line it sized for.
+#[test]
+fn a_fractionally_short_box_shows_all_its_lines() {
+    let laid = deckcraft_asr::caption::CaptionLayout {
+        rect: deckcraft_asr::caption::Rect::new(0.0, 0.0, 100.0, 7.0 * 10.0 - 1e-7),
+        lines: vec!["a".to_string(); 7],
+        position: Position::BottomOverlay,
+        font_pt: 8.02,
+        line_height: 10.0,
+        clipped: false,
+        overlaps_slide: false,
+    };
+    assert_eq!(crate::subtitles::visible_lines(&laid), 7);
+}
+
 #[test]
 fn the_microphone_list_is_enumerated_once() {
     let mut subs = Subtitles::default();

@@ -207,8 +207,9 @@ impl Subtitles {
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
+        let worker_dir = dir.clone();
         let spawned = std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
-            if let Some(status) = model::check_dir_until(&dir, &whisper_tiny(), &worker_stop) {
+            if let Some(status) = model::check_dir_until(&worker_dir, &whisper_tiny(), &worker_stop) {
                 let _ = tx.send(status);
             }
         });
@@ -268,6 +269,8 @@ impl Subtitles {
                 if let Some(handle) = job.handle.take() {
                     let _ = handle.join();
                 }
+                // The worker ended without a result: presence-only is not verified.
+                self.verify_unavailable();
             }
         }
     }
@@ -413,9 +416,9 @@ impl Subtitles {
             // The worker has exited: only now is the job no longer busy, so a retry cannot share
             // its `.part` path with it.
             self.download = None;
-            if cancelled {
-                // A cancelled attempt is not verified, is not an error, and does not restart a
-                // stream.
+            if cancelled && result.is_err() {
+                // A cancelled attempt with an error is silent; one that finished still has
+                // verified files on disk and must refresh the model state.
                 return;
             }
             match result {
@@ -428,6 +431,8 @@ impl Subtitles {
                     if self.provider.is_none() {
                         self.applied = None;
                     }
+                    // The install root is now the folder in use, not one picked by hand.
+                    self.adopted = None;
                     self.verify_off_thread(dir);
                 }
                 Err(e) => self.download_error = Some(e),
@@ -508,7 +513,7 @@ impl Subtitles {
         if let Some(provider) = &self.provider {
             self.status = provider.status();
         }
-        if let Some(verified) = self.provider.as_ref().and_then(Transcriber::model_status) {
+        if let Some(verified) = self.provider.as_ref().and_then(|provider| provider.model_status()) {
             // The provider hashed the files it loaded. A separate host check of the same folder
             // would read and hash 151 MB a second time on a cold show start.
             let same_dir = verified.dir.as_ref().is_some_and(|dir| self.verify.as_ref().is_some_and(|job| &job.dir == dir));
@@ -640,7 +645,7 @@ pub(crate) fn visible_lines(laid: &caption::CaptionLayout) -> usize {
     if laid.line_height <= 0.0 {
         return 0;
     }
-    ((laid.rect.h / laid.line_height).floor().max(0.0) as usize).min(laid.lines.len())
+    ((laid.rect.h / laid.line_height + 1e-6).floor().max(0.0) as usize).min(laid.lines.len())
 }
 
 /// Draw the caption over the show. Called after the slide (and its media controls) so the text
