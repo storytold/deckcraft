@@ -67,7 +67,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     let mut close = false;
     let mut cancel = false;
     egui::Window::new("Subtitle Settings")
-        .id(egui::Id::new("subtitles.settings"))
+        .id(egui::Id::unique(("subtitles", "settings")))
         .collapsible(false)
         .resizable(true)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -20.0))
@@ -83,7 +83,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
 
             ui.horizontal(|ui| {
                 ui.label("Spoken language:");
-                craft_ui::ComboBox::from_id_salt("subs_spoken").selected_text(language_label(SPOKEN_LANGUAGES, &next.spoken)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("subs_spoken").selected_text(language_label(SPOKEN_LANGUAGES, &next.spoken)).show_ui(ui, |ui| {
                     for (tag, label) in SPOKEN_LANGUAGES {
                         if ui.selectable_label(next.spoken == *tag, *label).clicked() {
                             next.spoken = (*tag).to_string();
@@ -97,7 +97,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 // Translation is not implemented, so the choice has no effect yet: showing it enabled
                 // would promise a behaviour the build does not have.
                 ui.add_enabled_ui(false, |ui| {
-                    craft_ui::ComboBox::from_id_salt("subs_subtitle").selected_text(language_label(SUBTITLE_LANGUAGES, &next.subtitle)).show_ui(
+                    egui::ComboBox::from_id_salt("subs_subtitle").selected_text(language_label(SUBTITLE_LANGUAGES, &next.subtitle)).show_ui(
                         ui,
                         |ui| {
                             for (tag, label) in SUBTITLE_LANGUAGES {
@@ -120,7 +120,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                     Some(name) if devices.iter().any(|d| d == name) => name.clone(),
                     Some(name) => format!("{name} (not available)"),
                 };
-                craft_ui::ComboBox::from_id_salt("subs_mic").selected_text(selected).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("subs_mic").selected_text(selected).show_ui(ui, |ui| {
                     if ui.selectable_label(next.microphone.is_none(), "System default").clicked() {
                         next.microphone = None;
                         changed = true;
@@ -145,7 +145,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             }
             ui.horizontal(|ui| {
                 ui.label("Position:");
-                craft_ui::ComboBox::from_id_salt("subs_position").selected_text(next.position.label()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("subs_position").selected_text(next.position.label()).show_ui(ui, |ui| {
                     for p in Position::ALL {
                         if ui.selectable_label(next.position == p, p.label()).clicked() {
                             next.position = p;
@@ -156,7 +156,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             });
             ui.horizontal(|ui| {
                 ui.label("Processor:");
-                craft_ui::ComboBox::from_id_salt("subs_accelerator").selected_text(next.accelerator.label()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("subs_accelerator").selected_text(next.accelerator.label()).show_ui(ui, |ui| {
                     for a in Accelerator::ALL {
                         if ui.selectable_label(next.accelerator == a, a.label()).clicked() {
                             next.accelerator = a;
@@ -174,7 +174,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::Slider::new(&mut next.font_pt, MIN_FONT_PT..=MAX_FONT_PT).text("Text size (pt)")).changed();
                 ui.label("  Lines:");
-                craft_ui::ComboBox::from_id_salt("subs_lines").selected_text(next.max_lines.to_string()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("subs_lines").selected_text(next.max_lines.to_string()).show_ui(ui, |ui| {
                     for n in 1..=MAX_LINES_CAP {
                         if ui.selectable_label(next.max_lines == n, n.to_string()).clicked() {
                             next.max_lines = n;
@@ -205,16 +205,19 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
         // The window's close box keeps the settings: only Cancel undoes them.
         close = true;
     }
-    if cancel {
-        if let Some(raw) = app.subtitles.dialog_baseline.take()
-            && let Ok(settings) = serde_json::from_str::<SubtitleSettings>(&raw)
-        {
-            apply(app, &settings);
-        }
-    } else if close {
-        app.subtitles.dialog_baseline = None;
+    close(app, cancel);
+}
+
+/// Close the window; Cancel restores the settings it opened with, Close keeps them.
+pub(super) fn close(app: &mut SlideApp, restore: bool) {
+    if restore
+        && let Some(raw) = app.subtitles.dialog_baseline.take()
+        && let Ok(settings) = serde_json::from_str::<SubtitleSettings>(&raw)
+    {
+        apply(app, &settings);
     }
-    app.subtitles.dialog_open = !(close || cancel);
+    app.subtitles.dialog_baseline = None;
+    app.subtitles.dialog_open = false;
 }
 
 /// The model: what it is, what it costs, where it goes, and how to get it.
