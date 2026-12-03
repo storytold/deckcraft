@@ -480,8 +480,7 @@ fn an_axis_aligned_tile_is_rasterized_one_texel_across() {
     // Off the axis, and a small tile, keep the full raster.
     assert_eq!(size(1e-7, tile), ((1024, true), (1000, false)));
     assert_eq!(size(0.0, Rect::new(0.0, 0.0, 8.0, 8.0)), ((16, false), (16, false)));
-    // Unscaled, the full raster maps one texel to one pixel.
-    assert_eq!(paint::tile_raster(tile, kurbo::Affine::IDENTITY, paint::linear_uniform(0.0)), ((800, false), (500, false)));
+    assert_eq!(paint::tile_raster(tile, kurbo::Affine::IDENTITY, paint::linear_uniform(0.0)), ((800, false), (1, false)));
 }
 
 #[test]
@@ -515,6 +514,31 @@ fn a_vertical_tiled_ramp_keeps_a_hard_stop_level() {
     }
     // The texel row at the stop (output row 162) takes the color at exactly 50%, black.
     assert!(img.pixel(400, 162)[0] < 10 && img.pixel(400, 163)[0] > 245, "{:?} {:?}", img.pixel(400, 162), img.pixel(400, 163));
+}
+
+#[test]
+fn a_pixel_aligned_one_row_tile_keeps_its_seams_in_place() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // A 160 x 540 tile at 1x, drawn from one texel row: each repeat starts white on its first pixel.
+    let stops = vec![GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) }, GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) }];
+    let sh = Shape {
+        id: ShapeId(25),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 800.0, 540.0)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops,
+            shape: GradientShape::Linear { angle: 0.0, scaled: false },
+            rotate_with_shape: true,
+            tile: [0.0, 0.0, 0.8, 0.0],
+            flip: None,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let img = render(vec![sh]);
+    for seam in [160, 320, 480, 640] {
+        let (before, after) = (img.pixel(seam - 1, 270), img.pixel(seam, 270));
+        assert!(before[0] < 10 && after[0] > 245, "seam {seam}: {before:?} {after:?}");
+    }
 }
 
 #[test]

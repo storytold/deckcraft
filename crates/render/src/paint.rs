@@ -379,7 +379,7 @@ fn fill_tiled(
 
 /// The texel counts (width, height) of the raster of `tile` drawn through `m`, each with whether
 /// it was capped at `MAX_TILE_SIDE`. When the full raster would hold more than `MIN_FLAT_TEXELS`
-/// texels and `m` scales or turns it, an axis `uniform` marks is one texel and never capped.
+/// texels, an axis `uniform` marks is one texel and never capped.
 pub(crate) fn tile_raster(tile: Rect, m: Affine, uniform: (bool, bool)) -> ((u32, bool), (u32, bool)) {
     // A small tile keeps its full raster: at one texel per output pixel the sampler can draw it nearest.
     const MIN_FLAT_TEXELS: u32 = 256 * 256;
@@ -391,9 +391,7 @@ pub(crate) fn tile_raster(tile: Rect, m: Affine, uniform: (bool, bool)) -> ((u32
         (n.clamp(1.0, MAX_TILE_SIDE) as u32, n > MAX_TILE_SIDE)
     };
     let (w, h) = (side(tile.width(), c[0].hypot(c[1])), side(tile.height(), c[2].hypot(c[3])));
-    // Unscaled and unturned, the full raster maps texels onto output pixels and is sampled nearest.
-    let one_to_one = c[0] == 1.0 && c[1] == 0.0 && c[2] == 0.0 && c[3] == 1.0;
-    if one_to_one || w.0 * h.0 <= MIN_FLAT_TEXELS {
+    if w.0 * h.0 <= MIN_FLAT_TEXELS {
         return (w, h);
     }
     (if uniform.0 { (1, false) } else { w }, if uniform.1 { (1, false) } else { h })
