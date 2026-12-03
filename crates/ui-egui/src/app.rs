@@ -192,6 +192,7 @@ impl SlideApp {
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            bar_panes: [None, None],
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -453,9 +454,15 @@ impl SlideApp {
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
         AppShell::new(self.window_key.clone())
-            .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
+            // The bars keep the platform's size when the interface size changes: an unzoomed slot, drawn by a pane on
+            // macOS (see `bar_pane`).
+            .title(Slot::new(craft::ui::shell::slots::TITLE).reveal().unzoomed(), |_| None, |ui, cx, app| {
+                ribbon::title_bar(app, ui, cx)
+            })
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
-            .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
+            .status_with(Slot::new(craft::ui::shell::slots::STATUS).unzoomed(), editor, |_| None, |ui, _, app| {
+                status::status_bar(app, ui)
+            })
             .page(
                 show_page || self.backstage.is_some(),
                 page_scope,
@@ -481,6 +488,7 @@ impl SlideApp {
                 app.shell_body_end(ui);
             })
             .show(ui, self);
+        crate::bar_pane::hide_unshown(self, &ctx);
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
     }

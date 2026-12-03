@@ -42,6 +42,11 @@ craft::ui::words! {
 
 /// Shows slide position, language and transient status beside the view and zoom controls.
 pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+    crate::bar_pane::show(app, ui, crate::bar_pane::Bar::Status, status_bar_contents);
+}
+
+/// The status bar's contents; see [`status_bar`].
+fn status_bar_contents(app: &mut SlideApp, ui: &mut Ui) {
     let env = Env::of(ui);
     let words = env.words::<StatusWords>();
     let Some(st) = app.session.active() else { return };

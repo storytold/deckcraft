@@ -13,6 +13,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 };
 
 pub mod backstage;
+pub mod bar_pane;
 pub mod canvas;
 pub mod control;
 pub mod dialogs;
@@ -217,6 +218,8 @@ pub struct SlideApp {
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.
     pub integrated_titlebar: bool,
+    /// macOS: the title bar's and the status bar's panes ([`bar_pane::Bar`] order), at the platform's scale.
+    pub bar_panes: [Option<bar_pane::BarPane>; 2],
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,

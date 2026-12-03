@@ -12,6 +12,11 @@ use crate::icons::Icon;
 
 /// Shows the document title and command bars using the host's window frame.
 pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+    crate::bar_pane::show(app, ui, crate::bar_pane::Bar::Title, title_bar_contents);
+}
+
+/// The title bar's contents; see [`title_bar`].
+fn title_bar_contents(app: &mut SlideApp, ui: &mut egui::Ui) {
     let text = app.session.active().map(|doc| doc.title().to_string()).unwrap_or_else(|| "DeckCraft".into());
     let dirty = app.session.active().is_some_and(|doc| doc.is_dirty());
     let title = if dirty { Title::unsaved(text).mark(UnsavedMark::Edited) } else { Title::new(text) };

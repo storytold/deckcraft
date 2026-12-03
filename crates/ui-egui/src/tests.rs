@@ -1821,3 +1821,27 @@ fn interface_text_in_every_shipped_script_has_ink() {
     }
     h.run_steps(1);
 }
+
+/// macOS: Preferences › Interface size zooms the ribbon and the slides but not the title bar or the status bar,
+/// which keep the platform's size on screen as the traffic lights do.
+#[test]
+fn the_macos_bars_keep_their_size_when_the_interface_size_changes() {
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.run_steps(4);
+    let on_screen = |h: &egui_kittest::Harness<'_, SlideApp>, label: &str| h.get_by_label(label).rect().size() * h.ctx.pixels_per_point();
+    // The harness's 8-point margin zooms with the window, so only the bars' heights and their controls' sizes compare.
+    let bars = ["Search commands", "Present", "Fit slide to current window"];
+    let before: Vec<_> = bars.iter().map(|l| on_screen(&h, l)).collect();
+    let tab = on_screen(&h, "Insert");
+    h.state_mut().ui.ui_scale = 1.5;
+    h.run_steps(4);
+    assert!((h.ctx.zoom_factor() - 1.5).abs() < 1e-3, "the interface is zoomed");
+    for (label, was) in bars.iter().zip(before) {
+        let now = on_screen(&h, label);
+        assert!((now.x - was.x).abs() < 0.5 && (now.y - was.y).abs() < 0.5, "{label} keeps its size: {was:?} -> {now:?}");
+    }
+    let zoomed = on_screen(&h, "Insert");
+    assert!(zoomed.y > tab.y * 1.3, "the ribbon zooms: {tab:?} -> {zoomed:?}");
+}
