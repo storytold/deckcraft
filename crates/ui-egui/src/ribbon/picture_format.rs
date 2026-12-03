@@ -1,329 +1,399 @@
 use super::arrange::{arrange_group, size_group};
-use super::galleries::{cref_param, mask_gallery};
-use super::{
-    Color32, CornerRadius, Icon, Rect, SlideApp, Stroke, Ui, Value, big, big_button, color_split, enabled, group, json, pos2, rows, run, scheme,
-    small, small_button_ex, theme, vec2, widgets,
+use super::galleries::{apply_line_answer, line_menu, mask_gallery};
+use crate::{SlideApp, icons::Icon};
+use craft::behavior::{Selection, SelectionChange, keyed};
+use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{
+    Bind, BodyCx, CollectionEvent, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
 };
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::display::{Divider, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::popover::Popover;
+use craft::ui::primitives::{ContentPainterCx, DataWidth, IconMark, IconSpec, PaintShape, StrokePlace};
+use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::commands::{CommandRef, resolve};
+use craft::ui::style::{DataColor, TypeRole};
+use craft::ui::tile_grid::{CaptionPlace, ColumnRule, Tile, TileGrid};
+use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
+use serde_json::{Value, json};
 
-/// Render the Picture Format tab's corrections, colour, artistic effects, transparency, styles,
-/// border, and picture actions.
-pub(super) fn picture_format(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::RemoveBackground, "Remove\nBackground", enabled(app, "picture.removeBackground"));
-        egui::Popup::menu(&r).show(|ui| {
-            for (label, tol) in [("Remove Background", 20.0), ("Remove More (looser)", 35.0), ("Remove Less (tighter)", 10.0)] {
-                if ui.button(label).clicked() {
-                    run(app, "picture.removeBackground", json!({"tolerance": tol}));
+/// Opens the picture adjustment, style, border, crop and size groups.
+pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("picture.adjust", "Adjust", Icon::Corrections.id().into()), |ui| {
+        let opener = Button::new("Remove\nBackground")
+            .enabled(resolve(ui.ctx(), "picture.removeBackground").enabled)
+            .icon(Icon::RemoveBackground.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Remove Background").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            for (label, tolerance) in [("Remove Background", 20.0), ("Remove More (looser)", 35.0), ("Remove Less (tighter)", 10.0)] {
+                if MenuItem::command(CommandRef::with_params("picture.removeBackground", json!({"tolerance": tolerance}))).label(label).show(ui).ran {
+                    cx.request_close();
                 }
             }
         });
-        let r = big_button(ui, Icon::Corrections, "Corrections", true);
-        egui::Popup::menu(&r).show(|ui| {
-            for b in [-0.4, -0.2, 0.0, 0.2, 0.4] {
-                if ui.button(format!("Brightness {:+}%", (b * 100.0) as i32)).clicked() {
-                    run(app, "picture.adjust", json!({"brightness": b}));
+        let opener = Button::new("Corrections")
+            .icon(Icon::Corrections.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Corrections").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            for (at, (key, label)) in [("brightness", "Brightness"), ("contrast", "Contrast")].into_iter().enumerate() {
+                if at > 0 {
+                    Divider::horizontal().show(ui);
                 }
-            }
-            ui.separator();
-            for c in [-0.4, -0.2, 0.0, 0.2, 0.4] {
-                if ui.button(format!("Contrast {:+}%", (c * 100.0) as i32)).clicked() {
-                    run(app, "picture.adjust", json!({"contrast": c}));
+                for value in [-0.4, -0.2, 0.0, 0.2, 0.4] {
+                    if MenuItem::command(CommandRef::with_params("picture.adjust", json!({(key): value})))
+                        .label(format!("{label} {:+}%", (value * 100.0) as i32))
+                        .show(ui)
+                        .ran
+                    {
+                        cx.request_close();
+                    }
                 }
             }
         });
-        let r = big_button(ui, Icon::ColorAdjust, "Color", true);
-        egui::Popup::menu(&r).show(|ui| {
-            for s in [0.0, 0.33, 0.66, 1.0, 1.5, 2.0, 3.0] {
-                if ui.button(format!("Saturation {}%", (s * 100.0) as i32)).clicked() {
-                    run(app, "picture.adjust", json!({"saturation": s}));
+        let opener = Button::new("Color")
+            .icon(Icon::ColorAdjust.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Color").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            for saturation in [0.0, 0.33, 0.66, 1.0, 1.5, 2.0, 3.0] {
+                if MenuItem::command(CommandRef::with_params("picture.adjust", json!({"saturation": saturation})))
+                    .label(format!("Saturation {}%", (saturation * 100.0) as i32))
+                    .show(ui)
+                    .ran
+                {
+                    cx.request_close();
                 }
             }
-            ui.separator();
-            ui.label("Recolor");
-            let sc = scheme(app);
+            Divider::horizontal().show(ui);
+            MenuItem::heading("Recolor").show(ui);
+            let sc = app.color_scheme();
             let presets = deckcraft_engine::cmd::recolor::presets();
-            let names: Vec<String> = presets.iter().map(|(_, l)| l.clone()).collect();
-            if let Some(i) = widgets::gallery(
+            if let Some(preset) = style_grid(
                 ui,
-                presets.len(),
-                vec2(40.0, 30.0),
+                TileGrid::new("Recolor").natural_height(true).card_columns(7).thumb_size(ThumbSize::Large).aspect(40.0 / 30.0),
+                &presets,
                 None,
-                |p, r, i| {
-                    if let Some((id, _)) = presets.get(i) {
-                        paint_recolor(p, r, id, &sc);
-                    }
-                },
-                |i| names.get(i).cloned().unwrap_or_default(),
-            ) && let Some((id, _)) = presets.get(i)
-            {
-                run(app, "picture.recolor", json!({"preset": id}));
+                ThumbAspect::new(40, 30),
+                |cx, rect, id| paint_recolor(cx, rect, id, &sc),
+            ) {
+                let _ = app.run("picture.recolor", json!({"preset": preset}));
+                cx.request_close();
             }
-            ui.separator();
-            // As in PowerPoint, the pointer picks the colour in the picture itself: a colour
-            // chosen from a grid almost never matches a photo's pixels.
-            if ui.button("Set Transparent Color").on_hover_text("Click a colour in the picture to make it transparent").clicked() {
-                crate::eyedropper::request_transparent_color(ui.ctx());
-                ui.close();
+            Divider::horizontal().show(ui);
+            if MenuItem::new("Set Transparent Color").tooltip("Click a colour in the picture to make it transparent").show(ui).ran {
+                crate::eyedropper::arm(app, crate::eyedropper::Target::TransparentColor);
+                cx.request_close();
             }
         });
-        let r = big_button(ui, Icon::ArtisticEffects, "Artistic\nEffects", enabled(app, "picture.artisticEffect"));
-        egui::Popup::menu(&r).show(|ui| {
-            if ui.button("None").clicked() {
-                run(app, "picture.artisticEffect", json!({"effect": "none"}));
-            }
-            for (e, l) in deckcraft_engine::cmd::artistic::EFFECTS {
-                if ui.button(*l).clicked() {
-                    run(app, "picture.artisticEffect", json!({"effect": e}));
+        let opener = Button::new("Artistic\nEffects")
+            .enabled(resolve(ui.ctx(), "picture.artisticEffect").enabled)
+            .icon(Icon::ArtisticEffects.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Artistic Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            for (effect, label) in std::iter::once(("none", "None")).chain(deckcraft_engine::cmd::artistic::EFFECTS.iter().copied()) {
+                if MenuItem::command(CommandRef::with_params("picture.artisticEffect", json!({"effect": effect}))).label(label).show(ui).ran {
+                    cx.request_close();
                 }
             }
         });
-        let r = big_button(ui, Icon::Transparency, "Transparency", true);
-        egui::Popup::menu(&r).show(|ui| {
-            for tr in [0.0, 0.15, 0.3, 0.5, 0.65, 0.8, 0.95] {
-                if ui.button(format!("{}%", (tr * 100.0) as i32)).clicked() {
-                    run(app, "picture.adjust", json!({"transparency": tr}));
+        let opener = Button::new("Transparency")
+            .icon(Icon::Transparency.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Transparency").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            for transparency in [0.0, 0.15, 0.3, 0.5, 0.65, 0.8, 0.95] {
+                if MenuItem::command(CommandRef::with_params("picture.adjust", json!({"transparency": transparency})))
+                    .label(format!("{}%", (transparency * 100.0) as i32))
+                    .show(ui)
+                    .ran
+                {
+                    cx.request_close();
                 }
             }
         });
-        rows(ui, |ui| {
-            small(app, ui, Icon::ChangePicture, "Change Picture", "app.changePictureDialog", json!({}));
-            small(app, ui, Icon::ResetPicture, "Reset Picture", "picture.reset", json!({}));
-            let (main, arrow) = small_button_ex(ui, Icon::CompressPictures, "Compress Pictures", enabled(app, "picture.compress"), false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_popup(&main, &arrow)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .width(260.0)
-                    .show(|ui| compress_menu(app, ui));
-            }
+        Stack::new().show(ui, |ui, _| {
+            Button::command("app.changePictureDialog").icon(Icon::ChangePicture.id()).label("Change Picture").show(ui);
+            Button::command("picture.reset").icon(Icon::ResetPicture.id()).label("Reset Picture").show(ui);
+            let opener = Button::new("Compress Pictures")
+                .enabled(resolve(ui.ctx(), "picture.compress").enabled)
+                .icon(Icon::CompressPictures.id())
+                .popup(PopupKind::Dialog)
+                .show(ui);
+            Popover::new("Compression options", Bind::kept())
+                .overlay(|overlay| overlay.opened_by(&opener.response, Trigger::Click))
+                .show(ui, |ui, cx| compress_options(app, ui, cx));
         });
     });
-    group(ui, |ui| {
+    row.group(RibbonGroup::new("picture.styles", "Picture Styles", Icon::QuickStyles.id().into()), |ui| {
         use deckcraft_engine::cmd::picture_style::{STYLES, look};
-        let names: Vec<String> = STYLES.iter().map(|(_, l)| l.to_string()).collect();
-        let tiles = |ui: &mut Ui, n: usize| {
-            widgets::gallery(
-                ui,
-                n,
-                STYLE_TILE,
-                None,
-                |p, r, i| paint_picture_style(p, r, STYLES.get(i).and_then(|(id, _)| look(id))),
-                |i| names.get(i).cloned().unwrap_or_default(),
-            )
+        let styles: Vec<_> = STYLES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
+        let paints: Vec<_> = styles.iter().map(|(id, _)| move |cx: &ContentPainterCx<'_>, rect| paint_picture_style(cx, rect, look(id))).collect();
+        let items: Vec<_> = styles
+            .iter()
+            .zip(&paints)
+            .map(|((id, label), paint)| GalleryItem { key: id.clone(), label: label.clone().into(), face: GalleryFace::Paint(paint) })
+            .collect();
+        let mut more_pick = None;
+        let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            let grid = TileGrid::new("Picture Styles").card_columns(6).column_rule(ColumnRule::Exactly(6)).thumb_size(ThumbSize::Large);
+            if let Some(style) = style_grid(ui, grid, &styles, None, ThumbAspect::new(56, 44), |cx, rect, id| paint_picture_style(cx, rect, look(id)))
+            {
+                more_pick = Some(style);
+                cx.request_close();
+            }
         };
-        let mut picked = tiles(ui, inline_styles(ui));
-        // Every style, in rows, behind the gallery's arrow (PowerPoint's More).
-        let more = widgets::drop_button(ui, "", vec2(14.0, 52.0), true);
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More Picture Styles"));
-        // Six to a row: the 24 styles in four rows.
-        egui::Popup::menu(&more).width(6.0 * (STYLE_TILE.x + 2.0) + 16.0).show(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(i) = tiles(ui, STYLES.len()) {
-                    picked = Some(i);
-                    ui.close();
-                }
-            });
-        });
-        if let Some((id, _)) = picked.and_then(|i| STYLES.get(i)) {
-            run(app, "picture.style", json!({"style": id}));
+        let current: Option<String> = None;
+        let out = Gallery::<String>::new("Picture Styles", &items, current.as_ref())
+            .tiles(6, 2)
+            .aspect(ThumbAspect::new(56, 44))
+            .more(GalleryMore::Body(&mut body))
+            .show(ui);
+        if let Some(style) = out.picked.or(more_pick) {
+            let _ = app.run("picture.style", json!({"style": style}));
         }
     });
-    group(ui, |ui| {
-        let sc = scheme(app);
-        let (m, a) = color_split(ui, Icon::QuickStyles, "Picture Border", Color32::BLACK, true);
-        if m.clicked() {
-            run(app, "shape.line", json!({"color": "#000000", "width": 1.0}));
-        }
-        widgets::color_popup(&a).show(|ui| {
-            if let Some(c) = widgets::color_grid(ui, &sc, Some("No Outline")) {
-                match c {
-                    Some(c) => run(app, "shape.line", json!({"color": cref_param(&c)})),
-                    None => run(app, "shape.line", json!({"none": true})),
-                }
+    let border_key = "ribbon.pictureFormat.pictureBorder";
+    // Answers outlive the menu body. Taking them outside group measurement consumes each once across repeated passes.
+    apply_line_answer(app, border_key);
+    row.group(RibbonGroup::new("picture.border", "Picture Border", Icon::QuickStyles.id().into()), |ui| {
+        SplitButton::<()>::command(
+            CommandRef::with_params("shape.line", json!({"color": "#000000", "width": 1.0})),
+            SplitMenu::Body(Box::new(|ui, cx| line_menu(app, ui, cx, border_key))),
+        )
+        .label("Picture Border")
+        .arrangement(Arrangement::Stacked)
+        .icon(IconSpec::svg(Icon::QuickStyles.id()).with_mark(IconMark::weighted_bar(DataColor::from(Color32::BLACK), 3.5)))
+        .show(ui);
+        Button::command(CommandRef::with_params("picture.style", json!({"style": "none"})))
+            .label("Reset Style")
+            .tooltip("Remove the picture style")
+            .show(ui);
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
+            .icon(Icon::AltText.id())
+            .label("Alt\nText")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    arrange_group(app, row);
+    row.group(RibbonGroup::new("picture.crop", "Crop", Icon::Crop.id().into()), |ui| {
+        let opener = Button::new("Crop")
+            .icon(Icon::Crop.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new("Crop").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+            MenuItem::heading("Crop to Shape").show(ui);
+            if let Some(preset) = mask_gallery(ui, cx) {
+                let _ = app.run("shape.change", json!({"preset": preset}));
+                cx.request_close();
             }
-            ui.separator();
-            ui.menu_button("Weight", |ui| {
-                for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
-                    if ui.button(format!("{w} pt")).clicked() {
-                        run(app, "shape.line", json!({"width": w}));
-                    }
-                }
-            });
-            ui.menu_button("Dashes", |ui| {
-                for (l, d) in [
-                    ("Solid", "solid"),
-                    ("Round Dot", "sysDot"),
-                    ("Square Dot", "sysDash"),
-                    ("Dash", "dash"),
-                    ("Dash Dot", "dashDot"),
-                    ("Long Dash", "lgDash"),
-                ] {
-                    if ui.button(l).clicked() {
-                        run(app, "shape.line", json!({"dash": d}));
-                    }
-                }
-            });
-        });
-        if ui.small_button("Reset Style").on_hover_text("Remove the picture style").clicked() {
-            run(app, "picture.style", json!({"style": "none"}));
-        }
-        big(app, ui, Icon::AltText, "Alt\nText", "app.dialog", json!({"id": "altText"}));
-    });
-    arrange_group(app, ui);
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Crop, "Crop", enabled(app, "picture.crop"));
-        egui::Popup::menu(&r).show(|ui| {
-            ui.label("Crop to Shape");
-            // A picture masked to a line or an arc would vanish, so only area-enclosing presets.
-            let picked = ui.add_enabled_ui(enabled(app, "picture.crop"), mask_gallery).inner;
-            if let Some(p) = picked {
-                run(app, "shape.change", json!({"preset": p}));
-                ui.close();
-            }
-            ui.separator();
-            ui.add_enabled_ui(enabled(app, "picture.crop"), |ui| {
-                for (l, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-                    if ui.button(l).clicked() {
-                        run(app, "picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}));
-                        ui.close();
-                    }
+            Divider::horizontal().show(ui);
+            for (label, value) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
+                if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": value, "top": value, "right": value, "bottom": value})))
+                    .label(label)
+                    .show(ui)
+                    .ran
+                {
+                    cx.request_close();
                 }
             });
         });
     });
-    size_group(app, ui);
+    size_group(app, row);
 }
 
-const STYLE_TILE: egui::Vec2 = vec2(56.0, 44.0);
-/// Styles in the ribbon row before the tab has been measured once.
-const DEFAULT_INLINE_STYLES: usize = 6;
-const MIN_INLINE_STYLES: usize = 2;
-
-/// How many Picture Styles the ribbon row shows: as many as leave room for the groups after the
-/// gallery, never fewer than [`MIN_INLINE_STYLES`]. With all 24 in the row, Crop and Size sat
-/// past the ribbon's edge in any window narrower than about 2500 px.
-fn inline_styles(ui: &Ui) -> usize {
-    use deckcraft_engine::cmd::picture_style::STYLES;
-    // A tile plus the group's 1 pt spacing.
-    let step = STYLE_TILE.x + 1.0;
-    let id = egui::Id::unique("picture_styles_inline");
-    let last = ui.ctx().data(|d| d.get_temp::<usize>(id)).unwrap_or(DEFAULT_INLINE_STYLES);
-    let n = match super::spare_room(ui.ctx(), "Picture Format") {
-        // The groups around the gallery keep their width, so this settles in one frame.
-        Some(spare) if spare.is_finite() => (last as f32 + (spare / step).floor()).clamp(MIN_INLINE_STYLES as f32, STYLES.len() as f32) as usize,
-        _ => last,
-    };
-    if n != last {
-        ui.ctx().data_mut(|d| d.insert_temp(id, n));
-        ui.ctx().request_repaint();
+/// Shows a style grid keyed by command IDs and reports only this pass's pick.
+pub(super) fn style_grid(
+    ui: &mut Ui,
+    grid: TileGrid<'_, String>,
+    styles: &[(String, String)],
+    current: Option<&String>,
+    aspect: ThumbAspect,
+    paint: impl Fn(&ContentPainterCx<'_>, Rect, &str),
+) -> Option<String> {
+    let source = keyed(styles, |(id, _)| id.clone());
+    let selection = Selection::new(current.cloned().into_iter().collect(), current.cloned(), current.cloned());
+    let out = grid.select(SelectMode::Single).selection(Bind::given(selection)).caption(CaptionPlace::None).show_items(ui, &source, &mut |id, _| {
+        let label = styles.iter().find(|(key, _)| key == id).map(|(_, label)| label.clone()).unwrap_or_default();
+        let id = id.clone();
+        let paint = &paint;
+        Tile::new(label).thumb(aspect, move |cx, rect| paint(cx, rect, &id))
+    });
+    let mut picked = None;
+    for event in out.response.events {
+        match event {
+            CollectionEvent::Activate(id) => picked = Some(id),
+            CollectionEvent::Selection { change: SelectionChange::Set(ids), .. } => picked = ids.last().cloned(),
+            CollectionEvent::Selection { change: SelectionChange::Toggle(id), .. } => picked = (current != Some(&id)).then_some(id),
+            CollectionEvent::Selection { change: SelectionChange::Clear, .. } => picked = None,
+            _ => {}
+        }
     }
-    n
+    picked
 }
 
-/// A Picture Styles gallery tile: a landscape "picture" in the style's shape and frame.
-fn paint_picture_style(p: &egui::Painter, r: Rect, lk: Option<deckcraft_engine::cmd::picture_style::Look>) {
+/// The sky of a Picture Styles tile's sample picture: document content, so it is the same in every theme.
+const SKY: Color32 = Color32::from_rgb(0x7F, 0xB2, 0xE5);
+/// The hills of the sample picture.
+const HILLS: Color32 = Color32::from_rgb(0x3A, 0x7D, 0x44);
+/// The shadow a style casts under the sample picture.
+const SHADOW: Color32 = Color32::from_black_alpha(60);
+/// How far the shadow is offset, as a fraction of the picture's size.
+const SHADOW_OFFSET: f32 = 0.06;
+
+/// A Picture Styles gallery tile: a landscape picture in the style's shape and frame.
+fn paint_picture_style(cx: &ContentPainterCx<'_>, r: Rect, lk: Option<deckcraft_engine::cmd::picture_style::Look>) {
     let Some(lk) = lk else { return };
     let r = r.shrink(7.0);
-    if lk.shadow.is_some() {
-        p.rect_filled(r.translate(vec2(2.0, 2.0)), CornerRadius::same(2), Color32::from_black_alpha(60));
-    }
-    let sky = Color32::from_rgb(0x7F, 0xB2, 0xE5);
-    let frame = lk.frame.map(|(c, w)| Stroke::new((w as f32 / 2.5).clamp(1.0, 4.0), theme::to_color32(c)));
-    let edge = Stroke::new(0.5, Color32::from_gray(150));
-    match lk.preset {
-        "ellipse" => {
-            p.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, sky));
-            p.add(egui::Shape::ellipse_stroke(r.center(), r.size() / 2.0, frame.unwrap_or(edge)));
+    cx.with_draw(|d| {
+        if lk.shadow.is_some() {
+            d.data_fill(&PaintShape::Rect(r.translate(r.size() * SHADOW_OFFSET), CornerRadius::same(2)), DataColor::from(SHADOW));
         }
-        preset => {
-            let round = if preset == "rect" { 0 } else { 6 };
-            p.rect_filled(r, CornerRadius::same(round), sky);
-            p.rect_stroke(r, CornerRadius::same(round), frame.unwrap_or(edge), egui::StrokeKind::Middle);
+        let sky = SKY;
+        let shape = match lk.preset {
+            "ellipse" => PaintShape::Polygon(
+                (0..48)
+                    .map(|i| {
+                        let angle = i as f32 * std::f32::consts::TAU / 48.0;
+                        r.center() + vec2(angle.cos() * r.width() / 2.0, angle.sin() * r.height() / 2.0)
+                    })
+                    .collect(),
+            ),
+            preset => PaintShape::Rect(r, CornerRadius::same(if preset == "rect" { 0 } else { 6 })),
+        };
+        d.data_fill(&shape, DataColor::from(sky));
+        match lk.frame {
+            Some((c, w)) => d.stroke_placed(
+                &shape,
+                StrokePlace::Centre,
+                DataWidth::points((w as f32 / 2.5).clamp(1.0, 4.0)),
+                DataColor::from(Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)),
+            ),
+            None => d.stroke_placed(&shape, StrokePlace::Centre, DataWidth::points(0.5), d.role(|c| c.line.border)),
         }
-    }
-    // Hills, so the tile reads as a picture.
-    let base = r.bottom() - r.height() * 0.15;
-    p.line_segment(
-        [pos2(r.left() + r.width() * 0.2, base), pos2(r.center().x, r.top() + r.height() * 0.45)],
-        Stroke::new(1.5, Color32::from_rgb(0x3A, 0x7D, 0x44)),
-    );
-    p.line_segment(
-        [pos2(r.center().x, r.top() + r.height() * 0.45), pos2(r.right() - r.width() * 0.2, base)],
-        Stroke::new(1.5, Color32::from_rgb(0x3A, 0x7D, 0x44)),
-    );
-    if lk.reflection {
-        p.rect_filled(
-            Rect::from_min_max(pos2(r.left(), r.bottom() + 1.0), pos2(r.right(), r.bottom() + 5.0)),
-            CornerRadius::ZERO,
-            sky.gamma_multiply(0.3),
-        );
-    }
+        // Hills let every frame read as a picture rather than a shape swatch.
+        let base = r.bottom() - r.height() * 0.15;
+        let peak = pos2(r.center().x, r.top() + r.height() * 0.45);
+        for points in [vec![pos2(r.left() + r.width() * 0.2, base), peak], vec![peak, pos2(r.right() - r.width() * 0.2, base)]] {
+            d.stroke(&PaintShape::Path(points), DataWidth::points(1.5), DataColor::from(HILLS));
+        }
+        if lk.reflection {
+            d.data_fill(
+                &PaintShape::Rect(Rect::from_min_max(pos2(r.left(), r.bottom() + 1.0), pos2(r.right(), r.bottom() + 5.0)), CornerRadius::ZERO),
+                DataColor::from(sky.gamma_multiply(0.3)),
+            );
+        }
+    });
 }
 
 /// A Recolor gallery tile: a dark-to-light ramp as the preset would draw it.
-fn paint_recolor(p: &egui::Painter, r: Rect, id: &str, sc: &deckcraft_color::ColorScheme) {
+fn paint_recolor(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraft_color::ColorScheme) {
     let mut adj = deckcraft_model::style::PictureAdjust::default();
     deckcraft_engine::cmd::recolor::apply(&mut adj, id);
     let r = r.shrink(3.0);
     let n = 8;
-    for k in 0..n {
-        let t = k as f64 / (n - 1) as f64;
-        // A colourful ramp, so "No Recolor" shows colour and the presets show their mapping.
-        let src = [t * 255.0, (0.4 + 0.6 * t) * 200.0, (1.0 - t) * 220.0];
-        let y = 0.299 * src[0] + 0.587 * src[1] + 0.114 * src[2];
-        let mut rgb = if adj.grayscale { [y; 3] } else { src };
-        if adj.brightness != 0.0 || adj.contrast != 0.0 {
-            rgb = rgb.map(|v| (v - 127.5) * (1.0 + adj.contrast) + 127.5 + adj.brightness * 255.0);
+    cx.with_draw(|d| {
+        for k in 0..n {
+            let t = k as f64 / (n - 1) as f64;
+            // The coloured source makes the original and each mapped ramp distinguishable.
+            let src = [t * 255.0, (0.4 + 0.6 * t) * 200.0, (1.0 - t) * 220.0];
+            let y = 0.299 * src[0] + 0.587 * src[1] + 0.114 * src[2];
+            let mut rgb = if adj.grayscale { [y; 3] } else { src };
+            if adj.brightness != 0.0 || adj.contrast != 0.0 {
+                rgb = rgb.map(|v| (v - 127.5) * (1.0 + adj.contrast) + 127.5 + adj.brightness * 255.0);
+            }
+            if let Some((dark, light)) = &adj.duotone {
+                let (dark, light) = (dark.resolve(sc, None), light.resolve(sc, None));
+                let u = y / 255.0;
+                rgb = [
+                    dark.r as f64 + (light.r as f64 - dark.r as f64) * u,
+                    dark.g as f64 + (light.g as f64 - dark.g as f64) * u,
+                    dark.b as f64 + (light.b as f64 - dark.b as f64) * u,
+                ];
+            }
+            if let Some(th) = adj.bilevel {
+                rgb = [if y >= th * 255.0 { 255.0 } else { 0.0 }; 3];
+            }
+            let c = Color32::from_rgb(rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8);
+            let w = r.width() / n as f32;
+            d.data_fill(
+                &PaintShape::Rect(Rect::from_min_size(pos2(r.left() + k as f32 * w, r.top()), vec2(w + 0.5, r.height())), CornerRadius::ZERO),
+                DataColor::from(c),
+            );
         }
-        if let Some((d, l)) = &adj.duotone {
-            let (d, l) = (d.resolve(sc, None), l.resolve(sc, None));
-            let u = y / 255.0;
-            rgb =
-                [d.r as f64 + (l.r as f64 - d.r as f64) * u, d.g as f64 + (l.g as f64 - d.g as f64) * u, d.b as f64 + (l.b as f64 - d.b as f64) * u];
-        }
-        if let Some(th) = adj.bilevel {
-            rgb = [if y >= th * 255.0 { 255.0 } else { 0.0 }; 3];
-        }
-        let c = Color32::from_rgb(rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8);
-        let w = r.width() / n as f32;
-        p.rect_filled(Rect::from_min_size(pos2(r.left() + k as f32 * w, r.top()), vec2(w + 0.5, r.height())), CornerRadius::ZERO, c);
-    }
-    p.rect_stroke(r, CornerRadius::ZERO, Stroke::new(0.5, Color32::from_gray(160)), egui::StrokeKind::Outside);
+        d.stroke_placed(
+            &PaintShape::Rect(r, CornerRadius::ZERO),
+            StrokePlace::Outside,
+            DataWidth::points(0.5),
+            DataColor::from(Color32::from_gray(160)),
+        );
+    });
 }
 
-/// Compress Pictures options, as in PowerPoint's dialog: resolution, apply to this picture or
-/// all, delete cropped areas. The choices last for the session.
-fn compress_menu(app: &mut SlideApp, ui: &mut Ui) {
-    let id = egui::Id::unique("compress_pictures_opts");
-    let (mut ppi, mut only_selected, mut delete_cropped): (u32, bool, bool) = ui.data_mut(|d| d.get_temp(id).unwrap_or((220, true, true)));
-    ui.label(egui::RichText::new("Compression options").strong());
-    ui.checkbox(&mut only_selected, "Apply only to this picture");
-    ui.checkbox(&mut delete_cropped, "Delete cropped areas of pictures");
-    ui.separator();
-    ui.label(egui::RichText::new("Resolution").strong());
-    for (v, label) in [
-        (330, "HD (330 ppi): good quality for high-definition displays"),
-        (220, "Print (220 ppi): excellent quality on most printers and screens"),
-        (150, "Web (150 ppi): good for web pages and projectors"),
-        (96, "E-mail (96 ppi): minimise document size for sharing"),
-    ] {
-        ui.radio_value(&mut ppi, v, label);
+#[derive(Clone)]
+struct CompressChoices {
+    ppi: u32,
+    only_selected: bool,
+    delete_cropped: bool,
+}
+
+impl Default for CompressChoices {
+    fn default() -> Self {
+        Self { ppi: 220, only_selected: true, delete_cropped: true }
     }
-    ui.data_mut(|d| d.insert_temp(id, (ppi, only_selected, delete_cropped)));
-    ui.separator();
-    if ui.button("Compress").clicked() {
-        let p = json!({"ppi": ppi, "deleteCropped": delete_cropped, "all": !only_selected});
-        match app.session.execute("picture.compress", &p) {
-            Ok(r) => {
-                let kb = |v: &Value| v.as_u64().unwrap_or(0) / 1024;
-                let msg = match r["pictures"].as_u64().unwrap_or(0) {
-                    0 => "Pictures are already at or below that resolution".to_string(),
-                    n => format!("Compressed {n} picture(s): {} KB → {} KB", kb(&r["before"]), kb(&r["after"])),
-                };
-                app.set_status(msg);
-            }
-            Err(e) => app.set_status(e.to_string()),
+}
+
+fn compress_options(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    let choices = cx.keep::<CompressChoices>();
+    Text::new("Compression options").role(TypeRole::BodyStrong).show(ui);
+    Checkbox::new(Bind::bound(&mut choices.only_selected)).label("Apply only to this picture").show(ui);
+    Checkbox::new(Bind::bound(&mut choices.delete_cropped)).label("Delete cropped areas of pictures").show(ui);
+    Divider::horizontal().show(ui);
+    Text::new("Resolution").role(TypeRole::BodyStrong).show(ui);
+    RadioGroup::new("Resolution", Bind::bound(&mut choices.ppi)).show(ui, |ui, _| {
+        // Typed as the group's value: a radio of another type finds no group and is never selected.
+        for (value, label) in [
+            (330_u32, "HD (330 ppi): good quality for high-definition displays"),
+            (220, "Print (220 ppi): excellent quality on most printers and screens"),
+            (150, "Web (150 ppi): good for web pages and projectors"),
+            (96, "E-mail (96 ppi): minimise document size for sharing"),
+        ] {
+            Radio::new(value).label(label).show(ui);
         }
-        ui.close();
+    });
+    Divider::horizontal().show(ui);
+    if Button::new("Compress").show(ui).clicked() {
+        let params = json!({"ppi": choices.ppi, "deleteCropped": choices.delete_cropped, "all": !choices.only_selected});
+        match app.run("picture.compress", params) {
+            Ok(result) => {
+                let kb = |v: &Value| v.as_u64().unwrap_or(0) / 1024;
+                let message = match result["pictures"].as_u64().unwrap_or(0) {
+                    0 => "Pictures are already at or below that resolution".to_owned(),
+                    count => format!("Compressed {count} picture(s): {} KB → {} KB", kb(&result["before"]), kb(&result["after"])),
+                };
+                app.set_status(message);
+            }
+            Err(error) => app.set_status(error),
+        }
+        cx.request_close();
     }
 }

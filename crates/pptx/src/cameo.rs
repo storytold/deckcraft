@@ -1,65 +1,212 @@
-//! Cameo marker: `alf:liveFeedProps` in a picture's non-visual properties.
+//! Cameo (Camera Format) support on the `craft-pptx` wrapper's seams.
 //!
 //! PowerPoint identifies a camera object by an extension in `p:cNvPicPr`: the shape is an ordinary
 //! `p:pic` whose `a:blip` carries the placeholder as an [`asvg:svgBlip`](SVG_BLIP_URI). Both
 //! extension URIs are taken from a PowerPoint-authored file; the `livefeed` schema itself
 //! (MS-ODRAWXML) describes the feed's background properties, which we keep verbatim.
+//!
+//! The shared `craft-pptx` crate models no Cameo yet, so the marker and the recorded clip survive
+//! a save through the package patch [`crate::patch_exported_slides`] runs, and are read back by
+//! the slide-XML pass [`crate::post_import_timing`] runs. This module holds the XML both sides
+//! need, plus the raster placeholder a poster-less recorded Cameo gets.
 
-use crate::xml::{A, W};
+use craft_xml::Writer;
 
 /// Extension URI of `alf:liveFeedProps` in `p:cNvPicPr`, as PowerPoint writes it.
-pub(crate) const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
+pub const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
 /// Extension URI of `asvg:svgBlip` in `a:blip` (Office 2016 SVG picture).
-pub(crate) const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
-pub(crate) const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
-pub(crate) const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+pub const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+/// Extension URI of the `p14:media` element naming a recording's embedded part.
+pub const P14_MEDIA_URI: &str = "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}";
+pub const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
+pub const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+pub const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+/// Relationship type of a video part (`a:videoFile r:link`).
+pub const RT_VIDEO: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video";
+/// Relationship type of an embedded media part (`p14:media r:embed`).
+pub const RT_MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
 
+/// Does this `a:ext` name the Cameo marker? PowerPoint writes the GUID; some generators name the
+/// schema namespace instead.
 fn is_feed_uri(uri: &str) -> bool {
-    // PowerPoint writes the GUID; some generators name the schema namespace instead.
     let uri = uri.trim();
     uri.eq_ignore_ascii_case(LIVE_FEED_URI) || uri.eq_ignore_ascii_case(NS_ALF)
 }
 
-/// The `alf:liveFeedProps` element inside `p:cNvPicPr/a:extLst`, if the picture is a Cameo.
-pub(crate) fn live_feed_props(nv_pic_pr: Option<&crate::xml::El>) -> Option<&crate::xml::El> {
-    let exts = nv_pic_pr?.child("extLst")?;
+/// The `alf:liveFeedProps` element inside a `p:cNvPicPr`'s `a:extLst`, if the picture is a Cameo.
+pub fn live_feed_props(nv_pic_pr: Option<&craft_xml::El>) -> Option<craft_xml::El> {
+    let exts = nv_pic_pr?.child(craft_xml::Local("extLst"))?;
     for e in exts.elements() {
-        if e.is("ext")
-            && e.attr("uri").is_some_and(is_feed_uri)
-            && let Some(props) = e.find("liveFeedProps")
-        {
-            return Some(props);
+        if e.is(craft_xml::Local("ext")) && e.attr("uri").is_some_and(is_feed_uri) {
+            if let Some(props) = e.find(craft_xml::Local("liveFeedProps")) {
+                // Owned copy: the caller keeps it past the parsed slide's lifetime.
+                return Some(props.clone());
+            }
         }
     }
     None
 }
 
-/// Does `p:cNvPicPr` carry the Cameo extension?
-pub(crate) fn is_live(nv_pic_pr: Option<&crate::xml::El>) -> bool {
-    live_feed_props(nv_pic_pr).is_some()
-}
-
-/// Write the extension that makes PowerPoint read the picture as a Cameo. `raw` is the feed
-/// element read from the file, kept so its background settings survive; without one we write the
-/// empty feed PowerPoint writes for a plain camera.
-pub(crate) fn write_live_feed(w: &mut W, raw: Option<&str>) {
+/// The feed's extension list for a slide's XML: `raw` is the kept feed element, re-serialized
+/// through the parser so only a single well-formed `liveFeedProps` (with its namespaces) reaches
+/// the output; without one we write the empty feed PowerPoint writes for a plain camera.
+pub fn feed_ext(raw: Option<&str>) -> String {
+    let mut w = Writer::new();
+    w.open("a:extLst", &[]);
+    w.open("a:ext", &[("uri", LIVE_FEED_URI)]);
     let feed = raw.and_then(clean_feed);
-    w.open0("a:extLst");
-    w.open("a:ext", A::new().a("uri", LIVE_FEED_URI));
     match feed {
         Some(xml) => w.raw(&xml),
-        None => w.empty("alf:liveFeedProps", A::new().a("xmlns:alf", NS_ALF)),
+        None => w.empty("alf:liveFeedProps", &[("xmlns:alf", NS_ALF)]),
     }
-    w.close("a:ext");
-    w.close("a:extLst");
+    w.close();
+    w.close();
+    w.finish()
 }
 
-/// Re-serialize the kept feed through the parser, so only a single `liveFeedProps` element (with
-/// its namespaces) reaches the output and a damaged or hostile string writes nothing extra.
+/// Re-serialize the kept feed, so a damaged or hostile string writes nothing extra.
 fn clean_feed(raw: &str) -> Option<String> {
-    let doc = crate::xml::parse(raw.as_bytes()).ok()?;
-    if doc.root.local() != "liveFeedProps" {
+    let doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    if doc.local() != "liveFeedProps" {
         return None;
     }
-    Some(crate::read::keep_xml(&doc.root, &doc.ns_decls()))
+    Some(doc.to_xml())
+}
+
+/// The `p:blipFill` blip of a Cameo whose placeholder is an SVG part: PowerPoint keeps it as
+/// `asvg:svgBlip` inside the blip's extension list, with no `r:embed` on the blip itself.
+pub fn svg_blip(rid: &str) -> String {
+    let mut w = Writer::new();
+    w.open("a:blip", &[]);
+    w.open("a:extLst", &[]);
+    w.open("a:ext", &[("uri", SVG_BLIP_URI)]);
+    w.empty("asvg:svgBlip", &[("xmlns:asvg", NS_ASVG), ("r:embed", rid)]);
+    w.close();
+    w.close();
+    w.close();
+    w.finish()
+}
+
+/// The `p:nvPr` children a recorded Cameo carries: the video link and (last) the embedded media
+/// part, in the order PowerPoint writes them.
+pub fn recorded_nv_pr(rlink: &str, rembed: &str) -> String {
+    let mut w = Writer::new();
+    w.empty("a:videoFile", &[("r:link", rlink)]);
+    w.open("p:extLst", &[]);
+    w.open("p:ext", &[("uri", P14_MEDIA_URI)]);
+    w.empty("p14:media", &[("xmlns:p14", NS_P14), ("r:embed", rembed)]);
+    w.close();
+    w.close();
+    w.finish()
+}
+
+/// The `a:hlinkClick` a click-waiting recorded Cameo plays on (PowerPoint's PlayMedia action).
+pub fn play_media_link() -> String {
+    let mut w = Writer::new();
+    w.empty("a:hlinkClick", &[("r:id", ""), ("action", "ppaction://media")]);
+    w.finish()
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    (b << 16) | a
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&((data.len() + 8) as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = Vec::with_capacity(4 + data.len());
+    crc_input.extend_from_slice(kind);
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+}
+
+/// A zlib stream holding `raw` as stored (uncompressed) deflate blocks.
+fn store_zlib(raw: &[u8]) -> Vec<u8> {
+    let mut z = vec![0x78, 0x01];
+    let mut rest = raw;
+    loop {
+        let n = rest.len().min(65_535);
+        let last = n == rest.len();
+        z.push(u8::from(last));
+        z.extend_from_slice(&(n as u16).to_le_bytes());
+        z.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        z.extend_from_slice(&rest[..n]);
+        rest = &rest[n..];
+        if last {
+            break;
+        }
+    }
+    z.extend_from_slice(&adler32(raw).to_be_bytes());
+    z
+}
+
+/// An RGBA PNG (`w × h × 4` bytes, row-major), uncompressed.
+fn rgba_png(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+    for row in pixels.chunks(w as usize * 4) {
+        raw.push(0); // filter: none
+        raw.extend_from_slice(row);
+    }
+    let mut ihdr = vec![];
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &store_zlib(&raw));
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// A 64×64 camera placeholder for a recorded Cameo whose poster part cannot be read: a dark
+/// rounded square with a light lens. Opaque PNG, so every renderer draws it (SVG does not).
+pub fn cameo_poster() -> Vec<u8> {
+    const SIDE: i32 = 64;
+    let c = SIDE / 2;
+    let mut px = vec![0u8; (SIDE * SIDE * 4) as usize];
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let d2 = (x - c).pow(2) + (y - c).pow(2);
+            let colour = if (12..=22).contains(&d2) {
+                [0xE8, 0xEE, 0xF7, 0xFF]
+            } else if d2 < 12 {
+                [0x8F, 0xD3, 0xFF, 0xFF]
+            } else {
+                [0x33, 0x40, 0x4F, 0xFF]
+            };
+            let i = ((y * SIDE + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&colour);
+        }
+    }
+    rgba_png(SIDE as u32, SIDE as u32, &px)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_cameo_poster_is_an_opaque_png() {
+        let png = super::cameo_poster();
+        assert!(png.starts_with(b"\x89PNG"));
+        let img = image::load_from_memory(&png).expect("decodes").to_rgba8();
+        assert_eq!(img.dimensions(), (64, 64));
+        assert!(img.pixels().any(|p| p.0[3] == 255), "it is opaque");
+        assert!(img.pixels().any(|p| p.0[0] != img.get_pixel(0, 0).0[0]), "it is not one flat colour");
+    }
 }

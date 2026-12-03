@@ -1,13 +1,14 @@
 //! H.264 in MP4: one [`H264Mp4Track`] per clip, and the frame fitting a camera recording uses.
 //!
-//! The encoder is ours ([`deckcraft_h264::Encoder`]) and the muxer is [`deckcraft_isobmff`], so
-//! no external tool or codec library is involved and the module builds for wasm. Two users share
-//! it: recorded Cameo clips (per slide, video only) and, later, video export.
+//! The encoder is craft-libs' ([`craft_video::h264`], feature `h264-encode`) and the muxer is
+//! [`craft_media::isobmff`], so no external tool or codec library is involved and the module
+//! builds for wasm. Two users share it: recorded Cameo clips (per slide, video only) and,
+//! later, video export.
 
 use std::io::Cursor;
 
-use deckcraft_h264::{Encoder, EncoderConfig};
-use deckcraft_isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, Profile, RateControl, YuvFrame};
 
 use crate::{MediaError, Result};
 
@@ -26,16 +27,17 @@ pub struct H264Mp4Track {
     fps: u32,
     width: u32,
     height: u32,
-    /// Pictures written since the last key picture.
-    since_key: u32,
+    /// Pictures encoded so far (the pts the encoder is handed next).
     frames: u64,
     /// Encoded sample bytes written so far (the bulk of the finished MP4).
     bytes: u64,
+    /// The key flag of the last picture, as the encoder reported it.
+    last_key: bool,
 }
 
 impl H264Mp4Track {
     /// Start a track. The picture must be even-sided and 16×16 to 8192×4320; `fps` 1–240.
-    /// `qp` is clamped by the encoder to 10–51.
+    /// `qp` is clamped to 10–51.
     pub fn new(width: u32, height: u32, fps: u32, qp: u8) -> Result<Self> {
         if width < 16
             || height < 16
@@ -48,12 +50,23 @@ impl H264Mp4Track {
         {
             return Err(MediaError::Unsupported(format!("a {width}×{height} picture at {fps} fps")));
         }
-        let enc = Encoder::new(EncoderConfig { width, height, fps, qp }).map_err(|e| MediaError::Unsupported(e.to_string()))?;
-        let avc = AvcConfig::new(vec![enc.sps()], vec![enc.pps()], 4);
+        let mut cfg = EncoderConfig::new(width, height, fps, 1);
+        cfg.profile = Profile::Baseline;
+        cfg.bframes = 0;
+        // The first picture and every KEY_EVERY_S seconds are keys, exactly; scene-cut IDRs
+        // would move a key the caller has already been told is not there.
+        cfg.keyint = fps * KEY_EVERY_S;
+        cfg.scenecut = false;
+        cfg.aq_strength = 0.0;
+        cfg.rate = RateControl::Qp(qp.clamp(10, 51));
+        cfg.format = PacketFormat::LengthPrefixed;
+        let enc = Encoder::new(cfg).map_err(|e| MediaError::Unsupported(e.to_string()))?;
+        let (sps, pps) = enc.sps_pps();
+        let avc = AvcConfig::new(vec![sps], vec![pps], 4);
         let entry = SampleEntry::avc(avc, width as u16, height as u16);
         let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).map_err(mp4)?;
         let track = mux.add_track(TrackConfig::new(entry, fps)).map_err(mp4)?;
-        Ok(Self { enc, mux, track, fps, width, height, since_key: 0, frames: 0, bytes: 0 })
+        Ok(Self { enc, mux, track, fps, width, height, frames: 0, bytes: 0, last_key: false })
     }
 
     pub fn width(&self) -> u32 {
@@ -100,28 +113,85 @@ impl H264Mp4Track {
         if rgba.len() != need {
             return Err(MediaError::Corrupt(format!("a {}×{} frame is {need} bytes, not {}", self.width, self.height, rgba.len())));
         }
-        let key = self.frames == 0 || self.since_key + 1 >= self.fps * KEY_EVERY_S;
-        let pic = self.enc.encode_rgba(rgba, key).map_err(|e| MediaError::Corrupt(e.to_string()))?;
-        let sample = pic.length_prefixed();
-        if self.bytes.saturating_add(sample.len() as u64) > byte_budget {
-            return Ok((pic.key, false));
-        }
-        self.mux.write_sample(self.track, WriteSample { data: &sample, duration: 1, composition_offset: 0, is_sync: pic.key }).map_err(mp4)?;
-        self.bytes += sample.len() as u64;
+        let (y, u, v) = rgba_to_yuv(rgba, self.width, self.height);
+        let pts = self.frames as i64;
+        let frame = YuvFrame { y: &y, u: &u, v: &v, y_stride: self.width as usize, uv_stride: (self.width / 2) as usize };
+        let packets = self.enc.encode(&frame, pts).map_err(|e| MediaError::Corrupt(e.to_string()))?;
         self.frames += 1;
-        self.since_key = if pic.key { 0 } else { self.since_key + 1 };
-        Ok((pic.key, true))
+        // With no B-frames the encoder releases one access unit per picture; fold any it holds
+        // into a single sample so the byte cap sees the whole picture.
+        let size: usize = packets.iter().map(|p| p.data.len()).sum();
+        if self.bytes.saturating_add(size as u64) > byte_budget {
+            self.last_key = packets.first().is_some_and(|p| p.keyframe);
+            return Ok((self.last_key, false));
+        }
+        let key = packets.first().is_some_and(|p| p.keyframe);
+        for p in &packets {
+            let sample = WriteSample {
+                data: &p.data,
+                duration: 1,
+                composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX),
+                is_sync: p.keyframe,
+            };
+            self.mux.write_sample(self.track, sample).map_err(mp4)?;
+        }
+        self.bytes += size as u64;
+        self.last_key = key;
+        Ok((key, true))
     }
 
     /// Finish the movie (`moov` first, so a player can start without the whole file).
-    pub fn finish(self) -> Result<Vec<u8>> {
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        for p in self.enc.flush() {
+            let sample = WriteSample {
+                data: &p.data,
+                duration: 1,
+                composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX),
+                is_sync: p.keyframe,
+            };
+            self.mux.write_sample(self.track, sample).map_err(mp4)?;
+            self.bytes += p.data.len() as u64;
+        }
         let out = self.mux.finish_faststart().map_err(mp4)?;
         Ok(out.into_inner())
     }
 }
 
-fn mp4(e: deckcraft_isobmff::Error) -> MediaError {
+fn mp4(e: craft_media::isobmff::Error) -> MediaError {
     MediaError::Corrupt(e.to_string())
+}
+
+/// Packed RGBA to planar 4:2:0 in BT.709 limited range — the matrix the encoder's VUI declares,
+/// with the same integer weights the capture path used before the encoder moved to craft-libs.
+fn rgba_to_yuv(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (w, h) = (width as usize, height as usize);
+    let mut y = vec![0u8; w * h];
+    let (cw, ch) = (w / 2, h / 2);
+    let mut u = vec![128u8; cw * ch];
+    let mut v = vec![128u8; cw * ch];
+    let px = |x: usize, yy: usize| -> (i32, i32, i32) {
+        let i = (yy * w + x) * 4;
+        (i32::from(rgba[i]), i32::from(rgba[i + 1]), i32::from(rgba[i + 2]))
+    };
+    for row in 0..h {
+        for col in 0..w {
+            let (r, g, b) = px(col, row);
+            y[row * w + col] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(0, 255) as u8;
+        }
+    }
+    for row in 0..ch {
+        for col in 0..cw {
+            let (mut su, mut sv) = (0, 0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (r, g, b) = px(col * 2 + dx, row * 2 + dy);
+                su += (-26 * r - 87 * g + 112 * b + 128) >> 8;
+                sv += (112 * r - 102 * g - 10 * b + 128) >> 8;
+            }
+            u[row * cw + col] = ((su + 2).div_euclid(4) + 128).clamp(0, 255) as u8;
+            v[row * cw + col] = ((sv + 2).div_euclid(4) + 128).clamp(0, 255) as u8;
+        }
+    }
+    (y, u, v)
 }
 
 /// A source frame fitted into `dst_w × dst_h`: centre-cropped to the destination's aspect, then

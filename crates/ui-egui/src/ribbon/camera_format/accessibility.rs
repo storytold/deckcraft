@@ -1,9 +1,19 @@
 //! Camera Format ▸ Accessibility.
 
-use super::super::{Icon, SlideApp, Ui, big, group, json};
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button};
+use craft::ui::contract::Props as _;
+use serde_json::json;
 
-pub(super) fn accessibility_section(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        big(app, ui, Icon::AltText, "Alt\nText", "app.dialog", json!({"id": "altText"}));
+use super::super::{Icon, SlideApp};
+
+pub(super) fn accessibility_section(_app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("cameraFormat.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
+            .icon(Icon::AltText.id())
+            .label("Alt Text")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
