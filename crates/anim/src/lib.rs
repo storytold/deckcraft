@@ -16,6 +16,7 @@
 mod easing;
 mod effects;
 mod interact;
+mod keyframes;
 mod mesh;
 mod morph;
 mod path;
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 pub use easing::ease;
 pub use effects::desaturate_color;
 pub use interact::{Click, HitShape, Target};
+pub use keyframes::{keyframe_state, keyframe_track};
 pub use mesh::{MeshVertex, layer_mesh};
 pub use morph::{MorphFrame, MorphPath, MorphText, morph_crop, morph_frame, morph_pairs, morph_xfrm};
 pub use path::{MotionPath, default_path};

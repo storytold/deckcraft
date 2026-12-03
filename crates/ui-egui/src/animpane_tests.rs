@@ -224,3 +224,66 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
 }
+
+/// A shape with a keyframes effect that moves it 300 pt right over 2 s, selected.
+fn keyed_harness() -> Harness<'static, SlideApp> {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 80, 150, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "keyframes"})).unwrap();
+    s.execute("animation.keyframe", &json!({"at": 2000, "x": 300})).unwrap();
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn scrubbing_the_keyframe_playhead_shows_the_shape_where_it_is_then() {
+    let mut h = keyed_harness();
+    assert!(!h.state().anim_preview_active(), "the slide shows at rest until the playhead moves");
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    let (_, at, _) = h.state().anim_preview_report().expect("the canvas holds the slide at the playhead");
+    assert!(at > 0.0, "held part of the way through the effect: {at}");
+    let (tl, t) = h.state().anim_preview_draw().unwrap();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    let x = crate::canvas::preview::shape_state_at(&tl, id, t).offset.x;
+    assert!(x > 0.0 && x < 300.0, "the shape is on its way: {x}");
+}
+
+#[test]
+fn the_keyframe_diamond_adds_a_keyframe_at_the_playhead() {
+    let mut h = keyed_harness();
+    let keys = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().current_slide().unwrap().animations[0].keyframes.len();
+    let before = keys(&h);
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    h.get_by_label("Add/Remove Keyframe").click();
+    h.run_steps(3);
+    assert_eq!(keys(&h), before + 1);
+}
+
+#[test]
+fn a_value_changed_at_the_playhead_shows_on_the_canvas_at_once() {
+    let mut h = keyed_harness();
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Rotation").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Rotation").type_text("90");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let (tl, t) = h.state().anim_preview_draw().expect("the canvas still holds the playhead");
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    assert!(crate::canvas::preview::shape_state_at(&tl, id, t).rotate > 0.0, "the held frame shows the new rotation");
+}

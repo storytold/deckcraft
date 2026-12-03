@@ -4695,7 +4695,8 @@ fn damaged_native_file_opens_as_repaired_copy() {
 #[test]
 fn motion_path_presets_have_paths_ids_and_round_trip() {
     use deckcraft_model::anim::{ANIMATIONS, AnimClass, preset_path};
-    let paths: Vec<_> = ANIMATIONS.iter().filter(|a| a.2 == AnimClass::Path).collect();
+    // Keyframes are written as a custom path, so only presets reach a file under their own id.
+    let paths: Vec<_> = ANIMATIONS.iter().filter(|a| a.2 == AnimClass::Path && a.0 != deckcraft_model::anim::KEYFRAMES_EFFECT).collect();
     // Preset ids identify the effect when PowerPoint's file is read back: no two share one.
     let mut ids: Vec<u32> = paths.iter().map(|a| a.3).collect();
     ids.sort_unstable();
@@ -4713,6 +4714,22 @@ fn motion_path_presets_have_paths_ids_and_round_trip() {
     let b = back.slides.iter().flat_map(|sl| &sl.animations).next().unwrap();
     assert_eq!((b.effect.as_str(), b.class), ("heart", AnimClass::Path));
     assert!(b.path.as_deref().is_some_and(|p| p.contains('L')));
+}
+
+/// A keyframes effect reaches PowerPoint files as a custom motion path through its keyframes.
+#[test]
+fn keyframes_export_as_a_custom_path_through_their_keys() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 50, 50]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "keyframes"})).unwrap();
+    s.execute("animation.keyframe", &json!({"at": 3000, "x": 300, "y": 100})).unwrap();
+    let p = s.doc().unwrap().doc.as_ref().clone();
+    let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).unwrap()).unwrap();
+    let b = back.slides.iter().flat_map(|sl| &sl.animations).next().unwrap();
+    assert_eq!((b.effect.as_str(), b.class), ("customPath", deckcraft_model::AnimClass::Path));
+    let path = deckcraft_anim::MotionPath::parse(b.path.as_deref().unwrap_or_default());
+    let (x, y) = path.at(1.0);
+    assert!(x > 0.0 && y > 0.0, "the path ends where the last key moved the shape");
 }
 
 /// Bullets and Numbering dialog: numbering takes a colour and a size like bullets do, and sizes

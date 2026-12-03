@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
-use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
+use deckcraft_model::anim::{
+    ANIMATIONS, AnimClass, AnimStart, Animation, KEYFRAMES_EFFECT, KeyEase, Keyframe, MAX_KEYFRAMES, TextBuild, animation_info, keyframes_path,
+};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, always, bad, bool_or, bool_param, cmd, has_selection, has_slide, id_param, ok, opt_usize_param, str_param, targets, usize_param,
+    CommandSpec, always, bad, bool_or, bool_param, cmd, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param, str_param, targets,
+    usize_param,
 };
 use crate::{Result, Session};
 
@@ -49,6 +52,33 @@ pub fn specs() -> Vec<CommandSpec> {
             "{option?, textBuild?: asOne|byParagraph|byWord|byLetter, path?: [[x,y],…] or OOXML string, closed?: bool, index?}",
             has_slide,
             options
+        ),
+        cmd!(
+            "animation.keyframe",
+            "Set Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms from the effect's start, x?, y? (offset in points from where the shape sits), scale?, scaleX?, scaleY?, rotate?: degrees, opacity?: 0..1, ease?: linear|easeIn|easeOut|easeInOut|hold, index? (else the selected shapes' keyframes effects)} — adds a keyframe at `at` (starting from the values the shape has there) or changes the one there → {changed, keyframes}",
+            has_slide,
+            keyframe_set
+        ),
+        cmd!(
+            "animation.keyframeRemove",
+            "Remove Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms, index?} — removes the keyframe at `at` (the effect keeps at least one)",
+            has_slide,
+            keyframe_remove
+        ),
+        cmd!(
+            "animation.keyframeMove",
+            "Move Keyframe",
+            ["Animation Pane"],
+            None,
+            "{at: ms, to: ms, index?} — moves the keyframe at `at` to `to`, replacing one already there",
+            has_slide,
+            keyframe_move
         ),
         cmd!("animation.clear", "Remove All Animations", [], None, "{index?: slide}", has_slide, clear),
         cmd!(
@@ -154,7 +184,15 @@ fn build(p: &Value, slide: (f64, f64)) -> Result<Animation> {
     if let Some(st) = str_param(p, "start") {
         a.start = start_of(st);
     }
-    if a.class == AnimClass::Path {
+    if a.effect == KEYFRAMES_EFFECT {
+        if p.get("path").is_some() {
+            return Err(bad("animation", "a keyframes effect takes its path from its keyframes (animation.keyframe)"));
+        }
+        // Starts and ends at rest: keyframes added later give it its moves.
+        let end = Keyframe { at_ms: a.duration_ms, ..Default::default() };
+        a.keyframes = if a.duration_ms > 0 { vec![Keyframe::default(), end] } else { vec![Keyframe::default()] };
+        a.path = Some(keyframes_path(&a.keyframes, slide.0, slide.1));
+    } else if a.class == AnimClass::Path {
         a.path = Some(path_param(p, slide)?.unwrap_or_else(|| default_path(&a.effect, &a.option)));
     } else if p.get("path").is_some() {
         return Err(bad("animation", "`path` only fits a motion path (class `path`)"));
@@ -468,6 +506,131 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Longest time a keyframe can sit at, matching `animation.timing`'s clamp.
+const MAX_KEY_MS: u32 = 600_000;
+
+fn key_ms(p: &Value, key: &str, cmd: &str) -> Result<u32> {
+    let v = p.get(key).ok_or_else(|| bad(cmd, format!("missing `{key}` (milliseconds)")))?;
+    let ms = v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| bad(cmd, format!("`{key}` is not a time in milliseconds: {v}")))?;
+    Ok(ms.round().min(f64::from(MAX_KEY_MS)) as u32)
+}
+
+/// Run `f` on every keyframes effect `p` points at (`index`, else the selected shapes'), then
+/// sort its keys, stretch the effect to its last key and rebuild its motion path.
+fn each_keyed(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Vec<Keyframe>) -> Result<()>) -> Result<Value> {
+    let index = opt_usize_param(p, "index", cmd)?;
+    let ids = if index.is_none() { targets(s, p)? } else { vec![] };
+    let (sw, sh) = slide_extent(s)?;
+    s.edit(|doc, sel| {
+        let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad(cmd, "no slide"))?);
+        if let Some(i) = index {
+            let a = sl.animations.get(i).ok_or_else(|| bad(cmd, "no such animation"))?;
+            if a.effect != KEYFRAMES_EFFECT {
+                return Err(bad(cmd, format!("animation {i} is `{}`, not a keyframes effect", a.effect)));
+            }
+        }
+        let mut out = vec![];
+        for (k, a) in sl.animations.iter_mut().enumerate() {
+            let hit = index == Some(k) || (index.is_none() && ids.contains(&a.shape));
+            if !hit || a.effect != KEYFRAMES_EFFECT {
+                continue;
+            }
+            f(&mut a.keyframes)?;
+            a.keyframes.sort_by_key(|k| k.at_ms);
+            a.duration_ms = a.keyframes.last().map_or(0, |k| k.at_ms);
+            a.path = Some(keyframes_path(&a.keyframes, sw, sh));
+            out.push(json!({"index": k, "durationMs": a.duration_ms, "keyframes": a.keyframes}));
+        }
+        if out.is_empty() {
+            return Err(bad(
+                cmd,
+                "no keyframes effect to change (add one with animation.add {effect: keyframes}, then select its shape or give `index`)",
+            ));
+        }
+        Ok(json!({"changed": out.len(), "effects": out}))
+    })
+}
+
+fn keyframe_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframe";
+    let at = key_ms(p, "at", CMD)?;
+    let ease = match str_param(p, "ease") {
+        Some(e) => Some(KeyEase::parse(e).ok_or_else(|| bad(CMD, format!("`ease` is not one of linear, easeIn, easeOut, easeInOut, hold: {e}")))?),
+        None => None,
+    };
+    // A number the slide can hold: offsets within a million points, scales and opacities as given.
+    let num = |key: &str, lo: f64, hi: f64| -> Result<Option<f64>> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => f64_param(p, key)
+                .filter(|x| (lo..=hi).contains(x))
+                .map(Some)
+                .ok_or_else(|| bad(CMD, format!("`{key}` must be a number in {lo}..={hi}: {v}"))),
+        }
+    };
+    let (x, y) = (num("x", -1.0e6, 1.0e6)?, num("y", -1.0e6, 1.0e6)?);
+    let scale = num("scale", -100.0, 100.0)?;
+    let (sx, sy) = (num("scaleX", -100.0, 100.0)?.or(scale), num("scaleY", -100.0, 100.0)?.or(scale));
+    let rotate = num("rotate", -1.0e5, 1.0e5)?;
+    let opacity = num("opacity", 0.0, 1.0)?;
+    each_keyed(s, p, CMD, |keys| {
+        let i = match keys.iter().position(|k| k.at_ms == at) {
+            Some(i) => i,
+            None => {
+                if keys.len() >= MAX_KEYFRAMES {
+                    return Err(bad(CMD, format!("an effect keeps at most {MAX_KEYFRAMES} keyframes")));
+                }
+                // A new key holds what the shape shows there, so adding one changes nothing yet.
+                let now = key_now(keys, at);
+                keys.push(now);
+                keys.len() - 1
+            }
+        };
+        let Some(k) = keys.get_mut(i) else { return Ok(()) };
+        k.x = x.unwrap_or(k.x);
+        k.y = y.unwrap_or(k.y);
+        k.scale_x = sx.unwrap_or(k.scale_x);
+        k.scale_y = sy.unwrap_or(k.scale_y);
+        k.rotate = rotate.unwrap_or(k.rotate);
+        k.opacity = opacity.unwrap_or(k.opacity);
+        k.ease = ease.unwrap_or(k.ease);
+        Ok(())
+    })
+}
+
+/// The keyframe the shape shows `at` ms in, taking the easing of the key before it.
+fn key_now(keys: &[Keyframe], at: u32) -> Keyframe {
+    let st = deckcraft_anim::keyframe_state(keys, f64::from(at));
+    let ease = keys.iter().rev().find(|k| k.at_ms <= at).map_or(KeyEase::Linear, |k| k.ease);
+    Keyframe { at_ms: at, x: st.offset_x, y: st.offset_y, scale_x: st.scale_x, scale_y: st.scale_y, rotate: st.rotate, opacity: st.opacity, ease }
+}
+
+fn keyframe_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframeRemove";
+    let at = key_ms(p, "at", CMD)?;
+    each_keyed(s, p, CMD, |keys| {
+        let i = keys.iter().position(|k| k.at_ms == at).ok_or_else(|| bad(CMD, format!("no keyframe at {at} ms")))?;
+        if keys.len() <= 1 {
+            return Err(bad(CMD, "a keyframes effect keeps at least one keyframe (remove the effect instead)"));
+        }
+        keys.remove(i);
+        Ok(())
+    })
+}
+
+fn keyframe_move(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.keyframeMove";
+    let (at, to) = (key_ms(p, "at", CMD)?, key_ms(p, "to", CMD)?);
+    each_keyed(s, p, CMD, |keys| {
+        let i = keys.iter().position(|k| k.at_ms == at).ok_or_else(|| bad(CMD, format!("no keyframe at {at} ms")))?;
+        let mut k = keys.remove(i);
+        k.at_ms = to;
+        keys.retain(|o| o.at_ms != to);
+        keys.push(k);
+        Ok(())
+    })
+}
+
 fn clear(s: &mut Session, p: &Value) -> Result<Value> {
     let i = match opt_usize_param(p, "index", "animation.clear")? {
         Some(i) => i,
@@ -574,6 +737,63 @@ mod tests {
     }
 
     use super::*;
+
+    fn keyframed() -> crate::Result<Session> {
+        let mut s = Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "rect"}))?;
+        s.execute("animation.add", &json!({"effect": "keyframes"}))?;
+        Ok(s)
+    }
+
+    fn keys(s: &Session) -> Vec<Keyframe> {
+        s.doc().ok().and_then(|d| d.current_slide().map(|sl| sl.animations[0].keyframes.clone())).unwrap_or_default()
+    }
+
+    #[test]
+    fn keyframes_are_added_where_the_shape_already_is_and_then_changed() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.keyframe", &json!({"at": 2000, "x": 400, "rotate": 180}))?;
+        let before = deckcraft_anim::keyframe_state(&keys(&s), 1000.0);
+        s.execute("animation.keyframe", &json!({"at": 1000}))?;
+        let k = keys(&s);
+        assert_eq!(deckcraft_anim::keyframe_state(&k, 1000.0), before, "a new key keeps the motion as it was");
+        assert!(k.windows(2).all(|w| w[0].at_ms < w[1].at_ms), "keys stay in time order");
+        s.execute("animation.keyframe", &json!({"at": 1000, "y": -100, "ease": "easeInOut"}))?;
+        assert!(deckcraft_anim::keyframe_state(&keys(&s), 1000.0).offset_y < 0.0);
+        let a = s.doc()?.current_slide().map(|sl| sl.animations[0].clone()).ok_or_else(|| bad("test", "no slide"))?;
+        assert!(a.duration_ms >= 2000, "the effect lasts until its last key");
+        assert!(a.path.is_some_and(|p| p.contains('L')), "the motion path follows the keys for files");
+        Ok(())
+    }
+
+    #[test]
+    fn keyframes_move_and_remove_but_one_always_stays() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.keyframe", &json!({"at": 800, "x": 50}))?;
+        s.execute("animation.keyframeMove", &json!({"at": 800, "to": 3000}))?;
+        let k = keys(&s);
+        assert!(k.iter().any(|k| k.at_ms == 3000 && k.x > 0.0) && !k.iter().any(|k| k.at_ms == 800));
+        while keys(&s).len() > 1 {
+            let at = keys(&s)[0].at_ms;
+            s.execute("animation.keyframeRemove", &json!({"at": at}))?;
+        }
+        let at = keys(&s)[0].at_ms;
+        assert!(s.execute("animation.keyframeRemove", &json!({"at": at})).is_err());
+        assert!(s.execute("animation.keyframeRemove", &json!({"at": 12345})).is_err(), "no key there");
+        Ok(())
+    }
+
+    #[test]
+    fn keyframe_commands_refuse_other_effects_and_bad_numbers() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.add", &json!({"effect": "fade"}))?;
+        assert!(s.execute("animation.keyframe", &json!({"index": 1, "at": 100})).is_err(), "fade has no keyframes");
+        for bad_params in [json!({"at": -5}), json!({"at": "soon"}), json!({}), json!({"at": 10, "opacity": 2}), json!({"at": 10, "ease": "wobbly"})]
+        {
+            assert!(s.execute("animation.keyframe", &bad_params).is_err(), "{bad_params} should be refused");
+        }
+        Ok(())
+    }
 
     #[test]
     fn add_and_timing_set_animation_easing_without_resetting_omitted_values() {

@@ -645,6 +645,8 @@ fn build_spec(
         path,
         has_text,
         grays_own_fill,
+        keys: if a.effect == deckcraft_model::anim::KEYFRAMES_EFFECT { a.keyframes.clone() } else { Vec::new() },
+        span_ms: f64::from(a.duration_ms),
         xf,
         slide_w: sw,
         slide_h: sh,

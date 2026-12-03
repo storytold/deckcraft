@@ -1592,7 +1592,8 @@ fn animation_to(a: &dm_anim::Animation) -> cp_anim::Animation {
     cp_anim::Animation {
         shape: shape_id_to(a.shape),
         class: anim_class_to(a.class),
-        effect: a.effect.clone(),
+        // Files have no keyframes: a keyframed effect is written as its custom motion path.
+        effect: if a.effect == dm_anim::KEYFRAMES_EFFECT { "customPath".into() } else { a.effect.clone() },
         option: a.option.clone(),
         start: anim_start_to(a.start),
         duration_ms: a.duration_ms,
@@ -1641,6 +1642,7 @@ fn animation_from(a: cp_anim::Animation) -> dm_anim::Animation {
         smooth_end: a.smooth_end,
         bounce_end: a.bounce_end,
         auto_reverse: a.auto_reverse,
+        keyframes: Vec::new(),
     }
 }
 

@@ -93,6 +93,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         picture::show(app, ui, &space);
         app.perf.render_ms = app.picture.last_render_ms;
         media::show_frames(app, ui, &space);
+        motion::show(app, ui, &space);
         if !app.anim_preview_active() {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
@@ -145,6 +146,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
+mod motion;
 pub(super) mod preview;
 pub mod squiggles;
 #[cfg(test)]

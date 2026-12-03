@@ -324,6 +324,99 @@ pub struct Animation {
     pub smooth_end: f64,
     pub bounce_end: f64,
     pub auto_reverse: bool,
+    /// Keyframes of a `keyframes` effect, sorted by time. Other effects leave this empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Keyframe>,
+}
+
+/// How a keyframe's values travel to the next keyframe's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyEase {
+    /// Constant speed.
+    #[default]
+    Linear,
+    /// Starts slow.
+    EaseIn,
+    /// Ends slow.
+    EaseOut,
+    /// Starts and ends slow.
+    EaseInOut,
+    /// Keeps this keyframe's values until the next one, then jumps.
+    Hold,
+}
+
+impl KeyEase {
+    pub fn parse(s: &str) -> Option<KeyEase> {
+        Some(match s {
+            "linear" => KeyEase::Linear,
+            "easeIn" => KeyEase::EaseIn,
+            "easeOut" => KeyEase::EaseOut,
+            "easeInOut" | "ease" => KeyEase::EaseInOut,
+            "hold" => KeyEase::Hold,
+            _ => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyEase::Linear => "linear",
+            KeyEase::EaseIn => "easeIn",
+            KeyEase::EaseOut => "easeOut",
+            KeyEase::EaseInOut => "easeInOut",
+            KeyEase::Hold => "hold",
+        }
+    }
+}
+
+/// One keyframe: where and how the shape is at `at_ms` after its effect starts. Values are
+/// relative to the shape at rest: an offset in points, a scale factor, degrees, an opacity.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Keyframe {
+    pub at_ms: u32,
+    pub x: f64,
+    pub y: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub rotate: f64,
+    pub opacity: f64,
+    /// Easing toward the next keyframe.
+    pub ease: KeyEase,
+}
+
+impl Default for Keyframe {
+    fn default() -> Self {
+        Keyframe { at_ms: 0, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate: 0.0, opacity: 1.0, ease: KeyEase::Linear }
+    }
+}
+
+/// Most keyframes one effect keeps.
+pub const MAX_KEYFRAMES: usize = 1_000;
+
+/// The effect id of keyframed animations.
+pub const KEYFRAMES_EFFECT: &str = "keyframes";
+
+/// A keyframed effect's motion as a path string (slide fractions, see [`Animation::path`]) through
+/// its position keys, so readers that only know motion paths still move the shape.
+pub fn keyframes_path(keys: &[Keyframe], slide_w: f64, slide_h: f64) -> String {
+    let num = |v: f64, d: f64| {
+        let f = if d > 0.0 && (v / d).is_finite() { v / d } else { 0.0 };
+        let t = format!("{f:.6}");
+        let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
+        if t.is_empty() || t == "-" || t == "-0" { "0".to_string() } else { t }
+    };
+    let mut out = String::new();
+    for (i, k) in keys.iter().enumerate() {
+        out.push_str(if i == 0 { "M " } else { " L " });
+        out.push_str(&num(k.x, slide_w));
+        out.push(' ');
+        out.push_str(&num(k.y, slide_h));
+    }
+    if out.is_empty() {
+        out.push_str("M 0 0");
+    }
+    out.push_str(" E");
+    out
 }
 
 impl Default for Animation {
@@ -352,6 +445,7 @@ impl Default for Animation {
             smooth_end: 0.0,
             bounce_end: 0.0,
             auto_reverse: false,
+            keyframes: Vec::new(),
         }
     }
 }
@@ -469,6 +563,8 @@ pub static ANIMATIONS: &[(&str, &str, AnimClass, u32, u32, &[&str])] = &[
     ("peanut", "Peanut", AnimClass::Path, 27, 2000, &[]),
     ("neutron", "Neutron", AnimClass::Path, 29, 2000, &[]),
     ("customPath", "Custom Path", AnimClass::Path, 0, 2000, &[]),
+    // Written to files as a custom path (see `keyframes_path`), so it has no preset id of its own.
+    (KEYFRAMES_EFFECT, "Keyframes", AnimClass::Path, 0, 2000, &[]),
     ("play", "Play", AnimClass::Media, 1, 0, &[]),
     ("pause", "Pause", AnimClass::Media, 2, 0, &[]),
     ("stop", "Stop", AnimClass::Media, 3, 0, &[]),

@@ -480,7 +480,9 @@ fn malformed_paths_dont_panic() {
 
 #[test]
 fn preset_paths_move() {
-    for (id, _, class, _, _, opts) in ANIMATIONS.iter().filter(|a| a.2 == AnimClass::Path && a.0 != "customPath") {
+    for (id, _, class, _, _, opts) in
+        ANIMATIONS.iter().filter(|a| a.2 == AnimClass::Path && !["customPath", deckcraft_model::anim::KEYFRAMES_EFFECT].contains(&a.0))
+    {
         let _ = class;
         for o in opts.iter().copied().chain([""]) {
             let p = MotionPath::parse(&default_path(id, o));
@@ -1657,4 +1659,53 @@ fn paragraph_states_of_a_large_build_stay_linear() {
         assert!(tl.state(ShapeId(1), Some(p), 1, 0.0).visible);
     }
     assert_eq!(tl.animated_shapes(), [ShapeId(1)]);
+}
+
+fn key(at_ms: u32, x: f64, ease: deckcraft_model::anim::KeyEase) -> deckcraft_model::anim::Keyframe {
+    deckcraft_model::anim::Keyframe { at_ms, x, ease, ..Default::default() }
+}
+
+#[test]
+fn keyframes_hold_their_values_at_and_around_the_keys() {
+    use deckcraft_model::anim::KeyEase::Linear;
+    let keys = [key(500, 0.0, Linear), key(1500, 200.0, Linear)];
+    let at = |t: f64| crate::keyframe_state(&keys, t).offset_x;
+    assert_eq!(at(0.0), at(500.0), "before the first key the shape waits at it");
+    assert_eq!(at(1500.0), at(9_000.0), "after the last key the shape stays at it");
+    assert!(at(700.0) > at(500.0) && at(700.0) < at(1200.0) && at(1200.0) < at(1500.0), "between keys it travels toward the next");
+}
+
+#[test]
+fn a_keys_easing_shapes_the_way_to_the_next_key() {
+    use deckcraft_model::anim::KeyEase;
+    let quarter = |e: KeyEase| crate::keyframe_state(&[key(0, 0.0, e), key(1000, 100.0, KeyEase::Linear)], 250.0).offset_x;
+    assert!(quarter(KeyEase::EaseIn) < quarter(KeyEase::Linear), "ease in starts slower");
+    assert!(quarter(KeyEase::EaseOut) > quarter(KeyEase::Linear), "ease out starts faster");
+    assert_eq!(quarter(KeyEase::Hold), 0.0, "hold waits for the next key");
+}
+
+#[test]
+fn a_keyframes_effect_moves_its_shape_during_the_show_and_stays_moved() {
+    use deckcraft_model::anim::{KEYFRAMES_EFFECT, KeyEase::Linear, Keyframe};
+    let mut a = anim(1, AnimClass::Path, KEYFRAMES_EFFECT, AnimStart::OnClick);
+    a.keyframes = vec![key(0, 0.0, Linear), Keyframe { at_ms: 1000, x: 300.0, y: -50.0, rotate: 90.0, opacity: 0.5, ..Default::default() }];
+    let tl = Timeline::new(&slide_with(vec![a]), W, H);
+    let mid = tl.state(ShapeId(1), None, 0, 0.5);
+    let done = tl.state(ShapeId(1), None, 1, 0.0);
+    assert!(mid.offset_x > 0.0 && mid.offset_x < done.offset_x, "half way it is part of the way there");
+    assert!(mid.rotate > 0.0 && mid.rotate < done.rotate);
+    assert!(mid.opacity < 1.0 && mid.opacity > done.opacity);
+    assert!(done.offset_x > 0.0 && done.offset_y < 0.0, "the last key's place persists after the effect");
+}
+
+#[test]
+fn keyframe_evaluation_survives_hostile_numbers() {
+    use deckcraft_model::anim::{KeyEase::Linear, Keyframe};
+    let bad = Keyframe { at_ms: 10, x: f64::NAN, y: f64::INFINITY, scale_x: f64::NAN, opacity: -3.0, ..Default::default() };
+    let keys = [key(0, 0.0, Linear), bad, key(u32::MAX, f64::MAX, Linear)];
+    for t in [f64::NAN, -1.0, 0.0, 5.0, 10.0, 1e300, f64::INFINITY] {
+        assert!(finite(&crate::keyframe_state(&keys, t)));
+    }
+    assert!(crate::keyframe_state(&[], 5.0).is_identity());
+    assert!(crate::keyframe_track(&keys, usize::MAX).iter().all(|(x, y)| x.is_finite() && y.is_finite()));
 }
