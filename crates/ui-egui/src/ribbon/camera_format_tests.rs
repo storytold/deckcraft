@@ -15,7 +15,7 @@ fn cameo_app(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     let id = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    let mut app = crate::test_harness::test_app(s, Services::default());
     app.ui.tab = "Camera Format".into();
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {
@@ -66,7 +66,7 @@ fn a_plain_picture_keeps_picture_format_and_has_no_camera_tab() {
     let png = deckcraft_render::Image { width: 2, height: 2, pixels }.to_png();
     let data = deckcraft_engine::cmd::base64_encode(&png);
     s.execute("insert.picture", &json!({"data": data, "name": "a.png", "rect": [100, 100, 200, 150]})).unwrap();
-    let app = SlideApp::new(s, Services::default());
+    let app = crate::test_harness::test_app(s, Services::default());
     let tabs = super::contextual(&app);
     assert!(tabs.contains(&"Picture Format"), "{tabs:?}");
     assert!(!tabs.contains(&"Camera Format"), "{tabs:?}");
@@ -104,7 +104,7 @@ fn apply_to_all_slides_styles_every_cameo() {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("insert.cameo", &json!({"all": true})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
+    let mut app = crate::test_harness::test_app(s, Services::default());
     app.ui.tab = "Camera Format".into();
     let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
         |ui, app: &mut SlideApp| {

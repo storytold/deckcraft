@@ -221,7 +221,7 @@ fn the_eraser_is_selectable_with_or_without_ink() {
     assert_eq!(h.state().0.ink_mode(), InkMode::Eraser);
     assert!(!h.state().0.pen, "the eraser leaves the pen capture off");
     assert!(!h.state().0.has_ink(), "there was nothing to erase");
-    h.state_mut().0.strokes.push(InkStroke {
+    h.state_mut().0.ink_strokes.push(InkStroke {
         points: vec![pos2(0.2, 0.2), pos2(0.3, 0.2)],
         mode: InkMode::Pen,
         color: deckcraft_model::Rgba::BLACK,
