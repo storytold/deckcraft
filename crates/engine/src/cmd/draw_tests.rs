@@ -281,9 +281,14 @@ fn shift_keeps_a_drag_on_its_axis_when_a_turned_ruler_snaps() {
     s.pointer(shift(PointerKind::Up, c0.x + dx, c0.y)).unwrap();
     let b = box_of(&s, id);
     assert!((b.y - 100.0).abs() < 1e-6, "Shift kept the drag on its axis: {b:?}");
-    // The edge's pull is along its normal; only its part along the axis is taken, so the drag
-    // still stays on the axis instead of being carried off it.
-    assert!((b.x - (100.0 + dx - 3.0 * n.x)).abs() < 0.01, "the edge pulls along the axis only: {b:?} dx {dx}");
+    // The contact is solved along the axis: the box's own corner lands on the ruler, and the drag
+    // stays on its axis instead of being carried off it by the edge's normal.
+    let corner = |x: f64, y: f64| deckcraft_geom::Point::new(x, y);
+    let nearest = [corner(b.x, b.y), corner(b.x + b.w, b.y), corner(b.x + b.w, b.y + b.h), corner(b.x, b.y + b.h)]
+        .into_iter()
+        .map(|p| p.x * n.x + p.y * n.y)
+        .fold(f64::INFINITY, f64::min);
+    assert!((nearest - line).abs() < 0.01, "the box's edge sits on the ruler: {nearest} vs {line}, dx {dx}, {b:?}");
 }
 
 #[test]

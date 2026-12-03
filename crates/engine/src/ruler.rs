@@ -216,6 +216,89 @@ pub fn straighten(points: &[(f64, f64, f32)], r: &RulerState, tol: f64) -> Optio
     Some(vec![(a.x, a.y, first.2), (b.x, b.y, last.2)])
 }
 
+/// The smallest along-axis movement among several outlines, as [`snap_outlines`] takes the
+/// smallest gap: the shape nearest a ruler edge decides where the whole selection goes.
+pub fn snap_outlines_along(outlines: &[Vec<Point>], r: &RulerState, tol: f64, axis: usize) -> Option<Vec2> {
+    outlines.iter().filter_map(|p| snap_points_along(p, r, tol, axis)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
+}
+
+/// Snap along a constrained drag axis (`axis` 0 is horizontal, 1 vertical): the translation
+/// `t * axis` that brings the outline's nearest point onto the nearest ruler edge. A Shift drag
+/// cannot take the edge's normal correction as it is — projected onto its axis, that would leave
+/// part of the gap — so the contact is solved for the movement the axis allows. `None` when the
+/// axis runs parallel to the edge (no movement along it closes the gap), when the outline is not
+/// near an edge, when the contact would fall past the body's end, or when the movement would be
+/// farther than `tol`.
+fn snap_points_along(points: &[Point], r: &RulerState, tol: f64, axis: usize) -> Option<(f64, Vec2)> {
+    if !r.visible || points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return None;
+    }
+    let tol = if tol.is_finite() { tol.max(0.0) } else { SNAP };
+    let along = if axis == 0 { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) };
+    let mut best: Option<(f64, Vec2)> = None;
+    for edge in edges(r) {
+        let (mut along_lo, mut along_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        // The point that would meet the line, with its offset and its place along the edge.
+        let mut nearest_high: Option<(f64, f64)> = None;
+        let mut nearest_low: Option<(f64, f64)> = None;
+        for p in points {
+            let v = Vec2::new(p.x, p.y);
+            let a = v.dot(edge.dir);
+            let o = v.dot(edge.normal);
+            along_lo = along_lo.min(a);
+            along_hi = along_hi.max(a);
+            off_lo = off_lo.min(o);
+            off_hi = off_hi.max(o);
+            if nearest_high.is_none_or(|(best, _)| o > best) {
+                nearest_high = Some((o, a));
+            }
+            if nearest_low.is_none_or(|(best, _)| o < best) {
+                nearest_low = Some((o, a));
+            }
+        }
+        // An outline past the end of the body is not near the edge, however close it is to the
+        // line the edge lies on.
+        let (lo, hi) = (Vec2::new(edge.from.x, edge.from.y).dot(edge.dir), Vec2::new(edge.to.x, edge.to.y).dot(edge.dir));
+        if along_hi < lo || along_lo > hi {
+            continue;
+        }
+        let line = Vec2::new(edge.from.x, edge.from.y).dot(edge.normal);
+        // An outline the line runs through is already aligned.
+        let (gap, contact, above) = if off_hi <= line {
+            (line - off_hi, nearest_high, true)
+        } else if off_lo >= line {
+            (off_lo - line, nearest_low, false)
+        } else {
+            continue;
+        };
+        if gap <= 1e-6 || gap > tol {
+            continue;
+        }
+        // Moving by `t` along the axis changes the offset by `t * (axis · normal)`: a normal
+        // square to the axis cannot be met by any movement along it.
+        let reach = along.dot(edge.normal);
+        if reach.abs() < 1e-9 {
+            continue;
+        }
+        let t = if above { gap / reach } else { -gap / reach };
+        if !t.is_finite() || t.abs() > tol {
+            continue;
+        }
+        // The point that meets the line must still lie on the body's edge, not past its end.
+        if let Some((_, at)) = contact {
+            let at = at + t * along.dot(edge.dir);
+            if at < lo - 1e-6 || at > hi + 1e-6 {
+                continue;
+            }
+        }
+        if best.is_none_or(|(b, _)| t.abs() < b) {
+            best = Some((t.abs(), along * t));
+        }
+    }
+    best
+}
+
 /// Snap an outline's nearest point to the nearest ruler edge when it is within `tol`, returning
 /// the translation that does it. The translation is along the edge's normal, so a horizontal edge
 /// brings the outline's parallel side onto the line, and a turned edge brings the outline's

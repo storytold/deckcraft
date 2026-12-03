@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::{Services, SlideApp};
 
 fn slide_at(h: &Harness<'_, SlideApp>, x: f64, y: f64) -> Pos2 {
-    let (slide, k) = (h.state().slide_rect.unwrap(), h.state().canvas_scale);
+    let (slide, k) = (h.state().slide_rect().unwrap(), h.state().canvas_scale());
     slide.min + egui::vec2(x as f32 * k, y as f32 * k)
 }
 
@@ -143,7 +143,7 @@ fn show_turn_and_type_the_ruler_then_draw_a_straight_line_along_it() {
     });
     h.run_steps(2);
     let moved = h.state().session.view.ruler;
-    let k = f64::from(h.state().canvas_scale);
+    let k = f64::from(h.state().canvas_scale());
     assert!((moved.y - (before.y - 36.0 / k)).abs() < 1.0, "the drag moved it: {before:?} -> {moved:?}");
     assert!((moved.angle - 30.0).abs() < 1e-6, "moving keeps the angle: {moved:?}");
 
