@@ -117,6 +117,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let visible = visible_region(space.view.visible(), scale);
     // @rcmola 2026-12-02 (#2455): the view-only fade (Isolate) this picture is drawn with.
     let fade = super::canvas_fade(app);
+    // @rcmola 2026-12-03 (#2455): faded videos whose decoded frame is drawn over the picture.
+    let frames = super::media::faded_frames(app, &fade);
     let picture = &mut app.picture;
     let source = picture.source.get_or_insert(Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
     if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
@@ -137,6 +139,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             // @rcmola 2026-12-02 (#2455): a new fade (Isolate and a changed selection) redraws the
             // picture; none (0) keeps the at-rest one.
             fade.key(),
+            // @rcmola 2026-12-03 (#2455): a frame appearing or going away shows or hides a poster.
+            &frames,
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -150,6 +154,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             let state_of = |id: ShapeId| {
                 let mut st = anim.map(|(tl, time)| crate::preview::shape_state_at(tl, id, time)).unwrap_or_default();
                 st.opacity *= fade.opacity_of(id);
+                // @rcmola 2026-12-03 (#2455): the translucent frame drawn over it replaces the poster.
+                if frames.contains(&id) {
+                    st.visible = false;
+                }
                 st
             };
             let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> =
