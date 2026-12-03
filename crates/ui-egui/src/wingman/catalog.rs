@@ -1,6 +1,6 @@
 //! Wingman exposes document commands, never the desktop/file command dispatcher.
 use craft_wingman::Tool;
-use deckcraft_engine::cmd::{CommandSpec, parse_params};
+use deckcraft_engine::cmd::{CommandSpec, Param, parse_params};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
@@ -176,12 +176,36 @@ impl Kind {
     }
 }
 
+/// The doc's top-level `a | b` groups that carry the command's value. [`CommandSpec::params`] marks
+/// an optional key with `?`, so a group whose head is unmarked has no value the engine may fall back
+/// on: `{text | body}` writes notes, while a value shape written with a spaced ` | `
+/// (`{after?: ms | null}`) keeps its optional head and is not a group.
+fn value_groups(params: &[Param<'static>]) -> Vec<Vec<&'static str>> {
+    let top: Vec<&Param<'static>> = params.iter().filter(|p| p.object == 0).collect();
+    let mut groups = Vec::new();
+    let mut at = 0;
+    while at < top.len() {
+        let mut end = at + 1;
+        while end < top.len() && top[end].or {
+            end += 1;
+        }
+        if end > at + 1 && !top[at].optional {
+            groups.push(top[at..end].iter().map(|p| p.name).collect());
+        }
+        at = end;
+    }
+    groups
+}
+
 struct Entry {
     spec: &'static CommandSpec,
     name: String,
     tool: Tool,
     keys: Vec<(&'static str, Kind)>,
     required: Vec<&'static str>,
+    /// Each group needs one member supplied before the command runs; a silent default here rewrites
+    /// the document and reports success (`{index}` alone would clear a slide's speaker notes).
+    any_of: Vec<Vec<&'static str>>,
 }
 fn catalog() -> &'static [Entry] {
     static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
@@ -198,6 +222,7 @@ fn catalog() -> &'static [Entry] {
                 };
                 let params = parse_params(doc).ok()?;
                 let alternatives = params.iter().any(|p| p.or || p.object > 0);
+                let any_of = value_groups(&params);
                 let mut fields = serde_json::Map::new();
                 let mut required = Vec::new();
                 let mut keys = Vec::new();
@@ -224,7 +249,13 @@ fn catalog() -> &'static [Entry] {
                     keys.push(("pictureProps", Kind::Object));
                 }
                 let name = spec.id.replace('.', "_");
-                let guidance = if matches!(spec.id, "shape.fill" | "design.background") { " Use picture_useAttachment for image fills." } else { "" };
+                let mut guidance = String::new();
+                if matches!(spec.id, "shape.fill" | "design.background") {
+                    guidance.push_str(" Use picture_useAttachment for image fills.");
+                }
+                for group in &any_of {
+                    guidance.push_str(&format!(" Supply one of {}.", group.join(" | ")));
+                }
                 let params = if spec.id == "shape.rotate" { "{deg?: absolute, by?: relative, ids?}" } else { spec.params };
                 let description = format!("{}: {}{}", spec.label, params, guidance);
                 let tool = Tool::new(
@@ -234,7 +265,7 @@ fn catalog() -> &'static [Entry] {
                     spec.journal,
                 )
                 .section(section(spec.id));
-                Some(Entry { spec, name, tool, keys, required })
+                Some(Entry { spec, name, tool, keys, required, any_of })
             })
             .collect()
     })
@@ -249,6 +280,9 @@ pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> 
     if obj.iter().any(|(k, v)| !e.keys.iter().any(|(field, kind)| k == field && kind.accepts(v))) || e.required.iter().any(|k| !obj.contains_key(*k))
     {
         return Err(format!("Expected {}", e.spec.params));
+    }
+    if let Some(group) = e.any_of.iter().find(|group| !group.iter().any(|field| obj.contains_key(*field))) {
+        return Err(format!("Supply one of {}: {}", group.join(" | "), e.spec.params));
     }
     if obj.is_empty()
         && matches!(
@@ -281,6 +315,18 @@ mod tests {
         assert!(command("shape_effects", &json!({"softEdges":"none"})).is_err());
         assert_eq!(command("format_paragraph", &json!({"lineSpacingPt":14.5})), Ok("format.paragraph"));
         assert!(command("format_paragraph", &json!({"lineSpacingPt":"14.5"})).is_err());
+    }
+    /// A params doc writes the value a command must be given as `a | b`, leaving the head unmarked
+    /// when the engine has no default; a group with an optional head keeps that default and stays
+    /// callable without one, as does a value shape written with a spaced ` | `.
+    #[test]
+    fn notes_calls_name_their_text_while_optional_groups_do_not() {
+        assert!(command("slide_notes", &json!({"index": 0})).is_err(), "index alone must not blank the notes");
+        for args in [json!({"index": 0, "text": ""}), json!({"index": 0, "body": {"paragraphs": []}})] {
+            assert_eq!(command("slide_notes", &args), Ok("slide.notes"), "{args}");
+        }
+        assert_eq!(command("transition_timing", &json!({"duration": 500})), Ok("transition.timing"), "`after?: ms | null` is a value shape");
+        assert_eq!(command("table_cellFill", &json!({"id": 3})), Ok("table.cellFill"), "`color? | none?` stays optional");
     }
     #[test]
     fn inspected_layouts_and_missing_chart_observations_round_trip() {

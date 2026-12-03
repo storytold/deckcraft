@@ -57,6 +57,30 @@ fn deleting_the_last_slide_keeps_presentation_context() {
     assert!(!app.supports_visual());
 }
 
+/// The notes editors' text: what Wingman must not rewrite on its own.
+fn notes_of(app: &crate::SlideApp) -> String {
+    app.session.active().unwrap().doc.slides[0].notes_text()
+}
+
+/// A tool call that names only the slide is refused rather than blanking the notes already there;
+/// an explicit empty string stays the way to clear them on purpose, and a `body` as `slide.inspect`
+/// handed it out puts the formatting back.
+#[test]
+fn notes_calls_name_their_text_before_rewriting_a_slide() {
+    let mut session = deckcraft_engine::Session::new();
+    deckcraft_engine::sample::open_sample(&mut session).unwrap();
+    let kept = session.active().unwrap().doc.slides[0].notes_text();
+    assert!(!kept.is_empty(), "the sample deck carries notes for this trial to protect");
+    let body = session.execute("slide.inspect", &json!({"index": 0})).unwrap()["notesBody"].clone();
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    assert!(h.state_mut().call("slide_notes", &json!({"index": 0})).is_err(), "index alone must not dispatch");
+    assert_eq!(notes_of(h.state()), kept, "a refused call leaves the notes as they were");
+    assert!(h.state_mut().call("slide_notes", &json!({"index": 0, "text": ""})).is_ok(), "an intentional clear stays open");
+    assert!(notes_of(h.state()).is_empty(), "the empty text was applied");
+    assert!(h.state_mut().call("slide_notes", &json!({"index": 0, "body": body})).is_ok(), "a formatted body is a value");
+    assert_eq!(notes_of(h.state()), kept, "the notes come back as slide.inspect handed them out");
+}
+
 #[test]
 fn command_index_matches_the_advertised_host_contract() {
     let h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
