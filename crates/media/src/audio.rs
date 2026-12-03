@@ -387,21 +387,8 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Pcm {
         return pcm.clone();
     }
     let c = pcm.channels.max(1) as usize;
-    let n_in = pcm.frames();
-    let n_out = (n_in as u64 * rate as u64 / pcm.rate as u64) as usize;
-    let step = pcm.rate as f64 / rate as f64;
-    let mut out = Vec::with_capacity(n_out * c);
-    for i in 0..n_out {
-        let x = i as f64 * step;
-        let k = x as usize;
-        let f = (x - k as f64) as f32;
-        for ch in 0..c {
-            let a = pcm.at(k, ch);
-            let b = if k + 1 < n_in { pcm.at(k + 1, ch) } else { a };
-            out.push(a + (b - a) * f);
-        }
-    }
-    Pcm { rate, channels: pcm.channels, samples: out }
+    let samples = resample_interleaved(pcm.rate, c, &pcm.samples, rate);
+    Pcm { rate, channels: pcm.channels, samples }
 }
 
 /// Interleaved `f32` samples resampled (linear) to `rate` without cloning the take: the
@@ -411,7 +398,28 @@ pub fn resample_samples(from: u32, channels: u16, samples: &[f32], rate: u32) ->
     if from == rate || from == 0 || rate == 0 {
         return Pcm { rate, channels, samples: samples.to_vec() };
     }
-    resample(&Pcm { rate: from, channels, samples: samples.to_vec() }, rate)
+    let c = channels.max(1) as usize;
+    let out = resample_interleaved(from, c, samples, rate);
+    Pcm { rate, channels, samples: out }
+}
+
+/// The linear resample of `samples` (interleaved, `channels` per frame) from `from` to `rate`.
+fn resample_interleaved(from: u32, channels: usize, samples: &[f32], rate: u32) -> Vec<f32> {
+    let n_in = samples.len() / channels.max(1);
+    let n_out = (n_in as u64 * rate as u64 / from as u64) as usize;
+    let step = from as f64 / rate as f64;
+    let mut out = Vec::with_capacity(n_out * channels);
+    for i in 0..n_out {
+        let x = i as f64 * step;
+        let k = x as usize;
+        let f = (x - k as f64) as f32;
+        for ch in 0..channels {
+            let a = samples.get(k * channels + ch).copied().unwrap_or(0.0);
+            let b = if k + 1 < n_in { samples.get((k + 1) * channels + ch).copied().unwrap_or(a) } else { a };
+            out.push(a + (b - a) * f);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
