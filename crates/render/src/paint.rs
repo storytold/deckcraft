@@ -91,7 +91,7 @@ pub fn fill_path(
                         let v = e - s;
                         let len2 = v.hypot2();
                         let position = |p: Point| if len2 > 1e-18 { ((p - s).dot(v) / len2).clamp(0.0, 1.0) } else { 0.0 };
-                        fill_tiled(ctx, position, &expanded, tile, extend, path, m, alpha);
+                        fill_tiled(ctx, position, linear_uniform(*angle), &expanded, tile, extend, path, m, alpha);
                     }
                     GradientShape::Path { focus, .. } => {
                         // An unusable focus centers the circle in the tile, as `circle_gradient` does.
@@ -99,7 +99,7 @@ pub fn fill_path(
                             let c = tile.center();
                             (c, c, (tile.width().hypot(tile.height()) / 2.0).max(1e-6))
                         });
-                        fill_tiled(ctx, |p| circle_position(f, c, r, p), &expanded, tile, extend, path, m, alpha);
+                        fill_tiled(ctx, |p| circle_position(f, c, r, p), (false, false), &expanded, tile, extend, path, m, alpha);
                     }
                 }
                 return;
@@ -249,10 +249,25 @@ fn circle_position(f: Point, c: Point, r: f64, p: Point) -> f64 {
 /// spanning `tile` along that direction.
 fn linear_ends(angle: f64, tile: Rect) -> (Point, Point) {
     let a = angle.to_radians();
-    let (dx, dy) = (a.cos(), a.sin());
+    let (dx, dy) = match angle.rem_euclid(360.0) {
+        // Exact on the axes, so a horizontal or vertical ramp does not drift along the other axis.
+        0.0 => (1.0, 0.0),
+        90.0 => (0.0, 1.0),
+        180.0 => (-1.0, 0.0),
+        270.0 => (0.0, -1.0),
+        _ => (a.cos(), a.sin()),
+    };
     let c = tile.center();
     let half = (tile.width() * dx.abs() + tile.height() * dy.abs()) / 2.0;
     (Point::new(c.x - dx * half, c.y - dy * half), Point::new(c.x + dx * half, c.y + dy * half))
+}
+
+/// The axes (x, y) along which a linear gradient at `angle` does not change: y for a horizontal
+/// ramp and x for a vertical one. Only exact multiples of 90 degrees count, so a hard stop in a
+/// ramp slightly off the axis keeps its slant.
+pub(crate) fn linear_uniform(angle: f64) -> (bool, bool) {
+    let a = angle.rem_euclid(180.0);
+    (a == 90.0, a == 0.0)
 }
 
 /// Whether `tile` reaches every edge of `bounds`, so repeating it would add nothing.
@@ -295,12 +310,14 @@ const MAX_TILE_SIDE: f64 = 1024.0;
 
 /// Fill `path` with a gradient drawn over `tile` and repeated across the rest of the shape, each
 /// axis extended as `extend` says (repeated, mirrored, or padded where the tile spans the shape). `position` gives the colour position (0
-/// to 1) of a point in shape units, `stops` are sorted and expanded (see `ramp::expand`), the
+/// to 1) of a point in shape units, and `uniform` marks the axes (x, y) along which it does not
+/// change, which are rasterized one texel wide. `stops` are sorted and expanded (see `ramp::expand`), the
 /// colours are faded by `alpha`, and `m` maps the path to the output.
 #[allow(clippy::too_many_arguments)]
 fn fill_tiled(
     ctx: &mut RenderContext,
     position: impl Fn(Point) -> f64,
+    uniform: (bool, bool),
     stops: &[(f64, Rgba)],
     tile: Rect,
     extend: (peniko::Extend, peniko::Extend),
@@ -311,14 +328,7 @@ fn fill_tiled(
     if !(tile.is_finite() && tile.width() > 0.0 && tile.height() > 0.0) || stops.is_empty() {
         return;
     }
-    // Sized per axis: a group can stretch its child space unevenly.
-    let c = m.as_coeffs();
-    let side = |len: f64, k: f64| {
-        let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
-        let n = (len * k).ceil();
-        (n.clamp(1.0, MAX_TILE_SIDE) as u32, n > MAX_TILE_SIDE)
-    };
-    let ((pw, capped_w), (ph, capped_h)) = (side(tile.width(), c[0].hypot(c[1])), side(tile.height(), c[2].hypot(c[3])));
+    let ((pw, capped_w), (ph, capped_h)) = tile_raster(tile, m, uniform);
     let a = alpha.clamp(0.0, 1.0);
     let mut data = Vec::with_capacity((pw * ph) as usize);
     for j in 0..ph {
@@ -365,6 +375,28 @@ fn fill_tiled(
         ctx.pop_layer();
     }
     ctx.reset_paint_transform();
+}
+
+/// The texel counts (width, height) of the raster of `tile` drawn through `m`, each with whether
+/// it was capped at `MAX_TILE_SIDE`. When the full raster would hold more than `MIN_FLAT_TEXELS`
+/// texels and `m` scales or turns it, an axis `uniform` marks is one texel and never capped.
+pub(crate) fn tile_raster(tile: Rect, m: Affine, uniform: (bool, bool)) -> ((u32, bool), (u32, bool)) {
+    // A small tile keeps its full raster: at one texel per output pixel the sampler can draw it nearest.
+    const MIN_FLAT_TEXELS: u32 = 256 * 256;
+    // Sized per axis: a group can stretch its child space unevenly.
+    let c = m.as_coeffs();
+    let side = |len: f64, k: f64| {
+        let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
+        let n = (len * k).ceil();
+        (n.clamp(1.0, MAX_TILE_SIDE) as u32, n > MAX_TILE_SIDE)
+    };
+    let (w, h) = (side(tile.width(), c[0].hypot(c[1])), side(tile.height(), c[2].hypot(c[3])));
+    // Unscaled and unturned, the full raster maps texels onto output pixels and is sampled nearest.
+    let one_to_one = c[0] == 1.0 && c[1] == 0.0 && c[2] == 0.0 && c[3] == 1.0;
+    if one_to_one || w.0 * h.0 <= MIN_FLAT_TEXELS {
+        return (w, h);
+    }
+    (if uniform.0 { (1, false) } else { w }, if uniform.1 { (1, false) } else { h })
 }
 
 /// Bands one texel (`texel`, per axis) either side of each seam between repeats of `tile` that

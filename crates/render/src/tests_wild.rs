@@ -469,6 +469,100 @@ fn a_linear_gradient_spans_its_tile_rect() {
 }
 
 #[test]
+fn an_axis_aligned_tile_is_rasterized_one_texel_across() {
+    let tile = Rect::new(0.0, 0.0, 800.0, 500.0);
+    let m = kurbo::Affine::scale(2.0);
+    let size = |angle: f64, tile: Rect| paint::tile_raster(tile, m, paint::linear_uniform(angle));
+    assert_eq!(size(0.0, tile), ((1024, true), (1, false)));
+    assert_eq!(size(180.0, tile), ((1024, true), (1, false)));
+    assert_eq!(size(90.0, tile), ((1, false), (1000, false)));
+    assert_eq!(size(-90.0, tile), ((1, false), (1000, false)));
+    // Off the axis, and a small tile, keep the full raster.
+    assert_eq!(size(1e-7, tile), ((1024, true), (1000, false)));
+    assert_eq!(size(0.0, Rect::new(0.0, 0.0, 8.0, 8.0)), ((16, false), (16, false)));
+    // Unscaled, the full raster maps one texel to one pixel.
+    assert_eq!(paint::tile_raster(tile, kurbo::Affine::IDENTITY, paint::linear_uniform(0.0)), ((800, false), (500, false)));
+}
+
+#[test]
+fn a_vertical_tiled_ramp_keeps_a_hard_stop_level() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // Black to white at the 50% stop, which falls on the middle texel row of a 325-row tile (162.5 pt
+    // at 2x). Each row is one color, black down to the stop and white after it.
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::BLACK) },
+        GradientStop { pos: 0.5, color: ColorRef::rgb(Rgba::BLACK) },
+        GradientStop { pos: 0.5, color: ColorRef::rgb(WHITE) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(WHITE) },
+    ];
+    let sh = Shape {
+        id: ShapeId(24),
+        xfrm: Some(Xfrm::new(100.0, 0.0, 300.0, 162.5)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops,
+            shape: GradientShape::Linear { angle: 90.0, scaled: false },
+            rotate_with_shape: true,
+            tile: [0.0, 0.0, 0.5, 0.0],
+            flip: None,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 2.0, ..Default::default() });
+    for y in 2..323 {
+        let first = img.pixel(202, y);
+        assert!((203..798).all(|x| img.pixel(x, y) == first), "row {y} is not one color");
+    }
+    // The texel row at the stop (output row 162) takes the color at exactly 50%, black.
+    assert!(img.pixel(400, 162)[0] < 10 && img.pixel(400, 163)[0] > 245, "{:?} {:?}", img.pixel(400, 162), img.pixel(400, 163));
+}
+
+#[test]
+fn an_axis_aligned_tiled_gradient_draws_as_the_full_raster_does() {
+    use deckcraft_model::style::{Gradient, GradientFlip, GradientShape, GradientStop};
+    // An angle a hair off the axis keeps the full raster; its pixels match the one-texel raster's.
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) },
+        GradientStop { pos: 0.4, color: ColorRef::rgb(RED) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) },
+    ];
+    let shape = |angle: f64, tile: [f64; 4], flip: Option<GradientFlip>| Shape {
+        id: ShapeId(23),
+        xfrm: Some(Xfrm::new(-500.0, 100.0, 2000.0, 300.0)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops: stops.clone(),
+            shape: GradientShape::Linear { angle, scaled: false },
+            rotate_with_shape: true,
+            tile,
+            flip,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let cases = [
+        (0.0, [0.0, 0.0, 0.5, 0.0], None),
+        (0.0, [0.0, 0.0, 0.5, 0.0], Some(GradientFlip::X)),
+        (180.0, [0.0, 0.0, 0.75, 0.0], None),
+        (90.0, [0.0, 0.0, 0.0, 0.5], None),
+        (270.0, [0.0, 0.0, 0.0, 0.5], Some(GradientFlip::Y)),
+        (0.0, [0.0, 0.0, 0.5, 0.5], Some(GradientFlip::Xy)),
+    ];
+    for (angle, tile, flip) in cases {
+        for scale in [1.0, 2.5] {
+            let opts = RenderOpts { scale, ..Default::default() };
+            let one = render_slide(&deck_with(vec![shape(angle, tile, flip)]), 0, &opts);
+            let full = render_slide(&deck_with(vec![shape(angle + 1e-7, tile, flip)]), 0, &opts);
+            for y in (0..one.height).step_by(3) {
+                for x in (0..one.width).step_by(3) {
+                    let (a, b) = (one.pixel(x, y), full.pixel(x, y));
+                    assert!((0..4).all(|i| a[i].abs_diff(b[i]) <= 1), "angle {angle} scale {scale} at ({x}, {y}): {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_tiled_gradient_mixes_transparent_stops_as_the_untiled_one_does() {
     use deckcraft_color::ColorTransform;
     use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
