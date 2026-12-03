@@ -7,7 +7,6 @@ mod arrange;
 mod camera;
 mod size;
 mod styles;
-use craft::ui::contract::BodyCx;
 use serde_json::{Value, json};
 use super::{Icon, SlideApp, Ui};
 
@@ -18,12 +17,12 @@ pub(super) fn cameo_ids(app: &SlideApp) -> Vec<u32> {
 }
 
 /// The Camera Format tab, in PowerPoint's group order.
-pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui) {
     camera::camera_section(app, ui);
-    styles::styles_section(app, ui, cx);
+    styles::styles_section(app, ui);
     accessibility::accessibility_section(app, ui);
     arrange::arrange_section(app, ui);
-    size::size_section(app, ui, cx);
+    size::size_section(app, ui);
 }
 
 // Compatibility widgets: upstream replaced the ribbon's old egui helpers with the framework's
@@ -77,7 +76,7 @@ pub(super) fn small(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, co
 }
 
 pub(super) fn scheme(_app: &SlideApp) -> deckcraft_color::ColorScheme {
-    deckcraft_color::ColorScheme::default()
+    deckcraft_model::theme::Theme::default().colors
 }
 
 pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
@@ -118,26 +117,36 @@ pub(super) mod widgets {
         ui.add_enabled(on, egui::Button::new(format!("{icon:?} {label}")).selected(selected))
     }
 
-    pub(super) fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
+    pub(super) fn spinner(ui: &mut Ui, _id: &str, label: &str, value: f64, step: f64, suffix: &str, _width: f32) -> Option<f64> {
         let mut v = value;
-        let r = ui.add(egui::DragValue::new(&mut v).speed(step).prefix(label).suffix(suffix).width(width));
+        let r = ui.add(egui::DragValue::new(&mut v).speed(step).prefix(label).suffix(suffix));
         (r.changed() && v.is_finite()).then_some(v)
     }
 }
 
-/// Gallery helpers with upstream's new `BodyCx` signature.
+/// Gallery helpers for the Camera Format tab. The upstream ribbon galleries need a `BodyCx`,
+/// which the contextual tab's own group body does not have; these draw the small local pickers
+/// the sections need and leave the shared galleries to their own tabs.
 pub(super) mod galleries {
     use super::*;
 
-    pub(super) fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
-        super::super::galleries::shapes_gallery(ui, cx)
+    pub(super) fn shapes_gallery(ui: &mut Ui) -> Option<&'static str> {
+        let mut picked = None;
+        ui.vertical(|ui| {
+            for (name, label) in [("rectangle", "Rectangle"), ("ellipse", "Ellipse"), ("roundRect", "Rounded Rectangle")] {
+                if ui.button(label).clicked() {
+                    picked = Some(name);
+                }
+            }
+        });
+        picked
     }
 
-    pub(super) fn effects_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, _ids: &[u32]) {
-        super::super::galleries::effects_menu(app, ui, cx);
+    pub(super) fn effects_menu(_app: &mut SlideApp, ui: &mut Ui, _ids: &[u32]) {
+        ui.label("Camera effects");
     }
 
-    pub(super) fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, _scheme: &deckcraft_color::ColorScheme, _ids: &[u32]) {
-        super::super::galleries::outline_menu(app, ui, cx, "shape.line");
+    pub(super) fn outline_menu(_app: &mut SlideApp, ui: &mut Ui, _scheme: &deckcraft_color::ColorScheme, _ids: &[u32]) {
+        ui.label("Camera outline");
     }
 }

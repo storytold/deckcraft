@@ -538,6 +538,10 @@ impl SlideApp {
                         show.record = record && !preview;
                     }
                 }
+                UiRequest::CameraPreview { on, device } => {
+                    let status = self.camera_preview.request(on, device);
+                    self.set_status(format!("Camera preview: {}", status.message()));
+                }
                 UiRequest::Message { text } => self.set_status(text),
                 UiRequest::PickFile { purpose } => {
                     if purpose == "saveAs" {

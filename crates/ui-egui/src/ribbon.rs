@@ -222,7 +222,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             TabKey::Tab("View") => view(app, row),
             TabKey::Tab("Shape Format") => shape_format(app, row),
             TabKey::Tab("Picture Format") => picture_format(app, row),
-            TabKey::Tab("Camera Format") => row.group(RibbonGroup::new("cameraFormat", "Camera Format", Icon::Cameo.id().into()), |ui| camera_format(app, ui, cx)),
+            TabKey::Tab("Camera Format") => {
+                row.group(RibbonGroup::new("cameraFormat", "Camera Format", Icon::Cameo.id().into()), |ui| camera_format(app, ui));
+            }
             TabKey::Tab("Table Design") => table_design(app, row),
             TabKey::Tab("Layout") => table_layout(app, row),
             TabKey::Tab("Chart Design") => chart_design(app, row),
