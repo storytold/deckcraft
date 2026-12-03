@@ -438,6 +438,8 @@ fn main() -> eframe::Result {
             let mut app = SlideApp::new(ctx, platform)?;
             if WindowModel::platform() == WindowModel::Peers {
                 app.doc_windows = Some(Default::default());
+                // A click on the Dock icon with every window closed brings back the File view window.
+                craft::ui::shell::install_dock_reopen(ctx);
             }
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.

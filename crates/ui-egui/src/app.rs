@@ -395,7 +395,7 @@ impl SlideApp {
                 windows.start_quit();
             }
             windows.step_quit(self, ctx);
-            windows.keep_root_running(ctx);
+            windows.keep_root_running(self, ctx);
             self.doc_windows = Some(windows);
         }
         // Exit work must finish before the platform quits inside this callback.

@@ -220,21 +220,36 @@ impl DocWindows {
         self.last_active = app.session.active().map(|doc| doc.uid);
     }
 
-    /// The hidden root keeps drawing the windows; from the app's `logic`.
-    pub(crate) fn keep_root_running(&self, ctx: &egui::Context) {
+    /// The hidden root keeps drawing the windows; from the app's `logic`. A click on the Dock icon with no window open
+    /// brings back the File view's window, and a presentation opened with none (File › New from the menu bar) asks the
+    /// hidden root for the pass that makes its window.
+    pub(crate) fn keep_root_running(&mut self, app: &SlideApp, ctx: &egui::Context) {
+        if craft::ui::shell::take_reopened(ctx) && self.windows.is_empty() {
+            self.home_closed = false;
+        }
+        if self.wanted(app) != self.windows.keys() {
+            craft::ui::shell::wake_root(ctx);
+        }
         self.windows.keep_root_running(ctx);
+    }
+
+    /// The windows the open presentations need: one each, or the File view's with none open until it is closed.
+    fn wanted(&self, app: &SlideApp) -> Vec<Key> {
+        let mut keys: Vec<Key> = app.session.documents().iter().map(|doc| Key::Doc(doc.uid)).collect();
+        if keys.is_empty() && !self.home_closed {
+            keys.push(Key::Home);
+        }
+        keys
     }
 
     /// Matches the windows to the open presentations: a closed one's window goes and no other presentation moves into
     /// it; a new one gets a window on Home that keeps the ribbon hidden when the window it came from hides it. With
     /// none open the File view has a window, until it is closed.
     fn sync(&mut self, app: &SlideApp) {
-        let mut keys: Vec<Key> = app.session.documents().iter().map(|doc| Key::Doc(doc.uid)).collect();
-        if !keys.is_empty() {
+        if !app.session.documents().is_empty() {
             self.home_closed = false;
-        } else if !self.home_closed {
-            keys.push(Key::Home);
         }
+        let keys = self.wanted(app);
         for gone in self.windows.sync(&keys) {
             self.parked.retain(|(key, _)| *key != gone);
             if self.live == Some(gone) {
@@ -360,6 +375,7 @@ pub(crate) fn relaunched(saved: UiState) -> UiState {
 mod tests {
     use super::*;
     use crate::Services;
+    use craft::ui::runtime::commands::{CommandRef, FireSource};
     use deckcraft_engine::Session;
     use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
@@ -441,6 +457,36 @@ mod tests {
         h.run_steps(2);
         assert_eq!(keys(&mut h), [Key::Home], "with no presentation the File view has a window");
         assert!(h.state_mut().backstage.is_some(), "showing the File view");
+    }
+
+    /// Every window closed, the File view's too: File › New from the menu bar opens a presentation in a window, and a
+    /// click on the Dock icon brings back the File view's window.
+    #[test]
+    fn with_every_window_closed_the_menu_and_the_dock_icon_open_a_window() {
+        let mut h = two_presentations();
+        h.state_mut().run("file.close", json!({})).expect("close the presentation");
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home]);
+        let mut windows = take_windows(&mut h);
+        windows.home_closed = true;
+        h.state_mut().doc_windows = Some(windows);
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty(), "every window closed");
+        let ctx = h.ctx.clone();
+        assert!(craft::ui::runtime::commands::fire(&ctx, CommandRef::from("file.new"), FireSource::Menu), "File › New is allowed");
+        h.run_steps(2);
+        let new = uid(&mut h);
+        assert_eq!(keys(&mut h), [Key::Doc(new)], "the new presentation has a window");
+        h.state_mut().run("file.close", json!({})).expect("close it");
+        h.run_steps(2);
+        let mut windows = take_windows(&mut h);
+        windows.home_closed = true;
+        h.state_mut().doc_windows = Some(windows);
+        h.run_steps(2);
+        assert!(keys(&mut h).is_empty());
+        craft::ui::shell::reopen(&ctx);
+        h.run_steps(2);
+        assert_eq!(keys(&mut h), [Key::Home], "the Dock icon brings back the File view's window");
     }
 
     /// ⌘` and ⇧⌘` go to the next and the previous presentation's window, and the choice stands.
