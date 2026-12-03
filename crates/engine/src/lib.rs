@@ -651,7 +651,7 @@ impl Session {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
-        let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.revision));
         let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
         self.depth += 1;
@@ -663,13 +663,19 @@ impl Session {
                 // A command made of several edits can fail after some of them went through; the
                 // outermost one puts the presentation back, so a failed command changes nothing.
                 if outer
-                    && let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
+                    && let (Some((uid, old, sel, revision)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
                     && !Arc::ptr_eq(&old, &st.doc)
                 {
                     st.doc = old;
                     st.selection = sel;
                     st.revision += 1;
+                    // The presentation is as it was: a list AutoFormat started there can still be
+                    // undone with Backspace.
+                    let now = st.revision;
+                    if let Some(a) = st.auto_list.as_mut() {
+                        a.restamp(revision, now);
+                    }
                 }
                 if outer {
                     self.tool.vertex_kind = vertex_kind;
@@ -680,7 +686,7 @@ impl Session {
         if let Some(st) = self.active_mut() {
             clamp_selection(st);
         }
-        if let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, sel, _)), Some(st)) = (before, self.active_mut())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()

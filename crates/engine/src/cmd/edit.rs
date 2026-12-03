@@ -815,9 +815,17 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         };
         steps.push((id, params));
     }
-    let (history, selection, missing_fonts, last_duplicate, compare, interaction) = {
+    let (history, selection, missing_fonts, last_duplicate, compare, interaction, auto_list) = {
         let st = s.doc()?;
-        (st.history.clone(), st.selection.clone(), st.missing_fonts.clone(), st.last_duplicate.clone(), st.compare.clone(), st.interaction.clone())
+        (
+            st.history.clone(),
+            st.selection.clone(),
+            st.missing_fonts.clone(),
+            st.last_duplicate.clone(),
+            st.compare.clone(),
+            st.interaction.clone(),
+            st.auto_list.clone(),
+        )
     };
     let (default_look, painter, anim_painter) = (s.default_look.clone(), s.painter.clone(), s.anim_painter.clone());
     let (prefs, gif_paused, ui_requests) = (s.prefs.clone(), s.gif_paused.clone(), s.ui_requests.clone());
@@ -861,7 +869,9 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             // the point or segment picked in it (the outer command puts back the point type it
             // remembers). Requests to open a dialog or a pane or to play media reach the app
             // after the command, failed or not, and a step's error reaches it in the batch's
-            // error, so the queue goes back to what it was.
+            // error, so the queue goes back to what it was. A Backspace step that undid a list
+            // AutoFormat had just started used up the record of it, and the next Backspace
+            // undoes that list again in the presentation put back.
             if let Ok(st) = s.doc_mut() {
                 st.history = history;
                 st.selection = selection;
@@ -869,6 +879,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 st.last_duplicate = last_duplicate;
                 st.compare = compare;
                 st.interaction = interaction;
+                st.auto_list = auto_list;
             }
             s.default_look = default_look;
             s.painter = painter;
