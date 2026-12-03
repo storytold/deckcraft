@@ -337,8 +337,12 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_fill(&st.doc, &st.selection, s));
     // The slider seeds from the first shape the change edits. A solid fill reads its resolved
     // color, so a theme color's own alpha counts.
+    // A gradient or a pattern shown first has no fill-wide transparency. An inherited picture
+    // keeps its own, so the slider shows for it only when a selected shape or one in a group
+    // takes the change. The walk below runs only when the slider can show.
+    let slider_shown = !members_background && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)));
     let (mut seed, mut mixed) = (None::<f32>, false);
-    if let Some(st) = app.session.active() {
+    if slider_shown && let Some(st) = app.session.active() {
         for selected in st.selected_shapes() {
             deckcraft_model::walk(std::slice::from_ref(selected), &mut |s, _| {
                 let fill = effective(s);
@@ -356,11 +360,7 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             });
         }
     }
-    // A gradient or a pattern shown first has no fill-wide transparency. An inherited picture
-    // keeps its own, so the slider shows for it only when a selected shape or one in a group
-    // takes the change.
-    if !members_background
-        && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)))
+    if slider_shown
         && let Some(seed) = seed
         && let Some(shown) = slider_committed(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
     {
