@@ -99,6 +99,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     })
     .icon_png(ICON_128)
     .files(Arc::new(service))
+    .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
     (Platform { install, host, settings, intake: None, audio_out: None, mic: None, screen_in: None, control: None, frame, at_exit }, panels)

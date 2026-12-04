@@ -465,7 +465,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
         let button_rect = crate::media::gif_button_rect(rect);
         let mut child = ui.new_child(UiBuilder::new().id_salt(("show.gif", gif.id.0)).max_rect(button_rect));
         let mut button = IconButton::new(IconId::new(if gif.paused { "play" } else { "pause" }))
-            .label(Word::plain(if gif.paused { "Play animated GIF" } else { "Pause animated GIF" }))
+            .label(Word::plain(tl!(if gif.paused { "Play animated GIF" } else { "Pause animated GIF" })))
             .variant(IconButton::OVER_PICTURE);
         if button_rect.height() < button.measure_in(&child, Proposal::Ideal).y {
             button = button.size(ControlSize::Sm);
