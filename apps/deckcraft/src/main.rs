@@ -24,6 +24,7 @@ mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;
+mod models;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
@@ -434,6 +435,8 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Live subtitles: the desktop host supplies the HTTPS model download.
+            app.services.download_model = Some(std::sync::Arc::new(models::download));
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
                 app.enable_update_checks();

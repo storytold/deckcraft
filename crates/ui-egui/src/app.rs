@@ -7,7 +7,7 @@ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 use super::updates_ui;
 use super::{
     AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
-    media, menus, preview, qat, ribbon, show, sorter, status, toast,
+    media, menus, preview, qat, ribbon, show, sorter, status, subtitles, toast,
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
@@ -180,6 +180,7 @@ impl SlideApp {
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            subtitles: subtitles::Subtitles::default(),
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -411,6 +412,8 @@ impl SlideApp {
             self.host.clone().install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
+        // A caption that arrives this frame is noted before the show draws it.
+        self.sync_subtitles(&ctx);
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
@@ -493,6 +496,7 @@ impl SlideApp {
         }
         self.drain_requests();
         dialogs::pump(self, &ctx);
+        crate::dialogs::show_subtitles(self, ui);
         self.sync_settings();
         let now = web_time::Instant::now();
         let saved = self.store.tick(now);

@@ -51,6 +51,36 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .tooltip(TooltipSpec::new(tl!("Record")).disabled_text(tl!("Recording narration needs audio capture (coming soon)")))
             .show(ui);
     });
+    row.group(RibbonGroup::new("slideShow.subtitles", "Subtitles", Icon::Subtitles.id().into()), |ui| {
+        let available = app.subtitles.available();
+        let on = app.session.prefs.subtitles.on;
+        // A toggle that is on stays clickable even when the model has gone: the ribbon is the
+        // only way to turn captions off without opening the dialog.
+        let hint = if available {
+            "Always use subtitles in the slide show"
+        } else if on {
+            "Subtitles are on but the whisper-tiny model is missing. Click to turn them off; open Subtitle Settings to download it"
+        } else {
+            "Live subtitles need the whisper-tiny model: open Subtitle Settings to download it"
+        };
+        let mut toggle = on;
+        ToggleButton::new("Always Use\nSubtitles", Bind::bound(&mut toggle))
+            .icon(Icon::Subtitles.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(available || on)
+            .tooltip(TooltipSpec::new(hint).disabled_text(hint))
+            .show(ui);
+        if toggle != on
+            && let Err(error) = app.run("show.subtitles", json!({"on": toggle}))
+        {
+            app.set_status(error);
+        }
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "subtitles"})))
+            .icon(Icon::Subtitles.id())
+            .label("Subtitle Settings")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
     row.group(RibbonGroup::new("slideShow.options", "Show Options", Icon::SetUpShow.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             let timings = app.session.active().is_none_or(|d| d.doc.show.use_timings);

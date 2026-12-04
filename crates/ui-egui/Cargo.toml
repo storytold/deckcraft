@@ -20,6 +20,7 @@ deckcraft-render = { workspace = true }
 deckcraft-anim = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-media = { workspace = true }
+deckcraft-asr = { workspace = true }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 ttf-parser = "0.25"
 craft-i18n = { workspace = true }
@@ -32,6 +33,8 @@ web-time = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft = { workspace = true, features = ["update"] }
 craft-update = { workspace = true }
+# The Whisper backend is native only; the browser keeps the settings and the caption drawing.
+deckcraft-asr-candle = { workspace = true }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["screen-testing"] }

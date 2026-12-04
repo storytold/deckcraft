@@ -217,6 +217,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         .picture()
                         .show_at(ui, pass.rect);
                     });
+                    // Captions are drawn over the slide and its media controls, from the last
+                    // frame's caption and the settings in force for this show.
+                    draw_captions(app, show, ui, p.room, fitted);
                     if show.zoomed {
                         space.paint_picture(&ctx, letterbox(pass.rect, fitted));
                     }
@@ -511,6 +514,17 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     run_media_cues(app, show, doc_uid, doc);
 }
 
+/// Live captions sit above the slide and its media controls, and below the pen, the bars and a
+/// blank screen.
+fn draw_captions(app: &SlideApp, show: &Show, ui: &Ui, screen: Rect, slide: Rect) {
+    let settings = &app.session.prefs.subtitles;
+    let Some(text) = crate::subtitles::caption_line(settings.on, show.ended, show.grid, show.blank.is_some(), app.subtitles.caption.as_deref())
+    else {
+        return;
+    };
+    crate::subtitles::draw(ui.painter(), screen, slide, settings, Some(text), &app.subtitles.caption_cache);
+}
+
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
@@ -519,6 +533,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
+        // The caption belongs to this show: end the stream and take the text away with it.
+        app.subtitles.stop();
+        app.subtitles.caption = None;
         if show.rehearse {
             show.timings.push((show.state.slide, now - show.slide_start));
             for (i, secs) in show.timings.clone() {
