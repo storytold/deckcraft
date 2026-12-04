@@ -104,6 +104,21 @@ fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
     Some(ClipboardImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
+/// The screens `window` can show on, in winit's order (the one `SetMonitor` takes). A screen
+/// winit lists twice (Wayland does) counts once, by its first number.
+fn screens(window: &winit::window::Window) -> Option<deckcraft_ui_egui::Screens> {
+    let all: Vec<_> = window.available_monitors().collect();
+    let id = |m: &winit::monitor::MonitorHandle| (m.name(), m.position(), m.size());
+    // Each listed screen's number, mapped to the first listing of the same screen.
+    let first = |i: usize| all.get(i).and_then(|m| all.iter().position(|x| id(x) == id(m)));
+    let list: Vec<usize> = (0..all.len()).filter(|i| first(*i) == Some(*i)).collect();
+    if list.is_empty() {
+        return None;
+    }
+    let find = |m: Option<winit::monitor::MonitorHandle>| m.and_then(|m| all.iter().position(|x| *x == m)).and_then(first);
+    Some(deckcraft_ui_egui::Screens { list, current: find(window.current_monitor()), primary: find(window.primary_monitor()) })
+}
+
 const USAGE: &str = "\
 Usage: deckcraft [--control PORT] [--control-token TOKEN | --control-token-file PATH] [--sample] [--show] [FILE...]
 
@@ -433,6 +448,10 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Slide shows read the connected screens from winit when they start.
+            if let Some(window) = cc.winit_window().cloned() {
+                app.services.screens = Some(Box::new(move || screens(&window)));
+            }
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
                 app.enable_update_checks();

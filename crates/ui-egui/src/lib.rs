@@ -65,7 +65,7 @@ pub use panels as panes;
 pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
 pub use platform::Platform;
 pub use ribbon::qat;
-pub use services::Services;
+pub use services::{Screens, Services};
 use state::FilePlace;
 pub use state::{Brightness, RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
@@ -212,6 +212,9 @@ pub struct SlideApp {
     /// Frame and picture rendering measurements.
     pub perf: Perf,
     show_instance: u64,
+    /// Where the window was (outer, inner) before a show sent it to another screen, put back once
+    /// the show has ended and the window has left full screen.
+    window_after_show: Option<(egui::Rect, egui::Rect)>,
     /// An eyedropper waiting for a sample from the slide.
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.

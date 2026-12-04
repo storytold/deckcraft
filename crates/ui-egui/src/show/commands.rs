@@ -78,6 +78,9 @@ pub(crate) enum ShowCommands {
     /// Increase speaker-note text size.
     #[command(label = "Larger notes", default = "]")]
     NotesLarger,
+    /// Exchange the screens of the slides and Presenter View, when DeckCraft placed them.
+    #[command(label = "Swap displays")]
+    SwapDisplays,
     /// End the show from a control or automation request.
     #[command(label = "End show")]
     End,
@@ -225,6 +228,10 @@ pub(crate) fn run_command(
         }
         NotesSmaller | NotesLarger => {
             show.nudge_notes(if command == NotesSmaller { -NOTES_STEP } else { NOTES_STEP });
+            None
+        }
+        SwapDisplays => {
+            show.swap_screens();
             None
         }
         End => {

@@ -23,6 +23,7 @@ use craft::ui::primitives::texture_side;
 use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::runtime::{frame, measure, pointer};
 use craft::ui::style::TypeRole;
 use deckcraft_model::Presentation;
@@ -61,8 +62,16 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
             PresenterStart::Forced => true,
             PresenterStart::Setting => crate::app::second_display(&ctx),
         };
+        // Placed screens are for Presenter View: without it the slides stay on the window's screen.
+        if !show.presenter {
+            show.screens = None;
+        }
+        if show.screens.is_some() && show.window_before.is_none() {
+            show.window_before = WindowHost::of(&ctx).facts(egui::ViewportId::ROOT).and_then(|f| f.outer.map(|outer| (outer, f.inner)));
+        }
     }
     begin_show(&mut show, &doc, now);
+    send_to_screen(&ctx, &mut show, &doc, app.services.presenter.is_some());
     show.expire_goto(now);
     // Trigger clocks precede controls and the pointer tool, including passes showing the grid.
     show.tick_triggers(&doc, now);
@@ -486,6 +495,18 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
         show.last_move = now;
         show.after_enter(doc, now);
     }
+}
+
+/// Sends the slides to the screen DeckCraft chose for them. The shell makes the window full
+/// screen where it is, earlier in this pass; `SetMonitor` then moves it, full screen, to that
+/// screen (on Wayland the only way to name one).
+fn send_to_screen(ctx: &egui::Context, show: &mut Show, doc: &Presentation, remote: bool) {
+    let Some((slides, _)) = show.screens else { return };
+    if !show.place_show || show.page_kind(doc, remote) != craft::ui::shell::PageKind::Presentation {
+        return;
+    }
+    show.place_show = false;
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::SetMonitor(slides));
 }
 
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {

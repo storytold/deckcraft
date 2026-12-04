@@ -204,10 +204,34 @@ impl crate::SlideApp {
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
+        let presenter = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+        // Presenter View needs a screen of its own: the slides go full screen on another one. A
+        // show started over a running one keeps its screens: the window is now on the slides'
+        // screen, so choosing again would swap them and put the speaker notes in front of the
+        // audience. It also keeps where the window was before the first show.
+        let running = self.show.as_ref().and_then(|s| s.screens.map(|p| (p, s.window_before)));
+        let screens = if presenter == show::PresenterStart::Off || reading {
+            None
+        } else {
+            running.map(|(p, _)| p).or_else(|| {
+                let listed = self.services.screens.as_ref().and_then(|f| f())?;
+                let placed = listed.for_presenter_view_on(self.ui.show_display)?;
+                log::info!("slide show on screen {} and Presenter View on {} of {listed:?}", placed.0, placed.1);
+                Some(placed)
+            })
+        };
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
             let mut show = show::Show::new(&d.doc, from, reading, false);
-            show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+            show.presenter_start = presenter;
+            // A show that stays in its window (browsed) has no screen to place: Presenter View
+            // would open full screen over it.
+            if let Some(placed) = screens.filter(|_| show::show_fills_screen(reading, &d.doc.show.show_type)) {
+                show.screens = Some(placed);
+                show.window_before = running.and_then(|(_, w)| w);
+                show.place_show = true;
+                show.place_presenter = true;
+            }
             show.instance = self.show_instance;
             show.keep_cursor = self.ui.show_keep_cursor;
             self.show = Some(show);

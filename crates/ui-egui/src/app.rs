@@ -188,6 +188,7 @@ impl SlideApp {
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
+            window_after_show: None,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             backstage: None,
@@ -449,8 +450,24 @@ impl SlideApp {
                 app.shell_body_end(ui);
             })
             .show(ui, self);
+        self.restore_window_after_show(&ctx, show_page);
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
+    }
+
+    /// X11 brings a window back from full screen on the screen it was full screen on: after a show
+    /// on another screen, the window goes back where it was. The shell leaves full screen in the
+    /// first pass without the show page, before this runs.
+    fn restore_window_after_show(&mut self, ctx: &egui::Context, show_page: bool) {
+        if show_page {
+            if let Some(before) = self.show.as_ref().and_then(|s| s.window_before) {
+                self.window_after_show = Some(before);
+            }
+        } else if let Some((outer, inner)) = self.window_after_show.take() {
+            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+            host.act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::SetOuterPosition(outer.min));
+            host.act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::SetInnerSize(inner.size()));
+        }
     }
 
     fn shell_body_end(&mut self, ui: &mut egui::Ui) {

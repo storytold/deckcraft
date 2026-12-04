@@ -227,6 +227,19 @@ impl SlideApp {
                     s.keep_cursor = self.ui.show_keep_cursor;
                 }
             }
+            "show.monitor" => {
+                let display = match p.get("display") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .filter(|d| *d < 64)
+                            .ok_or_else(|| format!("`display` is not a screen number: {v}"))?,
+                    ),
+                };
+                self.ui.show_display = display;
+                return Ok(json!({"display": display}));
+            }
             "show.end" => {
                 self.show = None;
                 self.media.stop_owned(media::Owner::Show);

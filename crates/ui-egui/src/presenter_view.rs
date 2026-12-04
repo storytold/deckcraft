@@ -74,6 +74,9 @@ pub struct PresenterModel<'a> {
     pub next: NextPic<'a>,
     /// Pictures for this presenter's All slides grid.
     pub slides: GridSource<'a>,
+    /// DeckCraft placed the slides and this window on screens of their own, which Swap Displays
+    /// exchanges.
+    pub swap_displays: bool,
 }
 
 /// Shows presenter pictures, notes and controls.
@@ -98,6 +101,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 let title = cx.env.resolve(&Word::plain(title).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
+            cx.publish(ShowCommands::SwapDisplays, CommandState::new().enabled(model.swap_displays));
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 Row::new().gap(Gap::Section).show(ui, |ui, cx| {
                     Text::new(crate::show::format_elapsed(model.elapsed))
@@ -114,6 +118,10 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
                     Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
                     Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
+                    // As PowerPoint's Display Settings ▸ Swap Presenter View and Slide Show.
+                    if model.swap_displays {
+                        Button::command(ShowCommands::SwapDisplays).label(Word::plain("Swap Displays")).show(ui);
+                    }
                     Button::command(ShowCommands::End).label(Word::plain("End Show")).show(ui);
                 });
             });

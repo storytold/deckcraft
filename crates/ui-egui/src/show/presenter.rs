@@ -134,6 +134,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+                swap_displays: show.screens.is_some(),
             };
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
                 .kind(ViewportWindowKind::App)
@@ -152,6 +153,14 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
+        // Presenter View goes full screen on its own screen once its window exists, and again
+        // after Swap Displays.
+        if show.place_presenter
+            && let (Some(id), Some((_, screen))) = (viewport, show.screens)
+        {
+            show.place_presenter = false;
+            ui.ctx().send_viewport_cmd_to(id, egui::ViewportCommand::SetMonitor(screen));
+        }
         let mut keep = true;
         for command in out {
             if !apply_command(show, doc, now, command, &zoom) {

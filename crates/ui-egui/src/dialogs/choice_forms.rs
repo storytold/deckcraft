@@ -38,6 +38,7 @@ pub(crate) mod setup_show {
             Param::new("ut", "Use timings, if present", ParamKind::bool(show.use_timings)),
             Param::new("kc", "Keep mouse cursor visible", ParamKind::bool(app.ui.show_keep_cursor)),
             Param::new("custom", "Slides", ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
+            monitor_row(app),
         ];
         HostedParamDialog::new(ctx, "setupShow", DialogFields::new(), move |fields| {
             ParamDialog::new("setupShow", "Set Up Slide Show", rows.clone())
@@ -60,7 +61,25 @@ pub(crate) mod setup_show {
                 "useTimings": fields.bool("ut"), "custom": fields.text("custom"),
             }),
         )?;
-        app.run("show.keepCursor", json!({"on": fields.bool("kc")})).map(|_| ())
+        app.run("show.keepCursor", json!({"on": fields.bool("kc")}))?;
+        // The row is there only with two screens or more; otherwise the choice is left as it was.
+        if app.services.screens.as_ref().and_then(|f| f()).is_some_and(|s| s.list.len() > 1) {
+            let display = fields.text("monitor").and_then(|v| v.parse::<usize>().ok());
+            app.run("show.monitor", json!({"display": display}))?;
+        }
+        Ok(())
+    }
+
+    /// Where the slides go with Presenter View on, among the screens listed when the dialog
+    /// opens; shown with two screens or more. A browsed show stays in its window.
+    fn monitor_row(app: &SlideApp) -> Param {
+        let screens = app.services.screens.as_ref().and_then(|f| f()).map(|s| s.list).unwrap_or_default();
+        let mut options = vec![(String::new(), "Automatic".into())];
+        options.extend(screens.iter().enumerate().map(|(n, i)| (i.to_string(), format!("Display {}", n + 1).into())));
+        let chosen = app.ui.show_display.filter(|i| screens.contains(i)).map_or_else(String::new, |i| i.to_string());
+        Param::new("monitor", "Slide show monitor", ParamKind::choice(options, Some(chosen)))
+            .enabled_when_in("type", ["speaker", "kiosk"])
+            .shown(screens.len() > 1)
     }
 }
 
