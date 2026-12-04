@@ -180,7 +180,11 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
         .active()
         .is_some_and(|st| st.selected_shapes().iter().any(|shape| matches!(shape.kind, deckcraft_model::ShapeKind::Picture { .. })));
     if picture {
-        MenuItem::command("app.changePictureDialog").label("Change Picture…").show(ui);
+        // From File… is the file picker; From Clipboard… reads the pass's clipboard picture.
+        Menu::submenu_row(ui, "Change Picture", |ui, _| {
+            MenuItem::command("app.changePictureDialog").label("From File…").show(ui);
+            MenuItem::command("app.changePictureFromClipboard").label("From Clipboard…").show(ui);
+        });
     }
     for (label, id) in [("Link…", "hyperlink"), ("Edit Alt Text…", "altText")] {
         if MenuItem::new(label).show(ui).ran {

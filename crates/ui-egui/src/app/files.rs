@@ -414,6 +414,18 @@ impl SlideApp {
         }
     }
 
+    /// Change Picture ▸ From Clipboard…: the picture on the system clipboard replaces the
+    /// selected one, read the way a pasted picture is. Errors go back to the caller, which shows
+    /// them in the status bar.
+    pub(crate) fn change_picture_from_clipboard(&mut self, ctx: &egui::Context) -> Result<Value, String> {
+        let image =
+            craft::ui::runtime::commands::ClipboardHandle::of(ctx).read_image().map_err(|e| e.to_string())?.ok_or("The clipboard has no picture")?;
+        let color = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
+        let png = super::keys::color_image_png(&color)?;
+        let params = json!({"name": "clipboard.png", "data": deckcraft_engine::cmd::base64_encode(&png)});
+        self.session.execute("picture.change", &params).map_err(|e| e.to_string())
+    }
+
     /// Pick a file for an insertion command at the current place.
     pub(crate) fn pick_and_insert(&mut self, purpose: &str, cmd: &str) {
         self.pick_and_run(purpose, cmd, json!({}));

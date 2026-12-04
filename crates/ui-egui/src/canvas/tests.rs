@@ -579,7 +579,7 @@ fn canvas_menu_rows_follow_the_selection() {
         for (role, label, present) in [
             (Role::MenuItem, "Edit Text", shape_menu),
             (Role::MenuItem, "Edit Points", shape_menu && !matches!(case, Case::Line | Case::Several)),
-            (Role::MenuItem, "Change Picture…", matches!(case, Case::Picture)),
+            (Role::MenuItem, "Change Picture", matches!(case, Case::Picture)),
             (Role::MenuItem, "Lock", shape_menu && !matches!(case, Case::Locked)),
             (Role::MenuItem, "Unlock", matches!(case, Case::Locked)),
             (Role::MenuItemCheckBox, "Bullets", matches!(case, Case::Text)),
@@ -655,4 +655,30 @@ fn a_deck_with_no_slides_shows_each_pane_once() {
         })
         .collect();
     assert!(clashes.is_empty(), "egui reported id clashes: {clashes:?}");
+}
+
+/// #2397: a picture's context menu offers Change Picture ▸ From File… and From Clipboard…
+/// The clipboard item runs the command; with nothing usable on the test clipboard it reports
+/// that instead of failing silently.
+#[test]
+fn the_picture_menu_offers_change_picture_from_the_clipboard() {
+    let mut h = harness();
+    h.state_mut().run("slide.layout", json!({"layout": "blank"})).unwrap();
+    let png = deckcraft_render::Image { width: 4, height: 4, pixels: vec![255; 4 * 4 * 4] }.to_png();
+    let id = h
+        .state_mut()
+        .run("insert.picture", json!({"name": "a.png", "data": deckcraft_engine::cmd::base64_encode(&png), "rect": [200, 150, 300, 200]}))
+        .expect("a picture on the slide")["id"]
+        .clone();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.run_steps(3);
+    let p = screen(h.state(), 500.0, 250.0);
+    right_click(&mut h, p);
+    h.run_steps(2);
+    h.get_by_label("Change Picture").click();
+    h.run_steps(2);
+    h.get_by_label("From Clipboard…").click();
+    h.run_steps(2);
+    let status = h.state().status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(status.to_lowercase().contains("clipboard"), "the command ran and reported: {status:?}");
 }
