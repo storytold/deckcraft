@@ -6,7 +6,8 @@
 //! back to the size, place and minimum size it had in the editor.
 //!
 //! macOS does this itself with `NSWindow.contentAspectRatio`, which the window server applies on
-//! every step of a live resize. winit exposes no such setting, so the window is found among the
+//! every step of a live resize; winit clears it when a resize starts, so it is put back on that
+//! resize's first frame. winit exposes no such setting, so the window is found among the
 //! app's windows by its frame, the one egui reports for the show's viewport. The calls are safe in
 //! objc2-app-kit (the workspace forbids `unsafe`). Other systems have no live constraint: there the
 //! window keeps its size and the show fits the slide inside it.
@@ -74,6 +75,13 @@ mod mac {
         held.retain_mut(|h| {
             if let Some(lock) = locks.iter().find(|l| l.viewport == h.viewport) {
                 h.missing = 0;
+                // winit sets the window's resize increments when a live resize starts and ends, and an increment
+                // clears the aspect ratio (Apple: setting either clears the other). Put it back on the resize's first
+                // frame, before the pointer has gone far.
+                let ratio = h.window.contentAspectRatio();
+                if (ratio.width / ratio.height.max(1e-9) - h.aspect).abs() > 1e-3 {
+                    h.window.setContentAspectRatio(NSSize::new(h.aspect, 1.0));
+                }
                 if (lock.aspect - h.aspect).abs() > 1e-6 {
                     // Another browsed show replaced this one: its slide may have another shape.
                     h.aspect = lock.aspect;
@@ -93,6 +101,7 @@ mod mac {
             if held.iter().any(|h| h.viewport == lock.viewport) {
                 continue;
             }
+            // The frame egui reports can lag the window's by a frame; the next frame tries again.
             let Some(window) = lock.outer.and_then(|outer| window_at(outer, mtm)) else { continue };
             let held_one = Held {
                 viewport: lock.viewport,
