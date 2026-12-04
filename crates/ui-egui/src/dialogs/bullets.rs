@@ -74,8 +74,8 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         ("accent2".into(), tl!("Accent 2").into()),
                         ("accent3".into(), tl!("Accent 3").into()),
                         ("accent4".into(), tl!("Accent 4").into()),
-                        ("accent5".into(), "Accent 5".into()),
-                        ("accent6".into(), "Accent 6".into()),
+                        ("accent5".into(), tl!("Accent 5").into()),
+                        ("accent6".into(), tl!("Accent 6").into()),
                     ],
                     Some(String::new()),
                 ),
@@ -83,7 +83,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
         ];
         let tabs = vec![
             ParamTab::new(
-                "Bulleted",
+                tl!("Bulleted"),
                 vec![
                     styles(
                         "char",
@@ -97,7 +97,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                 ],
             ),
             ParamTab::new(
-                "Numbered",
+                tl!("Numbered"),
                 vec![
                     styles(
                         "scheme",

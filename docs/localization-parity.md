@@ -82,7 +82,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-18 | minor | Strings the German smoke check on #2015 found in English are looked up: Set Up Show's closed choice, the GitHub link, the Language list's dictionary mark, task pane titles, fixed Accessibility Checker issues (#2235); score unchanged |
+| 2026-11-18 | minor | Strings the German smoke check on #2015 found in English are looked up: Set Up Show's closed choice, the GitHub link, the Language list's dictionary mark, task pane titles, fixed Accessibility Checker issues and its list name, the Bullets and Numbering tabs and Accent 5/6, colour openers named after their property, legacy toolbar items saved with empty parameters (#2235); score unchanged |
 | 2026-11-10 | minor | Labels built with `format!` and dialog choice lists go through the catalogs (#2014); `craft-i18n.rev` moves to craft-i18n `e388c15f`, which has their German rows (craft-i18n#231, #322, #520) and the French placeholder prompts (#286); score unchanged |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |

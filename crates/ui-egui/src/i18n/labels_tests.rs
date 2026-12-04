@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use deckcraft_engine::Session;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::*;
@@ -34,6 +34,8 @@ fn a_label_is_looked_up_before_its_values_are_filled_in() {
     // Counts take the language's plural form, also with a second placeholder.
     assert_eq!(tn(1, "{n} Column", "{n} Columns"), "1 Spalte");
     assert_eq!(tn(3, "{n} Column", "{n} Columns"), "3 Spalten");
+    // A fixture writes numbers as en-US does, whatever the system region.
+    assert_eq!(tn(1234, "{n} Column", "{n} Columns"), "1,234 Spalten");
     assert_eq!(fmt(&tn(2, "{name} ({n} slide)", "{name} ({n} slides)"), &[("name", "Kurz")]), "Kurz (2 Folien)");
     // Without a row, the English text comes back with the values in it.
     assert_eq!(fmt(tl!("Opening {name}…"), &[("name", "deck.pptx")]), "Opening deck.pptx…");
@@ -73,6 +75,9 @@ fn strings_from_the_german_smoke_check_are_looked_up() {
 \t(dictionary)\t(Wörterbuch)
 \tSpelling is checked for languages marked (dictionary).\tDie Rechtschreibung wird für Sprachen geprüft, die mit (Wörterbuch) markiert sind.
 \tMissing slide title\tFolientitel fehlt
+\tAccessibility issues\tProbleme mit der Barrierefreiheit
+\tBulleted\tAufzählung
+\tNumbered\tNummerierung
 ",
     );
     let mut h = harness(Session::with_new(), Services::default());
@@ -97,4 +102,33 @@ fn strings_from_the_german_smoke_check_are_looked_up() {
     show(&mut h, "accessibility");
     assert!(h.query_by_label_contains("Missing slide title").is_none(), "a fixed Accessibility Checker issue");
     assert!(h.query_all_by_label_contains("Folientitel fehlt").next().is_some());
+    assert!(h.query_by_label("Accessibility issues").is_none(), "the Accessibility Checker's list");
+    h.get_by_label("Probleme mit der Barrierefreiheit");
+    show(&mut h, "bullets");
+    for (english, german) in [("Bulleted", "Aufzählung"), ("Numbered", "Nummerierung")] {
+        assert!(h.query_all_by_label(english).next().is_none(), "the Bullets and Numbering tab {english}");
+        assert!(h.query_all_by_label(german).next().is_some(), "the Bullets and Numbering tab {german}");
+    }
+}
+
+/// A colour opener named after its property (a pattern's Foreground and Background) names it in
+/// the interface language, as its field caption does.
+#[test]
+fn a_colour_opener_names_its_property_in_the_interface_language() {
+    use egui_kittest::Harness;
+    use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tForeground\tVordergrund\n\tBackground\tHintergrund\n");
+    let mut s = Session::with_new();
+    let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [r["id"].as_u64().unwrap()]})).unwrap();
+    s.execute("shape.fill", &json!({"pattern": {"preset": "pct25", "fg": "accent1", "bg": "bg1"}})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().ui.pane = Some("format".into());
+    h.run_steps(4);
+    for (english, german) in [("Foreground", "Vordergrund"), ("Background", "Hintergrund")] {
+        let named =
+            |word: &str| h.query_all_by_role(egui::accesskit::Role::Button).any(|b| b.accesskit_node().label().is_some_and(|l| l.contains(word)));
+        assert!(!named(english), "the {english} colour opener");
+        assert!(named(german), "the {german} colour opener");
+    }
 }

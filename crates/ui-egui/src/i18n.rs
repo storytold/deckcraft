@@ -250,6 +250,8 @@ pub fn location(loc: &str) -> String {
 pub(crate) fn fixture_lang(code: &'static str, source: &'static str) -> Lang {
     let embedded: &'static craft_i18n::Embedded = Box::leak(Box::new([(code, "", source)]));
     let (i18n, _) = I18n::new(embedded, &[code]);
+    // Numbers as in en-US with 0–9, whatever the system region: tests expect `1,234`, not `1.234` or `١٬٢٣٤`.
+    i18n.set_region(&craft_i18n::Region::from_tag("en-US"), craft_i18n::Digits::Latin);
     let i18n: &'static I18n = Box::leak(Box::new(i18n));
     let lang = i18n.from_code(code).unwrap_or(craft_i18n::Lang::EN);
     Lang { lang, catalogs: Some(i18n) }
