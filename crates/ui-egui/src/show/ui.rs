@@ -36,6 +36,8 @@ struct PagePass<'a> {
     now: f64,
     room: Rect,
     zoom: ShowZoomInputs<'a>,
+    /// The Record view's shell layout; `None` in an ordinary show.
+    record: Option<super::record::Layout>,
 }
 
 /// Runs the audience page's controls, pointer tool and picture in the same pass.
@@ -54,6 +56,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     };
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
+    show.last_now = now;
+    // The microphone follows the take: it records only while a take is capturing.
+    sync_mic(app, &mut show);
     show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
@@ -69,7 +74,17 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.frames.initialize(&ctx, &app.host, ShowFrameOptions::default());
 
     let room = ui.max_rect();
-    let canvas_room = bars::slide_room(room, show.reading);
+    // The Record view draws its own shell around the slide: the slide goes into the shell's
+    // canvas area, and the shell's bars and panes are drawn around it.
+    let record_layout = if show.record { Some(super::record::layout(room, &doc, &show.record_view)) } else { None };
+    if record_layout.is_some() {
+        // The Record view sits on its own backdrop, painted under the slide.
+        ui.painter().rect_filled(room, egui::CornerRadius::ZERO, super::record::BACKDROP);
+    }
+    let canvas_room = match &record_layout {
+        Some(layout) => layout.slide,
+        None => bars::slide_room(room, show.reading),
+    };
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
     let target = ViewTarget::new(size).fit(ViewFit::EdgeToEdge);
     let pixels_per_point = bcx.env.scale().0;
@@ -84,9 +99,15 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.view = fitted;
     }
     let mut out = Out { keep: true, actions: vec![] };
-    let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme }, record: record_layout };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
+    if let Some(layout) = record_layout
+        && out.keep
+    {
+        // The shell's own navigation runs after the slide is on screen.
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+    }
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
@@ -107,7 +128,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
-    finish(app, show, now, out.keep);
+    finish(app, show, &doc, now, out.keep);
 }
 
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
@@ -134,7 +155,10 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = match &p.record {
+        Some(layout) => layout.slide,
+        None => bars::slide_room(p.room, show.reading),
+    };
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;
     navigation.pinch_zooms = false;
@@ -379,6 +403,19 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     }
 }
 
+/// Start or stop the microphone for a take: the stream follows the take's state, so a paused
+/// take records nothing and a running one records the narration.
+pub(crate) fn sync_mic(app: &mut SlideApp, show: &mut Show) {
+    let capturing = show.capturing();
+    if capturing && !show.mic_started() {
+        let started = app.services.mic.as_mut().map(|mic| mic.start().is_ok()).unwrap_or(false);
+        show.set_mic_state(true, started);
+    } else if !capturing && show.mic_started() {
+        app.stop_mic();
+        show.set_mic_state(false, false);
+    }
+}
+
 fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     for (command, checked) in [
         (ShowCommands::Pen, show.pen),
@@ -511,7 +548,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     run_media_cues(app, show, doc_uid, doc);
 }
 
-fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
+fn finish(app: &mut SlideApp, mut show: Show, doc: &Presentation, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
@@ -519,12 +556,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse {
-            show.timings.push((show.state.slide, now - show.slide_start));
-            for (i, secs) in show.timings.clone() {
-                let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-            }
-            app.set_status("Slide timings recorded.");
+        // A rehearsed or recorded show saves its timings, narration, ink and laser.
+        if show.rehearse || show.take_captured() {
+            show.save_take(app, doc, now);
         }
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));

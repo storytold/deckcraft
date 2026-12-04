@@ -88,6 +88,49 @@ pub fn decode(bytes: &Bytes) -> Result<Pcm> {
     }
 }
 
+/// The most samples [`wav_mono`] writes at 48 kHz: ten minutes. Narration is resampled to this rate
+/// before it is written, so this is the largest WAV a take produces.
+pub const MAX_WAV_SAMPLES: usize = 48_000 * 60 * 10;
+
+/// The most samples [`wav_mono`] writes at `rate`: ten minutes. A higher device rate must not
+/// shorten the take (the old fixed 48 kHz cap cut a 96 kHz take at five minutes).
+fn max_wav_samples(rate: u32) -> usize {
+    (rate as usize).saturating_mul(60 * 10)
+}
+
+/// 16-bit mono PCM WAV. Samples outside −1..1 are clamped; non-finite samples are silence.
+/// At most ten minutes ([`max_wav_samples`]) are written.
+pub fn wav_mono(rate: u32, samples: &[f32]) -> std::result::Result<Vec<u8>, String> {
+    if !(8_000..=192_000).contains(&rate) {
+        return Err(format!("sample rate {rate} is out of range"));
+    }
+    let n = samples.len().min(max_wav_samples(rate));
+    let data_len = n.checked_mul(2).ok_or_else(|| "audio is too long".to_string())?;
+    let riff = 36usize.checked_add(data_len).ok_or_else(|| "audio is too long".to_string())?;
+    if riff > u32::MAX as usize {
+        return Err("audio is too long".into());
+    }
+    let mut b = Vec::with_capacity(44 + data_len);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(riff as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&rate.saturating_mul(2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for s in samples.iter().take(n) {
+        let x = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let q = (x * 32767.0).round() as i16;
+        b.extend_from_slice(&q.to_le_bytes());
+    }
+    Ok(b)
+}
+
 /// Ogg Opus with our decoder; `None` when the file holds no Opus stream.
 fn decode_ogg_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
     let src: &[u8] = bytes;
@@ -344,26 +387,54 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Pcm {
         return pcm.clone();
     }
     let c = pcm.channels.max(1) as usize;
-    let n_in = pcm.frames();
-    let n_out = (n_in as u64 * rate as u64 / pcm.rate as u64) as usize;
-    let step = pcm.rate as f64 / rate as f64;
-    let mut out = Vec::with_capacity(n_out * c);
+    let samples = resample_interleaved(pcm.rate, c, &pcm.samples, rate);
+    Pcm { rate, channels: pcm.channels, samples }
+}
+
+/// Interleaved `f32` samples resampled (linear) to `rate` without cloning the take: the
+/// narration save path holds a slice of the recorded buffer, so the `Pcm`-taking [`resample`]
+/// would copy it first. `from` is the take's own rate, `channels` its layout.
+pub fn resample_samples(from: u32, channels: u16, samples: &[f32], rate: u32) -> Pcm {
+    if from == rate || from == 0 || rate == 0 {
+        return Pcm { rate, channels, samples: samples.to_vec() };
+    }
+    let c = channels.max(1) as usize;
+    let out = resample_interleaved(from, c, samples, rate);
+    Pcm { rate, channels, samples: out }
+}
+
+/// The linear resample of `samples` (interleaved, `channels` per frame) from `from` to `rate`.
+fn resample_interleaved(from: u32, channels: usize, samples: &[f32], rate: u32) -> Vec<f32> {
+    let n_in = samples.len() / channels.max(1);
+    let n_out = (n_in as u64 * rate as u64 / from as u64) as usize;
+    let step = from as f64 / rate as f64;
+    let mut out = Vec::with_capacity(n_out * channels);
     for i in 0..n_out {
         let x = i as f64 * step;
         let k = x as usize;
         let f = (x - k as f64) as f32;
-        for ch in 0..c {
-            let a = pcm.at(k, ch);
-            let b = if k + 1 < n_in { pcm.at(k + 1, ch) } else { a };
+        for ch in 0..channels {
+            let a = samples.get(k * channels + ch).copied().unwrap_or(0.0);
+            let b = if k + 1 < n_in { samples.get((k + 1) * channels + ch).copied().unwrap_or(a) } else { a };
             out.push(a + (b - a) * f);
         }
     }
-    Pcm { rate, channels: pcm.channels, samples: out }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wav_cap_is_ten_minutes_at_the_recording_rate() {
+        assert_eq!(max_wav_samples(48_000), MAX_WAV_SAMPLES);
+        assert_eq!(max_wav_samples(8_000), 4_800_000);
+        // A 96 kHz device reaches ten minutes only at 57.6M samples; the fixed 48 kHz cap stopped
+        // at half that.
+        assert_eq!(max_wav_samples(96_000), 57_600_000);
+        assert_eq!(max_wav_samples(192_000), 115_200_000);
+    }
 
     #[test]
     fn resample_keeps_duration_and_shape() {
@@ -372,6 +443,19 @@ mod tests {
         assert_eq!(r.frames(), 200);
         assert!((r.duration() - 1.0).abs() < 1e-9);
         assert!((r.at(101, 0) - 0.505).abs() < 1e-3);
+    }
+    /// The narration save path converts a slice of the recorded buffer: the borrowing entry
+    /// point must resample exactly like [`resample`] without the caller cloning the take first.
+    #[test]
+    fn resample_samples_matches_resample_without_an_owned_pcm() {
+        let owned = Pcm { rate: 100, channels: 1, samples: (0..100).map(|i| i as f32 / 100.0).collect() };
+        let borrowed = resample_samples(100, 1, &owned.samples, 200);
+        let expected = resample(&owned, 200);
+        assert_eq!(borrowed.rate, expected.rate);
+        assert_eq!(borrowed.channels, expected.channels);
+        assert_eq!(borrowed.samples, expected.samples);
+        let same = resample_samples(100, 1, &owned.samples, 100);
+        assert_eq!(same.samples, owned.samples, "a matching rate keeps the samples");
     }
 
     /// A long decode stops at the sample cap and keeps what it has, like the Opus paths, so audio

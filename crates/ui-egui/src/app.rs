@@ -2,6 +2,7 @@ pub(crate) mod catalog;
 pub(crate) mod scheme;
 
 use super::services::Services;
+use crate::screen;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -91,7 +92,7 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, mic, screen_in, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -128,6 +129,11 @@ impl SlideApp {
         let saved = store.get().clone().sanitized();
         let mut session = Session::default();
         session.prefs = saved.prefs;
+        // The screen-capture device belongs to the engine: the session owns the take.
+        let mut services = Services { mic, screen_in, ..Services::default() };
+        session.set_screen_host(services.screen_in.take());
+        // Commands that come from this window may capture the screen; an automation caller may not.
+        session.set_ui_caller(true);
         let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
         let wake_ctx = ctx.clone();
         let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
@@ -175,11 +181,12 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            screen: Default::default(),
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -414,6 +421,8 @@ impl SlideApp {
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
+        // The screen recorder's own window (the capture controls) rides on the app's pass.
+        screen::window(self, &ctx);
         self.sync_backstage();
         // The preview clock reads the frame's time once, in the pass that receives the frame's input; a rerun pass of
         // the same frame shows the same moment.

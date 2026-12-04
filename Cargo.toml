@@ -43,6 +43,7 @@ deckcraft-engine = { path = "crates/engine" }
 deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }
+deckcraft-screen = { path = "crates/screen" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
@@ -90,6 +91,7 @@ sys-locale = { version = "0.3", features = ["js"] }
 i_overlay = "9"
 quick-xml = "0.41"
 zip = { version = "3", default-features = false, features = ["deflate"] }
+tempfile = "3"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # ui

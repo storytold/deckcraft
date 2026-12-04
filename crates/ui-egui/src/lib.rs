@@ -53,6 +53,7 @@ pub mod uifonts;
 
 mod app;
 mod icon_sheet;
+pub mod screen;
 mod services;
 mod state;
 
@@ -209,6 +210,8 @@ pub struct SlideApp {
     pub thesaurus_query: String,
     /// The running slide show.
     pub show: Option<show::Show>,
+    /// The screen recorder's own window state (the picker and the capture controls).
+    pub(crate) screen: screen::ScreenUi,
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.

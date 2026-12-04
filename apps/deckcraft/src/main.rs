@@ -27,6 +27,7 @@ mod launch_profile;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
+mod screen;
 
 use std::sync::{Arc, OnceLock};
 
@@ -97,7 +98,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    (Platform { install, host, settings, intake: None, audio_out: None, mic: None, screen_in: None, control: None, frame, at_exit }, panels)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
@@ -411,11 +412,15 @@ fn main() -> eframe::Result {
             } else {
                 app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
             };
-            let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
+            let (mut platform, panels) = desktop_platform(install, settings, wake.clone(), at_exit);
             platform.intake = Some(intake);
             // The output device clocks media; disabling audio leaves playback silent.
             platform.audio_out =
                 std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+            // The microphone records Record Slide Show's narration.
+            platform.mic = std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalIn::default()) as Box<dyn deckcraft_media::MicIn>);
+            // Screen capture (`DECKCRAFT_NO_SCREEN` disables it): scap on desktop, a stub elsewhere.
+            platform.screen_in = screen::host(wake.clone());
             let mut listening = None;
             if let Some(port) = control.port {
                 let token = control.server_token().unwrap_or_else(|error| {

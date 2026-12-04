@@ -1785,6 +1785,8 @@ fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
         duration_ms: m.duration_ms,
         width: m.width,
         height: m.height,
+        // craft-pptx has no per-clip narration flag, so an imported clip is never a narration.
+        narration: false,
     }
 }
 
@@ -1997,6 +1999,8 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         color_map: s.color_map,
         tags: s.tags,
         raw_ext: s.raw_ext,
+        // craft-pptx models no laser trace, so an imported slide carries none.
+        laser: None,
     }
 }
 

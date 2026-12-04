@@ -153,6 +153,12 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.push(vec![at]);
             cx.request_repaint();
         }
+        // A take records the laser trace: the pointer's path over the slide.
+        if self.show.capturing() && super::pointer_is_laser(self.show.laser, pointer.mods.ctrl, self.show.blank.is_some()) {
+            let at = self.show.view.to_doc(pointer.pos);
+            let elapsed = ((cx.time - self.show.slide_start) * 1000.0).max(0.0) as u32;
+            self.show.note_laser(at.x, at.y, elapsed);
+        }
         ToolAction::Claimed
     }
 
@@ -161,6 +167,11 @@ impl CanvasTool for ShowTool<'_> {
             return;
         }
         let at = self.show.view.to_doc(pointer.pos);
+        // The laser path is recorded while the pointer moves over the slide.
+        if self.show.capturing() && super::pointer_is_laser(self.show.laser, pointer.mods.ctrl, self.show.blank.is_some()) {
+            let elapsed = ((cx.time - self.show.slide_start) * 1000.0).max(0.0) as u32;
+            self.show.note_laser(at.x, at.y, elapsed);
+        }
         if self.slide_point(at)
             && let Some(stroke) = self.show.strokes.last_mut()
             && stroke.last() != Some(&at)
@@ -318,9 +329,9 @@ impl CanvasTool for ShowTool<'_> {
                 draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
             }
         }
-        if self.show.laser
+        if let Some(pointer) = cx.pointer
+            && super::pointer_is_laser(self.show.laser, pointer.mods.ctrl, self.show.blank.is_some())
             && !self.show.ended
-            && let Some(pointer) = cx.pointer
         {
             let color = data_color(self.doc.show.laser_color);
             draw.data_fill(
@@ -328,6 +339,17 @@ impl CanvasTool for ShowTool<'_> {
                 DataColor::new(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), LASER_HALO_ALPHA)),
             );
             draw.data_fill(&PaintShape::Circle(pointer.pos, LASER_DOT_RADIUS), DataColor::new(color));
+        }
+        // A recorded laser trace replays over the slide it was recorded on.
+        if !self.show.capturing()
+            && let Some(trace) = self.doc.slides.get(self.show.state.slide).and_then(|s| s.laser.as_ref())
+        {
+            let elapsed = ((cx.time - self.show.slide_start) * 1000.0).max(0.0) as u32;
+            if let Some((x, y)) = super::laser_pos(&trace.points, elapsed) {
+                let at = self.show.view.to_screen(Point::new(x, y));
+                let color = data_color(trace.color);
+                draw.data_fill(&PaintShape::Circle(at, LASER_DOT_RADIUS), DataColor::new(color));
+            }
         }
         if self.show.zoom_arm && !self.show.grid {
             hint(draw, cx, words.zoom.as_str(), HintPlace::Top);

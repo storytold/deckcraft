@@ -15,12 +15,14 @@ use crate::SlideApp;
 
 mod media;
 mod presenter;
+mod record;
 mod render;
 mod ui;
 mod zoom;
 
 pub(crate) use presenter::format_elapsed;
 use presenter::{NOTES_DEFAULT, PresenterTimer};
+pub(crate) use ui::sync_mic;
 pub(crate) use ui::ui;
 
 /// Playback state shared by the audience and presenter windows.
@@ -103,6 +105,39 @@ pub struct Show {
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
     hidden_anchor: Option<(f64, web_time::Instant)>,
+    /// Record Slide Show: keep timings, narration, pen ink and laser when the show ends.
+    pub record: bool,
+    /// The UI clock of the last frame. A command runs between frames and needs the same time base
+    /// the shell and the show's timers use.
+    pub(crate) last_now: f64,
+    /// The slide the show has applied (the one on screen). `ShowState` enters the destination
+    /// before `apply` runs, so the capture paths must not read `state.slide`.
+    applied_slide: usize,
+    /// The slide whose take segment is open: its length is not in `timings` yet. Cleared when the
+    /// segment is filed, so a stopped take is never attributed to the slide shown afterwards.
+    take_slide: Option<usize>,
+    /// The Record view shell's own state (clock, layout, sections, device hooks).
+    pub(crate) record_view: record::RecordView,
+    /// When a recording pause started; the show clock is shifted by the pause length.
+    record_paused_at: Option<f64>,
+    /// Pen strokes kept while recording, in slide points, with the slide they were drawn on.
+    recorded: Vec<(usize, Vec<(f64, f64)>)>,
+    /// Laser samples kept while recording: slide points and milliseconds from the slide start.
+    laser_live: Vec<(f64, f64, u32)>,
+    laser_saved: Vec<(usize, Vec<(f64, f64, u32)>)>,
+    /// Narration per slide: the microphone's rate and the mono samples taken from it. A take that
+    /// is paused and resumed on the same slide continues the same entry, so no audio is lost.
+    narration: Vec<(usize, u32, Vec<f32>)>,
+    mic_tried: bool,
+    mic_ok: bool,
+    /// The slide the last narration samples were filed under. Pause/resume on one visit appends;
+    /// coming back to a slide in the same take replaces what it had.
+    narration_slide: Option<usize>,
+    /// A resumed take was cut at the ten-minute limit, so the save status must not claim the
+    /// narration was kept in full.
+    narration_cut: bool,
+    /// Pen width in slide points, matching the 3px stroke on screen.
+    ink_width: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -246,8 +281,264 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             hidden_anchor: None,
+            record: false,
+            last_now: 0.0,
+            applied_slide: from.min(doc.slides.len().saturating_sub(1)),
+            take_slide: None,
+            record_view: record::RecordView::default(),
+            record_paused_at: None,
+            recorded: vec![],
+            laser_live: vec![],
+            laser_saved: vec![],
+            narration: vec![],
+            mic_tried: false,
+            mic_ok: false,
+            narration_slide: None,
+            narration_cut: false,
+            ink_width: 2.25,
         }
     }
+
+
+    /// The red Record button starts capture: restart the slide clocks so the recorded timing
+    /// begins at this frame, and let the microphone start for this take.
+    pub(crate) fn begin_recording(&mut self, now: f64) {
+        // A new take owns its own narration: it replaces what an earlier take left on this slide,
+        // while pause and resume inside a take still append (see `take_narration`).
+        self.narration_slide = None;
+        self.narration_cut = false;
+        self.step_start = now;
+        self.slide_start = now;
+        self.step_end = now;
+        self.show_start = now;
+        self.last_move = now;
+        self.record_paused_at = None;
+        self.mic_tried = false;
+        self.take_slide = Some(self.applied_slide);
+    }
+
+    /// Hold the slide clocks for as long as the recording is paused. The animation clock is
+    /// shifted on resume, so recorded timings do not count the pause.
+    pub(crate) fn pause_recording(&mut self, now: f64) {
+        if self.record_paused_at.is_none() {
+            self.record_paused_at = Some(now);
+        }
+    }
+
+    /// Continue a paused capture from `now`.
+    pub(crate) fn resume_recording(&mut self, now: f64) {
+        let Some(at) = self.record_paused_at.take() else { return };
+        let dt = (now - at).max(0.0);
+        if dt.is_finite() {
+            self.step_start += dt;
+            self.slide_start += dt;
+            self.step_end += dt;
+            self.show_start += dt;
+            self.last_move += dt;
+        }
+    }
+
+    /// Move the pen's strokes into the recording, in slide points, when a take is capturing.
+    /// Always clears the live strokes.
+    pub(crate) fn stash_ink(&mut self, doc: &Presentation, slide: usize) {
+        if self.take_captured() {
+            self.keep_ink(doc, slide);
+        } else {
+            self.strokes.clear();
+        }
+    }
+
+    /// File the live strokes under `slide` whatever the take's state: the end of a take uses this
+    /// so ink drawn while recording is kept even when Stop came before the show closed.
+    pub(crate) fn keep_ink(&mut self, doc: &Presentation, slide: usize) {
+        let strokes = std::mem::take(&mut self.strokes);
+        let w = doc.slide_size.width;
+        let h = doc.slide_size.height;
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        for stroke in strokes {
+            let mut pts = Vec::new();
+            for q in stroke.iter().take(4096) {
+                let x = q.x;
+                let y = q.y;
+                if x.is_finite() && y.is_finite() {
+                    pts.push((x, y));
+                }
+            }
+            if pts.len() >= 2 {
+                self.recorded.push((slide, pts));
+            }
+        }
+    }
+
+    /// File the live laser trace under `slide` when a take is capturing; always clears it.
+    pub(crate) fn stash_laser(&mut self, slide: usize) {
+        if self.take_captured() {
+            self.keep_laser(slide);
+        } else {
+            self.laser_live.clear();
+        }
+    }
+
+    /// File the live laser trace under `slide` whatever the take's state (see [`keep_ink`]).
+    ///
+    /// [`keep_ink`]: Self::keep_ink
+    pub(crate) fn keep_laser(&mut self, slide: usize) {
+        let pts = std::mem::take(&mut self.laser_live);
+        if !pts.is_empty() {
+            self.laser_saved.push((slide, pts));
+        }
+    }
+
+    /// Note a laser sample, in slide points and milliseconds from the slide start.
+    pub(crate) fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
+        if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
+            return;
+        }
+        if let Some((px, py, pt)) = self.laser_live.last() {
+            let moved = (x - px).hypot(y - py) >= 1.5;
+            if t_ms.saturating_sub(*pt) < 40 && !moved {
+                return;
+            }
+        }
+        self.laser_live.push((x, y, t_ms));
+    }
+
+    /// Whether the narration microphone was started for this show (so a show being replaced can
+    /// stop the stream it owns).
+    pub(crate) fn mic_started(&self) -> bool {
+        self.mic_tried
+    }
+
+    /// Whether the narration microphone actually started: the shell reports this, not the attempt.
+    pub(crate) fn mic_live(&self) -> bool {
+        self.mic_ok
+    }
+
+    /// Note that the microphone was asked for, and whether it answered.
+    pub(crate) fn set_mic_state(&mut self, tried: bool, ok: bool) {
+        self.mic_tried = tried;
+        self.mic_ok = ok;
+    }
+
+    /// File the open take segment's length under `slide`, once. Stop froze it; a running segment
+    /// is measured to `now`. A segment under a millisecond is not a visit and is dropped, so
+    /// navigating never writes a zero advance.
+    ///
+    /// The segment a take has open is filed under the slide that owns it: `take_slide` records it,
+    /// and the caller's idea of the current slide can already be the destination (a Stop click in
+    /// the same frame as a page turn arrives after `state.slide` moved).
+    pub(crate) fn finalize_take_slide(&mut self, now: f64) {
+        let Some(owner) = self.take_slide.take() else { return };
+        let secs = self.record_view.frozen_slide_seconds().unwrap_or_else(|| self.captured_slide_seconds(now));
+        if secs.is_finite() && secs * 1000.0 >= 1.0 {
+            self.timings.push((owner, secs));
+        }
+    }
+
+    /// Save what a take captured (timings, narration, ink and laser) and stop the microphone.
+    /// `end_show` calls this for the visible and the hidden end of a show alike.
+    pub(crate) fn save_take(&mut self, app: &mut SlideApp, doc: &Presentation, now: f64) {
+        let recording = self.take_captured();
+        if !(self.rehearse || recording) {
+            return;
+        }
+        if recording {
+            take_narration(app, self);
+        }
+        if self.mic_tried {
+            app.stop_mic();
+        }
+        if recording {
+            // Whatever was drawn or pointed at during the take is filed under its slide even if
+            // Stop came before the show closed.
+            self.keep_ink(doc, self.applied_slide);
+            self.keep_laser(self.applied_slide);
+            self.finalize_take_slide(now);
+        } else {
+            self.stash_ink(doc, self.applied_slide);
+            self.stash_laser(self.applied_slide);
+            self.timings.push((self.applied_slide, now - self.slide_start));
+        }
+        for (i, secs) in self.timings.clone() {
+            let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+            let _ = app.run("transition.timing", json!({"index": i, "after": ms}));
+        }
+        if !recording {
+            app.set_status("Slide timings recorded.");
+            return;
+        }
+        let c = doc.show.pen_color;
+        for (i, pts) in &self.recorded {
+            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+            let _ = app.run("ink.stroke", json!({"index": i, "points": points, "width": self.ink_width, "color": [c.r, c.g, c.b]}));
+        }
+        let mut narrations = 0usize;
+        // Resampling and WAV building are the heaviest part of saving a take (a ten-minute
+        // 96 kHz track is 57.6M samples): one worker per slide does it off the UI thread, and
+        // the finished files are inserted here in slide order.
+        let wavs: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = self
+                .narration
+                .iter()
+                .map(|(i, rate, samples)| {
+                    let (i, rate, samples) = (*i, *rate, samples.as_slice());
+                    scope.spawn(move || narration_wav(rate, samples).map(|wav| (i, wav)))
+                })
+                .collect();
+            workers.into_iter().filter_map(|w| w.join().ok().flatten()).collect()
+        });
+        for (i, wav) in wavs {
+            let _ = app.run("show.narration", json!({"index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav)}));
+            narrations += 1;
+        }
+        let lc = doc.show.laser_color;
+        for (i, pts) in &self.laser_saved {
+            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+            let _ = app.run("show.laser", json!({"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}));
+        }
+        let _ = app.run("show.setup", json!({"useTimings": true}));
+        app.set_status(saved_status(narrations > 0, !self.recorded.is_empty(), !self.laser_saved.is_empty(), self.narration_cut));
+    }
+
+    /// The UI clock of the last frame, for a command that runs between frames.
+    pub(crate) fn command_now(&self) -> f64 {
+        self.last_now
+    }
+
+    /// Seconds this slide has been captured: up to the pause while a take is held, `now` while it
+    /// runs. A take that stopped keeps the value `RecordView::stop` froze.
+    pub(crate) fn captured_slide_seconds(&self, now: f64) -> f64 {
+        let at = self.record_paused_at.unwrap_or(now);
+        (at - self.slide_start).max(0.0)
+    }
+
+    /// Run a Record-view command (`record.start`, `record.toggle`, `record.pause`, `record.resume`,
+    /// `record.stop`, `record.reset`, `record.undo`) with this show's clock. The shell's buttons
+    /// and the command channel share one implementation. Returns the take's status after it.
+    pub(crate) fn record_command(&mut self, id: &str, now: f64) -> Result<&'static str, String> {
+        let mut rec = std::mem::take(&mut self.record_view);
+        let r = record::command(&mut rec, self, id, now);
+        self.record_view = rec;
+        r
+    }
+
+    /// Whether this show has a take at all: it captured something, whether that take is running,
+    /// paused or already stopped. Its ink, laser and narration are still waiting for the finish
+    /// path, so nothing may drop them.
+    pub(crate) fn take_captured(&self) -> bool {
+        self.record && self.record_view.captured
+    }
+
+    /// Whether a take is capturing right now: the Record view is open *and* running. Timings,
+    /// ink, laser and narration belong to the take, so browsing the Record view before Record,
+    /// while paused, or after Stop must not collect them. `record` alone is the mode flag and is
+    /// only for layout and chrome.
+    pub(crate) fn capturing(&self) -> bool {
+        self.record && self.record_view.status == record::RecordStatus::Recording
+    }
+
 
     /// Play this slide's transition from the previous slide (or black for slide 0) as a preview (#1654).
     pub fn start_transition_preview(&mut self, doc: &Presentation, now: f64) {
@@ -359,7 +650,7 @@ impl Show {
             let n_steps = self.timeline(doc).steps();
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
             let holding = self.clock_navigation_held();
-            if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
+            if !holding && (step_due || (!(self.rehearse || self.record) && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 actions.push(self.state.next(doc));
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
@@ -397,8 +688,18 @@ impl Show {
         !self.pointer_awake(now) && !self.reading && !self.keep_cursor
     }
 
+    /// Erase the ink on screen. A take's laser samples are already recorded data and are saved
+    /// when the take finishes, so erasing keeps them while the take exists at all (running,
+    /// paused or stopped), not only while it captures.
+    pub(crate) fn erase_ink(&mut self) {
+        self.strokes.clear();
+        if !self.take_captured() {
+            self.laser_live.clear();
+        }
+    }
+
     /// Pen and laser are different pointers: turning one on puts the other away.
-    fn set_pen(&mut self, on: bool) {
+    pub(crate) fn set_pen(&mut self, on: bool) {
         self.pen = on;
         if on {
             self.laser = false;
@@ -453,9 +754,29 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
+                // A new visit to a slide starts its own narration: audio filed for a slide the show
+                // left must not be appended to (the timing keeps the last visit too).
+                self.narration_slide = None;
+                let left = self.applied_slide;
+                self.applied_slide = i;
                 if self.rehearse {
-                    self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
+                    self.timings.push((left, now - self.slide_start));
+                } else if self.take_captured() {
+                    // A take that is running, paused or stopped still owns the slide being left:
+                    // file its segment under that slide now, so leaving never loses it and finish
+                    // never attributes it to the slide shown afterwards.
+                    self.finalize_take_slide(now);
+                    if self.record_view.status != record::RecordStatus::Idle {
+                        self.take_slide = Some(i);
+                        if self.record_paused_at.is_some() {
+                            // The pause belonged to the slide left behind; the new slide's pause,
+                            // if any, starts now.
+                            self.record_paused_at = Some(now);
+                        }
+                    }
                 }
+                self.stash_ink(doc, left);
+                self.stash_laser(left);
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -744,4 +1065,162 @@ pub(crate) struct ShowZoomInputs<'a> {
     pub pixels_per_point: f32,
     /// The scope's edge-to-edge fitted zoom scheme.
     pub scheme: &'a craft::behavior::ZoomScheme,
+}
+
+/// The rate the narration is written at, whatever the device gave us.
+const NARRATION_RATE: u32 = 48_000;
+
+/// Skip near-silence and clips shorter than 0.2 s so an idle microphone adds no shape.
+/// The samples one slide's narration keeps at `rate`: the ten minutes `wav_mono` writes
+/// ([`deckcraft_media::wav_mono`]), so a resumed take is cut here, in the take's own rate,
+/// rather than silently by the writer.
+fn narration_cap(rate: u32) -> usize {
+    (rate as usize).saturating_mul(60 * 10)
+}
+
+/// The narration of one slide as a mono WAV file, or `None` when it is too short or silent.
+fn narration_wav(rate: u32, samples: &[f32]) -> Option<Vec<u8>> {
+    if !(8_000..=192_000).contains(&rate) {
+        return None;
+    }
+    let min_n = (rate as u64).saturating_mul(200) / 1000;
+    // Ten minutes at the device's own rate: a 96 kHz take holds 57.6M samples, so a fixed
+    // 48 kHz cap would only hear the first five minutes.
+    let len = samples.len().min((rate as usize).saturating_mul(60 * 10));
+    // Audibility is per one-second window: a second of speech must survive even when the rest
+    // of the ten-minute take is silence, which would dilute a whole-take RMS below the gate.
+    let window = (rate as usize).max(1);
+    let mut total = 0u64;
+    let mut audible = false;
+    for w in samples[..len].chunks(window) {
+        let mut sum = 0.0f64;
+        let mut n = 0u64;
+        for s in w {
+            if s.is_finite() {
+                let v = *s as f64;
+                sum += v * v;
+                n += 1;
+            }
+        }
+        total += n;
+        if n > 0 {
+            let rms = (sum / n as f64).sqrt();
+            if rms.is_finite() && rms >= 0.008 {
+                audible = true;
+                // One audible second is enough: stop scanning the other nine minutes. The
+                // window also covers the minimum length, so `total` is not needed past this.
+                break;
+            }
+        }
+    }
+    if !audible || total < min_n.max(1) {
+        return None;
+    }
+    // Narration is written at NARRATION_RATE whatever the device gave us: the WAV cap is ten
+    // minutes at the written rate, so a 96 kHz microphone keeps its full take instead of half.
+    let resampled;
+    let (rate, samples) = if rate == NARRATION_RATE {
+        (rate, samples)
+    } else {
+        // Borrowing resample: the take is not cloned just to be converted.
+        resampled = deckcraft_media::audio::resample_samples(rate, 1, samples, NARRATION_RATE);
+        (resampled.rate, resampled.samples.as_slice())
+    };
+    deckcraft_media::wav_mono(rate, samples).ok()
+}
+
+/// The status bar's line after a take was saved.
+fn saved_status(narr: bool, ink: bool, laser: bool, narration_cut: bool) -> String {
+    let base = match (narr, ink, laser) {
+        (false, false, false) => "Recording saved: slide timings.",
+        (true, false, false) => "Recording saved: slide timings and narration.",
+        (false, true, false) => "Recording saved: slide timings and ink.",
+        (false, false, true) => "Recording saved: slide timings and laser.",
+        (true, true, false) => "Recording saved: slide timings, narration and ink.",
+        (true, false, true) => "Recording saved: slide timings, narration and laser.",
+        (false, true, true) => "Recording saved: slide timings, ink and laser.",
+        (true, true, true) => "Recording saved: slide timings, narration, ink and laser.",
+    };
+    if narration_cut {
+        // A resumed take stopped at the ten-minute limit: say so instead of reporting it saved.
+        return format!("{base} The narration was cut at ten minutes.");
+    }
+    base.to_string()
+}
+
+/// Whether a slide's media clip starts when the show enters the slide: the clip is set to
+/// autoplay, and a narration clip waits for "Play Narrations" to be on.
+pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
+    clip.autoplay && !(clip.narration && without_narration)
+}
+
+/// The laser dot: the button (or L while recording) leaves it on, and holding Ctrl shows it
+/// in any show. A blank screen hides it. It never draws ink.
+pub(crate) fn pointer_is_laser(sticky: bool, ctrl: bool, blank: bool) -> bool {
+    !blank && (sticky || ctrl)
+}
+
+/// The recorded laser point at `elapsed_ms` into the slide, if the trace has one.
+pub(crate) fn laser_pos(points: &[deckcraft_model::LaserSample], elapsed_ms: u32) -> Option<(f64, f64)> {
+    let last = points.last()?;
+    if elapsed_ms > last.t_ms.saturating_add(300) {
+        return None;
+    }
+    let mut chosen = &points[0];
+    for p in points {
+        if p.t_ms <= elapsed_ms {
+            chosen = p;
+        } else {
+            break;
+        }
+    }
+    Some((chosen.x, chosen.y))
+}
+
+/// A slide change ends the microphone take and hands it to the slide being left.
+pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, action: &ShowAction) {
+    if show.capturing() && matches!(action, ShowAction::Slide(_)) {
+        take_narration(app, show);
+    }
+}
+
+/// Hand the microphone's samples to the slide the show is leaving.
+fn take_narration(app: &mut SlideApp, show: &mut Show) {
+    if !show.record || !show.mic_ok {
+        return;
+    }
+    let Some(mic) = app.services.mic.as_mut() else { return };
+    let (rate, samples) = mic.take();
+    if samples.is_empty() {
+        return;
+    }
+    // `ShowState::next`/`prev`/`goto` already moved the state to the new slide; the take belongs
+    // to the one the show has applied, which is the slide being left.
+    let slide = show.applied_slide;
+    let same_visit = show.narration_slide == Some(slide);
+    if let Some(i) = show.narration.iter().position(|(s, _, _)| *s == slide).filter(|_| same_visit) {
+        // A take paused on this slide and resumed: the microphone restarted, so its samples are
+        // appended. A restarted device can report another rate; the take is one buffer at the
+        // first rate, so the new samples are resampled to it instead of playing at the wrong speed.
+        let stored = show.narration[i].1;
+        let appended = if stored == rate || stored == 0 || rate == 0 {
+            samples
+        } else {
+            let mono = deckcraft_media::audio::Pcm { rate, channels: 1, samples };
+            deckcraft_media::audio::resample(&mono, stored).samples
+        };
+        // Stop where `wav_mono` stops (`narration_cap`, the writer's ten minutes) instead of
+        // appending samples the file would silently drop.
+        let room = narration_cap(stored.max(1)).saturating_sub(show.narration[i].2.len());
+        if appended.len() > room {
+            show.narration_cut = true;
+        }
+        show.narration[i].2.extend_from_slice(&appended[..appended.len().min(room)]);
+    } else {
+        // A new visit to the slide replaces what it had: the timing and the laser keep the last
+        // visit too, so the audio must not be longer than the slide's recorded advance.
+        show.narration.retain(|(s, _, _)| *s != slide);
+        show.narration.push((slide, rate, samples));
+    }
+    show.narration_slide = Some(slide);
 }
