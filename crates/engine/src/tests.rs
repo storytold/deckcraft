@@ -1847,6 +1847,32 @@ fn a_table_named_by_id_ignores_another_tables_cell_range() {
     assert_eq!(fills(&s, a), a_before, "the table with the selected range is untouched");
 }
 
+/// An edit of a table named by `id` leaves the caret in another table where it was: typing
+/// carries on in the same cell, not in a cell clamped to the edited table's size.
+#[test]
+fn a_named_table_edit_keeps_the_caret_in_another_table() {
+    let mut s = session();
+    let tid = |v: Value| ShapeId(v["id"].as_u64().unwrap() as u32);
+    let a = tid(s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [60, 280, 300, 60]})).unwrap());
+    let b = tid(s.execute("insert.table", &json!({"rows": 1, "cols": 1, "rect": [60, 100, 300, 30]})).unwrap());
+    s.execute("text.edit", &json!({"id": a.0, "cell": [1, 1]})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    let before = text_sel(&s).unwrap();
+    assert_eq!((before.shape, before.cell), (a, Some((1, 1))), "the caret is in A's last cell");
+    let height = table_of(&s, b).rows[0].height;
+    s.execute("table.rowHeight", &json!({"id": b.0, "height": height + 40.0})).unwrap();
+    assert!(table_of(&s, b).rows[0].height > height, "B's row grew");
+    let after = text_sel(&s).unwrap();
+    assert_eq!((after.shape, after.cell, after.caret), (before.shape, before.cell, before.caret), "the caret stays where it was");
+    s.execute("text.insert", &json!({"text": "y"})).unwrap();
+    assert_eq!(table_of(&s, a).cell(1, 1).unwrap().text.text(), "xy");
+    assert_eq!(table_of(&s, a).cell(0, 0).unwrap().text.text(), "");
+    // An edit of the caret's own table still brings the caret back inside it.
+    s.execute("table.deleteRow", &json!({"id": a.0, "row": 1})).unwrap();
+    let kept = text_sel(&s).unwrap();
+    assert_eq!((kept.shape, kept.cell), (a, Some((0, 1))), "the caret moves into a row that exists");
+}
+
 /// The same holds when the other table was on the slide before a new one (#2535): `slide.new`
 /// and an insert there end the old slide's range.
 #[test]

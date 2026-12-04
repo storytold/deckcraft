@@ -325,12 +325,13 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
         }
         _ => Err(bad(cmd, "not a table")),
     })?;
-    // The edited cell may have moved out of range.
+    // The edited cell may have moved out of range. Only a caret in this table is clamped: one in
+    // another table keeps its cell however this table's size changed.
     s.select(|doc, sel| {
         let dims = super::current_shapes(doc, sel)
             .and_then(|v| deckcraft_model::find_shape(v, id))
             .and_then(|x| if let ShapeKind::Table(t) = &x.kind { Some((t.n_rows(), t.n_cols())) } else { None });
-        if let (Some(t), Some((nr, nc))) = (sel.text.as_mut(), dims)
+        if let (Some(t), Some((nr, nc))) = (sel.text.as_mut().filter(|t| t.shape == id), dims)
             && let Some((r, c)) = t.cell
             && (r >= nr || c >= nc)
         {
