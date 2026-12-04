@@ -250,9 +250,9 @@ fn neighbour(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
 /// picture file's extension (`IMG_2041.png`, `C:\\photos\\a.JPG`), a spaced name with a file
 /// name's shape (`Screenshot 2024 at 10.00.png`), or the exact name of the file the picture
 /// came from, spaces and all.
+const PICTURE_EXTENSIONS: [&str; 15] = ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
+
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
-    const PICTURE_EXTENSIONS: [&str; 15] =
-        ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
     let alt = alt.trim();
     if alt.is_empty() {
         return false;
@@ -279,6 +279,10 @@ fn is_spaced_file_name(stem: &str) -> bool {
     if is_path_shaped(stem) {
         return true;
     }
+    // A description that mentions a file inside a sentence is prose, not a file name.
+    if mentions_a_file(stem) {
+        return false;
+    }
     // Clause punctuation introduces a description: "A red square, from IMG_2041.png".
     if stem.contains([',', ';', ':', '!', '?']) {
         return false;
@@ -304,6 +308,17 @@ fn is_path_shaped(stem: &str) -> bool {
         || !head.contains(char::is_whitespace)
 }
 
+/// Whether a word names a file inside a longer description: a picture extension follows its last
+/// dot (`IMG_2041.png`). A trailing dot (`Dr.`) has no extension after it.
+fn mentions_a_file(stem: &str) -> bool {
+    stem.split_whitespace().any(|word| {
+        let Some((before, ext)) = word.rsplit_once('.') else {
+            return false;
+        };
+        !before.is_empty() && PICTURE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
 /// Whether one word looks like part of a file name rather than ordinary prose: a digit, a
 /// separator, an internal dot, an uppercase after the first letter, or a multi-letter all-caps word.
 fn is_name_part(word: &str) -> bool {
@@ -311,7 +326,9 @@ fn is_name_part(word: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    word.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+    let internal_dot = word.split('.').count() > 1 && !word.starts_with('.') && !word.ends_with('.');
+    word.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-'))
+        || internal_dot
         || chars.any(char::is_uppercase)
         || (word.len() > 1 && first.is_uppercase() && word.chars().all(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
@@ -1208,6 +1225,8 @@ mod accessibility_contrast_tests {
             "A red square, from photos/IMG_2041.png",
             "A red square from IMG_2041.png",
             "A Red Square From IMG_2041.png",
+            "A comparison of IMG_2041.png and IMG_2042.png",
+            "Portrait of Dr. A. Smith.png",
             "Three markers in the upper corner of caption alt.png",
             "The chart shows revenue in 2024.png",
             "Version 2.0",
