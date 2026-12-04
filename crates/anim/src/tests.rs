@@ -663,6 +663,50 @@ fn same_name_pairs_a_picture_after_an_incompatible_same_media_candidate() {
 }
 
 #[test]
+fn a_moved_group_on_a_duplicated_slide_still_pairs() {
+    // #2467 review: slide.duplicate gives every descendant a new id; the group is still the same
+    // object and must morph as one unit after the move.
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let group = |root: u32, child: u32, x: f64| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 100.0, 300.0, 200.0)),
+        kind: deckcraft_model::ShapeKind::Group {
+            children: vec![Shape { id: ShapeId(child), ..shape(child, "Child 1") }, Shape { id: ShapeId(child + 1), ..shape(child + 1, "Child 2") }],
+            child: Xfrm::new(0.0, 0.0, 1.0, 1.0),
+        },
+        ..Default::default()
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, 2, 100.0)];
+    b.shapes = vec![group(10, 11, 250.0)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    assert_eq!(f.shapes.len(), 1, "the duplicated group morphs as one unit");
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(10))]);
+}
+
+#[test]
+fn repeated_same_named_pictures_pair_in_slide_order() {
+    let n = 1000u32;
+    let pic = |id, x, crop| Shape {
+        xfrm: Some(Xfrm::new(x, 100.0, 100.0, 100.0)),
+        kind: deckcraft_model::ShapeKind::Picture {
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(1), crop, ..Default::default() },
+        },
+        ..shape(id, "Logo")
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = (0..n).map(|i| pic(i + 1, f64::from(i) * 10.0, [0.0; 4])).collect();
+    b.shapes = (0..n).map(|i| pic(n + i + 1, f64::from(i) * 10.0, [0.1, 0.0, 0.0, 0.0])).collect();
+    let pairs = morph_pairs(&a, &b);
+    assert_eq!(pairs.len(), n as usize);
+    assert!(pairs.windows(2).all(|w| w[0].1.0 < w[1].1.0), "targets keep slide order");
+    assert_eq!(pairs[0], (ShapeId(1), ShapeId(n + 1)));
+}
+
+#[test]
 fn same_name_pictures_with_different_images_fade_in_place() {
     // #2467: the same name is not enough when the picture changed; the geometry fallback must not
     // pair them either.

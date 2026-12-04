@@ -87,7 +87,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 continue;
             }
             let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            let Some(j) = index.take(k, sa, b) else { continue };
+            let Some(j) = index.take(k, sa, b, &used_b) else { continue };
             let Some(sb) = b.shapes.get(j) else { continue };
             if let Some(u) = used_a.get_mut(i) {
                 *u = true;
@@ -148,51 +148,43 @@ impl MatchIndex {
         }
     }
 
-    fn take(&mut self, k: MorphKey, sa: &Shape, b: &Slide) -> Option<usize> {
+    fn take(&mut self, k: MorphKey, sa: &Shape, b: &Slide, used: &[bool]) -> Option<usize> {
         match self {
-            Self::Plain(map) => map.get_mut(&k).and_then(VecDeque::pop_front),
+            Self::Plain(map) => {
+                let q = map.get_mut(&k)?;
+                first_plain(q, used)
+            }
             Self::Strict { exact, geom, crop } => {
                 let exact_key = (k.clone(), content_hash(sa));
                 let geom_key = outlined(sa).then(|| (k.clone(), geom_hash(sa)));
                 let crop_key = picture(sa).then(|| (k.clone(), crop_hash(sa)));
-                let j = first(exact.get(&exact_key), sa, b)
+                first(exact.get_mut(&exact_key), sa, b, used)
                     .into_iter()
-                    .chain(geom_key.as_ref().and_then(|k| first(geom.get(k), sa, b)))
-                    .chain(crop_key.as_ref().and_then(|k| first(crop.get(k), sa, b)))
-                    .min()?;
-                // Remove with the chosen shape's keys: `insert` filed it under those, and a
-                // geometry-only or crop-only match has different content hashes from `sa`.
-                let sb = b.shapes.get(j)?;
-                let exact_remove = (k.clone(), content_hash(sb));
-                let geom_remove = outlined(sb).then(|| (k.clone(), geom_hash(sb)));
-                let crop_remove = picture(sb).then(|| (k, crop_hash(sb)));
-                remove(exact.get_mut(&exact_remove), j);
-                if let Some(k) = &geom_remove {
-                    remove(geom.get_mut(k), j);
-                }
-                if let Some(k) = &crop_remove {
-                    remove(crop.get_mut(k), j);
-                }
-                Some(j)
+                    .chain(geom_key.as_ref().and_then(|k| first(geom.get_mut(k), sa, b, used)))
+                    .chain(crop_key.as_ref().and_then(|k| first(crop.get_mut(k), sa, b, used)))
+                    .min()
             }
         }
     }
 }
 
-/// The first candidate in a hash bucket that is actually the same object. Buckets hold one entry
-/// unless two contents collide, so this only scans on a collision.
-fn first(q: Option<&VecDeque<usize>>, sa: &Shape, b: &Slide) -> Option<usize> {
-    q?.iter().copied().find(|&j| b.shapes.get(j).is_some_and(|sb| morph_match(sa, sb)))
+/// The first candidate in a hash bucket that is actually the same object. Candidates already used
+/// by an earlier shape are popped from the front and skipped, so a sibling queue never rescans
+/// them; incompatible candidates stay in place for another source or pass.
+fn first(q: Option<&mut VecDeque<usize>>, sa: &Shape, b: &Slide, used: &[bool]) -> Option<usize> {
+    let q = q?;
+    while q.front().is_some_and(|&j| used.get(j).copied().unwrap_or(true)) {
+        q.pop_front();
+    }
+    q.iter().copied().find(|&j| !used.get(j).copied().unwrap_or(true) && b.shapes.get(j).is_some_and(|sb| morph_match(sa, sb)))
 }
 
-fn remove(q: Option<&mut VecDeque<usize>>, j: usize) {
-    if let Some(q) = q {
-        if q.front() == Some(&j) {
-            q.pop_front();
-        } else {
-            q.retain(|&x| x != j);
-        }
+/// The non-strict queues hold only matching keys, so the first unused candidate is the pick.
+fn first_plain(q: &mut VecDeque<usize>, used: &[bool]) -> Option<usize> {
+    while q.front().is_some_and(|&j| used.get(j).copied().unwrap_or(true)) {
+        q.pop_front();
     }
+    q.front().copied()
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -304,7 +296,56 @@ fn box_of(ctx: Option<&Ctx>, s: &Shape) -> Option<Xfrm> {
 
 /// The content of a shape apart from what Morph interpolates (identity, box and fill).
 fn content(s: &Shape) -> Shape {
-    Shape { id: ShapeId(0), name: String::new(), xfrm: None, fill: None, ..s.clone() }
+    let mut c = Shape { id: ShapeId(0), name: String::new(), xfrm: None, fill: None, ..s.clone() };
+    if matches!(c.kind, ShapeKind::Group { .. } | ShapeKind::Connector { .. }) {
+        let mut ids = HashMap::new();
+        let mut next = 0u32;
+        normalize_ids(&mut c, &mut next, &mut ids, 0);
+        remap_refs(&mut c, &ids, 0);
+    }
+    c
+}
+
+/// Gives a shape and its descendants deterministic ids in traversal order. `slide.duplicate`
+/// reallocates every descendant id, so the duplicated group must compare equal to its source.
+fn normalize_ids(s: &mut Shape, next: &mut u32, ids: &mut HashMap<ShapeId, ShapeId>, depth: u32) {
+    if depth > 64 {
+        return;
+    }
+    let old = s.id;
+    let new = ShapeId(*next);
+    *next += 1;
+    ids.insert(old, new);
+    s.id = new;
+    if let ShapeKind::Group { children, .. } = &mut s.kind {
+        for child in children {
+            normalize_ids(child, next, ids, depth + 1);
+        }
+    }
+}
+
+/// Rewrites a connector's endpoints through the normalized id map; a reference outside the walked
+/// subtree (an external shape) becomes `ShapeId(0)`, as `reid` would leave it outside this group.
+fn remap_refs(s: &mut Shape, ids: &HashMap<ShapeId, ShapeId>, depth: u32) {
+    if depth > 64 {
+        return;
+    }
+    match &mut s.kind {
+        ShapeKind::Group { children, .. } => {
+            for child in children {
+                remap_refs(child, ids, depth + 1);
+            }
+        }
+        ShapeKind::Connector { start, end } => {
+            if let Some((id, _)) = start {
+                *id = ids.get(id).copied().unwrap_or(ShapeId(0));
+            }
+            if let Some((id, _)) = end {
+                *id = ids.get(id).copied().unwrap_or(ShapeId(0));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether two shapes differ in their geometry only, and it is drawn as an outline (shapes,
