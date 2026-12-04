@@ -150,7 +150,7 @@ impl Glyph for DirectionGlyph {
 /// The Direction row: a button per direction, the chosen one on, wrapping onto a second line where the pane is narrow;
 /// returns the index of a direction picked that is not the chosen one.
 fn directions(ui: &mut Ui, glyphs: &'static [DirectionGlyph], names: &[Label], selected: Option<usize>) -> Option<usize> {
-    let mut field = Field::new(Word::plain("Direction")).show(ui, |ui, _| {
+    let mut field = Field::new(Word::plain(tl!("Direction"))).show(ui, |ui, _| {
         let mut row = Row::new().wrap(true).show(ui, |ui, _| {
             let mut picked = None;
             for (i, (glyph, name)) in glyphs.iter().zip(names).enumerate() {
@@ -212,8 +212,8 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
     let preset_names =
         ["Color to dark", "Light to color", "Color to shade", "Light through color to shade", "Radial light to shade", "Color to transparent"];
     let presets: Vec<_> = preset_names.into_iter().enumerate().map(|(i, name)| (i, Word::plain(name).into())).collect();
-    let mut grid = Field::new(Word::plain("Preset gradients")).layout(FieldLayout::Above).show(ui, |ui, _| {
-        preset_grid(ui, "Preset gradients", &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
+    let mut grid = Field::new(Word::plain(tl!("Preset gradients"))).layout(FieldLayout::Above).show(ui, |ui, _| {
+        preset_grid(ui, tl!("Preset gradients"), &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
             let stops: Vec<_> = variants[*i].stops.iter().map(|s| (s.pos as f32, c32(&s.color, sc).into())).collect();
             cx.checker(rect);
             cx.ramp(rect, CornerRadius::ZERO, &stops, craft::behavior::Axis::X);
@@ -232,8 +232,8 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         GradientShape::Path { .. } => "Radial",
     };
     let types: Vec<_> = ["Linear", "Radial", "Rectangular", "Path"].into_iter().map(|k| Entry::new(k, Word::plain(k))).collect();
-    let mut type_field = Field::new(Word::plain("Type"))
-        .show(ui, |ui, _| Select::new(Word::plain("Type"), Bind::given(kind), &types).show(ui).events.committed().copied());
+    let mut type_field = Field::new(Word::plain(tl!("Type")))
+        .show(ui, |ui, _| Select::new(Word::plain(tl!("Type")), Bind::given(kind), &types).show(ui).events.committed().copied());
     if let Some(k) = type_field.settle(|_, value| value.take()).flatten().filter(|k| *k != kind) {
         let focus = match &g.shape {
             GradientShape::Path { focus, .. } => *focus,
@@ -254,8 +254,8 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
             if let Some(i) = directions(ui, &LINEAR_ICONS, &names, selected) {
                 out = Some(Gradient { shape: GradientShape::Linear { angle: DIRECTIONS_LINEAR[i].1, scaled: *scaled }, ..g.clone() });
             }
-            let mut field = Field::new(Word::plain("Angle")).show(ui, |ui, _| {
-                NumberField::new(Word::plain("Angle"), Bind::given(Some(*angle)))
+            let mut field = Field::new(Word::plain(tl!("Angle"))).show(ui, |ui, _| {
+                NumberField::new(Word::plain(tl!("Angle")), Bind::given(Some(*angle)))
                     .unit_kind(UnitKind::Degrees)
                     .step(15.0)
                     .step_arrows(StepArrows::Trailing)
@@ -448,8 +448,8 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
     let mut out: Option<PatternFill> = None;
     let (fg, bg) = (c32(&pt.fg, sc), c32(&pt.bg, sc));
     let presets: Vec<_> = pattern_gallery().map(|name| (name.to_owned(), Word::plain(pattern_label(name)).into())).collect();
-    let mut grid = Field::new(Word::plain("Pattern")).layout(FieldLayout::Above).show(ui, |ui, _| {
-        preset_grid(ui, "Pattern", &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
+    let mut grid = Field::new(Word::plain(tl!("Pattern"))).layout(FieldLayout::Above).show(ui, |ui, _| {
+        preset_grid(ui, tl!("Pattern"), &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
             paint_pattern(&cx.painter, rect, name, fg, bg);
         })
     });
