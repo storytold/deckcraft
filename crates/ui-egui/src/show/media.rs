@@ -107,7 +107,8 @@ pub(super) fn slide_media_bars(
         .collect()
 }
 
-/// The clip whose bar or shape is under the pointer, when Show Media Controls is on.
+/// The clip whose bar or shape is under the pointer, when Show Media Controls is on. A bar may
+/// reach past the slide; a clip's shape takes the pointer only on the slide.
 pub(super) fn media_bar_target(
     doc: &Presentation,
     show: &Show,
@@ -122,6 +123,9 @@ pub(super) fn media_bar_target(
     let items = slide_media_bars(view, doc, show.state.slide, bar_height);
     if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
         return Some((*id, clip.clone(), *bar));
+    }
+    if !inside_slide(doc, at) {
+        return None;
     }
     let (id, clip, _, bar) = items.iter().rev().find(|(_, _, r, _)| r.contains(p))?;
     Some((*id, clip.clone(), *bar))
@@ -192,10 +196,20 @@ impl Under {
     }
 }
 
+/// Whether slide point `at` is on the slide. Only the slide is shown: the part of a shape out in
+/// the bars around it takes no pointer input.
+pub(super) fn inside_slide(doc: &Presentation, at: Point) -> bool {
+    at.x >= 0.0 && at.y >= 0.0 && at.x <= doc.slide_size.width && at.y <= doc.slide_size.height
+}
+
 /// What is under the pointer on the shown slide: the slide's shapes with their animation state, the
 /// topmost of them that does something when clicked, and a text hyperlink on it. Only shapes that
-/// are shown can be clicked, and a shape without an action hides the ones beneath it.
+/// are shown can be clicked, and a shape without an action hides the ones beneath it. Nothing is
+/// under a pointer outside the slide.
 pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Point, now: f64) -> Option<Under> {
+    if !inside_slide(doc, at) {
+        return None;
+    }
     let (x, y) = (at.x, at.y);
     let i = show.state.slide;
     if show.links.as_ref().is_none_or(|(s, ..)| *s != i) {

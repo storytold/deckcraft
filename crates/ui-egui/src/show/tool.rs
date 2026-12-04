@@ -1,5 +1,5 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::media::{Hover, Pick, Under, media_hit, shapes_under_pointer};
+use super::media::{Hover, Pick, Under, inside_slide, media_hit, shapes_under_pointer};
 use super::{Blank, Click, Hyperlink, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
@@ -62,7 +62,7 @@ impl ShowTool<'_> {
     }
 
     fn slide_point(&self, at: Point) -> bool {
-        at.x >= 0.0 && at.y >= 0.0 && at.x <= self.doc.slide_size.width && at.y <= self.doc.slide_size.height
+        inside_slide(self.doc, at)
     }
 
     fn hit(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
@@ -86,11 +86,9 @@ impl ShowTool<'_> {
         false
     }
 
-    /// The Mouse Over target at slide point `at` of the current slide. Only the slide is shown:
-    /// a shape's part out in the bars around it is no target.
+    /// The Mouse Over target at slide point `at` of the current slide.
     fn hover_at(&mut self, at: Option<Point>, cx: &ToolContext<'_>) -> Option<Hover> {
-        let at = at.filter(|&at| self.slide_point(at))?;
-        shapes_under_pointer(self.show, self.doc, at, self.time(cx))?.hover
+        shapes_under_pointer(self.show, self.doc, at?, self.time(cx))?.hover
     }
 
     /// Run a Mouse Over action when the pointer moves into its shape or text, as PowerPoint does:
@@ -103,7 +101,7 @@ impl ShowTool<'_> {
             return;
         }
         let slide = self.show.state.slide;
-        let now = if at.is_some_and(|at| self.slide_point(at)) { self.under.as_ref().and_then(|under| under.hover.clone()) } else { None };
+        let now = self.under.as_ref().and_then(|under| under.hover.clone());
         let Some((shown, was, from)) = self.show.hovered.replace((slide, now.clone(), at)) else { return };
         // On a slide that appeared since the last pass, the target where the pointer was then counts as entered.
         let was = if shown == slide { was } else { self.hover_at(from, cx) };
@@ -256,6 +254,7 @@ impl CanvasTool for ShowTool<'_> {
         // Canvas controls own their initiating presses before the background tool. Media shape
         // clicks are independent of the visibility of their playback controls.
         if self.on_slide()
+            && self.slide_point(at)
             && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at)
         {
             self.show.media_cues.push((id, "pause".into()));

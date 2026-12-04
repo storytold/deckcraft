@@ -426,6 +426,35 @@ fn a_mouse_over_target_outside_the_slide_runs_nothing() {
     assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.1)), Some(1), "moving onto the slide enters the shape");
 }
 
+/// #2125: only the slide takes clicks. A click on the part of a shape out in the bars around a
+/// letterboxed slide does not run the shape's action, and the pointer shows no hand there: it
+/// is a click on empty space, which goes on to the next slide.
+#[test]
+fn a_click_on_a_shape_outside_the_slide_is_a_click_on_empty_space() {
+    let (mut session, w, h) = deck_of(3);
+    for slide in [0, 1] {
+        session.execute("slide.go", &json!({"index": slide})).unwrap();
+        let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, -h * 0.25, w / 2.0, h * 0.5]})).unwrap();
+        session.execute("shape.action", &json!({"on": "click", "action": "slide", "slide": 2, "ids": [r["id"]]})).unwrap();
+    }
+    let mut harness = show_of(session);
+    let view = harness.state().show.as_ref().unwrap().view;
+    let (above, inside) = (view.to_screen(Point::new(w * 0.25, -h * 0.05)), view.to_screen(Point::new(w * 0.25, h * 0.1)));
+    assert!(above.y > 0.0, "the point is on the canvas, above the slide");
+    let cursor = |harness: &mut egui_kittest::Harness<'static, SlideApp>, p: Pos2| {
+        harness.hover_at(p);
+        harness.run_steps(2);
+        craft::ui::runtime::cursor::current(&harness.ctx)
+    };
+
+    assert_eq!(cursor(&mut harness, inside), Some(Cursor::System(CursorIcon::PointingHand)));
+    assert_eq!(cursor(&mut harness, above), Some(Cursor::System(CursorIcon::Default)), "no hand outside the slide");
+    click_at(&mut harness, above);
+    assert_eq!(harness.state().show.as_ref().map(|s| s.state.slide), Some(1), "the click outside the slide goes on to the next slide");
+    click_at(&mut harness, inside);
+    assert_eq!(harness.state().show.as_ref().map(|s| s.state.slide), Some(2), "a click on the slide runs the action");
+}
+
 /// #1445: Set Up Slide Show turns Keep mouse cursor visible on and off.
 #[test]
 fn set_up_slide_show_keeps_the_cursor_visible() {
@@ -529,15 +558,22 @@ fn silent_wav(secs: u32) -> Vec<u8> {
 
 /// A running show with a seekable clip and a point on its seek track.
 fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) {
+    show_with_clip_at(0.2)
+}
+
+/// A running show of two slides with a seekable clip on the first, its top `top` slide heights
+/// down, and a point on its seek track.
+fn show_with_clip_at(top: f64) -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) {
     let size = vec2(1000.0, 700.0);
     let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
     let id = ShapeId(4000);
     session
         .edit(|doc, _| {
             let media = doc.add_media("clip.wav", "audio/wav", silent_wav(10)).unwrap();
             let (w, h) = (doc.slide_size.width, doc.slide_size.height);
             let clip = deckcraft_model::MediaClip { media, video: true, volume: 1.0, duration_ms: 10_000, ..Default::default() };
-            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * top, w * 0.6, h * 0.6);
             let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
             slide.shapes.push(deckcraft_model::Shape { id, xfrm: Some(xfrm), kind: deckcraft_model::ShapeKind::Media(clip), ..Default::default() });
             Ok(())
@@ -596,6 +632,36 @@ fn media_controls_hide_when_pointer_is_idle() {
     assert!(harness.state().media.is_playing(id), "the click reached the clip");
     let at = harness.state().media.status(id).map_or(0.0, |s| s.position);
     assert!(at < 5.0, "the click did not seek along the timeline, position {at}");
+}
+
+/// #2125: only the slide takes the pointer. The part of a clip out in the bars around a
+/// letterboxed slide shows no media controls, and a click there is a click on empty space,
+/// which goes on to the next slide; on the slide, the clip takes both.
+#[test]
+fn a_clip_outside_the_slide_takes_no_pointer() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, _) = show_with_clip_at(-0.2);
+    let size = harness.state().session.active().unwrap().doc.slide_size;
+    let view = harness.state().show.as_ref().unwrap().view;
+    let above = view.to_screen(Point::new(size.width * 0.5, -size.height * 0.05));
+    assert!(above.y > 0.0, "the point is on the canvas, above the slide");
+    harness.hover_at(above);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_none(), "no controls outside the slide");
+    click_at(&mut harness, above);
+    harness.run_steps(2);
+    assert!(!harness.state().media.is_playing(id), "the click outside the slide did not reach the clip");
+    assert_eq!(harness.state().show.as_ref().map(|s| s.state.slide), Some(1), "it went on to the next slide");
+
+    let (mut harness, id, _) = show_with_clip_at(-0.2);
+    let inside = view.to_screen(Point::new(size.width * 0.5, size.height * 0.3));
+    harness.hover_at(inside);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_some(), "the clip on the slide shows its controls");
+    click_at(&mut harness, inside);
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "a click on the slide reaches the clip");
 }
 
 /// Two 1×1 frames (black, then white), 100 ms each.
