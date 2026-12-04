@@ -147,23 +147,21 @@ fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
 }
 
 /// The system account's name ([`user_name`], #2209, the same change as in WordCraft) while the
-/// name in the preferences is still DeckCraft's placeholder: on the first start, or in a
-/// `prefs.json` saved before there was a name to keep. A name set in Preferences ▸ "Your name
-/// (comments)" always wins, and the system is asked only until one is saved: the preferences keep
-/// it from then on. Only the exact placeholder asks, which is why the comparison is against
-/// [`DEFAULT_AUTHOR`] and never against the word "Presenter" — an ordinary word of a talk that
-/// someone may well have typed as their name. A name cleared in the dialog is a choice, not a
-/// missing name, so the empty name stays. The system's name is cleaned as a saved one is
-/// ([`user_name::usable`]). A run without preferences never asks the system, so what it saves or
-/// shows stays the same on every machine; that decision arrives as `prefs_on` (the caller's
-/// check of `DECKCRAFT_NO_PREFS`) rather than being read from the environment here, so the tests
-/// cover both kinds of run.
+/// name in the preferences is still unfilled: on the first start, or in a `prefs.json` saved before
+/// there was a name to keep. A name set in Preferences ▸ "Your name (comments)" always wins - even
+/// one typed as exactly the placeholder - because [`Prefs::author_chosen`] records that it was a
+/// choice, and the system is asked only until one is saved: the preferences keep it from then on.
+/// A name cleared in the dialog is a choice, not a missing name, so the empty name stays. The
+/// system's name is cleaned as a saved one is ([`user_name::usable`]). A run without preferences
+/// never asks the system, so what it saves or shows stays the same on every machine; that decision
+/// arrives as `prefs_on` (the caller's check of `DECKCRAFT_NO_PREFS`) rather than being read from
+/// the environment here, so the tests cover both kinds of run.
 fn use_system_user_name(app: &mut SlideApp, prefs_on: bool, system: impl FnOnce() -> Option<String>) {
-    if !prefs_on || app.session.prefs.author != DEFAULT_AUTHOR {
+    if !prefs_on || app.session.prefs.author_chosen {
         return;
     }
     if let Some(name) = system().and_then(|name| user_name::usable(&name)) {
-        app.session.prefs.author = name;
+        app.session.prefs.set_author(name);
     }
 }
 
@@ -741,6 +739,7 @@ mod user_name_tests {
         let mut a = app();
         use_system_user_name(&mut a, true, || Some(" Ada\u{7} Lovelace\n".into()));
         assert_eq!(a.session.prefs.author, "Ada Lovelace", "cleaned as a name typed in the dialog is");
+        assert!(a.session.prefs.author_chosen, "the filled name is a choice the next start leaves alone");
 
         // The system is asked once per run: a name filled in now is kept for the rest of it.
         let mut asked = false;
@@ -754,12 +753,12 @@ mod user_name_tests {
 
     #[test]
     fn a_name_set_in_the_options_always_wins() {
-        // A name loaded from `prefs.json` or typed in the dialog this run beats the system's, and
-        // the system is not even asked. Only the exact placeholder counts: "Presenter" is an
-        // ordinary word of a talk, so a name that holds it is a person's own.
-        for name in ["Grace Hopper", "The Presenter", " presenter ", "Presenter Smith", "Lead Presenter"] {
+        // A name chosen in the dialog - this run or a saved one - beats the system's, and the
+        // system is not even asked. Provenance, not the string, decides: the exact placeholder
+        // typed deliberately is a choice too.
+        for name in ["Grace Hopper", "The Presenter", " presenter ", "Presenter Smith", "Lead Presenter", "", " ", DEFAULT_AUTHOR] {
             let mut a = app();
-            a.session.prefs.author = name.into();
+            a.session.prefs.set_author(name);
             let mut asked = false;
             use_system_user_name(&mut a, true, || {
                 asked = true;
@@ -768,6 +767,21 @@ mod user_name_tests {
             assert!(!asked, "{name:?}: the system is never asked");
             assert_eq!(a.session.prefs.author, name, "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_name_cleared_in_the_options_stays_cleared() {
+        // Clearing the field saves an empty name; that is a choice, not a missing name.
+        let mut a = app();
+        a.session.prefs.set_author("");
+        let mut asked = false;
+        use_system_user_name(&mut a, true, || {
+            asked = true;
+            Some("Ada Lovelace".into())
+        });
+        assert!(!asked, "an empty chosen name still asks nothing");
+        assert_eq!(a.session.prefs.author, "");
+        assert!(a.session.prefs.author_chosen);
     }
 
     #[test]
@@ -782,6 +796,7 @@ mod user_name_tests {
         });
         assert!(!asked, "no lookup at all");
         assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR);
+        assert!(!a.session.prefs.author_chosen, "and the name stays unfilled");
     }
 
     #[test]
@@ -790,6 +805,7 @@ mod user_name_tests {
             let mut a = app();
             use_system_user_name(&mut a, true, || system.clone());
             assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR, "{system:?}");
+            assert!(!a.session.prefs.author_chosen, "{system:?}: still unfilled, so a later start may try again");
         }
     }
 }
