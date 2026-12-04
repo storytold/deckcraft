@@ -195,6 +195,8 @@ pub struct SlideApp {
     pub last_fill: Value,
     /// Shape Outline's last command colour, initially Text 1.
     pub last_outline: Value,
+    /// The last colour picked from Font Color's menu, which its button applies again; `None` until one is picked.
+    pub last_font_color: Option<deckcraft_model::ColorRef>,
     /// Table border pen parameters for `table.borders`.
     pub table_pen: Value,
     /// The open presentations and their engine state.

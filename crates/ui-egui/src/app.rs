@@ -173,6 +173,7 @@ impl SlideApp {
             selection_ime: Default::default(),
             last_fill: json!("accent1"),
             last_outline: json!("tx1"),
+            last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
             services: Services::default(),
