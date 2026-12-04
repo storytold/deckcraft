@@ -13,7 +13,7 @@ use deckcraft_model::{Comment, Presentation};
 
 /// Shows slide comments with the presentation's reply-only editing commands.
 pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
-    if Button::new(Word::plain("+ New Comment")).show(ui).response().clicked() {
+    if Button::new(Word::plain(tl!("+ New Comment"))).show(ui).response().clicked() {
         app.open_dialog("comment", json!({}));
     }
     Divider::horizontal().show(ui);
