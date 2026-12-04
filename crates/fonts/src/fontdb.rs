@@ -4,13 +4,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
+use craft::font_catalog::{Catalog, FaceInfo, FontData, FontEnv, Limits, Os, Source};
 use kurbo::BezPath;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod catalog_aliases;
 
 /// The family used when a requested family is unknown and has no substitute.
 pub const FALLBACK_FAMILY: &str = "Inter";
@@ -184,6 +187,9 @@ pub struct FontFace {
     /// the typographic one: "Segoe UI Semibold" / "Regular" for Segoe UI Semibold. Documents name
     /// fonts this way.
     pub legacy: Option<(String, String)>,
+    // Shared with cached variable instances so later duplicate files enrich existing handles.
+    family_aliases: Arc<RwLock<Vec<String>>>,
+    legacy_aliases: RwLock<Vec<(String, String)>>,
     /// usWeightClass-style weight (400 = regular).
     pub weight: f32,
     pub italic: bool,
@@ -276,6 +282,56 @@ impl std::fmt::Debug for FontFace {
 }
 
 impl FontFace {
+    /// Whether a document family name identifies this face, including localized and Windows names.
+    pub fn has_family_name(&self, family: &str) -> bool {
+        self.matches_family(family) || self.matches_legacy(family)
+    }
+
+    fn matches_family(&self, family: &str) -> bool {
+        self.family.eq_ignore_ascii_case(family)
+            || self.family_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|a| a.eq_ignore_ascii_case(family))
+    }
+
+    fn matches_legacy(&self, family: &str) -> bool {
+        self.legacy.as_ref().is_some_and(|(name, _)| name.eq_ignore_ascii_case(family))
+            || self.legacy_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(name, _)| name.eq_ignore_ascii_case(family))
+    }
+
+    /// Match the requested Windows family with its own GDI style, including merged duplicates.
+    fn matches_legacy_style(&self, family: &str, style: &str) -> bool {
+        let matches = |(name, legacy_style): &(String, String)| name.eq_ignore_ascii_case(family) && norm(legacy_style) == style;
+        self.legacy.as_ref().is_some_and(matches) || self.legacy_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(matches)
+    }
+
+    /// Enrich the retained face without replacing its bytes, metrics, ID or existing handles.
+    /// Counts remain bounded across repeated font additions, as well as within each name table.
+    fn merge_aliases(&self, other: &FontFace) {
+        let incoming = other.family_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let mut aliases = self.family_aliases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in incoming {
+            if aliases.len() >= MAX_FACE_ALIASES {
+                break;
+            }
+            if !aliases.iter().any(|a| a.eq_ignore_ascii_case(&name)) {
+                aliases.push(name);
+            }
+        }
+        drop(aliases);
+        let incoming = other.legacy_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let mut aliases = self.legacy_aliases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (name, style) in other.legacy.iter().chain(&incoming) {
+            if aliases.len() >= MAX_FACE_ALIASES {
+                break;
+            }
+            if name.chars().count() <= MAX_NAME_CHARS
+                && style.chars().count() <= MAX_NAME_CHARS
+                && !aliases.iter().any(|(n, s)| n.eq_ignore_ascii_case(name) && s.eq_ignore_ascii_case(style))
+            {
+                aliases.push((name.clone(), style.clone()));
+            }
+        }
+    }
+
     pub fn data(&self) -> &[u8] {
         match &self.bytes {
             FontBytes::Static(b) => b,
@@ -367,6 +423,8 @@ pub struct FontDb {
     /// together, so a lookup never settles for the one face another name loaded ("Segoe UI
     /// Semibold" loads a face of the family "Segoe UI").
     loaded_families: Mutex<(u64, std::collections::HashSet<String>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    catalog_aliases: catalog_aliases::CatalogAliases,
     /// System fallback state: enabled, and characters no system font covers.
     #[cfg(not(target_arch = "wasm32"))]
     sys: Mutex<SysFallback>,
@@ -481,6 +539,34 @@ fn legacy_names(f: &skrifa::FontRef<'_>, family: &str) -> Option<(String, String
         return None;
     }
     Some((legacy, name(f, &[StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into())))
+}
+
+/// Limits per retained face, including names merged from duplicate files.
+const MAX_NAME_CHARS: usize = 1024;
+const MAX_FACE_ALIASES: usize = 128;
+
+/// Localized family names are lookup aliases, not additional faces or menu entries.
+fn localized_names(f: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // A name table is untrusted: bound both record count and decoded string length.
+    for s in f.localized_strings(id).take(64) {
+        let s: String = s.chars().take(MAX_NAME_CHARS + 1).collect();
+        if !s.is_empty() && s.chars().count() <= MAX_NAME_CHARS && !out.iter().any(|n| n.eq_ignore_ascii_case(&s)) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn family_aliases(f: &skrifa::FontRef<'_>, family: &str) -> (Vec<String>, Vec<String>) {
+    let mut aliases = localized_names(f, StringId::TYPOGRAPHIC_FAMILY_NAME);
+    let windows = localized_names(f, StringId::FAMILY_NAME);
+    if legacy_names(f, family).is_some() {
+        (aliases, windows)
+    } else {
+        aliases.extend(windows);
+        (aliases, Vec::new())
+    }
 }
 
 /// The Windows family and style a variable font's named instance answers to. Windows lists each
@@ -633,11 +719,20 @@ fn make_face(bytes: FontBytes, index: u32, family: String, style: String, coords
         .or(axis(b"slnt").map(|v| v.abs() > 0.1))
         .unwrap_or(!matches!(a.style, skrifa::attribute::Style::Normal) || style_italic(&style));
     let legacy = if coords.is_empty() { legacy_names(&f, &family) } else { instance_legacy_names(&family, &style) };
+    let (family_aliases, legacy_aliases) = family_aliases(&f, &family);
+    // Raw ID 1 aliases describe the file's default Windows family, not named instances.
+    let legacy_aliases = legacy
+        .as_ref()
+        .filter(|(_, style)| coords.is_empty() && style.chars().count() <= MAX_NAME_CHARS)
+        .map(|(_, style)| legacy_aliases.into_iter().map(|name| (name, style.clone())).collect())
+        .unwrap_or_default();
     Some(FontFace {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         family,
         style,
         legacy,
+        family_aliases: Arc::new(RwLock::new(family_aliases)),
+        legacy_aliases: RwLock::new(legacy_aliases),
         weight,
         italic,
         upem: m.units_per_em.max(1) as f64,
@@ -746,6 +841,8 @@ impl FontDb {
             scope,
             loaded_families: Mutex::new((0, std::collections::HashSet::new())),
             #[cfg(not(target_arch = "wasm32"))]
+            catalog_aliases: catalog_aliases::CatalogAliases::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
             loading: Mutex::new(()),
@@ -795,15 +892,34 @@ impl FontDb {
 
     /// Style names available for `family` (Regular first, then by weight).
     pub fn styles(&self, family: &str) -> Vec<String> {
-        let mut v: Vec<(bool, f32, String)> = self
-            .read_faces()
+        // Resolve the same installed faces as a document does before selecting the name tier.
+        self.prepare_family(family);
+        let catalog_family = self.catalog.family(family);
+        let faces = self.read_faces();
+        let exact = faces.iter().any(|f| f.family.eq_ignore_ascii_case(family));
+        let mut v: Vec<(bool, f32, String)> = faces
             .iter()
-            .filter(|f| f.family.eq_ignore_ascii_case(family) && !f.style.contains('{'))
+            .filter(|f| (if exact { f.family.eq_ignore_ascii_case(family) } else { f.matches_family(family) }) && !f.style.contains('{'))
             .map(|f| (f.italic, f.weight, f.style.clone()))
             .collect();
-        for c in self.catalog.styles(family) {
-            if !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(&c.style)) {
-                v.push((c.italic, c.weight, c.style));
+        if !exact && v.is_empty() {
+            if let Some(canonical) = catalog_family {
+                v.extend(
+                    faces
+                        .iter()
+                        .filter(|f| f.family.eq_ignore_ascii_case(&canonical) && !f.style.contains('{'))
+                        .map(|f| (f.italic, f.weight, f.style.clone())),
+                );
+            } else {
+                let key = norm(family);
+                for face in faces.iter().filter(|f| !f.style.contains('{')) {
+                    let aliases = face.legacy_aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (name, style) in face.legacy.iter().chain(aliases.iter()) {
+                        if norm(name) == key && !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(style)) {
+                            v.push((style_italic(style), style_weight(style), style.clone()));
+                        }
+                    }
+                }
             }
         }
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -824,31 +940,26 @@ impl FontDb {
     /// Add font files together: lookups see all of their faces or none, never part of a family.
     /// Returns the number of faces added.
     fn add_fonts(&self, files: Vec<Vec<u8>>) -> usize {
-        let present = |faces: &[Arc<FontFace>], family: &str, style: &str| {
-            faces.iter().any(|f| f.family.eq_ignore_ascii_case(family) && f.style.eq_ignore_ascii_case(style))
-        };
         let mut new = Vec::new();
         for bytes in files {
             let data: Arc<[u8]> = bytes.into();
             for (i, family, style, coords) in enumerate_faces(&data) {
-                if present(&self.read_faces(), &family, &style) {
-                    continue;
-                }
                 if let Some(f) = make_face(FontBytes::Owned(data.clone()), i, family, style, coords) {
                     new.push(Arc::new(f));
                 }
             }
         }
         let mut faces = self.faces.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut added = 0;
-        for f in new {
-            // Checked again under the lock: another thread may have added the same face.
-            if !present(&faces, &f.family, &f.style) {
-                faces.push(f);
-                added += 1;
-            }
+        new.into_iter().map(|f| usize::from(Self::retain_face(&mut faces, f))).sum()
+    }
+
+    fn retain_face(faces: &mut Vec<Arc<FontFace>>, face: Arc<FontFace>) -> bool {
+        if let Some(retained) = faces.iter().find(|f| f.family.eq_ignore_ascii_case(&face.family) && f.style.eq_ignore_ascii_case(&face.style)) {
+            retained.merge_aliases(&face);
+            return false;
         }
-        added
+        faces.push(face);
+        true
     }
 
     /// Starts the catalogue's shared background discovery.
@@ -879,39 +990,47 @@ impl FontDb {
         self.refresh_misses(true);
     }
 
-    /// Load the files of the installed `family` (faces already loaded are kept). Returns whether
-    /// it is loaded.
-    fn load_cataloged(&self, family: &str) -> bool {
-        let loaded = self.catalog.load_family(family);
-        for face in loaded.iter() {
-            self.add_catalog_face(&face.info, &face.data);
-        }
-        if loaded.is_empty() {
-            // A Windows family name: only the files of its faces, not their whole family.
-            for info in self.legacy_faces(family) {
-                if let Ok(data) = self.catalog.load(&info) {
-                    self.add_catalog_face(&info, &data);
+    /// Load the faces of an installed family. A Windows family loads only its own faces.
+    fn load_cataloged(&self, family: &str) {
+        if let Some(canonical) = self.catalog.family(family) {
+            if !canonical.eq_ignore_ascii_case(family) && self.read_faces().iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
+                return;
+            }
+            for face in self.catalog.load_family(&canonical).iter() {
+                self.add_catalog_face(&face.info, &face.data);
+                for version in self.catalog.versions(&face.info).into_iter().skip(1) {
+                    self.load_catalog_face(&version);
                 }
             }
-        }
-        self.is_loaded(family)
-    }
-
-    fn add_catalog_face(&self, info: &craft::font_catalog::FaceInfo, data: &craft::font_catalog::FontData) {
-        let present =
-            |faces: &[Arc<FontFace>]| faces.iter().any(|f| f.family.eq_ignore_ascii_case(&info.family) && f.style.eq_ignore_ascii_case(&info.style));
-        if present(&self.read_faces()) {
             return;
         }
+        let legacy = self.legacy_faces(family);
+        if !legacy.is_empty() {
+            for info in legacy {
+                self.load_catalog_face(&info);
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for info in self.catalog_aliases.matching(&self.catalog, family) {
+            self.load_catalog_face(&info);
+        }
+    }
+
+    fn load_catalog_face(&self, info: &FaceInfo) {
+        if let Ok(data) = self.catalog.load(info) {
+            self.add_catalog_face(info, &data);
+        }
+    }
+
+    fn add_catalog_face(&self, info: &FaceInfo, data: &FontData) {
         let Some(face) =
             make_face(FontBytes::Owned(data.bytes.clone()), data.index, info.family.clone(), info.style.clone(), info.variations.clone())
         else {
             return;
         };
         let mut faces = self.faces.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !present(&faces) {
-            faces.push(Arc::new(face));
-        }
+        Self::retain_face(&mut faces, Arc::new(face));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -968,49 +1087,69 @@ impl FontDb {
         self.face(MISSING_FONT_FAMILY, style)
     }
 
-    fn try_family(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+    fn prepare_family(&self, family: &str) {
         // Every installed file of the family first, so the best style is among the candidates. The
         // lock is held while the files load, so another thread looking up the family waits for
         // them rather than finding none and falling back to another family.
-        {
-            let mut loaded = self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Snapshot discovery before recording its generation, including the first lazy scan.
-            let _ = self.catalog.families();
-            let generation = self.catalog.generation();
-            if loaded.0 != generation {
-                *loaded = (generation, std::collections::HashSet::new());
-            }
-            let key = family.to_lowercase();
-            if !loaded.1.contains(&key) {
-                self.load_cataloged(family);
-                loaded.1.insert(key);
-            }
+        let mut loaded = self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Snapshot discovery before recording its generation, including the first lazy scan.
+        let _ = self.catalog.families();
+        let generation = self.catalog.generation();
+        if loaded.0 != generation {
+            *loaded = (generation, std::collections::HashSet::new());
         }
+        if loaded.1.insert(family.to_lowercase()) {
+            self.load_cataloged(family);
+        }
+    }
+
+    fn try_family(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        self.prepare_family(family);
         self.find(family, style).or_else(|| {
             let (info, _) = self.catalog.resolve(family, base_style(style))?;
-            self.find(&info.family, if style.contains('{') { style } else { &info.style })
+            if !info.family.eq_ignore_ascii_case(family) && self.read_faces().iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
+                return None;
+            }
+            self.load_catalog_face(&info);
+            self.find(family, style).or_else(|| self.find(&info.family, if style.contains('{') { style } else { &info.style }))
         })
     }
 
     /// Is `family` available (loaded, or installed on the system)?
     pub fn has_family(&self, family: &str) -> bool {
-        if self.is_loaded(family) {
+        if self.is_loaded(family) || self.catalog.family(family).is_some() || !self.legacy_faces(family).is_empty() {
             return true;
         }
-        self.catalog.family(family).is_some() || !self.legacy_faces(family).is_empty()
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.catalog_aliases.matching(&self.catalog, family).is_empty() {
+            return true;
+        }
+        false
     }
 
     /// The cataloged faces whose Windows family is `family` ("Segoe UI Semibold"): the catalogue
     /// lists them under their typographic family only.
-    fn legacy_faces(&self, family: &str) -> Vec<craft::font_catalog::FaceInfo> {
+    fn legacy_faces(&self, family: &str) -> Vec<FaceInfo> {
         let key = norm(family);
         self.catalog.faces().iter().filter(|f| f.legacy_family.as_deref().is_some_and(|lf| norm(lf) == key)).cloned().collect()
     }
 
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
+        self.read_faces().iter().any(|f| f.matches_family(family) || f.matches_legacy(family))
+    }
+
+    /// The script cascade only tries faces in the named canonical family.
+    pub(crate) fn has_script_fallback_family(&self, family: &str) -> bool {
+        self.read_faces().iter().any(|f| f.family.eq_ignore_ascii_case(family))
+            || (self.system_fallback_enabled() && self.catalog.family(family).is_some_and(|name| name.eq_ignore_ascii_case(family)))
+    }
+
+    /// System fallback priorities refer to canonical or Windows family names.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_system_family_loaded(&self, family: &str) -> bool {
         self.read_faces()
             .iter()
-            .any(|f| f.family.eq_ignore_ascii_case(family) || f.legacy.as_ref().is_some_and(|(lf, _)| lf.eq_ignore_ascii_case(family)))
+            .any(|f| f.family.eq_ignore_ascii_case(family) || f.legacy.as_ref().is_some_and(|(name, _)| name.eq_ignore_ascii_case(family)))
     }
 
     /// A variable font's axes: (tag, name, min, default, max), empty for static fonts.
@@ -1052,38 +1191,40 @@ impl FontDb {
                 None => coords.push((tag, v)),
             }
         }
-        let f = make_face(base.bytes.clone(), base.index, base.family.clone(), style.to_string(), coords)?;
+        let mut f = make_face(base.bytes.clone(), base.index, base.family.clone(), style.to_string(), coords)?;
+        f.family_aliases = base.family_aliases.clone();
         let f = Arc::new(f);
         self.faces.write().unwrap_or_else(std::sync::PoisonError::into_inner).push(f.clone());
         Some(f)
     }
 
     pub(crate) fn find(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        let faces = self.read_faces();
+        // Choose the family before ranking styles or reusing variable instances: another
+        // family's localized name must never shadow an exact canonical family name.
+        let mut cands: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.family.eq_ignore_ascii_case(family)).collect();
+        if cands.is_empty() {
+            cands = faces.iter().filter(|f| f.matches_family(family)).collect();
+        }
         if style.contains('{') {
-            {
-                let faces = self.read_faces();
-                if let Some(f) = faces.iter().find(|f| f.family.eq_ignore_ascii_case(family) && f.style == style) {
-                    return Some(f.clone());
-                }
+            if let Some(f) = cands.iter().find(|f| f.style == style) {
+                return Some((*f).clone());
             }
+            drop(cands);
+            drop(faces);
             return self.instance(family, style);
         }
-        let faces = self.read_faces();
-        let mut cands: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.family.eq_ignore_ascii_case(family)).collect();
         let ns = norm(style);
         if cands.is_empty() {
             // A Windows family name ("Segoe UI Semibold", "Arial Black"): its faces, matched by
             // their Windows style ("Regular", "Bold"…).
-            cands = faces.iter().filter(|f| f.legacy.as_ref().is_some_and(|(lf, _)| lf.eq_ignore_ascii_case(family))).collect();
-            if let Some(f) = cands.iter().find(|f| f.legacy.as_ref().is_some_and(|(_, ls)| norm(ls) == ns)) {
+            cands = faces.iter().filter(|f| f.matches_legacy(family)).collect();
+            if let Some(f) = cands.iter().find(|f| f.matches_legacy_style(family, &ns)) {
                 return Some((*f).clone());
             }
             // Bold of a family that is itself a weight (Semibold, Light): the face, made bolder
             // by the caller, as Windows does, rather than a face of another weight.
-            if let Some(f) = cands
-                .iter()
-                .find(|f| f.legacy.as_ref().is_some_and(|(_, ls)| norm(ls) == norm(if style_italic(style) { "Italic" } else { "Regular" })))
-            {
+            if let Some(f) = cands.iter().find(|f| f.matches_legacy_style(family, if style_italic(style) { "italic" } else { "regular" })) {
                 return Some((*f).clone());
             }
         }
@@ -1174,7 +1315,7 @@ impl FontDb {
             return false;
         }
         for fam in SYSTEM_FALLBACKS {
-            if !self.is_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
+            if !self.is_system_family_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
                 self.load_cataloged(fam);
                 if covered(self) {
                     return true;
@@ -1235,7 +1376,7 @@ impl FontDb {
         {
             let cataloged = if self.system_fallback_enabled() { self.catalog.families().to_vec() } else { Vec::new() };
             for fam in SYSTEM_FALLBACKS.iter().filter(|f| f.contains("Symbol")) {
-                if !self.is_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
+                if !self.is_system_family_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
                     self.load_cataloged(fam);
                 }
             }
@@ -1388,6 +1529,33 @@ impl OutlinePen for FlipPen {
         if self.room() {
             self.path.close_path();
         }
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_aliases_stay_bounded_and_case_insensitive() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        let font = |alias: &str| crate::test_font::font("DeckCraft Bounded", "Semibold", 600, &[alias], (900, 100), false);
+        assert_eq!(db.add_font(font("First Alias")), 1);
+        let face = db.face("DeckCraft Bounded", "Semibold");
+        let initial = face.family_aliases.read().unwrap().len();
+        assert_eq!(db.add_font(font("first alias")), 0);
+        assert_eq!(face.family_aliases.read().unwrap().len(), initial);
+        let oversized = "X".repeat(MAX_NAME_CHARS + 1);
+        assert_eq!(db.add_font(font(&oversized)), 0);
+        assert!(!face.has_family_name(&oversized));
+        for i in 0..MAX_FACE_ALIASES + 10 {
+            assert_eq!(db.add_font(font(&format!("Alias {i}"))), 0);
+        }
+        assert_eq!(face.family_aliases.read().unwrap().len(), MAX_FACE_ALIASES);
+        assert_eq!(face.legacy_aliases.read().unwrap().len(), MAX_FACE_ALIASES);
+        assert!(face.has_family_name("First Alias"));
+        assert!(face.has_family_name("First Alias Semibold"));
+        assert_eq!(db.read_faces().iter().filter(|f| f.family == "DeckCraft Bounded").count(), 1);
     }
 }
 
