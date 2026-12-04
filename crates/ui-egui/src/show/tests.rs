@@ -1620,3 +1620,89 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
 }
+
+/// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
+fn show_with_slow_fade(after_ms: Option<u32>) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 3000})).unwrap();
+    session.execute("transition.timing", &json!({"index": 1, "after": after_ms})).unwrap();
+    let id = session.active().unwrap().doc.slides[1].shapes[0].id;
+    session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "onClick", "duration": 500})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness
+}
+
+/// (slide, step, playing, transition still playing) of the running show.
+fn fade_state(harness: &egui_kittest::Harness<'static, SlideApp>) -> (usize, usize, bool, bool) {
+    let show = harness.state().show.as_ref().unwrap();
+    (show.state.slide, show.state.step, show.state.playing, show.trans.is_some())
+}
+
+/// #2084: a click, →/Space or the wheel while the slide's transition plays finishes the
+/// transition and does not start the slide's first On Click animation; the next one does.
+#[test]
+fn a_click_during_a_transition_only_finishes_it() {
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, true), "slide 2 comes in with its 3 s fade");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "→ finishes the fade, the animation waits");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, true, false), "the next → plays the animation");
+
+    // A mouse click does the same.
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, true));
+    let center = pos2(500.0, 350.0);
+    harness.hover_at(center);
+    harness.run_steps(1);
+    click_at(&mut harness, center);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "a click finishes the fade, the animation waits");
+    click_at(&mut harness, center);
+    assert_eq!(fade_state(&harness), (1, 0, true, false), "the next click plays the animation");
+
+    // So does a wheel notch forward.
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    harness.hover_at(center);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "the wheel finishes the fade, the animation waits");
+}
+
+/// #2084: with Use Timings and an After timing shorter than the time the fade has run, the
+/// input that cuts the fade short draws the revealed slide before the timing moves on.
+#[test]
+fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
+    let mut harness = show_with_slow_fade(Some(500));
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(4);
+    assert_eq!(fade_state(&harness), (1, 0, false, true), "a second into the 3 s fade");
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let now = show.trans.as_ref().unwrap().start + 1.0;
+    assert!(show.finish_transition(now));
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, now, &mut actions));
+    assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
+    assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
+    assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
+}
