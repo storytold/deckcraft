@@ -5,11 +5,50 @@
 use craft::behavior::canvas::zoom as view_zoom;
 use craft::behavior::kurbo::{Point, Size};
 use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, Source, StepStamp, Timeline, TriggerPlay};
+use deckcraft_color::Rgba;
+use deckcraft_media::MicIn;
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
+use egui::Pos2;
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
+
+/// What the pointer draws in a recorded show: the arrow selects, the pen and highlighter leave
+/// ink, the eraser removes whole strokes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InkMode {
+    #[default]
+    Arrow,
+    Pen,
+    Highlighter,
+    Eraser,
+}
+
+impl InkMode {
+    pub(crate) fn draws(self) -> bool {
+        matches!(self, Self::Pen | Self::Highlighter)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn width_scale(self) -> f64 {
+        if self == Self::Highlighter { 3.0 } else { 1.0 }
+    }
+}
+
+/// One live stroke on the show canvas, in normalized slide coordinates.
+#[derive(Clone, Debug)]
+pub(crate) struct InkStroke {
+    pub points: Vec<Pos2>,
+    pub mode: InkMode,
+    pub color: Rgba,
+    /// Width in slide points; the highlighter's is already scaled.
+    pub width: f64,
+    /// A stroke drawn while the take was paused is the presenter's, not the recording's.
+    pub in_take: bool,
+}
+
+pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
 
 use crate::SlideApp;
 
@@ -48,6 +87,22 @@ pub struct Show {
     /// Play every step automatically (animation preview).
     pub autoplay: bool,
     pub rehearse: bool,
+    /// Preview from the Record tab: plays recorded timings and narration, saving nothing.
+    pub recording_preview: bool,
+    /// Record Slide Show: keep timings, narration, ink and laser when the show ends.
+    pub record: bool,
+    /// The Record view moves its state out while it draws, so capture paths use this flag.
+    pub(crate) capturing: bool,
+    /// The Record view shell's own state (clock, layout, sections, device hooks).
+    pub(crate) record_view: record::RecordView,
+    /// When a recording pause started; the show clock is shifted by the pause length.
+    record_paused_at: Option<f64>,
+    /// The slide the take was held on, so a slide opened while held starts its clock at resume.
+    pause_slide: Option<usize>,
+    /// The frame clock of the last drawn pass, used to date the take's last slide.
+    pub(crate) last_now: f64,
+    /// Why the microphone stopped on its own during the take.
+    pub(crate) mic_error: Option<String>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -71,6 +126,25 @@ pub struct Show {
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
     strokes: Vec<Vec<Point>>,
+    /// The ink tool selected for the show or the recording toolbar.
+    ink_mode: InkMode,
+    /// The colour the pen and highlighter draw with.
+    ink_color: Rgba,
+    /// The pen's width in slide points; the highlighter scales this by three.
+    #[allow(dead_code)]
+    ink_width: f64,
+    /// Ink with tool, colour and timestamp, kept for a recorded take.
+    ink_strokes: Vec<InkStroke>,
+    /// Pen strokes kept while recording, in slide points with the time drawn.
+    recorded: Vec<(usize, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
+    /// Laser samples on the current slide, and the traces saved with a take.
+    laser_live: Vec<(f64, f64, u32)>,
+    laser_saved: Vec<(usize, Vec<(f64, f64, u32)>)>,
+    /// Raw narration samples by slide, encoded once when the take is saved.
+    narration: Vec<(usize, u32, Vec<f32>)>,
+    narration_cut: bool,
+    pub(crate) mic_tried: bool,
+    pub(crate) mic_ok: bool,
     /// Digits typed for Go to Slide, shown until Enter, Esc, or a short pause.
     goto: String,
     goto_at: f64,
@@ -99,6 +173,8 @@ pub struct Show {
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
     media_cues: Vec<(ShapeId, String)>,
+    /// Automatic clips waiting for their slide-start delay: (shape, due time).
+    pub(crate) pending_media: Vec<(ShapeId, f64)>,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -213,6 +289,14 @@ impl Show {
             autoplay: false,
             rehearse: false,
             keep_cursor: false,
+            recording_preview: false,
+            record: false,
+            capturing: false,
+            record_view: record::RecordView::default(),
+            record_paused_at: None,
+            pause_slide: None,
+            last_now: 0.0,
+            mic_error: None,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -229,6 +313,17 @@ impl Show {
             pen: false,
             laser: false,
             strokes: vec![],
+            ink_mode: InkMode::Arrow,
+            ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
+            ink_width: 2.25,
+            ink_strokes: vec![],
+            recorded: vec![],
+            laser_live: vec![],
+            laser_saved: vec![],
+            narration: vec![],
+            narration_cut: false,
+            mic_tried: false,
+            mic_ok: false,
             goto: String::new(),
             goto_at: 0.0,
             started: false,
@@ -245,6 +340,7 @@ impl Show {
             links: None,
             media_clock: None,
             media_cues: vec![],
+            pending_media: vec![],
             hidden_anchor: None,
         }
     }
@@ -400,6 +496,7 @@ impl Show {
     /// Pen and laser are different pointers: turning one on puts the other away.
     fn set_pen(&mut self, on: bool) {
         self.pen = on;
+        self.ink_mode = if on { InkMode::Pen } else { InkMode::Arrow };
         if on {
             self.laser = false;
         }
@@ -409,13 +506,202 @@ impl Show {
         self.laser = on;
         if on {
             self.pen = false;
+            self.ink_mode = InkMode::Arrow;
         }
     }
 
     /// The arrow pointer: no ink and no laser dot.
     fn arrow(&mut self) {
         self.pen = false;
-        self.laser = false;
+        self.ink_mode = InkMode::Arrow;
+    }
+
+    /// A Record preview plays the deck's narration even when Play Narrations is off.
+    fn without_narration(&self, doc: &Presentation) -> bool {
+        doc.show.without_narration && !self.recording_preview
+    }
+    /// Whether hidden logic still has time-driven work and should keep requesting wake-ups.
+    #[allow(dead_code)]
+    pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
+        self.started
+            && !self.ended
+            && (self.state.playing
+                || self.trans.is_some()
+                || self.autoplay
+                || self.state.advance_after(doc).is_some()
+                || !self.pending_media.is_empty())
+    }
+    /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
+    fn keeps_recording(&self) -> bool {
+        if self.recording_preview {
+            return false;
+        }
+
+        self.rehearse || (self.record && self.capturing)
+    }
+
+    /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
+    #[allow(dead_code)]
+    pub(crate) fn has_unsaved_take(&self) -> bool {
+        if self.recording_preview {
+            return false;
+        }
+        self.rehearse || (self.record && (self.capturing || self.record_view.captured))
+    }
+
+    /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
+    #[allow(dead_code)]
+    fn record_chrome(&self) -> bool {
+        self.record && !self.recording_preview
+    }
+
+    /// The red Record button starts capture: restart the clocks and empty the take's buffers.
+    pub(crate) fn begin_recording(&mut self, now: f64) {
+        self.step_start = now;
+        self.slide_start = now;
+        self.step_end = now;
+        self.show_start = now;
+        self.last_move = now;
+        self.record_paused_at = None;
+        self.mic_tried = false;
+        self.mic_error = None;
+        self.capturing = true;
+        self.timings.clear();
+        self.recorded.clear();
+        self.laser_saved.clear();
+        self.narration.clear();
+        self.narration_cut = false;
+        self.ink_strokes.clear();
+        self.laser_live.clear();
+    }
+
+    /// Hold the slide clocks while the recording is paused, shifting them on resume.
+    pub(crate) fn pause_recording(&mut self, now: f64) {
+        self.capturing = false;
+        if self.record_paused_at.is_none() {
+            self.record_paused_at = Some(now);
+            self.pause_slide = Some(self.state.slide);
+        }
+    }
+
+    pub(crate) fn resume_recording(&mut self, now: f64) {
+        let Some(at) = self.record_paused_at.take() else { return };
+        self.capturing = true;
+        let dt = (now - at).max(0.0);
+        let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        if moved {
+            self.step_start = now;
+            self.slide_start = now;
+        } else if dt.is_finite() {
+            self.step_start += dt;
+            self.slide_start += dt;
+            self.step_end += dt;
+        }
+        if dt.is_finite() {
+            self.show_start += dt;
+            self.last_move += dt;
+        }
+    }
+
+    pub(crate) fn end_recording(&mut self) {
+        self.capturing = false;
+        self.record_paused_at = None;
+        self.pause_slide = None;
+    }
+
+    pub(crate) fn end_take_timing(&mut self, now: f64) {
+        let secs = now - self.slide_start;
+        if secs.is_finite() && secs >= 0.0 {
+            self.timings.push((self.state.slide, secs));
+        }
+    }
+
+    pub(crate) fn set_ink_mode(&mut self, mode: InkMode) {
+        self.ink_mode = mode;
+        self.pen = mode.draws();
+        if mode != InkMode::Arrow {
+            self.laser = false;
+        }
+    }
+
+    pub(crate) fn ink_mode(&self) -> InkMode {
+        self.ink_mode
+    }
+
+    pub(crate) fn set_ink_color(&mut self, color: Rgba) {
+        self.ink_color = color;
+    }
+
+    pub(crate) fn ink_color(&self) -> Rgba {
+        self.ink_color
+    }
+
+    pub(crate) fn ink_active(&self) -> bool {
+        self.ink_mode.draws()
+    }
+
+    pub(crate) fn has_ink(&self) -> bool {
+        !self.ink_strokes.is_empty()
+    }
+
+    pub(crate) fn stroke_count(&self) -> usize {
+        self.ink_strokes.len()
+    }
+
+    /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
+    fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
+        let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        let strokes = std::mem::take(&mut self.ink_strokes);
+        let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+        if !keep || !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        for stroke in strokes {
+            if !stroke.in_take {
+                continue;
+            }
+            let mut pts = Vec::new();
+            for q in stroke.points.iter().take(4096) {
+                let (x, y) = (q.x as f64 * w, q.y as f64 * h);
+                if x.is_finite() && y.is_finite() {
+                    pts.push((x, y));
+                }
+            }
+            if pts.len() >= 2 {
+                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, at_ms));
+            }
+        }
+    }
+
+    fn stash_laser(&mut self, slide: usize, keep: bool) {
+        let pts = std::mem::take(&mut self.laser_live);
+        if keep && !pts.is_empty() {
+            self.laser_saved.push((slide, pts));
+        }
+    }
+
+    #[allow(dead_code)]
+    fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
+        if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
+            return;
+        }
+        if let Some((px, py, pt)) = self.laser_live.last() {
+            let moved = (x - px).hypot(y - py) >= 1.5;
+            if t_ms.saturating_sub(*pt) < 40 && !moved {
+                return;
+            }
+        }
+        self.laser_live.push((x, y, t_ms));
+    }
+
+    #[allow(dead_code)]
+    fn record_bar_hit(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.record_bar_hit_at(ctx, p))
+    }
+
+    #[allow(dead_code)]
+    fn record_bar_hit_at(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        self.record_chrome() && self.record_view.chrome_contains(ctx.content_rect(), pos)
     }
 
     fn timeline(&mut self, doc: &Presentation) -> &Timeline {
@@ -731,6 +1017,7 @@ pub(crate) mod bars;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
+pub(crate) mod record;
 pub(crate) mod tool;
 
 /// The show command scope shared with the browser presenter shell.
@@ -744,4 +1031,236 @@ pub(crate) struct ShowZoomInputs<'a> {
     pub pixels_per_point: f32,
     /// The scope's edge-to-edge fitted zoom scheme.
     pub scheme: &'a craft::behavior::ZoomScheme,
+}
+
+/// The largest narration WAV `show.narration` accepts, in bytes.
+const MAX_NARRATION_BYTES: usize = 48_000_000;
+
+fn narration_sample_cap() -> usize {
+    (MAX_NARRATION_BYTES - 44) / 2
+}
+
+fn narration_room(rate: u32, kept: usize) -> usize {
+    (rate as usize).saturating_mul(600).saturating_sub(kept).min(narration_sample_cap().saturating_sub(kept))
+}
+
+struct NarrationWav {
+    wav: Vec<u8>,
+    cut: bool,
+}
+
+fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
+    if !(8_000..=192_000).contains(&rate) {
+        return None;
+    }
+    let min_n = (rate as u64).saturating_mul(200) / 1000 + (rate as u64) / 100;
+    let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
+    let cut = samples.len() > max;
+    let samples = &samples[..samples.len().min(max)];
+    let mut sum = 0.0f64;
+    let mut n = 0u64;
+    for s in samples {
+        if s.is_finite() {
+            let v = *s as f64;
+            sum += v * v;
+            n += 1;
+        }
+    }
+    if n < min_n.max(1) {
+        return None;
+    }
+    let rms = (sum / n as f64).sqrt();
+    if !rms.is_finite() || rms < 0.008 {
+        return None;
+    }
+    Some(NarrationWav { wav: deckcraft_media::wav_mono(rate, samples).ok()?, cut })
+}
+
+fn saved_status(narr: bool, ink: bool, laser: bool) -> &'static str {
+    match (narr, ink, laser) {
+        (false, false, false) => "Recording saved: slide timings.",
+        (true, false, false) => "Recording saved: slide timings and narration.",
+        (false, true, false) => "Recording saved: slide timings and ink.",
+        (false, false, true) => "Recording saved: slide timings and laser.",
+        (true, true, false) => "Recording saved: slide timings, narration and ink.",
+        (true, false, true) => "Recording saved: slide timings, narration and laser.",
+        (false, true, true) => "Recording saved: slide timings, ink and laser.",
+        (true, true, true) => "Recording saved: slide timings, narration, ink and laser.",
+    }
+}
+
+/// Queue the clip a slide starts with on a hidden logic pass.
+#[allow(dead_code)]
+pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    media::show_media(app, show, doc_uid, doc, now);
+}
+
+/// The same navigation hook for a section that holds the microphone rather than the app.
+pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
+    if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
+        take_narration(mic.as_deref_mut(), show, show.state.slide);
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, action: &ShowAction) {
+    before_slide_change_with(&mut app.services.mic, show, action);
+}
+
+/// Hand the microphone's buffer to the show's current slide.
+pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, slide: usize) {
+    if !show.mic_ok {
+        return;
+    }
+    let Some(mic) = mic else { return };
+    if mic.dropped() {
+        show.narration_cut = true;
+    }
+    let (rate, samples) = mic.take();
+    if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
+        return;
+    }
+    match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
+        Some((_, take_rate, kept)) if *take_rate == rate => {
+            let room = narration_room(rate, kept.len());
+            if samples.len() > room {
+                show.narration_cut = true;
+            }
+            kept.extend(samples.into_iter().take(room));
+        }
+        Some(entry) => {
+            if !entry.2.is_empty() || samples.len() > narration_sample_cap() {
+                show.narration_cut = true;
+            }
+            *entry = (slide, rate, samples.into_iter().take(narration_sample_cap()).collect());
+        }
+        None => {
+            if samples.len() > narration_sample_cap() {
+                show.narration_cut = true;
+            }
+            show.narration.push((slide, rate, samples.into_iter().take(narration_sample_cap()).collect()));
+        }
+    }
+}
+
+/// Write the take's timings, narration, ink and laser into the deck as one undo step.
+pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
+    if !(show.rehearse || (show.record && show.record_view.captured)) {
+        return;
+    }
+    let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
+    if show.mic_tried
+        && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+    {
+        show.mic_error = Some(e);
+    }
+    if show.record {
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+    }
+    if show.mic_tried {
+        app.stop_mic();
+    }
+    show.stash_ink(doc, show.state.slide, live, now);
+    show.stash_laser(show.state.slide, live);
+    if live {
+        show.timings.push((show.state.slide, now - show.slide_start));
+    }
+    let mut commands: Vec<serde_json::Value> = Vec::new();
+    if show.record {
+        let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
+        touched.extend(show.recorded.iter().map(|(i, ..)| *i));
+        touched.extend(show.narration.iter().map(|(i, ..)| *i));
+        touched.extend(show.laser_saved.iter().map(|(i, _)| *i));
+        touched.sort_unstable();
+        touched.dedup();
+        for i in touched {
+            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
+        }
+    }
+    for (i, secs) in show.timings.clone() {
+        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+        commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
+    }
+    let mut cut = 0usize;
+    let mut recorded_narration = 0usize;
+    if show.record {
+        for (i, pts, mode, color, width, at_ms) in &show.recorded {
+            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+            commands.push(json!({"id": "ink.stroke", "params": {
+                "index": i,
+                "points": points,
+                "width": width,
+                "color": [color.r, color.g, color.b],
+                "highlighter": *mode == InkMode::Highlighter,
+                "at": at_ms,
+            }}));
+        }
+        for (i, rate, samples) in &show.narration {
+            let Some(wav) = narration_wav(*rate, samples) else { continue };
+            cut += usize::from(wav.cut);
+            recorded_narration = recorded_narration.saturating_add(1);
+            commands.push(json!({"id": "show.narration", "params": {
+                "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
+            }}));
+        }
+        let lc = doc.show.laser_color;
+        for (i, pts) in &show.laser_saved {
+            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+            commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
+        }
+        commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
+    }
+    let mut failed: Vec<String> = Vec::new();
+    let mut batch_refused = false;
+    if !commands.is_empty() {
+        if commands.len() > 10_000 {
+            batch_refused = true;
+            failed.push("the take is larger than the 10,000-command batch limit".to_string());
+        } else {
+            match app.run("edit.batch", json!({"commands": commands})) {
+                Ok(v) => {
+                    failed = v
+                        .get("failed")
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default()
+                }
+                Err(e) => failed.push(e),
+            }
+        }
+    }
+    if show.record {
+        let limit = if cut == 0 && !show.narration_cut {
+            None
+        } else {
+            let slides = cut.max(usize::from(show.narration_cut));
+            Some(format!(
+                "the narration on {slides} slide{} was cut at the {:.0} MB limit",
+                if slides == 1 { "" } else { "s" },
+                MAX_NARRATION_BYTES as f64 / 1_000_000.0
+            ))
+        };
+        let parts = if failed.is_empty() {
+            None
+        } else if batch_refused {
+            Some(format!("the recording could not be saved ({})", failed[0]))
+        } else {
+            Some(format!("{} part{} of the take could not be saved ({})", failed.len(), if failed.len() == 1 { "" } else { "s" }, failed[0]))
+        };
+        let status = match (&parts, &show.mic_error, &limit) {
+            (Some(p), _, _) => format!("Recording saved, but {p}"),
+            (None, Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),
+            (None, Some(e), None) => format!("Recording saved, but the microphone stopped: {e}"),
+            (None, None, Some(l)) => format!("Recording saved, but {l}"),
+            (None, None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
+        };
+        app.set_status(status);
+    } else {
+        app.set_status("Slide timings recorded.");
+    }
+}
+
+/// Whether a clip's autoplay applies with the show's narration policy.
+pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
+    clip.autoplay && !(clip.narration && without_narration)
 }

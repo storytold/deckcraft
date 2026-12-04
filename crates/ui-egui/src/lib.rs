@@ -21,6 +21,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 };
 
 pub mod backstage;
+pub mod camera;
 pub mod canvas;
 pub mod control;
 pub mod dialogs;
@@ -52,7 +53,9 @@ pub mod toast;
 pub mod uifonts;
 
 mod app;
+mod clock;
 mod icon_sheet;
+mod record;
 mod services;
 mod state;
 
@@ -68,6 +71,7 @@ use app::web_image_files;
 pub use app::{AppError, key_name};
 use canvas::preview;
 pub use canvas::squiggles;
+pub use clock::{monotonic_secs, now_ms};
 #[cfg(not(target_arch = "wasm32"))]
 use dialogs::updates_ui;
 pub use panels as panes;
@@ -80,7 +84,7 @@ pub use state::{Brightness, RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
 /// The presentation and stable place captured when a file request started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileTarget {
+pub(crate) enum FileTarget {
     Absent,
     Document { doc: u64, place: FilePlace },
 }
@@ -213,8 +217,16 @@ pub struct SlideApp {
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
+    /// Live camera preview behind the Camera Format tab's Preview control.
+    pub camera_preview: camera::Preview,
+    /// Record ▸ Audio: the take in progress and its elapsed time.
+    pub(crate) record: record::Recorder,
     /// A transient status message and its monotonic timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// A brief notice over the bottom of the window (e.g. a microphone that stopped).
+    pub toast: Option<toast::Toast>,
+    /// Notices that arrived while a sticky one was up; each shows once it is closed.
+    pub(crate) toast_queue: Vec<String>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
@@ -253,6 +265,8 @@ mod animpane_tests;
 #[cfg(test)]
 mod browsetheme_tests;
 #[cfg(test)]
+mod camera_format_tests;
+#[cfg(test)]
 mod collection_scroll_tests;
 #[cfg(test)]
 mod compare_tests;
@@ -277,6 +291,8 @@ mod inbox_tests;
 mod last_color_tests;
 #[cfg(test)]
 mod presenter_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod reflection_pane_tests;
 #[cfg(test)]

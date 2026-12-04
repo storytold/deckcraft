@@ -4,6 +4,14 @@ pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
 }
 
+/// Fit the slide into `room` for the Record view's canvas, keeping its aspect ratio.
+pub(super) fn fit(room: Rect, doc: &Presentation) -> Rect {
+    let aspect = super::zoom::slide_aspect(doc);
+    let (w, h) =
+        if room.width() / room.height().max(1.0) > aspect { (room.height() * aspect, room.height()) } else { (room.width(), room.width() / aspect) };
+    Rect::from_center_size(room.center(), egui::vec2(w, h))
+}
+
 pub(super) fn render_backdrop(doc: &Presentation, key: BackKey, threads: u16) -> deckcraft_render::Image {
     let opts = RenderOpts { scale: key.size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(key.size), threads, ..Default::default() };
     deckcraft_render::render_slide_part(doc, key.slide, deckcraft_render::SlidePart::Backdrop, &opts)

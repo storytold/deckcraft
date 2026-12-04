@@ -481,11 +481,176 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
     }
 }
 
+/// PowerPoint's Cameo marker: `alf:liveFeedProps` in `p:cNvPicPr/a:extLst`. The shared OOXML
+/// reader writes an ordinary picture, so the marker is patched onto exported slides and read back
+/// here, keeping the feed's raw settings so PowerPoint's background survives a save.
+const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
+const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
+
+fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
+    for s in shapes {
+        if let Some(c) = s.cameo.clone() {
+            out.push((s.id.0, c));
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+            collect_cameos(children, out);
+        }
+    }
+}
+
+fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcraft_model::Cameo) -> bool {
+    for s in shapes.iter_mut() {
+        if s.id.0 == id {
+            s.cameo = Some(cameo);
+            return true;
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut s.kind
+            && set_cameo_by_id(children, id, cameo.clone())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Add the Cameo extension to the pictures that carry one, just inside `p:cNvPicPr`.
+fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> Vec<u8> {
+    if cameos.is_empty() {
+        return bytes.to_vec();
+    }
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    for (id, cameo) in cameos {
+        let marker = format!("<p:cNvPr id=\"{id}\"");
+        let Some(at) = xml.find(&marker) else { continue };
+        let Some(nv) = xml[at..].find("<p:cNvPicPr") else { continue };
+        let open = at + nv;
+        let Some(end) = xml[open..].find('>') else { continue };
+        let close = open + end + 1;
+        if xml[..close].contains("liveFeedProps") {
+            continue;
+        }
+        let feed = cameo.raw.clone().unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
+        let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
+        xml.insert_str(close, &ext);
+    }
+    xml.into_bytes()
+}
+
+/// Read Cameo markers back and attach them to the shapes the shared importer produced.
+fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
+    let xml = String::from_utf8_lossy(bytes);
+    let mut rest = xml.as_ref();
+    while let Some(start) = rest.find("<p:pic>") {
+        let block_start = start + "<p:pic>".len();
+        let Some(end) = rest[block_start..].find("</p:pic>") else { break };
+        let block = &rest[block_start..block_start + end];
+        let Some(id_at) = block.find("<p:cNvPr id=\"") else {
+            rest = &rest[block_start + end + "</p:pic>".len()..];
+            continue;
+        };
+        let digits = &block[id_at + "<p:cNvPr id=\"".len()..];
+        let Some(quote) = digits.find('"') else {
+            rest = &rest[block_start + end + "</p:pic>".len()..];
+            continue;
+        };
+        let Ok(id) = digits[..quote].parse::<u32>() else {
+            rest = &rest[block_start + end + "</p:pic>".len()..];
+            continue;
+        };
+        if let Some(feed_at) = block.find("<alf:liveFeedProps") {
+            let feed = &block[feed_at..];
+            let raw = if let Some(close) = feed.find("/>") {
+                feed[..close + 2].to_string()
+            } else if let Some(close) = feed.find("</alf:liveFeedProps>") {
+                feed[..close + "</alf:liveFeedProps>".len()].to_string()
+            } else {
+                String::new()
+            };
+            if !raw.is_empty() {
+                let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
+                set_cameo_by_id(shapes, id, cameo);
+            }
+        }
+        rest = &rest[block_start + end + "</p:pic>".len()..];
+    }
+}
+
+/// Private laser-trace extension: PowerPoint ignores it, DeckCraft reads the recording back.
+const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
+const NS_DC: &str = "https://deckcraft.app/ns/laser";
+
+fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    let Some(at) = xml.find("<p:cSld") else { return xml.into_bytes() };
+    let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
+    let close = at + end + 1;
+    if xml[..close].contains("dc:laser") {
+        return xml.into_bytes();
+    }
+    let mut body = String::new();
+    for p in trace.points.iter().take(4096) {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            continue;
+        }
+        let x = p.x.clamp(-1.0e7, 1.0e7);
+        let y = p.y.clamp(-1.0e7, 1.0e7);
+        use std::fmt::Write as _;
+        let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"/>", p.t_ms.min(3_600_000));
+    }
+    if body.is_empty() {
+        return xml.into_bytes();
+    }
+    let ext = format!(
+        "<p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"{}\" g=\"{}\" b=\"{}\">{body}</dc:laser></p:ext></p:extLst>",
+        trace.color.r, trace.color.g, trace.color.b
+    );
+    xml.insert_str(close, &ext);
+    xml.into_bytes()
+}
+
+fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
+    let xml = String::from_utf8_lossy(bytes);
+    let at = xml.find("<dc:laser")?;
+    let tag_end = xml[at..].find('>')? + at;
+    let tag = &xml[at..=tag_end];
+    let attr = |name: &str| -> u8 {
+        let marker = format!("{name}=\"");
+        tag.find(&marker)
+            .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
+            .and_then(|v| v.parse::<u16>().ok())
+            .map(|v| v.min(255) as u8)
+            .unwrap_or(255)
+    };
+    let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
+    let mut points = Vec::new();
+    let mut rest = &xml[tag_end..];
+    while let Some(i) = rest.find("<dc:pt") {
+        let Some(end) = rest[i..].find("/>") else { break };
+        let pt = &rest[i..i + end];
+        let number = |name: &str| -> Option<f64> {
+            let marker = format!("{name}=\"");
+            pt.find(&marker)
+                .and_then(|j| pt[j + marker.len()..].find('"').map(|k| &pt[j + marker.len()..j + marker.len() + k]))
+                .and_then(|v| v.parse::<f64>().ok())
+        };
+        if let (Some(x), Some(y)) = (number("x"), number("y")) {
+            let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
+            points.push(deckcraft_model::LaserSample { x, y, t_ms });
+        }
+        rest = &rest[i + end + 2..];
+    }
+    points.sort_by_key(|p| p.t_ms);
+    (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
+}
+
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));
     let need_ole = pres.slides.iter().any(|s| has_unpreviewed_ole_shapes(&s.shapes));
-    if !need_builds && !need_media && !need_ole {
+    // Cameo markers live in `p:cNvPicPr/a:extLst`, which the shared reader does not interpret:
+    // scan every slide for them even when no timing/ole patch is needed.
+    let need_cameo = true;
+    if !need_builds && !need_media && !need_ole && !need_cameo {
         return;
     }
     let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
@@ -511,6 +676,12 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
+        if need_cameo {
+            apply_cameo(&sb, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+        }
+        if let Some(trace) = read_slide_laser(&sb) {
+            std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
+        }
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
         if need_media && has_media_shapes(&slide_arc.shapes) {
             apply_media_timing(timing, &mut std::sync::Arc::make_mut(slide_arc).shapes);
@@ -951,7 +1122,20 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
+    let slide_cameos: Vec<Vec<(u32, deckcraft_model::Cameo)>> = p
+        .slides
+        .iter()
+        .map(|s| {
+            let mut out = Vec::new();
+            collect_cameos(&s.shapes, &mut out);
+            out
+        })
+        .collect();
+    if slide_media.iter().all(Vec::is_empty)
+        && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
+        && slide_adjs.iter().all(Vec::is_empty)
+        && slide_cameos.iter().all(Vec::is_empty)
+        && p.slides.iter().all(|s| s.laser.is_none())
     {
         return Ok(bytes);
     }
@@ -969,7 +1153,12 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
-            if media.is_empty() && !need_grp && adjs.is_empty() {
+            if media.is_empty()
+                && !need_grp
+                && adjs.is_empty()
+                && slide_cameos.get(i).is_none_or(Vec::is_empty)
+                && p.slides.get(i).and_then(|sl| sl.laser.as_ref()).is_none()
+            {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
@@ -983,6 +1172,13 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 }
                 if !adjs.is_empty() {
                     patched = patch_large_geom_adjs(&patched, adjs);
+                }
+                let cameos = slide_cameos.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                if !cameos.is_empty() {
+                    patched = patch_slide_cameo(&patched, cameos);
+                }
+                if let Some(trace) = p.slides.get(i).and_then(|sl| sl.laser.as_ref()) {
+                    patched = patch_slide_laser(&patched, trace);
                 }
                 patches.insert(target.to_string(), patched);
             }

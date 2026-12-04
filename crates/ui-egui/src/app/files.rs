@@ -531,7 +531,21 @@ impl SlideApp {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
-                UiRequest::StartShow { from } => self.start_show(from, false),
+                UiRequest::StartShow { from, record, preview } => {
+                    if self.audio_recording() && (record || preview) {
+                        self.set_status("Stop or cancel the audio recording first: it owns the microphone");
+                        continue;
+                    }
+                    self.start_show(from, false);
+                    if let Some(show) = self.show.as_mut() {
+                        show.recording_preview = preview;
+                        show.record = record && !preview;
+                    }
+                }
+                UiRequest::CameraPreview { on, device } => {
+                    let status = self.camera_preview.request(on, device);
+                    self.set_status(format!("Camera preview: {}", status.message()));
+                }
                 UiRequest::Message { text } => self.set_status(text),
                 UiRequest::PickFile { purpose } => {
                     if purpose == "saveAs" {
@@ -555,7 +569,7 @@ impl SlideApp {
         self.apply_external_file(FileOperation::Apply(purpose_of("drop")), target, name, &bytes);
     }
 
-    fn capture_file_target(&self) -> FileTarget {
+    pub(crate) fn capture_file_target(&self) -> FileTarget {
         let Some(d) = self.session.active() else {
             return FileTarget::Absent;
         };
@@ -655,7 +669,7 @@ impl SlideApp {
 
     /// Run `cmd` on the document and slide captured for the request, then put the view back
     /// if the user has since moved. A missing document or slide cancels the file.
-    fn execute_on_target(&mut self, target: &FileTarget, name: &str, cmd: &str, params: &Value) -> Result<(), String> {
+    pub(crate) fn execute_on_target(&mut self, target: &FileTarget, name: &str, cmd: &str, params: &Value) -> Result<(), String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
             return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());

@@ -107,6 +107,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
+    show.last_now = now;
+    if show.record && !show.recording_preview {
+        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+    }
     finish(app, show, now, out.keep);
 }
 
@@ -507,7 +512,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc);
+    show_media(app, show, doc_uid, doc, now);
     run_media_cues(app, show, doc_uid, doc);
 }
 
