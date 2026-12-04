@@ -190,6 +190,6 @@ mod tests {
         h.run_steps(2);
         let d = h.state().dialogs.requests.first().expect("the dialog opened");
         assert_eq!(d.id, "sizePosition");
-        assert_eq!(d.params.get("lock").map(String::as_str), Some("1"));
+        assert_eq!(d.params.get("lock").and_then(|v| v.as_str()), Some("1"));
     }
 }
