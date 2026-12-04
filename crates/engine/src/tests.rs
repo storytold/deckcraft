@@ -1399,11 +1399,105 @@ fn writable_format_for_path_rejects_formats_deckcraft_does_not_write() {
     assert_eq!(f("dir/A.PPTX"), Some("pptx"));
     assert_eq!(f("a.pdf"), Some("pdf"));
     assert_eq!(f("a.jpg"), Some("jpeg"));
-    assert_eq!(f("a.txt"), Some("outline"));
+    assert_eq!(f("a.txt"), Some("txt"));
+    assert_eq!(f("a.md"), Some("outline"));
     assert_eq!(f("a.gif"), Some("gif"));
     for path in ["a.odp", "a.bmp", "a.svg", "a.outline", "a", "dir.v2/a"] {
         assert_eq!(f(path), None, "{path}");
     }
+}
+
+#[test]
+fn txt_export_uses_crlf_even_with_explicit_outline() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-txt-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+    let path = dir.join("outline.txt").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": path, "format": "outline"})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("\r\n"), "TXT must use CRLF: {text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF: {text:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn md_export_keeps_lf() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-md-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+    let path = dir.join("outline.md").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": path, "format": "outline"})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(2).any(|w| w == b"\r\n"), "Markdown must stay LF");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn txt_outline_export_round_trips_two_slides() {
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    p.slides.clear();
+    let n = deckcraft_format::outline_to_slides(&mut p, "Alpha heading\n\tFirst body\nBeta heading\n\tSecond body\n");
+    assert_eq!(n, 2);
+    let bytes = crate::cmd::file::save_bytes(&p, "txt").unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("\r\n"), "{text:?}");
+    assert!(!text.contains("\r\r\n"), "a CRLF input must not double the CR: {text:?}");
+
+    let mut q = deckcraft_model::defaults::new_presentation(None);
+    q.slides.clear();
+    assert_eq!(deckcraft_format::outline_to_slides(&mut q, &text), 2);
+    assert_eq!(q.slides[0].title(), "Alpha heading");
+    assert_eq!(q.slides[1].title(), "Beta heading");
+    let bodies: Vec<String> =
+        q.slides.iter().map(|s| s.shapes.iter().filter_map(|sh| sh.text.as_ref()).map(|t| t.text()).collect::<Vec<_>>().join(" ")).collect();
+    assert!(bodies[0].contains("First body"), "{:?}", bodies[0]);
+    assert!(bodies[1].contains("Second body"), "{:?}", bodies[1]);
+}
+
+#[test]
+fn txt_export_does_not_double_existing_crlf() {
+    let text = String::from_utf8(crate::cmd::file::outline_txt_bytes("Alpha\r\nBeta\r\n")).unwrap();
+    assert_eq!(text, "Alpha\r\nBeta\r\n");
+    assert!(!text.contains("\r\r\n"), "{text:?}");
+}
+
+#[test]
+fn txt_export_replaces_a_lone_cr_with_a_space() {
+    // A `.txt` import can leave a lone CR inside a body paragraph (`str::lines` splits on LF only).
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    p.slides.clear();
+    assert_eq!(deckcraft_format::outline_to_slides(&mut p, "Title\n\tGamma\rDelta\n"), 1);
+    let text = String::from_utf8(crate::cmd::file::save_bytes(&p, "txt").unwrap()).unwrap();
+    assert!(!text.replace("\r\n", "").contains('\r'), "a bare CR is a line terminator: {text:?}");
+    assert!(text.contains("\tGamma Delta\r\n"), "{text:?}");
+
+    // The paragraph must stay one line: the CR is not turned into a second outline line.
+    let mut q = deckcraft_model::defaults::new_presentation(None);
+    q.slides.clear();
+    assert_eq!(deckcraft_format::outline_to_slides(&mut q, &text), 1);
+    assert_eq!(q.slides[0].title(), "Title");
+    let body: String = q.slides[0].shapes.iter().filter_map(|sh| sh.text.as_ref()).map(|t| t.text()).collect::<Vec<_>>().join(" ");
+    assert!(body.contains("Gamma Delta"), "{body:?}");
+}
+
+#[test]
+fn save_as_txt_uses_crlf() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+    let path = dir.join("outline.txt").to_string_lossy().to_string();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(text.contains("\r\n"), "TXT must use CRLF");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
