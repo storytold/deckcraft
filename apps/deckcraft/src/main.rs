@@ -31,6 +31,7 @@ mod nightly_session;
 mod platform_dir;
 mod process_identity;
 mod profile_root;
+mod user_name;
 
 use std::sync::{Arc, OnceLock};
 
@@ -52,6 +53,7 @@ use craft::ui::shell::app::{AppSpec, native_options};
 use craft::ui::shell::embed;
 use craft::window::Prefix;
 use craft::window::policy::{Frame, TitleBarPref, decide_for};
+use deckcraft_engine::DEFAULT_AUTHOR;
 use deckcraft_ui_egui::{Platform, SlideApp};
 
 const NAMES: LogNames = LogNames::new("deckcraft");
@@ -142,6 +144,27 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, control: bool, laun
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
     let rgba = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
     Some(ClipboardImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// The system account's name ([`user_name`], #2209, the same change as in WordCraft) while the
+/// name in the preferences is still DeckCraft's placeholder: on the first start, or in a
+/// `prefs.json` saved before there was a name to keep. A name set in Preferences ▸ "Your name
+/// (comments)" always wins, and the system is asked only until one is saved: the preferences keep
+/// it from then on. Only the exact placeholder asks, which is why the comparison is against
+/// [`DEFAULT_AUTHOR`] and never against the word "Presenter" — an ordinary word of a talk that
+/// someone may well have typed as their name. A name cleared in the dialog is a choice, not a
+/// missing name, so the empty name stays. The system's name is cleaned as a saved one is
+/// ([`user_name::usable`]). A run without preferences never asks the system, so what it saves or
+/// shows stays the same on every machine; that decision arrives as `prefs_on` (the caller's
+/// check of `DECKCRAFT_NO_PREFS`) rather than being read from the environment here, so the tests
+/// cover both kinds of run.
+fn use_system_user_name(app: &mut SlideApp, prefs_on: bool, system: impl FnOnce() -> Option<String>) {
+    if !prefs_on || app.session.prefs.author != DEFAULT_AUTHOR {
+        return;
+    }
+    if let Some(name) = system().and_then(|name| user_name::usable(&name)) {
+        app.session.prefs.author = name;
+    }
 }
 
 const USAGE: &str = "\
@@ -490,6 +513,10 @@ fn main() -> eframe::Result {
                 app.set_standing_status(m.message());
             }
 
+            // A first start names the next comment after the system account (#2209), unless a name
+            // is already chosen in Preferences or this run keeps no preferences at all.
+            let prefs_on = std::env::var_os("DECKCRAFT_NO_PREFS").is_none();
+            use_system_user_name(&mut app, prefs_on, user_name::system);
             // AutoRecover: reopen what a previous run left unsaved, then keep it current.
             if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
                 app.session.recovery_dir = app_dirs::recovery_dir();
@@ -696,5 +723,73 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod user_name_tests {
+    use super::*;
+    use deckcraft_engine::Session;
+    use deckcraft_ui_egui::Services;
+
+    fn app() -> SlideApp {
+        SlideApp::new(Session::new(), Services::default())
+    }
+
+    #[test]
+    fn the_system_name_replaces_only_the_placeholder() {
+        let mut a = app();
+        use_system_user_name(&mut a, true, || Some(" Ada\u{7} Lovelace\n".into()));
+        assert_eq!(a.session.prefs.author, "Ada Lovelace", "cleaned as a name typed in the dialog is");
+
+        // The system is asked once per run: a name filled in now is kept for the rest of it.
+        let mut asked = false;
+        use_system_user_name(&mut a, true, || {
+            asked = true;
+            Some("Grace Hopper".into())
+        });
+        assert!(!asked, "never asked again once there is a name");
+        assert_eq!(a.session.prefs.author, "Ada Lovelace");
+    }
+
+    #[test]
+    fn a_name_set_in_the_options_always_wins() {
+        // A name loaded from `prefs.json` or typed in the dialog this run beats the system's, and
+        // the system is not even asked. Only the exact placeholder counts: "Presenter" is an
+        // ordinary word of a talk, so a name that holds it is a person's own.
+        for name in ["Grace Hopper", "The Presenter", " presenter ", "Presenter Smith", "Lead Presenter"] {
+            let mut a = app();
+            a.session.prefs.author = name.into();
+            let mut asked = false;
+            use_system_user_name(&mut a, true, || {
+                asked = true;
+                Some("Ada Lovelace".into())
+            });
+            assert!(!asked, "{name:?}: the system is never asked");
+            assert_eq!(a.session.prefs.author, name, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_without_preferences_never_asks_the_system() {
+        // Agents' and screenshot runs (`DECKCRAFT_NO_PREFS`) keep the placeholder, so what they
+        // save or show stays the same on every machine.
+        let mut asked = false;
+        let mut a = app();
+        use_system_user_name(&mut a, false, || {
+            asked = true;
+            Some("Ada Lovelace".into())
+        });
+        assert!(!asked, "no lookup at all");
+        assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR);
+    }
+
+    #[test]
+    fn no_usable_system_name_keeps_the_placeholder() {
+        for system in [None, Some(String::new()), Some(" \t\n".into()), Some("\u{0}\u{1b}".into())] {
+            let mut a = app();
+            use_system_user_name(&mut a, true, || system.clone());
+            assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR, "{system:?}");
+        }
     }
 }
