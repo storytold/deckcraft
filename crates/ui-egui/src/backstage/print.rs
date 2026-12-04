@@ -94,15 +94,21 @@ pub(super) fn print(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &
         let mut range_changed = false;
         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
             let good_range = slides.as_ref().is_ok_and(|slides| !slides.is_empty());
-            let detail = if app.host.files().can_pick() {
-                "DeckCraft prints through a PDF: it opens in your PDF viewer, where you choose the printer."
-            } else {
-                "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer."
-            };
-            if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
-                && let Ok(slides) = &slides
-            {
-                app.print_pdf(print_params(bs, slides));
+            #[cfg(not(target_arch = "wasm32"))]
+            let direct = app.host.files().can_pick();
+            #[cfg(target_arch = "wasm32")]
+            let direct = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            if direct {
+                direct_print(app, ui, bs, &doc, slides.as_ref().ok().filter(|slides| !slides.is_empty()));
+            }
+            if !direct {
+                let detail = "DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer.";
+                if task_row(ui, Icon::Print, "Print", "Print", detail, good_range)
+                    && let Ok(slides) = &slides
+                {
+                    app.print_pdf(print_params(bs, slides));
+                }
             }
             Text::new(tl!("Settings")).role(TypeRole::Heading).show(ui);
             FieldGroup::new(tl!("Settings")).show(ui, |ui, _| {
@@ -389,4 +395,92 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
             }
         });
     });
+}
+
+/// Printing straight to a printer: the spooler's printers, the chosen one, copies, and the job
+/// being sent on a worker thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct DirectPrint {
+    printers: Option<Vec<craft::print::Printer>>,
+    printer: String,
+    copies: String,
+    /// The job being sent: the printer it went to, and its result.
+    job: Option<(String, Arc<std::sync::mpsc::Receiver<Result<String, String>>>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for DirectPrint {
+    fn default() -> Self {
+        DirectPrint { printers: None, printer: String::new(), copies: "1".into(), job: None }
+    }
+}
+
+/// Desktop Print: the Print button sends the job straight to the chosen printer, as PowerPoint
+/// does. On macOS `craft-print` goes through the system print path, so queues that need a
+/// sign-in use the keychain. "Open as PDF instead" keeps the PDF viewer route.
+#[cfg(not(target_arch = "wasm32"))]
+fn direct_print(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, doc: &deckcraft_model::Presentation, slides: Option<&Vec<usize>>) {
+    let dp = &mut bs.direct_print;
+    if dp.printers.is_none() {
+        let printers = craft::print::printer_queues();
+        dp.printer = printers.iter().find(|p| p.default).or(printers.first()).map(|p| p.name.clone()).unwrap_or_default();
+        dp.printers = Some(printers);
+    }
+    if let Some((sent_to, rx)) = &dp.job {
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                app.set_status(format!("Sent to {sent_to}: {message}"));
+                dp.job = None;
+            }
+            Ok(Err(e)) => {
+                app.set_status(format!("Couldn't print: {e}"));
+                dp.job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => dp.job = None,
+        }
+    }
+    let copies = dp.copies.trim().parse::<u32>().ok().filter(|c| (1..=999).contains(c));
+    let sending = dp.job.is_some();
+    let ready = slides.is_some() && !sending && !dp.printer.is_empty() && copies.is_some();
+    let detail = if sending { "Sending the job to the printer…" } else { "Sends the slides straight to the printer chosen below." };
+    if task_row(ui, Icon::Print, "Print", "Print", detail, ready)
+        && let (Some(slides), Some(copies)) = (slides, copies)
+    {
+        match deckcraft_engine::cmd::file::pdf_bytes(doc, &print_params(bs, slides)) {
+            Ok(bytes) => {
+                let dp = &mut bs.direct_print;
+                let title = app.session.active().map(|d| d.title()).unwrap_or_else(|| "DeckCraft".into());
+                let job = craft::print::Job { printer: Some(dp.printer.clone()), copies, collate: true, title, ..Default::default() };
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(craft::print::submit(&bytes, &job).map_err(|e| e.to_string()));
+                });
+                dp.job = Some((dp.printer.clone(), Arc::new(rx)));
+                app.set_status(format!("Sending to {}…", dp.printer));
+            }
+            Err(e) => app.set_status(format!("Couldn't make the pages to print: {e}")),
+        }
+    }
+    let dp = &mut bs.direct_print;
+    let names: Vec<String> = dp.printers.iter().flatten().map(|p| p.name.clone()).collect();
+    FieldGroup::new("Printer").show(ui, |ui, _| {
+        if names.is_empty() {
+            Text::new("No printers found.").shade(Shade::Muted).show(ui);
+        } else {
+            let entries: Vec<_> = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect();
+            Field::new("Printer").show(ui, |ui, _| {
+                Select::new("Printer", Bind::bound(&mut dp.printer), &entries).show(ui);
+            });
+        }
+        Field::new("Copies").show(ui, |ui, _| {
+            TextField::new("Copies", Bind::bound(&mut dp.copies)).show(ui);
+        });
+    });
+    if Link::new("Open as PDF instead").show(ui).clicked()
+        && let Some(slides) = slides
+    {
+        app.print_pdf_viewer(print_params(bs, slides));
+    }
 }

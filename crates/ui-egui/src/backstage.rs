@@ -206,6 +206,9 @@ pub struct Backstage {
     pub print_landscape: bool,
     /// Zero-based page displayed by the print preview.
     pub preview_page: usize,
+    /// Desktop: printing straight to a printer from the Print page.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub direct_print: print::DirectPrint,
     /// The selected export task.
     pub export: ExportTask,
     /// Export › Change File Type / Save As: the chosen type (an [`SAVE_TYPES`] id).
@@ -237,6 +240,8 @@ impl Backstage {
             print_paper: "letter",
             print_landscape: false,
             preview_page: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            direct_print: print::DirectPrint::default(),
             export: ExportTask::Pdf,
             file_type: "pptx",
             handouts_per_page: 3,
