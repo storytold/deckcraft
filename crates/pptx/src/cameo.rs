@@ -37,11 +37,12 @@ fn is_feed_uri(uri: &str) -> bool {
 pub fn live_feed_props(nv_pic_pr: Option<&craft_xml::El>) -> Option<craft_xml::El> {
     let exts = nv_pic_pr?.child(craft_xml::Local("extLst"))?;
     for e in exts.elements() {
-        if e.is(craft_xml::Local("ext")) && e.attr("uri").is_some_and(is_feed_uri) {
-            if let Some(props) = e.find(craft_xml::Local("liveFeedProps")) {
-                // Owned copy: the caller keeps it past the parsed slide's lifetime.
-                return Some(props.clone());
-            }
+        // Owned copy: the caller keeps it past the parsed slide's lifetime.
+        if e.is(craft_xml::Local("ext"))
+            && e.attr("uri").is_some_and(is_feed_uri)
+            && let Some(props) = e.find(craft_xml::Local("liveFeedProps"))
+        {
+            return Some(props.clone());
         }
     }
     None

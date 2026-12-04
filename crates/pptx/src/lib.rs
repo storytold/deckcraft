@@ -685,7 +685,7 @@ fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>
 
 /// The `p:video`/`p:audio` node targeting `spid`, with whether an enclosing time node waits for a
 /// click.
-fn media_node_for<'a>(e: &'a craft_xml::El, click: bool, spid: u32, depth: usize) -> Option<(&'a craft_xml::El, bool)> {
+fn media_node_for(e: &craft_xml::El, click: bool, spid: u32, depth: usize) -> Option<(&craft_xml::El, bool)> {
     if depth > 32 {
         return None;
     }
@@ -760,8 +760,10 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
         if let Some(rec) = recorded {
             c.live = false;
             c.recorded = Some(rec);
-            if let Some(timing) = timing {
-                if let Some((node, click)) = media_node_for(timing, false, mark.spid, 0) {
+            if let Some(timing) = timing
+                && let Some((node, click)) = media_node_for(timing, false, mark.spid, 0)
+            {
+                {
                     let cm = node.child(craft_xml::Local("cMediaNode"));
                     // It autoplays only when its own condition starts at slide entry and no
                     // enclosing step waits for a click; a slide-entry media call starts it even
@@ -1275,8 +1277,10 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         let Some(anchor) = xml.find(&needle) else { continue };
         let after = anchor + needle.len();
         let Some((ShapeOwner::Pic, pic_end)) = owning_shape_end(&xml, anchor, after) else { continue };
-        if cam.click_wait {
-            if let Some(gt) = xml[anchor..pic_end].find('>') {
+        if cam.click_wait
+            && let Some(gt) = xml[anchor..pic_end].find('>')
+        {
+            {
                 let gt = anchor + gt;
                 if xml.as_bytes().get(gt.wrapping_sub(1)) == Some(&b'/') {
                     xml.replace_range(gt - 1..gt + 1, &format!(">{}</p:cNvPr>", crate::cameo::play_media_link()));
@@ -1289,8 +1293,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         if let Some(fc) = feed_at {
             let closed = xml[fc..pic_end].find("/>").map(|o| fc + o);
             let opened = xml[fc..pic_end].find(">").map(|o| fc + o);
-            if closed.is_some() && opened == closed.map(|c| c + 1) {
-                let end = closed.unwrap();
+            if let Some(end) = closed.filter(|c| opened == Some(c + 1)) {
                 xml.replace_range(fc..end + 2, &format!("<p:cNvPicPr>{}</p:cNvPicPr>", cam.feed));
             } else if let Some(re) = xml[fc..pic_end].find("</p:cNvPicPr>") {
                 xml.insert_str(fc + re, &cam.feed);
@@ -1320,9 +1323,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             );
             let nv_at = xml.get(a2..).and_then(|r| r.find("<p:nvPr")).map(|o| o + a2);
             if let Some(nv) = nv_at {
-                let self_close = xml[nv..].find("/>").map(|o| nv + o).filter(|sc| xml[*sc + 1..].starts_with('>'));
-                if self_close.is_some() {
-                    let sc = self_close.unwrap();
+                if let Some(sc) = xml[nv..].find("/>").map(|o| nv + o).filter(|sc| xml[*sc + 1..].starts_with('>')) {
                     xml.replace_range(nv..sc + 2, &format!("<p:nvPr>{vf}{ext_frag}</p:nvPr>"));
                 } else if let Some(open) = xml[nv..].find('>').map(|o| nv + o) {
                     xml.insert_str(open + 1, &vf);
@@ -1334,9 +1335,9 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             write_cameo_video_node(&mut nodes, &mut next_id, cam.spid, cam.autoplay, cam.dur, cam.vol);
         }
         if cam.svg_fill {
-            let needle2 = format!(r#"<a:blip r:embed="rId"#);
+            let needle2 = r#"<a:blip r:embed="rId"#;
             let pe = xml[after..].find("</p:pic>").map(|o| after + o).unwrap_or(xml.len());
-            let Some(bl) = xml[after.min(pe)..pe].find(&needle2).map(|o| o + after.min(pe)).filter(|b| *b < pe) else { continue };
+            let Some(bl) = xml[after.min(pe)..pe].find(needle2).map(|o| o + after.min(pe)).filter(|b| *b < pe) else { continue };
             let rid_end = xml[bl..].find('"').map(|o| bl + o);
             let Some(re) = rid_end else { continue };
             let rid = &xml[bl + needle2.len()..re];

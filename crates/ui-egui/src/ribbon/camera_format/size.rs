@@ -27,11 +27,11 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             MenuItem::heading("Crop to Shape").show(ui);
             // A mask applies to the selection: only offer it while the Cameo is the selection, and
             // only presets that enclose an area (a picture masked to a line would vanish).
-            if commands::resolve(ui.ctx(), "camera.style").enabled {
-                if let Some(preset) = mask_gallery(ui, cx) {
-                    let _ = app.run("shape.change", json!({"preset": preset}));
-                    cx.request_close();
-                }
+            if commands::resolve(ui.ctx(), "camera.style").enabled
+                && let Some(preset) = mask_gallery(ui, cx)
+            {
+                let _ = app.run("shape.change", json!({"preset": preset}));
+                cx.request_close();
             }
             Divider::horizontal().show(ui);
             for (label, value) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
