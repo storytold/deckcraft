@@ -60,6 +60,9 @@ mod icon_sheet;
 mod services;
 mod state;
 
+/// The editor window's smallest inner size, in points. A browsed show lowers it while it runs (#2215).
+pub const EDITOR_MIN_INNER_SIZE: egui::Vec2 = egui::Vec2::new(900.0, 560.0);
+
 use std::collections::HashMap;
 
 use deckcraft_engine::{Session, Target, UiRequest};
@@ -225,6 +228,14 @@ pub struct SlideApp {
     /// The windows a browsed show holds in the slide's shape this frame (#2215): the desktop app
     /// locks each one's aspect ratio while it is resized, as a video player does.
     pub window_locks: Vec<show::WindowLock>,
+    /// The desktop app holds a browsed show's window in shape itself during a resize (macOS); without
+    /// it the window is reshaped once a resize ends ([`show::window_fit`]).
+    pub native_window_lock: bool,
+    /// Whether a mouse button is held anywhere on screen, where the system can tell: a resize by the
+    /// window's edge has not ended while it is.
+    pub mouse_held: Option<Box<dyn FnMut() -> bool>>,
+    /// The editor's window a browsed show reshaped, put back when the show ends (per window).
+    show_window: Option<show::window_fit::WindowFit>,
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.

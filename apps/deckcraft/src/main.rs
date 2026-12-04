@@ -391,7 +391,7 @@ fn main() -> eframe::Result {
     let spec = AppSpec::new(
         deckcraft_ui_egui::os_window::app_id(),
         deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
-        Defaults::new([1440.0, 900.0], [900.0, 560.0]),
+        Defaults::new([1440.0, 900.0], deckcraft_ui_egui::EDITOR_MIN_INNER_SIZE.into()),
     )
     .shell_info(ShellInfo::default().backend(backend))
     .frame(decision.clone());
@@ -482,6 +482,16 @@ fn main() -> eframe::Result {
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
+            }
+            // A browsed show's window keeps the slide's shape during a resize: macOS holds it itself
+            // (`window_aspect`); elsewhere the window is reshaped once the resize ends (#2215).
+            app.native_window_lock = cfg!(target_os = "macos");
+            #[cfg(windows)]
+            {
+                app.mouse_held = Some(Box::new(|| {
+                    use winsafe::co::VK;
+                    winsafe::GetAsyncKeyState(VK::LBUTTON) || winsafe::GetAsyncKeyState(VK::RBUTTON)
+                }));
             }
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.

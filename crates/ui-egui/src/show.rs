@@ -17,6 +17,7 @@ mod media;
 mod presenter;
 mod render;
 mod ui;
+pub(crate) mod window_fit;
 mod zoom;
 
 pub(crate) use presenter::format_elapsed;
