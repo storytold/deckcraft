@@ -2470,6 +2470,7 @@ name = "deckcraft-engine"
 version = "0.20.0"
 dependencies = [
  "chrono",
+ "craft-metafile",
  "craft-mime",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2657,6 +2658,7 @@ version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
+ "craft-i18n",
  "craft-update",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2674,6 +2676,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "sys-locale",
  "toml",
  "ttf-parser",
  "web-time",

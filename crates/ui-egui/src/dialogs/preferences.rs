@@ -13,7 +13,6 @@ use craft::ui::patterns::preferences::{
     Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
     PreferencesWindow, RowKind, RowSpec,
 };
-use craft::ui::runtime::env::Word;
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
 use deckcraft_geom::Unit;
@@ -44,6 +43,9 @@ pub(crate) struct PrefDraft {
     ac_fractions: bool,
     ac_ordinals: bool,
     ac_lists: bool,
+    /// Interface language: [`crate::i18n::AUTO`] or a language code. Cancel writes back the saved
+    /// value as it was, even a code this build doesn't offer (`UiState::sanitized` keeps it).
+    language: String,
 }
 
 // One order serves the form, automation and both directions of the flags transaction.
@@ -94,6 +96,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
         ac_fractions: prefs.ac_fractions,
         ac_ordinals: prefs.ac_ordinals,
         ac_lists: prefs.ac_lists,
+        language: app.ui.language.clone(),
     }
 }
 
@@ -107,6 +110,11 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     let scale = draft.ui_scale as f32;
     if app.ui.ui_scale != scale {
         app.ui.ui_scale = scale;
+    }
+    // Written as it is, like `app.language` does: the row and automation only offer codes this
+    // build has, and Cancel restores the saved one even when this build doesn't offer it.
+    if app.ui.language != draft.language {
+        app.ui.language.clone_from(&draft.language);
     }
     let prefs = &mut app.session.prefs;
     macro_rules! assign {
@@ -152,15 +160,15 @@ impl AutoCorrectForm {
 
     fn show(&mut self, ui: &mut Ui, actions: &mut Vec<Value>) -> Option<Option<[bool; 8]>> {
         let Self { open, flags, from, to, entries } = self;
-        let form = FormDialog::new(Word::plain("AutoCorrect"), Bind::bound(flags)).opened(Bind::bound(open)).buttons(FormButtons::OkCancel);
+        let form = FormDialog::new(tl!("AutoCorrect"), Bind::bound(flags)).opened(Bind::bound(open)).buttons(FormButtons::OkCancel);
         let shown = form.show(ui, |ui, _, flags| {
             for ((_, label), flag) in FLAG_FIELDS.iter().zip(flags.iter_mut()) {
-                Checkbox::new(Bind::bound(flag)).label(Word::plain(label)).show(ui);
+                Checkbox::new(Bind::bound(flag)).label(crate::i18n::t(label)).show(ui);
             }
             Row::new().show(ui, |ui, _| {
-                TextField::new(Word::plain("Replace"), Bind::bound(&mut *from)).show(ui);
-                TextField::new(Word::plain("With"), Bind::bound(&mut *to)).show(ui);
-                let add = Button::new(Word::plain("Add")).enabled(!from.trim().is_empty()).show(ui).clicks;
+                TextField::new(tl!("Replace"), Bind::bound(&mut *from)).show(ui);
+                TextField::new(tl!("With"), Bind::bound(&mut *to)).show(ui);
+                let add = Button::new(tl!("Add")).enabled(!from.trim().is_empty()).show(ui).clicks;
                 if add > 0 {
                     actions.push(json!({ "add": [from.trim(), to] }));
                     from.clear();
@@ -172,18 +180,15 @@ impl AutoCorrectForm {
             let source = keyed(&visible, |entry| entry.0.clone());
             const FROM: ColumnKey = ColumnKey::new("from");
             const TO: ColumnKey = ColumnKey::new("to");
-            let columns = vec![
-                ColumnSpec::new(FROM, Word::plain("Replace"), ColumnWidth::Content),
-                ColumnSpec::new(TO, Word::plain("With"), ColumnWidth::fill(1.0)),
-            ];
+            let columns = vec![ColumnSpec::new(FROM, tl!("Replace"), ColumnWidth::Content), ColumnSpec::new(TO, tl!("With"), ColumnWidth::fill(1.0))];
             const DELETE: TrailingPart = TrailingPart::new(0);
             // The replacement is the row's label, in the last column, so Delete ends the row after Replace and With.
-            let shown = Table::new(Word::plain("Replacements"), columns).striped(true).max_rows(8).show_items(ui, &source, &mut |key, cx| {
+            let shown = Table::new(tl!("Replacements"), columns).striped(true).max_rows(8).show_items(ui, &source, &mut |key, cx| {
                 let replacement = entries.iter().find(|(from, _)| from == key).map(|(_, to)| to.clone()).unwrap_or_default();
                 ListRow::new(replacement).cells(cx.cells()).striped(cx.row.striped).cell(FROM, key.clone()).trailing_part(
                     DELETE,
-                    TrailingFace::Strong(Word::plain("Delete").into()),
-                    Word::plain("Delete"),
+                    TrailingFace::Strong(tl!("Delete").into()),
+                    tl!("Delete"),
                 )
             });
             for event in shown.events {
@@ -236,8 +241,8 @@ impl AgentsPart {
     /// says so, as DeckCraft had no agent settings before the switch. Returns whether the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
         if !self.mcp_flag {
-            craft::ui::display::Text::new(Word::plain(
-                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on.",
+            craft::ui::display::Text::new(tl!(
+                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
             ))
             .shade(craft::ui::display::Shade::Muted)
             .show(ui);
@@ -263,14 +268,20 @@ struct PreferencesDialog {
 impl PreferencesModel for PreferencesDialog {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let d = &self.draft;
+        // The setting's code, or System language for `auto` and a code this build doesn't offer.
+        let language = crate::i18n::Lang::from_code(&d.language).map_or(crate::i18n::AUTO, crate::i18n::Lang::code);
+        let languages: Vec<Entry<&str>> = std::iter::once(Entry::new(crate::i18n::AUTO, tl!("System language")))
+            .chain(crate::i18n::Lang::all().map(|lang| Entry::new(lang.code(), lang.name())))
+            .collect();
         let general = GroupSpec::new(
-            Some("General"),
+            Some(tl!("General")),
             vec![
-                RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
-                RowSpec::new("uiScale", "Interface size", RowKind::Custom),
+                RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
+                RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
+                RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
                 RowSpec::new(
                     "units",
-                    "Measurement units",
+                    tl!("Measurement units"),
                     RowKind::choice(
                         match d.units {
                             Unit::Inches => "inches",
@@ -278,23 +289,23 @@ impl PreferencesModel for PreferencesDialog {
                             Unit::Points => "points",
                             Unit::Pixels => "pixels",
                         },
-                        vec![Entry::new("inches", "Inches"), Entry::new("centimeters", "Centimeters")],
+                        vec![Entry::new("inches", tl!("Inches")), Entry::new("centimeters", tl!("Centimeters"))],
                     ),
                 )
                 .pills(true),
             ],
         );
         let editing = GroupSpec::new(
-            Some("Editing"),
+            Some(tl!("Editing")),
             vec![
-                RowSpec::new("smartGuides", "Show smart guides", RowKind::Bool(d.smart_guides)),
-                RowSpec::new("snapToGrid", "Snap objects to grid", RowKind::Bool(d.snap_to_grid)),
-                RowSpec::new("smartQuotes", "Replace straight quotes with smart quotes", RowKind::Bool(d.smart_quotes)),
-                RowSpec::new("autocorrect", "AutoCorrect as you type", RowKind::CustomRows).keywords("AutoCorrect Options"),
-                RowSpec::new("author", "Your name (comments)", RowKind::Text(&d.author)),
+                RowSpec::new("smartGuides", tl!("Show smart guides"), RowKind::Bool(d.smart_guides)),
+                RowSpec::new("snapToGrid", tl!("Snap objects to grid"), RowKind::Bool(d.snap_to_grid)),
+                RowSpec::new("smartQuotes", tl!("Replace straight quotes with smart quotes"), RowKind::Bool(d.smart_quotes)),
+                RowSpec::new("autocorrect", tl!("AutoCorrect as you type"), RowKind::CustomRows).keywords("AutoCorrect Options"),
+                RowSpec::new("author", tl!("Your name (comments)"), RowKind::Text(&d.author)),
             ],
         );
-        let mut page = PageSpec::new("preferences", "Preferences", Vec::new()).resettable(false);
+        let mut page = PageSpec::new("preferences", tl!("Preferences"), Vec::new()).resettable(false);
         page.groups = vec![general, editing];
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![page];
@@ -321,7 +332,7 @@ impl PreferencesModel for PreferencesDialog {
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
         match key {
             "uiScale" => {
-                let response = SliderField::new(Word::plain("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
+                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
                     .layout(SliderFieldLayout::Inline)
                     .field_decimals(FieldDecimals::Fixed(2))
                     .show(ui);
@@ -337,8 +348,8 @@ impl PreferencesModel for PreferencesDialog {
             "autocorrect" => {
                 let before = self.draft.autocorrect;
                 Row::new().show(ui, |ui, _| {
-                    Checkbox::new(Bind::bound(&mut self.draft.autocorrect)).label(Word::plain("AutoCorrect as you type")).show(ui);
-                    if Button::new(Word::plain("AutoCorrect Options…")).show(ui).clicks > 0 {
+                    Checkbox::new(Bind::bound(&mut self.draft.autocorrect)).label(tl!("AutoCorrect as you type")).show(ui);
+                    if Button::new(tl!("AutoCorrect Options…")).show(ui).clicks > 0 {
                         self.autocorrect = Some(AutoCorrectForm::new(&self.draft, &mut self.actions));
                     }
                 });
@@ -472,6 +483,13 @@ impl StackDialog for PreferencesDialog {
                 return Ok(());
             }
         }
+        // Only `auto` and the languages this build offers, as `app.language` takes them.
+        let value = if field == "language" {
+            let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            json!(code)
+        } else {
+            value
+        };
         set_serde_field(&mut self.draft, field, value)?;
         if field == "uiScale" {
             self.scale_shown = self.draft.ui_scale;
