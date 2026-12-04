@@ -392,6 +392,13 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
             Ok(params) => params,
             Err(error) => return Some(err(error)),
         };
+        // The image is written passes later, with no agent folders in force: its destination is
+        // checked now, against the folders this request runs under.
+        if let Some(path) = &params.path
+            && let Err(error) = deckcraft_engine::file_access::check_write(path)
+        {
+            return Some(err(error));
+        }
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };

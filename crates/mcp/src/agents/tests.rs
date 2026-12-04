@@ -76,10 +76,15 @@ fn fake_window(token: &'static str) -> (u16, Arc<AtomicUsize>) {
 }
 
 /// Publishes a window on `port` in the settings folder `dir`, as the app's agents link does, with
-/// [`TOKEN`] in its token file.
+/// [`TOKEN`] in its token file, readable by its owner only (the client refuses it otherwise).
 fn publish(dir: &Path, port: u16) {
     let token_file = dir.join(TOKEN_FILE);
     std::fs::write(&token_file, TOKEN).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     write_connection(dir, &Connection::new(port, token_file, "DeckCraft test")).unwrap();
 }
 
@@ -170,4 +175,21 @@ fn a_connection_file_with_nothing_listening_follows_the_closed_app_choice() {
     std::fs::write(&outside, b"not a deck").unwrap();
     let e = b.call("engine.execute", json!({"command": "file.open", "params": {"path": outside.to_string_lossy()}})).unwrap_err();
     assert!(e.contains("outside the read roots"), "{e}");
+}
+
+// Agents the person let in never get an unconfined session: with no agent folder at all (no
+// default one either), the headless session may use no files.
+#[test]
+fn an_agent_session_without_any_folder_may_use_no_files() {
+    let dir = TempFolder::new("agents-no-folder");
+    let mut cfg = LiveConfig::new(dir.0.clone(), settings_headless);
+    cfg.allowed = || true;
+    cfg.default_folder = None;
+    let mut b = LiveBackend::new(cfg);
+    let folders = b.call(FOLDERS_METHOD, json!({})).unwrap();
+    assert_ne!(folders["unrestricted"], true, "{folders}");
+    let outside = dir.file("outside.deckcraft");
+    std::fs::write(&outside, b"not a deck").unwrap();
+    let e = b.call("engine.execute", json!({"command": "file.open", "params": {"path": outside.to_string_lossy()}})).unwrap_err();
+    assert!(e.contains("not granted"), "{e}");
 }

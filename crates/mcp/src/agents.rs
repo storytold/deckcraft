@@ -14,7 +14,7 @@
 //! ([`Headless`] with the agent folders as automation roots).
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -117,7 +117,8 @@ fn round_trip(conn: &mut (BufReader<TcpStream>, TcpStream), id: u64, method: &st
     }
 }
 
-/// One reply line, at most [`MAX_REPLY_BYTES`], read by `deadline`.
+/// One reply line, at most [`MAX_REPLY_BYTES`] before its newline, read by `deadline`. One read at
+/// a time, so the deadline holds between reads: a peer that trickles bytes can't stretch it.
 fn read_line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<Vec<u8>, String> {
     let mut line = Vec::new();
     loop {
@@ -126,15 +127,24 @@ fn read_line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<Vec
             return Err("the window did not answer in time".into());
         }
         reader.get_ref().set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
-        let room = (MAX_REPLY_BYTES + 1).saturating_sub(line.len() as u64);
-        // `read_until` keeps what it read before a timeout, so the line goes on where it stopped.
-        match reader.by_ref().take(room).read_until(b'\n', &mut line) {
-            Ok(0) => return Err("the window closed the connection".into()),
-            Ok(_) if line.ends_with(b"\n") => return Ok(line),
-            Ok(_) if line.len() as u64 > MAX_REPLY_BYTES => return Err("the window's reply is too long".into()),
-            Ok(_) => return Err("the window closed the connection".into()),
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+        let (used, done) = match reader.fill_buf() {
+            Ok([]) => return Err("the window closed the connection".into()),
+            Ok(buf) => {
+                let end = buf.iter().position(|&b| b == b'\n').map_or((buf.len(), false), |i| (i + 1, true));
+                line.extend_from_slice(&buf[..end.0]);
+                end
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
             Err(e) => return Err(e.to_string()),
+        };
+        // What follows the newline stays buffered for the next line.
+        reader.consume(used);
+        let body = line.len() as u64 - u64::from(done);
+        if body > MAX_REPLY_BYTES {
+            return Err("the window's reply is too long".into());
+        }
+        if done {
+            return Ok(line);
         }
     }
 }
@@ -232,9 +242,13 @@ impl LiveBackend {
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
+        let settings_dir = config_dir.clone();
         let make_headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
+            // No folders: unconfined only for plain `mcp` as it always ran, with agents not let in.
+            // A session for agents the person let in that has no agent folder may use no files.
+            let agents_in = || allowed() && read_settings(&settings_dir).allow_agent_control;
             let roots = if wanted.read.is_empty() && wanted.write.is_none() {
-                None
+                agents_in().then(AutomationRoots::none)
             } else {
                 let write: Vec<PathBuf> = wanted.write.iter().cloned().collect();
                 Some(AutomationRoots::new(&wanted.read, &write)?.unwrap_or_else(AutomationRoots::none))

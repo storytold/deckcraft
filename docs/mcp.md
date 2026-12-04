@@ -22,8 +22,9 @@ configuration of its own.
 - **The client**: plain `deckcraft-cli mcp` reads that file on every tool call (the framework's
   `Live`), checks that the process it names is still running, and makes the window prove it holds
   the token before it proves it holds it too (`auth.challenge`), so the token never crosses the
-  wire. A window opened after the session started is found too. A session that went headless stays
-  headless.
+  wire. A window opened after the session started is found too, unless a call already ran without
+  a window: a session that went headless stays headless, so its documents don't move under the
+  agent.
 - **While DeckCraft is closed**, the choice in *Preferences › AI Integrations* applies: open
   DeckCraft and wait for it, work without a window, or answer with an error. `--when-closed
   launch|headless|error` overrides it for one session.
