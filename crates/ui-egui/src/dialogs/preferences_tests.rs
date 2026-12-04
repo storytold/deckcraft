@@ -161,7 +161,7 @@ fn autocorrect_list_edits_survive_nested_and_preferences_cancel() {
 fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
     crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n");
     let mut h = harness(Session::with_new(), Services::default());
-    h.state_mut().ui.language = "fr".into();
+    h.state_mut().ui.language = "it".into();
     open_options(&mut h);
 
     h.state_mut().run("app.language", json!({"language": "de"})).expect("German is offered");
@@ -170,6 +170,6 @@ fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
 
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert_eq!(h.state().ui.language, "fr", "Esc restores the saved code");
+    assert_eq!(h.state().ui.language, "it", "Esc restores the saved code");
     assert!(!crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "preferences"), "and the dialog closes");
 }
