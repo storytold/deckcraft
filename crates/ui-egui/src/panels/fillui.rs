@@ -25,7 +25,7 @@ use deckcraft_model::style::{Gradient, GradientFlip, GradientShape, GradientStop
 use egui::{Color32, CornerRadius, Rect, Ui, vec2};
 use serde_json::{Value, json};
 
-use super::color_row::{color_menu, color_row_showing, take_color_answer};
+use super::color_row::{color_menu_in, color_row_showing, take_color_answer};
 use super::preset_grid::preset_grid;
 use crate::ribbon::cref_param;
 use crate::theme;
@@ -62,20 +62,57 @@ pub fn gradient_json(g: &Gradient) -> Value {
     }
 }
 
-fn alpha_of(c: &ColorRef) -> f64 {
-    c.mods.iter().find_map(|m| if let ColorTransform::Alpha(a) = m { Some(*a as f64 / 100_000.0) } else { None }).unwrap_or(1.0)
-}
-
-fn with_alpha(mut c: ColorRef, a: f64) -> ColorRef {
-    c.mods.retain(|m| !matches!(m, ColorTransform::Alpha(_)));
-    if a < 0.999 {
-        c.mods.push(ColorTransform::Alpha((a.clamp(0.0, 1.0) * 100_000.0).round() as i32));
+/// `c` with the opacity that `like` draws with in `sc`, replacing every alpha it had. A color
+/// that already draws with that opacity is returned unchanged.
+fn with_alpha_of(mut c: ColorRef, like: &ColorRef, sc: &EditedScheme) -> ColorRef {
+    let a = sc.resolve(like).a;
+    if sc.resolve(&c).a != a {
+        c.set_alpha(f64::from(a) / 255.0);
     }
     c
 }
 
-fn c32(c: &ColorRef, sc: &ColorScheme) -> Color32 {
-    theme::to_color32(c.resolve(sc, None))
+/// The transparency (0–100) that `c` draws with in `sc`, as [`to_stops`] shows it.
+#[cfg(test)]
+fn drawn_transparency(c: &ColorRef, sc: &EditedScheme) -> f32 {
+    ((1.0 - f64::from(sc.resolve(c).a) / 255.0) * 100.0) as f32
+}
+
+/// The colors of the page a gradient is edited on: its theme `raw`, the color map that routes
+/// `bg1`, `tx1`, `bg2` and `tx2` to theme slots, and `shown`, the theme with that map applied for
+/// the swatch grid. A direct `lt1`, `dk1`, `lt2` or `dk2` color resolves in `raw`, so the map
+/// changes only the four alias slots.
+pub(crate) struct EditedScheme {
+    pub(crate) shown: ColorScheme,
+    pub(crate) raw: ColorScheme,
+    pub(crate) map: Vec<(String, String)>,
+}
+
+impl EditedScheme {
+    /// A scheme with the default color map.
+    pub(crate) fn plain(scheme: ColorScheme) -> Self {
+        Self { shown: scheme.clone(), raw: scheme, map: Vec::new() }
+    }
+
+    fn resolve(&self, c: &ColorRef) -> deckcraft_color::Rgba {
+        let mut c = c.clone();
+        if let deckcraft_model::ColorBase::Scheme { slot } = &mut c.base
+            && matches!(slot, SchemeSlot::Bg1 | SchemeSlot::Tx1 | SchemeSlot::Bg2 | SchemeSlot::Tx2)
+        {
+            *slot = deckcraft_model::map_slot(&self.map, *slot);
+        }
+        c.resolve(&self.raw, None)
+    }
+}
+
+/// `c` with `transparency` (0–1), replacing every alpha it had.
+fn with_transparency(mut c: ColorRef, transparency: f64) -> ColorRef {
+    c.set_alpha(1.0 - transparency);
+    c
+}
+
+fn c32(c: &ColorRef, sc: &EditedScheme) -> Color32 {
+    theme::to_color32(sc.resolve(c))
 }
 
 const DIRECTIONS_LINEAR: [(&str, f64); 8] =
@@ -168,8 +205,12 @@ fn directions(ui: &mut Ui, glyphs: &'static [DirectionGlyph], names: &[Label], s
 
 /// The editor for `g`; returns the new gradient when the user changed something.
 pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient) -> Option<Gradient> {
-    let scheme = app.color_scheme();
-    let sc = &scheme;
+    let scheme = app.edited_color_scheme();
+    gradient_editor_in_scheme(app, ui, label, g, &scheme)
+}
+
+/// Like [`gradient_editor`], resolving the stops in `sc`.
+pub(crate) fn gradient_editor_in_scheme(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, sc: &EditedScheme) -> Option<Gradient> {
     let mut out: Option<Gradient> = None;
 
     // Preset variations of the first stop's colour.
@@ -205,7 +246,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
             flip: None,
         },
         Gradient {
-            stops: vec![GradientStop { pos: 0.0, color: base.clone() }, GradientStop { pos: 1.0, color: with_alpha(base, 0.0) }],
+            stops: vec![GradientStop { pos: 0.0, color: base.clone() }, GradientStop { pos: 1.0, color: with_transparency(base, 1.0) }],
             ..default_gradient(ColorRef::scheme(SchemeSlot::Accent1), 90.0)
         },
     ];
@@ -286,7 +327,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         .stop_fields(StopFields::Transparency)
         .show(ui);
     if let Some(edited) = editor.edit.events.committed() {
-        out = Some(from_stops(edited, g));
+        out = Some(from_stops(edited, g, sc));
     }
     // The bar emits requests only in the receiving pass (gradient/editor.rs); a rerun reuses no input.
     if let Some(request) = editor.color_requested
@@ -294,7 +335,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
     {
         app.fill_editor.stop = Some((request.index, rect));
     }
-    stop_menu(app, ui, label, g, &mut out);
+    stop_menu(app, ui, label, g, sc, &mut out);
     out.filter(|edited| edited != g)
 }
 
@@ -443,7 +484,7 @@ fn paint_pattern(p: &egui::Painter, r: Rect, name: &str, fg: Color32, bg: Color3
 /// The editor for `pt`: a gallery of the presets drawn in the current colors, then Foreground and
 /// Background color menus. Returns the new pattern when the user changed something.
 pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &PatternFill) -> Option<PatternFill> {
-    let (pt, scheme) = (p, app.color_scheme());
+    let (pt, scheme) = (p, EditedScheme::plain(app.color_scheme()));
     let sc = &scheme;
     let mut out: Option<PatternFill> = None;
     let (fg, bg) = (c32(&pt.fg, sc), c32(&pt.bg, sc));
@@ -479,19 +520,20 @@ pub struct FillEditorState {
     stop: Option<(usize, Rect)>,
 }
 
-/// Converts a gradient to framework stops.
-pub(crate) fn to_stops(g: &Gradient, sc: &ColorScheme) -> GradientStops {
+/// Converts a gradient to framework stops. Each stop's transparency is the alpha it draws with in
+/// `sc`: an RGB alpha byte, `alpha`, `alphaMod` and `alphaOff`, and the alpha of its theme color.
+pub(crate) fn to_stops(g: &Gradient, sc: &EditedScheme) -> GradientStops {
     GradientStops::new(
         g.stops
             .iter()
             .enumerate()
             .map(|(i, stop)| {
-                let color = stop.color.resolve(sc, None);
+                let color = sc.resolve(&stop.color);
                 let color = Srgba {
                     r: f32::from(color.r) / 255.0,
                     g: f32::from(color.g) / 255.0,
                     b: f32::from(color.b) / 255.0,
-                    a: alpha_of(&stop.color) as f32,
+                    a: f32::from(color.a) / 255.0,
                 };
                 ColorStop::new(stop.pos as f32, color).with_tag(i as u64 + 1)
             })
@@ -499,8 +541,10 @@ pub(crate) fn to_stops(g: &Gradient, sc: &ColorScheme) -> GradientStops {
     )
 }
 
-/// Applies framework stops while preserving other gradient settings.
-pub(crate) fn from_stops(stops: &GradientStops, g: &Gradient) -> Gradient {
+/// Applies framework stops while preserving other gradient settings. A stop whose transparency
+/// changed has every alpha of its color replaced; a stop that draws with the alpha it shows keeps
+/// its color as it is.
+pub(crate) fn from_stops(stops: &GradientStops, g: &Gradient, sc: &EditedScheme) -> Gradient {
     let stops = stops
         .color
         .iter()
@@ -509,7 +553,9 @@ pub(crate) fn from_stops(stops: &GradientStops, g: &Gradient) -> Gradient {
                 g.stops.iter().min_by(|a, b| (a.pos - f64::from(stop.location)).abs().total_cmp(&(b.pos - f64::from(stop.location)).abs()))
             });
             let color = source.map_or_else(|| ColorRef::scheme(SchemeSlot::Accent1), |s| s.color.clone());
-            GradientStop { pos: f64::from(stop.location), color: with_alpha(color, f64::from(stop.color.a)) }
+            let a = f64::from(stop.color.a).clamp(0.0, 1.0);
+            let color = if sc.resolve(&color).a == (a * 255.0).round() as u8 { color } else { with_transparency(color, 1.0 - a) };
+            GradientStop { pos: f64::from(stop.location), color }
         })
         .collect();
     Gradient { stops, ..g.clone() }
@@ -519,7 +565,7 @@ fn source_stop(tag: u64, g: &Gradient) -> Option<&GradientStop> {
     tag.checked_sub(1).and_then(|i| usize::try_from(i).ok()).and_then(|i| g.stops.get(i))
 }
 
-fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, out: &mut Option<Gradient>) {
+fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, sc: &EditedScheme, out: &mut Option<Gradient>) {
     if craft::ui::runtime::measure::active(ui.ctx()) {
         return;
     }
@@ -532,7 +578,7 @@ fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, 
     app.host_answers.retain(|answer| !matches!(answer, HostAnswer::Eyedropper { key, .. } if key.starts_with(&prefix) && !keys.contains(key)));
     for (i, key) in keys.iter().enumerate() {
         if let Some(Some(color)) = take_color_answer(app, key) {
-            recolor_stop(out, g, i, color);
+            recolor_stop(out, g, i, color, sc);
             app.fill_editor.stop = None;
         }
     }
@@ -546,10 +592,10 @@ fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, 
         let mut menu = Popover::new(Word::plain("Stop color"), Bind::given(open.is_some()))
             .id_salt(label)
             .overlay(|overlay| overlay.anchor(Anchor::Rect(marker)))
-            .show(ui, |ui, cx| color_menu(app, ui, cx, key, None));
+            .show(ui, |ui, cx| color_menu_in(app, ui, cx, key, None, &sc.shown));
         let picked = menu.settle(|_, value| value.take()).flatten();
         if let Some(Some(color)) = picked {
-            recolor_stop(out, g, i, color);
+            recolor_stop(out, g, i, color, sc);
             app.fill_editor.stop = None;
         }
         if menu.output.closed.is_some() {
@@ -558,9 +604,10 @@ fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, 
     }
 }
 
-fn recolor_stop(out: &mut Option<Gradient>, g: &Gradient, i: usize, color: ColorRef) {
+/// A color picked for stop `i` draws with the opacity the stop drew with.
+fn recolor_stop(out: &mut Option<Gradient>, g: &Gradient, i: usize, color: ColorRef, sc: &EditedScheme) {
     if let Some(stop) = out.get_or_insert_with(|| g.clone()).stops.get_mut(i) {
-        stop.color = with_alpha(color, alpha_of(&stop.color));
+        stop.color = with_alpha_of(color, &stop.color, sc);
     }
 }
 
@@ -569,7 +616,16 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// `c` with its `alpha` transforms replaced by one for `a`, none when `a` is opaque.
+    fn with_alpha(mut c: ColorRef, a: f64) -> ColorRef {
+        c.mods.retain(|m| !matches!(m, ColorTransform::Alpha(_)));
+        if a < 0.999 {
+            c.mods.push(ColorTransform::Alpha((a.clamp(0.0, 1.0) * 100_000.0).round() as i32));
+        }
+        c
+    }
 
     fn selected_gradient(h: &Harness<'_, crate::SlideApp>) -> Gradient {
         let shapes = h.state().session.active().unwrap().selected_shapes();
@@ -643,8 +699,9 @@ mod tests {
             tile: [0.1, 0.2, 0.3, 0.4],
             rotate_with_shape: false,
         };
-        let mut stops = to_stops(&g, &deckcraft_model::Theme::default().colors);
-        assert_eq!(from_stops(&stops, &g), g);
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        let mut stops = to_stops(&g, &sc);
+        assert_eq!(from_stops(&stops, &g, &sc), g);
         stops.color.swap(0, 1);
         stops.color[0].location = 0.0;
         stops.color[0].color.a = 1.0;
@@ -652,11 +709,219 @@ mod tests {
         stops.color[1].color.a = 0.25;
         let added = ColorStop::new(0.8, stops.color[1].color);
         stops.color.insert(1, added);
-        let result = from_stops(&stops, &g);
+        let result = from_stops(&stops, &g, &sc);
         assert_eq!(result.stops[0].color, with_alpha(g.stops[1].color.clone(), 1.0));
         assert!(!result.stops[0].color.mods.iter().any(|m| matches!(m, ColorTransform::Alpha(_))));
         assert_eq!(result.stops[2].color, with_alpha(scheme_color, 0.25));
         assert_eq!(result.stops[1].color, with_alpha(g.stops[1].color.clone(), f64::from(added.color.a)));
         assert_eq!(Gradient { stops: g.stops.clone(), ..result }, g);
+    }
+
+    /// A stop's Transparency replaces every alpha its color had, and the stop bar shows that alpha.
+    #[test]
+    fn stop_transparency_replaces_every_alpha_of_the_color() {
+        use deckcraft_color::Rgba;
+        let sc = ColorScheme::new("Test", [Rgba::BLACK; 12]);
+        let red = || ColorRef::rgb(Rgba::rgb(255, 0, 0));
+        let mut failures = vec![];
+        for c in
+            [ColorRef::rgb(Rgba::rgba(255, 0, 0, 128)), red().with(ColorTransform::AlphaMod(50000)), red().with(ColorTransform::AlphaOff(-50000))]
+        {
+            let shown = drawn_transparency(&c, &EditedScheme::plain(sc.clone()));
+            if (shown - (1.0 - 128.0 / 255.0) * 100.0).abs() > 1.0 {
+                failures.push(format!("{c:?}: the slider shows {shown}%"));
+            }
+            for (t, a) in [(0.0, 255), (0.25, 191)] {
+                let drawn = with_transparency(c.clone(), t).resolve(&sc, None).a;
+                if drawn != a {
+                    failures.push(format!("{c:?}: {t} draws alpha {drawn}, not {a}"));
+                }
+            }
+            // The stop bar shows the same alpha, and a change there replaces every alpha too.
+            let g = Gradient {
+                stops: vec![GradientStop { pos: 0.0, color: c.clone() }, GradientStop { pos: 1.0, color: red() }],
+                ..default_gradient(red(), 90.0)
+            };
+            let plain = EditedScheme::plain(sc.clone());
+            let mut stops = to_stops(&g, &plain);
+            if (stops.color[0].color.a - 128.0 / 255.0).abs() > 0.002 {
+                failures.push(format!("{c:?}: the stop bar shows alpha {}", stops.color[0].color.a));
+            }
+            stops.color[0].color.a = 1.0;
+            let drawn = from_stops(&stops, &g, &plain).stops[0].color.resolve(&sc, None).a;
+            if drawn != 255 {
+                failures.push(format!("{c:?}: an opaque stop draws alpha {drawn}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// An edit sends every stop of the gradient, so each stop's parameter keeps the alpha byte of
+    /// its RGB color.
+    #[test]
+    fn gradient_json_keeps_the_alpha_byte_of_every_stop() {
+        use deckcraft_color::Rgba;
+        let half = Rgba::rgba(255, 0, 0, 128);
+        let g = Gradient {
+            stops: vec![
+                GradientStop { pos: 0.0, color: ColorRef::rgb(half) },
+                GradientStop { pos: 1.0, color: ColorRef::rgb(half).with(ColorTransform::LumMod(60_000)) },
+            ],
+            ..default_gradient(ColorRef::scheme(SchemeSlot::Accent1), 90.0)
+        };
+        let stops = gradient_json(&g)["stops"].clone();
+        assert_eq!(stops, json!([[0.0, "#FF000080"], [1.0, {"rgb": "#FF000080", "lumMod": 60_000}]]));
+        assert_eq!(Rgba::from_hex("#FF000080"), Some(half));
+    }
+
+    /// A color picked for an opaque stop is stored as picked, with no added `alpha`.
+    #[test]
+    fn a_color_picked_for_an_opaque_stop_gets_no_alpha() {
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        let picked = with_alpha_of(ColorRef::scheme(SchemeSlot::Accent6), &ColorRef::scheme(SchemeSlot::Accent2), &sc);
+        assert_eq!(picked, ColorRef::scheme(SchemeSlot::Accent6));
+        let half_stop = ColorRef::scheme(SchemeSlot::Accent2).with(ColorTransform::Alpha(50_000));
+        let half = with_alpha_of(ColorRef::scheme(SchemeSlot::Accent6), &half_stop, &sc);
+        assert_eq!(sc.resolve(&half).a, sc.resolve(&half_stop).a);
+    }
+
+    /// A stop whose theme color has an alpha byte in the scheme: the Transparency slider starts at
+    /// the transparency the stop draws with, and a color picked for it draws with that opacity.
+    #[test]
+    fn a_stop_keeps_the_opacity_its_scheme_color_draws_with() {
+        use deckcraft_color::Rgba;
+        let mut colors = deckcraft_model::Theme::default().colors;
+        colors.set(SchemeSlot::Accent2, Rgba::rgba(0, 128, 255, 128));
+        let sc = EditedScheme::plain(colors);
+        let stop = ColorRef::scheme(SchemeSlot::Accent2);
+        assert!((drawn_transparency(&stop, &sc) - 49.8).abs() < 0.1, "the slider starts at {}", drawn_transparency(&stop, &sc));
+        let picked = with_alpha_of(ColorRef::scheme(SchemeSlot::Accent6), &stop, &sc);
+        assert_eq!(sc.resolve(&picked).a, 128, "the picked color draws with the stop's opacity");
+    }
+
+    /// A color map that sends `bg1` to a half-transparent accent changes what `bg1` draws, not
+    /// what a direct `lt1` draws: an opaque `lt1` stop stays opaque and a pick for it adds no alpha.
+    #[test]
+    fn a_color_map_alias_does_not_change_a_direct_theme_slot() {
+        use deckcraft_color::Rgba;
+        let mut raw = deckcraft_model::Theme::default().colors;
+        raw.set(SchemeSlot::Lt1, Rgba::rgb(255, 255, 255));
+        raw.set(SchemeSlot::Accent1, Rgba::rgba(255, 0, 0, 128));
+        let map = vec![("bg1".to_string(), "accent1".to_string())];
+        let mut shown = raw.clone();
+        shown.set(SchemeSlot::Lt1, Rgba::rgba(255, 0, 0, 128));
+        let sc = EditedScheme { shown, raw, map };
+        let direct = ColorRef::scheme(SchemeSlot::Lt1);
+        assert_eq!(drawn_transparency(&direct, &sc), 0.0);
+        let picked = with_alpha_of(ColorRef::scheme(SchemeSlot::Accent6), &direct, &sc);
+        assert_eq!(picked, ColorRef::scheme(SchemeSlot::Accent6));
+        let alias = ColorRef::scheme(SchemeSlot::Bg1);
+        assert!((drawn_transparency(&alias, &sc) - 49.8).abs() < 0.1);
+    }
+
+    /// The slider starts at the transparency the stop draws with, after each alpha step rounds to a
+    /// byte as the renderer does.
+    #[test]
+    fn the_stop_slider_reads_the_drawn_alpha() {
+        use deckcraft_color::Rgba;
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        let mut c = ColorRef::rgb(Rgba::rgb(255, 0, 0));
+        for _ in 0..10 {
+            c.mods.push(ColorTransform::AlphaOff(-1000));
+        }
+        let drawn = sc.resolve(&c).a;
+        let expected = ((1.0 - f64::from(drawn) / 255.0) * 100.0) as f32;
+        assert_eq!(drawn_transparency(&c, &sc), expected);
+        let g = Gradient { stops: vec![GradientStop { pos: 0.0, color: c }], ..default_gradient(ColorRef::scheme(SchemeSlot::Accent1), 90.0) };
+        assert_eq!(to_stops(&g, &sc).color[0].color.a, f32::from(drawn) / 255.0, "the stop bar shows the drawn alpha");
+    }
+
+    /// Moving a stop with several alpha transforms keeps them, and the stop's parameter lists them
+    /// in order, so the command draws it with the same opacity.
+    #[test]
+    fn a_stop_with_several_alpha_transforms_keeps_its_opacity() {
+        use deckcraft_color::Rgba;
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        let c = ColorRef::rgb(Rgba::rgb(255, 0, 0))
+            .with(ColorTransform::Alpha(100_000))
+            .with(ColorTransform::AlphaMod(50_000))
+            .with(ColorTransform::Alpha(50_000));
+        let g =
+            Gradient { stops: vec![GradientStop { pos: 0.0, color: c.clone() }], ..default_gradient(ColorRef::scheme(SchemeSlot::Accent1), 90.0) };
+        let mut stops = to_stops(&g, &sc);
+        stops.color[0].location = 0.5;
+        let moved = from_stops(&stops, &g, &sc);
+        assert_eq!(moved.stops[0].color, c, "an unchanged transparency keeps the transforms");
+        let param = &gradient_json(&moved)["stops"][0][1];
+        assert_eq!(param["mods"], json!([{"op": "alpha", "val": 100_000}, {"op": "alphaMod", "val": 50_000}, {"op": "alpha", "val": 50_000}]));
+    }
+
+    #[test]
+    fn moving_a_stop_round_trips_distinct_transforms_in_document_order() {
+        use deckcraft_color::Rgba;
+        let sc = EditedScheme::plain(deckcraft_model::Theme::default().colors);
+        for mods in [
+            vec![ColorTransform::Alpha(100_000), ColorTransform::AlphaOff(50_000), ColorTransform::AlphaMod(50_000)],
+            vec![ColorTransform::Alpha(100_000), ColorTransform::AlphaMod(50_000), ColorTransform::AlphaOff(50_000)],
+            vec![ColorTransform::LumOff(20_000), ColorTransform::LumMod(50_000)],
+            vec![ColorTransform::LumMod(50_000), ColorTransform::LumOff(20_000)],
+        ] {
+            let c = ColorRef { base: deckcraft_model::ColorBase::Rgb { rgb: Rgba::rgba(255, 0, 0, 0) }, mods };
+            let mut g = default_gradient(c.clone(), 90.0);
+            let mut stops = to_stops(&g, &sc);
+            stops.color[0].location = 0.25;
+            g = from_stops(&stops, &g, &sc);
+            let params = gradient_json(&g);
+            let keyed = c.mods.windows(2).all(|pair| pair[0].xml_name() < pair[1].xml_name());
+            assert_eq!(params["stops"][0][1].get("mods").is_none(), keyed);
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            let id = session.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].clone();
+            session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+            session.execute("shape.fill", &json!({"gradient": params})).unwrap();
+            let state = session.active().unwrap();
+            let shapes = state.selected_shapes();
+            let Some(deckcraft_model::Fill::Gradient(actual)) = &shapes[0].fill else { panic!("the fill is a gradient") };
+            assert_eq!(actual.stops[0].pos, 0.25);
+            assert_eq!(actual.stops[0].color, c);
+            assert_eq!(sc.resolve(&actual.stops[0].color), sc.resolve(&c));
+        }
+    }
+
+    #[test]
+    fn background_gradient_uses_the_current_slides_scheme_in_master_view() {
+        use deckcraft_color::Rgba;
+        for layout in [false, true] {
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            session.execute("design.background", &json!({"gradient": {"stops": [[0, "bg1"], [1, "accent2"]]}})).unwrap();
+            session
+                .edit(|doc, sel| {
+                    let mut master = (*doc.masters[0]).clone();
+                    master.id = deckcraft_model::MasterId(master.id.0 + 1000);
+                    for l in &mut master.layouts {
+                        l.id = deckcraft_model::LayoutId(l.id.0 + 10_000);
+                    }
+                    master.theme.colors.set(SchemeSlot::Accent1, Rgba::rgba(255, 0, 0, 128));
+                    let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                    slide.layout = master.layouts[0].id;
+                    slide.color_map = Some(vec![("bg1".into(), "accent1".into())]);
+                    doc.masters.push(std::sync::Arc::new(master));
+                    Ok(())
+                })
+                .unwrap();
+            let target = if layout { json!({"master": 0, "layout": 0}) } else { json!({"master": 0}) };
+            session.execute("view.slideMaster", &target).unwrap();
+            let mut h =
+                crate::test_harness::harness_with(session, crate::Services::default(), Harness::builder().with_size(vec2(1800.0, 1500.0)), |_| {});
+            h.state_mut().ui.pane = Some("background".into());
+            h.run_steps(3);
+            let app = h.state();
+            let c = ColorRef::scheme(SchemeSlot::Bg1);
+            assert_ne!(app.edited_color_scheme().resolve(&c), app.background_color_scheme().resolve(&c));
+            assert_eq!(app.background_color_scheme().resolve(&c), Rgba::rgba(255, 0, 0, 128));
+            let shown = h.get_by_role_and_label(Role::SpinButton, "Transparency").accesskit_node().numeric_value().unwrap();
+            assert!((shown - 49.8).abs() < 0.1, "the background stop shows {shown}%");
+        }
     }
 }

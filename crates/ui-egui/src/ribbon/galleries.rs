@@ -10,49 +10,54 @@ use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 use egui::{Color32, Rect, Stroke, pos2};
 use std::sync::LazyLock;
 
+/// `#RRGGBB`, or `#RRGGBBAA` when the color is not opaque.
+fn hex_param(rgb: &deckcraft_color::Rgba) -> String {
+    if rgb.a < 255 { format!("#{}{:02X}", rgb.hex(), rgb.a) } else { format!("#{}", rgb.hex()) }
+}
+
+/// Adds `mods` to a colour parameter: one key per transform when the keys, read back in name
+/// order, give the same transforms in the same order; otherwise the ordered `"mods"` list (a
+/// repeated transform, one without a value, or transforms out of name order).
+fn insert_mods(o: &mut serde_json::Map<String, Value>, mods: &[deckcraft_color::ColorTransform]) {
+    let keyed = mods.iter().all(|m| m.value().is_some()) && mods.windows(2).all(|pair| pair[0].xml_name() < pair[1].xml_name());
+    if keyed {
+        for m in mods {
+            if let Some(v) = m.value() {
+                o.insert(m.xml_name().into(), json!(v));
+            }
+        }
+    } else {
+        o.insert("mods".into(), json!(mods));
+    }
+}
+
 /// A ColorRef as a command colour parameter.
 pub fn cref_param(c: &deckcraft_model::ColorRef) -> Value {
     match &c.base {
         deckcraft_model::ColorBase::Scheme { slot } => {
             let mut o = serde_json::Map::new();
             o.insert("scheme".into(), json!(slot.xml_name()));
-            for m in &c.mods {
-                if let Some(v) = m.value() {
-                    o.insert(m.xml_name().into(), json!(v));
-                }
-            }
+            insert_mods(&mut o, &c.mods);
             Value::Object(o)
         }
-        deckcraft_model::ColorBase::Rgb { rgb } if c.mods.is_empty() => json!(format!("#{}", rgb.hex())),
+        deckcraft_model::ColorBase::Rgb { rgb } if c.mods.is_empty() => json!(hex_param(rgb)),
         deckcraft_model::ColorBase::Rgb { rgb } => {
             let mut o = serde_json::Map::new();
-            o.insert("rgb".into(), json!(format!("#{}", rgb.hex())));
-            for m in &c.mods {
-                if let Some(v) = m.value() {
-                    o.insert(m.xml_name().into(), json!(v));
-                }
-            }
+            o.insert("rgb".into(), json!(hex_param(rgb)));
+            insert_mods(&mut o, &c.mods);
             Value::Object(o)
         }
         deckcraft_model::ColorBase::Preset { name } => {
             let mut o = serde_json::Map::new();
             o.insert("preset".into(), json!(name));
-            for m in &c.mods {
-                if let Some(v) = m.value() {
-                    o.insert(m.xml_name().into(), json!(v));
-                }
-            }
+            insert_mods(&mut o, &c.mods);
             Value::Object(o)
         }
         deckcraft_model::ColorBase::System { name, last } => {
             let mut o = serde_json::Map::new();
             o.insert("system".into(), json!(name));
-            o.insert("last".into(), json!(format!("#{}", last.hex())));
-            for m in &c.mods {
-                if let Some(v) = m.value() {
-                    o.insert(m.xml_name().into(), json!(v));
-                }
-            }
+            o.insert("last".into(), json!(hex_param(last)));
+            insert_mods(&mut o, &c.mods);
             Value::Object(o)
         }
     }

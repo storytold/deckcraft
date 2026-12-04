@@ -45,6 +45,32 @@ pub(super) fn solid_fill_transparency_percent(fill: Option<&Fill>) -> f32 {
     ((1.0 - color.alpha()) * 100.0) as f32
 }
 
+/// Percent transparency of a solid fill as drawn. `drawn` is the resolved fill, which counts a
+/// theme color's own alpha but holds it to 8 bits. When the shape's own color rounds to the same
+/// alpha byte, its exact value is used, so 50% reads as 50% and not 49.8%.
+pub(super) fn drawn_solid_transparency_percent(own: Option<&Fill>, drawn: Option<&Fill>) -> f32 {
+    let resolved = solid_fill_transparency_percent(drawn);
+    match own {
+        Some(own @ Fill::Solid { .. }) => {
+            let exact = solid_fill_transparency_percent(Some(own));
+            let byte = |percent: f32| ((100.0 - percent) * 2.55).round();
+            if !matches!(drawn, Some(Fill::Solid { .. })) || byte(exact) == byte(resolved) { exact } else { resolved }
+        }
+        _ => resolved,
+    }
+}
+
+/// Whether the Transparency slider shows. `shape.fill {transparency}` changes a solid fill (an
+/// automatic one through its effective color) and the shape's own picture fill. It leaves a
+/// picture that an automatic fill inherits as it is, so no slider shows for that.
+pub(super) fn fill_transparency_editable(own: Option<&Fill>, effective: Option<&Fill>) -> bool {
+    match own {
+        None => !matches!(effective, Some(Fill::Picture(_))),
+        Some(Fill::Solid { .. } | Fill::Picture(_)) => true,
+        Some(_) => false,
+    }
+}
+
 /// Fraction to pass to `shape.fill` when the slider moved. An unchanged value (a focus
 /// loss, or switching to another shape) is `None`, so the pane does not rewrite the fill.
 pub(super) fn fill_transparency_to_apply(shown_percent: f32, seed_percent: f32) -> Option<f64> {
@@ -109,6 +135,17 @@ fn slider(
     unit: UnitKind,
     decimals: FieldDecimals,
 ) -> Option<f64> {
+    slider_committed(ui, label, value, range, unit, decimals).filter(|shown| *shown != value)
+}
+
+fn slider_committed(
+    ui: &mut Ui,
+    label: &'static str,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+    unit: UnitKind,
+    decimals: FieldDecimals,
+) -> Option<f64> {
     let mut field = Field::new(Word::plain(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
         SliderField::new(Word::plain(label), Bind::given(value), range.clone())
             .layout(SliderFieldLayout::Inline)
@@ -116,7 +153,7 @@ fn slider(
             .field_decimals(decimals)
             .show(ui)
     });
-    field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
+    field.settle(|_, output| output.events.committed().copied()).flatten()
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {
@@ -297,14 +334,38 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             run(app, "shape.fill", params);
         });
     }
-    if !members_background && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_))) {
-        let seed = match &sh.fill {
-            Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
-            fill => solid_fill_transparency_percent(fill.as_ref()),
-        };
-        if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
-            && let Some(value) = fill_transparency_to_apply(shown as f32, seed)
-        {
+    let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_fill(&st.doc, &st.selection, s));
+    // The slider seeds from the first shape the change edits. A solid fill reads its resolved
+    // color, so a theme color's own alpha counts.
+    // A gradient or a pattern shown first has no fill-wide transparency. An inherited picture
+    // keeps its own, so the slider shows for it only when a selected shape or one in a group
+    // takes the change. The walk below runs only when the slider can show.
+    let slider_shown = !members_background && matches!(sh.fill, None | Some(Fill::Solid { .. } | Fill::Picture(_)));
+    let (mut seed, mut mixed) = (None::<f32>, false);
+    if slider_shown && let Some(st) = app.session.active() {
+        for selected in st.selected_shapes() {
+            deckcraft_model::walk(std::slice::from_ref(selected), &mut |s, _| {
+                let fill = effective(s);
+                if fill_transparency_editable(s.fill.as_ref(), fill.as_ref()) && (s.fill.is_some() || matches!(fill, Some(Fill::Solid { .. }))) {
+                    let percent = match &s.fill {
+                        Some(Fill::Picture(pf)) => ((1.0 - pf.alpha.unwrap_or(1.0)) * 100.0) as f32,
+                        own => drawn_solid_transparency_percent(own.as_ref(), fill.as_ref()),
+                    };
+                    let seed = *seed.get_or_insert(percent);
+                    mixed |= match &s.fill {
+                        Some(Fill::Picture(_)) => (percent - seed).abs() > 0.01,
+                        _ => ((100.0 - percent) * 2.55).round() != ((100.0 - seed) * 2.55).round(),
+                    };
+                }
+            });
+        }
+    }
+    if slider_shown
+        && let Some(seed) = seed
+        && let Some(shown) = slider_committed(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
+    {
+        let value = if mixed && shown.is_finite() { Some(shown.clamp(0.0, 100.0) / 100.0) } else { fill_transparency_to_apply(shown as f32, seed) };
+        if let Some(value) = value {
             run(app, "shape.fill", json!({"transparency": value}));
         }
     }
