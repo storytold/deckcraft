@@ -85,6 +85,38 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
         .craft_faces(&faces)
         .emoji(emoji)
         .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
+        .system_provider(std::sync::Arc::new(crate::uifonts::FontDbProvider))
+}
+
+pub(crate) fn build_ui_font_stack(ui_language: &str) -> craft::ui::fonts::Stack {
+    let mut stack = ui_fonts().ui_language(ui_language).stack();
+    if deckcraft_fonts::FontDb::global().generation() > 0
+        && let Some(face) = crate::uifonts::preferred_cjk_ui_face()
+    {
+        let mut data = egui::FontData::from_owned(face.data().to_vec());
+        data.index = face.index();
+        data.tweak.set_baseline_fallback(true);
+        let name = format!("runtime-cjk-{}-{}", face.id(), face.family);
+        let proportional = craft::ui::fonts::FontRef::proportional();
+        let prop_chain = stack.chain(&proportional);
+        let prop_idx = if ui_language.starts_with("zh") {
+            prop_chain.iter().position(|n| n.contains("BIZ UDPGothic")).unwrap_or(1.min(prop_chain.len()))
+        } else {
+            1.min(prop_chain.len())
+        };
+        stack.insert(&proportional, prop_idx, &name, data.clone());
+        let semibold = craft::ui::fonts::FontRef::named(craft::ui::fonts::SEMIBOLD);
+        let semi_chain = stack.chain(&semibold);
+        if !semi_chain.is_empty() {
+            let semi_idx = if ui_language.starts_with("zh") {
+                semi_chain.iter().position(|n| n.contains("BIZ UDPGothic")).unwrap_or(1.min(semi_chain.len()))
+            } else {
+                1.min(semi_chain.len())
+            };
+            stack.insert(&semibold, semi_idx, &name, data);
+        }
+    }
+    stack
 }
 
 impl SlideApp {
@@ -95,6 +127,9 @@ impl SlideApp {
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
+        if deckcraft_fonts::FontDb::global().generation() > 0 {
+            build_ui_font_stack(host.language_code()).install(ctx);
+        }
         host.clone().install(ctx);
 
         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
@@ -128,7 +163,7 @@ impl SlideApp {
         let saved = store.get().clone().sanitized();
         let mut session = Session::default();
         session.prefs = saved.prefs;
-        let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
+        let catalog = catalog::build(&session, 1, &host).map_err(AppError::Catalog)?;
         let wake_ctx = ctx.clone();
         let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
         let intake = intake.or_else(|| Some(craft::platform::open::FileIntake::new(wake.clone()).0));
@@ -147,6 +182,7 @@ impl SlideApp {
             palette_state: Default::default(),
             guide_selection: Default::default(),
             catalog,
+            catalog_gen: 1,
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
@@ -186,6 +222,8 @@ impl SlideApp {
             status: None,
             opening: None,
             fonts_noted: Default::default(),
+            fonts_gen: deckcraft_fonts::FontDb::global().generation(),
+            language_synced_gen: None,
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
             eyedropper: None,
@@ -251,6 +289,54 @@ impl SlideApp {
             self.start_pending_update();
             self.cleanup_print_previews();
         }
+    }
+
+    /// Reinstalls the runtime UI font stack after language changes or new fonts arrive.
+    pub(crate) fn reinstall_ui_fonts(&self, ctx: &egui::Context) {
+        build_ui_font_stack(self.host.language_code()).install(ctx);
+    }
+
+    /// Resolves which UI language should be active based on user preference, browser language,
+    /// and loaded CJK glyph coverage.
+    pub(crate) fn desired_language(&self) -> &'static str {
+        let pick = |candidate: &str| {
+            if candidate == "zh-hans" && crate::i18n::can_display("zh-hans") { "zh-hans" } else { "en" }
+        };
+        if let Some(explicit) = self.ui.language.as_deref().and_then(crate::i18n::normalize_language) {
+            return pick(explicit);
+        }
+        if let Some(browser) = self.services.browser_language.as_deref().and_then(crate::i18n::normalize_language) {
+            return pick(browser);
+        }
+        if let Some(i18n) = self.host.i18n() {
+            let sys = i18n.code(i18n.system_lang());
+            if let Some(code) = crate::i18n::normalize_language(sys) {
+                return pick(code);
+            }
+        }
+        "en"
+    }
+
+    /// Switches the host catalog language when user preference or CJK font coverage changes.
+    pub(crate) fn sync_language(&mut self, ctx: &egui::Context) {
+        let Some(i18n) = self.host.i18n_shared().cloned() else {
+            self.language_synced_gen = Some(self.fonts_gen);
+            return;
+        };
+        let target = self.desired_language();
+        self.language_synced_gen = Some(self.fonts_gen);
+        if self.host.language_code() == target {
+            return;
+        }
+        let lang = i18n.from_code(target).unwrap_or(craft::i18n::Lang::EN);
+        self.host = self.host.with_lang(lang);
+        self.host.clone().install(ctx);
+        self.catalog_gen = self.catalog_gen.wrapping_add(1);
+        if let Ok(catalog) = catalog::build(&self.session, self.catalog_gen, &self.host) {
+            self.catalog = catalog;
+        }
+        self.reinstall_ui_fonts(ctx);
+        ctx.request_repaint();
     }
 
     /// Displays a transient message in the status bar.
@@ -374,6 +460,21 @@ impl SlideApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         if !Self::root_viewport_admitted(ctx) {
             return;
+        }
+        for msg in self.services.status_inbox.drain() {
+            self.set_status(crate::i18n::message(&self.host, &msg));
+            ctx.request_repaint();
+        }
+        let fonts_gen = deckcraft_fonts::FontDb::global().generation();
+        if fonts_gen != self.fonts_gen {
+            self.fonts_gen = fonts_gen;
+            self.picture.invalidate();
+            self.language_synced_gen = None;
+            self.reinstall_ui_fonts(ctx);
+            ctx.request_repaint();
+        }
+        if self.language_synced_gen != Some(self.fonts_gen) {
+            self.sync_language(ctx);
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {

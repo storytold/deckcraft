@@ -2685,6 +2685,7 @@ version = "0.20.0"
 dependencies = [
  "craft",
  "deckcraft-engine",
+ "deckcraft-fonts",
  "deckcraft-ui-egui",
  "eframe",
  "egui",

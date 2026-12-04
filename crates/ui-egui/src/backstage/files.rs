@@ -9,7 +9,7 @@ use craft::ui::contract::{
 use craft::ui::display::{Divider, Picture, PictureSize, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
-use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::env::{Word, with_env};
 
 use craft::ui::sections::{HeaderStrength, Section};
 use craft::ui::shell::{RecentFile, RecentList, RecentRemove, StartAction};
@@ -194,17 +194,17 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
         let _ = Text::new("DeckCraft").role(TypeRole::Display).show(ui);
     });
     // Plain page headings, as the New page's, with the link to the rest at their end.
-    let heading = |title: &'static str| Section::fixed(title).strength(HeaderStrength::Heading).quiet_header();
+    let heading = |title: &'static str| Section::fixed(Word::plain(title)).strength(HeaderStrength::Heading).quiet_header();
     heading("New")
         .controls(|ui, _| {
-            if clicked(&Link::new("More themes").show(ui)) {
+            if clicked(&Link::new(Word::plain("More themes")).show(ui)) {
                 out.page = Some(Page::New);
             }
         })
         .show(ui, |ui, _| show_tiles(app, ui, "New presentations", &theme_tiles("", 5, true), THEME_ZOOM));
     heading("Templates")
         .controls(|ui, _| {
-            if clicked(&Link::new("More templates").show(ui)) {
+            if clicked(&Link::new(Word::plain("More templates")).show(ui)) {
                 out.page = Some(Page::New);
             }
         })
@@ -216,11 +216,13 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
         .max_recent(8)
         .empty(empty)
         .controls(|ui, _| {
-            let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query)).placeholder("Search for a file").show(ui);
+            let _ = TextField::search(Word::plain("Search for a file"), Bind::bound(&mut bs.query))
+                .placeholder(Word::plain("Search for a file"))
+                .show(ui);
         })
         .show(ui);
     recent_actions(app, shown.actions);
-    if app.ui.recent.len() > 8 && clicked(&Link::new("More presentations").show(ui)) {
+    if app.ui.recent.len() > 8 && clicked(&Link::new(Word::plain("More presentations")).show(ui)) {
         out.page = Some(Page::Open);
     }
     let _ = Link::new("Join the ArtCraft community on Discord").url(deckcraft_engine::links::DISCORD).show(ui);
@@ -268,15 +270,15 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             let places = [Place::Recent, Place::Browse];
             let source = keyed(&places, |place: &Place| *place);
             let shown = in_places(ui, |ui| {
-                List::new("Open from")
+                List::new(Word::plain("Open from"))
                     .select(SelectMode::Single)
                     .selection(Bind::given(Selection::single(Place::Recent)))
                     .activate(ActivateOn::Click)
                     .sizing(Sizing::FillWidth)
                     .natural_height(true)
                     .show_items(ui, &source, &mut |place, _| match place {
-                        Place::Recent => ListRow::new("Recent").icon(Icon::Recent.id().into()),
-                        Place::Browse => ListRow::new("Browse").icon(Icon::OpenFolder.id().into()),
+                        Place::Recent => ListRow::new(Word::plain("Recent")).icon(Icon::Recent.id().into()),
+                        Place::Browse => ListRow::new(Word::plain("Browse")).icon(Icon::OpenFolder.id().into()),
                     })
             });
             for event in shown.events {
@@ -284,7 +286,7 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                     let _ = app.run("app.openDialog", json!({}));
                 }
             }
-            if app.session.recovery_dir.is_some() && clicked(&Button::new("Recover Unsaved Presentations").show(ui)) {
+            if app.session.recovery_dir.is_some() && clicked(&Button::new(Word::plain("Recover Unsaved Presentations")).show(ui)) {
                 match app.run("file.recovery.open", json!({})) {
                     Ok(value) if value.get("opened").and_then(Value::as_array).is_some_and(|opened| opened.is_empty()) => {
                         app.set_status("There are no unsaved presentations to recover");
@@ -298,8 +300,8 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             // A search box keeps one width while its query changes, as production's does, not its text's.
             Row::new().show(ui, |ui, _| {
                 Stack::new().least_width(LeastWidth::Palette).show(ui, |ui, _| {
-                    let _ = TextField::search("Search for a file", Bind::bound(&mut bs.query))
-                        .placeholder("Search for a file")
+                    let _ = TextField::search(Word::plain("Search for a file"), Bind::bound(&mut bs.query))
+                        .placeholder(Word::plain("Search for a file"))
                         .sizing(Sizing::FillWidth)
                         .show(ui);
                 });
@@ -307,7 +309,7 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             let files = recent_files(app, &bs.query);
             let shown = RecentList::new(&files)
                 .remove(RecentRemove::Always)
-                .heading("Presentations")
+                .heading(Word::plain("Presentations"))
                 .heading_sections()
                 .empty(recent_empty(&bs.query))
                 .show(ui);

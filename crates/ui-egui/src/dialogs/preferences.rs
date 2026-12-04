@@ -30,6 +30,8 @@ use crate::state::Brightness;
 pub(crate) struct PrefDraft {
     dark: bool,
     ui_scale: f64,
+    #[serde(default)]
+    language: String,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
     smart_guides: bool,
@@ -81,6 +83,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
         ui_scale: f64::from(app.ui.ui_scale),
+        language: app.ui.language.as_deref().and_then(crate::i18n::normalize_language).unwrap_or("auto").to_string(),
         units: prefs.units,
         smart_guides: prefs.smart_guides,
         snap_to_grid: prefs.snap_to_grid,
@@ -107,6 +110,11 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     let scale = draft.ui_scale as f32;
     if app.ui.ui_scale != scale {
         app.ui.ui_scale = scale;
+    }
+    let language = crate::i18n::normalize_language(&draft.language).map(str::to_owned);
+    if app.ui.language != language {
+        app.ui.language = language;
+        app.language_synced_gen = None;
     }
     let prefs = &mut app.session.prefs;
     macro_rules! assign {
@@ -204,44 +212,58 @@ struct PreferencesDialog {
     applied: Option<PrefDraft>,
     scale_shown: f64,
     autocorrect: Option<AutoCorrectForm>,
+    has_system_fonts: bool,
+    show_zh_hans: bool,
+    host: craft::host::Host,
     actions: Vec<Value>,
 }
 
 impl PreferencesModel for PreferencesDialog {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let d = &self.draft;
-        let general = GroupSpec::new(
-            Some("General"),
-            vec![
-                RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
-                RowSpec::new("uiScale", "Interface size", RowKind::Custom),
-                RowSpec::new(
-                    "units",
-                    "Measurement units",
-                    RowKind::choice(
-                        match d.units {
-                            Unit::Inches => "inches",
-                            Unit::Centimeters => "centimeters",
-                            Unit::Points => "points",
-                            Unit::Pixels => "pixels",
-                        },
-                        vec![Entry::new("inches", "Inches"), Entry::new("centimeters", "Centimeters")],
-                    ),
-                )
-                .pills(true),
-            ],
-        );
+        let mut lang_entries = vec![Entry::new("auto", Word::plain("Automatic (System)")), Entry::new("en", "English")];
+        if self.show_zh_hans || d.language == "zh-hans" {
+            lang_entries.push(Entry::new("zh-hans", "简体中文"));
+        }
+        let mut general_rows = vec![
+            RowSpec::new("dark", crate::i18n::translate(&self.host, "Dark appearance"), RowKind::Bool(d.dark)),
+            RowSpec::new("uiScale", crate::i18n::translate(&self.host, "Interface size"), RowKind::Custom),
+            RowSpec::new("language", crate::i18n::translate(&self.host, "Interface language"), RowKind::choice(&d.language, lang_entries)),
+            RowSpec::new(
+                "units",
+                crate::i18n::translate(&self.host, "Measurement units"),
+                RowKind::choice(
+                    match d.units {
+                        Unit::Inches => "inches",
+                        Unit::Centimeters => "centimeters",
+                        Unit::Points => "points",
+                        Unit::Pixels => "pixels",
+                    },
+                    vec![Entry::new("inches", Word::plain("Inches")), Entry::new("centimeters", Word::plain("Centimeters"))],
+                ),
+            )
+            .pills(true),
+        ];
+        if self.has_system_fonts {
+            general_rows.push(RowSpec::new("systemFonts", crate::i18n::translate(&self.host, "Fonts"), RowKind::Custom));
+        }
+        let general = GroupSpec::new(Some(crate::i18n::translate(&self.host, "General")), general_rows);
         let editing = GroupSpec::new(
-            Some("Editing"),
+            Some(crate::i18n::translate(&self.host, "Editing")),
             vec![
-                RowSpec::new("smartGuides", "Show smart guides", RowKind::Bool(d.smart_guides)),
-                RowSpec::new("snapToGrid", "Snap objects to grid", RowKind::Bool(d.snap_to_grid)),
-                RowSpec::new("smartQuotes", "Replace straight quotes with smart quotes", RowKind::Bool(d.smart_quotes)),
-                RowSpec::new("autocorrect", "AutoCorrect as you type", RowKind::CustomRows).keywords("AutoCorrect Options"),
-                RowSpec::new("author", "Your name (comments)", RowKind::Text(&d.author)),
+                RowSpec::new("smartGuides", crate::i18n::translate(&self.host, "Show smart guides"), RowKind::Bool(d.smart_guides)),
+                RowSpec::new("snapToGrid", crate::i18n::translate(&self.host, "Snap objects to grid"), RowKind::Bool(d.snap_to_grid)),
+                RowSpec::new(
+                    "smartQuotes",
+                    crate::i18n::translate(&self.host, "Replace straight quotes with smart quotes"),
+                    RowKind::Bool(d.smart_quotes),
+                ),
+                RowSpec::new("autocorrect", crate::i18n::translate(&self.host, "AutoCorrect as you type"), RowKind::CustomRows)
+                    .keywords("AutoCorrect Options"),
+                RowSpec::new("author", crate::i18n::translate(&self.host, "Your name (comments)"), RowKind::Text(&d.author)),
             ],
         );
-        let mut page = PageSpec::new("preferences", "Preferences", Vec::new()).resettable(false);
+        let mut page = PageSpec::new("preferences", crate::i18n::translate(&self.host, "Preferences"), Vec::new()).resettable(false);
         page.groups = vec![general, editing];
         vec![page]
     }
@@ -283,6 +305,12 @@ impl PreferencesModel for PreferencesDialog {
                     }
                 });
                 before != self.draft.autocorrect
+            }
+            "systemFonts" => {
+                if Button::new(Word::plain("Load System Installed Fonts")).show(ui).clicks > 0 {
+                    self.actions.push(json!({ "loadSystemFonts": true }));
+                }
+                false
             }
             _ => false,
         }
@@ -403,6 +431,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
     pump(app, ctx, host);
     if host.get_mut::<PreferencesDialog>().is_none() {
         let draft = of(app);
+        let show_zh_hans = crate::i18n::can_display("zh-hans") || draft.language == "zh-hans";
         app.dialogs.preferences_opening = Some(draft.clone());
         host.open(PreferencesDialog {
             state: PreferencesState::default(),
@@ -411,6 +440,9 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
             scale_shown: draft.ui_scale,
             draft,
             autocorrect: None,
+            has_system_fonts: app.services.load_system_fonts.is_some(),
+            show_zh_hans,
+            host: app.host.clone(),
             actions: Vec::new(),
         });
     }
@@ -430,8 +462,18 @@ pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut Dia
 }
 
 /// Applies live settings and restores opening values for every external or window Cancel path.
-pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
+pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
+    if let Some(dialog) = host.get_mut::<PreferencesDialog>() {
+        dialog.host = app.host.clone();
+        dialog.show_zh_hans = crate::i18n::can_display("zh-hans") || dialog.draft.language == "zh-hans";
+    }
     for action in host.take_actions(dialog_id("preferences")) {
+        if action.get("loadSystemFonts").and_then(Value::as_bool) == Some(true) {
+            if let Err(error) = app.run("font.loadSystem", json!({})) {
+                app.set_status(error);
+            }
+            continue;
+        }
         match app.run("text.autocorrect", action) {
             Ok(reply) => {
                 if let Some(form) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.autocorrect.as_mut()) {
@@ -460,5 +502,8 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
             }
             _ => {}
         }
+    }
+    if app.language_synced_gen.is_none() {
+        app.sync_language(ctx);
     }
 }

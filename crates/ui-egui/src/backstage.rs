@@ -10,6 +10,7 @@
 use craft::menu::ribbon::{BackLook, BackstageEntry, BackstageEvent, BackstageView};
 use craft::ui::contract::{BodyCx, Show as _};
 use craft::ui::display::Text;
+use craft::ui::runtime::env::Word;
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -294,8 +295,8 @@ fn view_entries(group: Vec<Nav>) -> Vec<BackstageEntry<'static, Nav>> {
     group
         .into_iter()
         .map(|nav| match nav {
-            Nav::Page(_) => BackstageEntry::page(nav, nav.label(), nav.icon().id()),
-            _ => BackstageEntry::action(nav, nav.label(), nav.icon().id()),
+            Nav::Page(_) => BackstageEntry::page(nav, Word::plain(nav.label()), nav.icon().id()),
+            _ => BackstageEntry::action(nav, Word::plain(nav.label()), nav.icon().id()),
         })
         .collect()
 }
@@ -323,7 +324,7 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .bottom(&bottom)
         .focus_shown(focus_shown);
     if bs.page != Page::Home {
-        view = view.heading(bs.page.label());
+        view = view.heading(Word::plain(bs.page.label()));
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {

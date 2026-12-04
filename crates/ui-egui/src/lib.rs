@@ -19,6 +19,7 @@ pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
 pub mod flavor;
+pub mod i18n;
 pub mod icons;
 pub mod media;
 pub mod menus;
@@ -65,7 +66,7 @@ pub use panels as panes;
 pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
 pub use platform::Platform;
 pub use ribbon::qat;
-pub use services::Services;
+pub use services::{Services, StatusInbox};
 use state::FilePlace;
 pub use state::{Brightness, RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};
 
@@ -138,6 +139,7 @@ pub struct SlideApp {
     /// Guide selection scoped to the active document and its guide list.
     pub(crate) guide_selection: canvas::guides::GuideSelection,
     catalog: craft::ui::runtime::commands::AppCatalog,
+    catalog_gen: u64,
     injected_target: Option<InputTarget>,
     /// The frame a trackpad twist last turned the selection in; a repeat pass of that frame carries no
     /// twist and must not end the gesture.
@@ -209,6 +211,8 @@ pub struct SlideApp {
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
+    fonts_gen: u64,
+    language_synced_gen: Option<u64>,
     /// Frame and picture rendering measurements.
     pub perf: Perf,
     show_instance: u64,

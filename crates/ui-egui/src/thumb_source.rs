@@ -72,7 +72,13 @@ impl ThumbSource<ThumbKey> for DeckThumbs {
 
     fn revision(&self, key: &ThumbKey, _request: &ThumbRequest) -> Revision {
         let Some(Inputs { slide, master }) = self.inputs(key) else { return Revision::new(0) };
-        Revision::of(&(key, slide.map(|slide| Arc::as_ptr(slide) as usize), master.map(|master| Arc::as_ptr(master) as usize), self.grayscale))
+        Revision::of(&(
+            key,
+            slide.map(|slide| Arc::as_ptr(slide) as usize),
+            master.map(|master| Arc::as_ptr(master) as usize),
+            self.grayscale,
+            deckcraft_fonts::FontDb::global().generation(),
+        ))
     }
 
     fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {

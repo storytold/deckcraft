@@ -75,6 +75,14 @@ pub fn faces_for_text(
 }
 
 impl UiFonts {
+    /// Drops remembered character lookups so fonts installed at runtime are re-queried.
+    pub fn reset(&mut self) {
+        self.faces.clear();
+        self.seen.clear();
+        self.doc = None;
+        self.changed = true;
+    }
+
     /// Look at `text` the interface is about to draw; borrow faces for what it can't draw.
     pub fn note(&mut self, ctx: &egui::Context, text: &str) {
         if !text.chars().any(|c| wanted(c) && !self.seen.contains(&c)) {
@@ -130,6 +138,32 @@ impl UiFonts {
         crate::theme::install_fonts_with(ctx, &self.faces);
         ctx.request_repaint();
         true
+    }
+}
+
+/// Best already-loaded non-colour face covering Simplified Chinese (`'简'`) for UI labels and fallback.
+pub(crate) fn preferred_cjk_ui_face() -> Option<Arc<FontFace>> {
+    FontDb::global().loaded_fallback_face('简', |face| accepts_face(face.data().len(), face.is_color()))
+}
+
+/// Dynamic `egui::FontProvider` backed by `FontDb::global()` so runtime-loaded web fonts
+/// (IndexedDB shared store, host manifest, local OS fonts) and native installed fonts
+/// resolve missing glyphs on demand without copying every installed face into `FontDefinitions` upfront.
+pub(crate) struct FontDbProvider;
+
+impl egui::FontProvider for FontDbProvider {
+    fn font_for(&self, request: &egui::FallbackRequest<'_>) -> Option<egui::FontInsert> {
+        let first = request.cluster.chars().next()?;
+        let face = FontDb::global().fallback_for_filtered(first, u32::MAX, |f| accepts_face(f.data().len(), f.is_color()))?;
+        let mut data = egui::FontData::from_owned(face.data().to_vec());
+        data.index = face.index();
+        data.tweak.set_baseline_fallback(true);
+        let name = format!("fontdb-{}-{}-{}", face.id(), face.family, face.style);
+        Some(egui::FontInsert::new(
+            &name,
+            data,
+            vec![egui::InsertFontFamily { family: request.family.clone(), priority: egui::FontPriority::Lowest }],
+        ))
     }
 }
 
@@ -251,5 +285,14 @@ mod tests {
         let t = ui_text(s.doc().unwrap());
         assert!(t.contains("한국어 제목") && t.contains("発表者ノート"), "{t}");
         assert!(t.starts_with(&s.doc().unwrap().title()));
+    }
+
+    #[test]
+    fn fontdb_provider_resolves_fallback_for_loaded_latin_glyph() {
+        use egui::FontProvider as _;
+        let provider = FontDbProvider;
+        let fam = egui::FontFamily::Proportional;
+        let got = provider.font_for(&egui::FallbackRequest { cluster: "A", family: &fam });
+        assert!(got.is_some());
     }
 }

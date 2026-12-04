@@ -1,7 +1,7 @@
 //! Document font shaping and outlines over the shared font catalogue.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
@@ -357,12 +357,40 @@ impl FontFace {
     }
 }
 
+/// Maximum size of a single runtime-installed font file (64 MiB).
+pub const MAX_RUNTIME_FONT_BYTES: usize = 64 << 20;
+
+/// Returns `true` when `name` ends with a TrueType or OpenType font extension.
+pub fn is_font_file_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc") || lower.ends_with(".otc")
+}
+
+/// Failure when validating or installing a runtime font file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontInstallError {
+    TooLarge,
+    Invalid,
+}
+
+impl std::fmt::Display for FontInstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => write!(f, "font file exceeds {} MiB limit", MAX_RUNTIME_FONT_BYTES >> 20),
+            Self::Invalid => write!(f, "invalid or empty font file"),
+        }
+    }
+}
+
+impl std::error::Error for FontInstallError {}
+
 /// Process-wide font database.
 pub struct FontDb {
     faces: RwLock<Vec<Arc<FontFace>>>,
     outlines: Mutex<OutlineCache>,
     catalog: Arc<Catalog>,
     scope: CatalogScope,
+    generation: AtomicU64,
     /// Families (lower case) whose cataloged files have all been loaded: a family's files load
     /// together, so a lookup never settles for the one face another name loaded ("Segoe UI
     /// Semibold" loads a face of the family "Segoe UI").
@@ -744,6 +772,7 @@ impl FontDb {
             outlines: Mutex::new(OutlineCache::default()),
             catalog,
             scope,
+            generation: AtomicU64::new(0),
             loaded_families: Mutex::new((0, std::collections::HashSet::new())),
             #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
@@ -811,6 +840,40 @@ impl FontDb {
         v.into_iter().map(|t| t.2).collect()
     }
 
+    /// Monotonic counter incremented whenever faces are added or the font catalogue changes.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Validate and install a runtime font file (TTF/OTF/TTC/OTC bytes).
+    /// Returns the number of newly added faces (0 if all faces were already available).
+    pub fn add_font_checked(&self, bytes: Vec<u8>) -> Result<usize, FontInstallError> {
+        if bytes.is_empty() {
+            return Err(FontInstallError::Invalid);
+        }
+        if bytes.len() > MAX_RUNTIME_FONT_BYTES {
+            return Err(FontInstallError::TooLarge);
+        }
+        if !crate::sfnt_or_collection(&bytes) || skrifa::FontRef::from_index(&bytes, 0).is_err() {
+            return Err(FontInstallError::Invalid);
+        }
+        Ok(self.add_font(bytes))
+    }
+
+    /// Returns `true` when already-loaded non-colour faces cover every non-whitespace character in `sample`.
+    pub fn covers_loaded_text(&self, sample: &str) -> bool {
+        let faces = self.read_faces();
+        sample.chars().filter(|c| !c.is_whitespace()).all(|c| faces.iter().any(|f| !f.is_color() && f.covers(c)))
+    }
+
+    /// Returns `true` when non-colour faces (including lazy native system fallbacks) cover `sample`.
+    pub fn covers_text(&self, sample: &str) -> bool {
+        if self.covers_loaded_text(sample) {
+            return true;
+        }
+        sample.chars().filter(|c| !c.is_whitespace()).all(|c| self.fallback_for_filtered(c, u32::MAX, |f| !f.is_color()).is_some())
+    }
+
     /// Add a user font (TTF/OTF/TTC bytes). Returns the number of faces added (0 if unparseable or
     /// every face was already present).
     pub fn add_font(&self, bytes: Vec<u8>) -> usize {
@@ -848,6 +911,9 @@ impl FontDb {
                 added += 1;
             }
         }
+        if added > 0 {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
         added
     }
 
@@ -877,6 +943,7 @@ impl FontDb {
             (self.catalog.generation(), std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]
         self.refresh_misses(true);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Load the files of the installed `family` (faces already loaded are kept). Returns whether
@@ -1131,6 +1198,11 @@ impl FontDb {
         None
     }
 
+    /// A covering face already loaded into memory (never scans system directories on disk).
+    pub fn loaded_fallback_face(&self, c: char, accept: impl Fn(&FontFace) -> bool) -> Option<Arc<FontFace>> {
+        self.loaded_fallback_filtered(c, u32::MAX, &accept)
+    }
+
     fn loaded_fallback(&self, c: char, exclude: u32) -> Option<Arc<FontFace>> {
         self.loaded_fallback_filtered(c, exclude, &|_| true)
     }
@@ -1138,7 +1210,7 @@ impl FontDb {
     fn loaded_fallback_filtered(&self, c: char, exclude: u32, accept: &impl Fn(&FontFace) -> bool) -> Option<Arc<FontFace>> {
         let faces = self.read_faces();
         let mut order: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.id != exclude).collect();
-        order.sort_by_key(|f| (!f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32));
+        order.sort_by_key(|f| (fallback_family_rank(&f.family), f.italic, (f.weight - 400.0).abs() as i32));
         order.into_iter().find(|f| f.covers(c) && accept(f)).cloned()
     }
 
@@ -1217,13 +1289,13 @@ impl FontDb {
         // usual fallback families in order, then any other.
         let rank = |f: &FontFace| {
             if f.family.contains("Symbol") {
-                return 0;
+                return 0usize;
             }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(i) = SYSTEM_FALLBACKS.iter().position(|s| s.eq_ignore_ascii_case(&f.family)) {
                 return i + 1;
             }
-            1000
+            usize::from(fallback_family_rank(&f.family)) + 100
         };
         let pick = |db: &FontDb| {
             let faces = db.read_faces();
@@ -1389,6 +1461,63 @@ impl OutlinePen for FlipPen {
             self.path.close_path();
         }
     }
+}
+
+/// Rank loaded fallback families so UI and document fallbacks prefer clean Sans CJK faces
+/// over handwritten, fangsong, serif, or monospace faces when several families cover a glyph.
+pub(crate) fn fallback_family_rank(family: &str) -> u8 {
+    if family.eq_ignore_ascii_case(FALLBACK_FAMILY) {
+        return 0;
+    }
+    const PREFERRED_CJK_UI: &[&str] = &[
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Microsoft YaHei",
+        "Microsoft YaHei UI",
+        "Heiti SC",
+        "STHeiti",
+        "WenQuanYi Micro Hei",
+        "Noto Sans SC",
+        "HarmonyOS Sans SC",
+        "MiSans",
+        "Alibaba PuHuiTi",
+        "Sarasa UI SC",
+        "Sarasa Gothic SC",
+        "BIZ UDPGothic",
+        "Yu Gothic UI",
+        "Meiryo",
+        "Malgun Gothic",
+        "Apple SD Gothic Neo",
+    ];
+    if PREFERRED_CJK_UI.iter().any(|name| family.eq_ignore_ascii_case(name)) {
+        return 1;
+    }
+    if is_monospace_family(family) {
+        return 4;
+    }
+    const PREFERRED_SANS: &[&str] = &[
+        "Noto Sans",
+        "Noto Sans Arabic",
+        "Noto Sans Hebrew",
+        "Liberation Sans",
+        "Carlito",
+        "DejaVu Sans",
+        "Helvetica Neue",
+        "Arial",
+        "Segoe UI",
+        "NanumGothic",
+    ];
+    let lower = family.to_ascii_lowercase();
+    if PREFERRED_SANS.iter().any(|name| family.eq_ignore_ascii_case(name))
+        || lower.contains("sans")
+        || lower.contains("gothic")
+        || lower.contains("hei")
+    {
+        return 2;
+    }
+    3
 }
 
 #[cfg(test)]
@@ -1605,5 +1734,48 @@ mod font_dir_tests {
             assert_fixture_discovered_after_rescan(env.clone(), &root.join(directory));
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod runtime_font_tests {
+    use super::*;
+
+    #[test]
+    fn is_font_file_name_accepts_sfnt_extensions() {
+        assert!(is_font_file_name("NotoSansCJKsc-Regular.otf"));
+        assert!(is_font_file_name("PingFang.ttc"));
+        assert!(is_font_file_name("ARIAL.TTF"));
+        assert!(is_font_file_name("SourceHan.otc"));
+        assert!(!is_font_file_name("manifest.json"));
+        assert!(!is_font_file_name("deck.pptx"));
+    }
+
+    #[test]
+    fn add_font_checked_bumps_generation_and_validates_input() {
+        let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+        let db = FontDb::with_catalog(catalog, CatalogScope::Isolated);
+        let gen0 = db.generation();
+        assert_eq!(db.add_font_checked(Vec::new()), Err(FontInstallError::Invalid));
+        assert_eq!(db.add_font_checked(b"not a font".to_vec()), Err(FontInstallError::Invalid));
+        assert_eq!(db.generation(), gen0);
+
+        let bytes = include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec();
+        let added = db.add_font_checked(bytes.clone());
+        assert!(matches!(added, Ok(n) if n > 0));
+        let gen1 = db.generation();
+        assert!(gen1 > gen0);
+
+        assert_eq!(db.add_font_checked(bytes), Ok(0));
+        assert_eq!(db.generation(), gen1);
+    }
+
+    #[test]
+    fn fallback_ranking_prefers_sans_cjk_over_kai_and_serif() {
+        assert!(fallback_family_rank("Inter") < fallback_family_rank("Noto Sans CJK SC"));
+        assert!(fallback_family_rank("Noto Sans CJK SC") < fallback_family_rank("Noto Sans"));
+        assert!(fallback_family_rank("Noto Sans") < fallback_family_rank("LXGW WenKai Lite"));
+        assert!(fallback_family_rank("PingFang SC") < fallback_family_rank("Zhuque Fangsong"));
+        assert!(fallback_family_rank("Zhuque Fangsong") < fallback_family_rank("Liberation Mono"));
     }
 }
