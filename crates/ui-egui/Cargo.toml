@@ -23,6 +23,8 @@ deckcraft-media = { workspace = true }
 deckcraft-matte = { workspace = true }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 ttf-parser = "0.25"
+craft-i18n = { workspace = true }
+sys-locale = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

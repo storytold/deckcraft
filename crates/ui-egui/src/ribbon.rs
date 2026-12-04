@@ -147,7 +147,8 @@ pub(crate) fn tabs(app: &SlideApp) -> Vec<RibbonTab<TabKey>> {
     tab_entries(app)
         .into_iter()
         .map(|entry| {
-            let tab = RibbonTab::new(entry.key, entry.label);
+            // `entry.key` is the tab's saved id; only its caption follows the interface language.
+            let tab = RibbonTab::new(entry.key, tl!(entry.label));
             if entry.contextual { tab.contextual() } else { tab }
         })
         .collect()
@@ -170,7 +171,7 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
     let Some(cmd) = &request.command else { return };
     let remove = items.iter().any(|item| item.same(&cmd.id, &cmd.params));
     let label = if remove { "Remove from Quick Access Toolbar" } else { "Add to Quick Access Toolbar" };
-    if MenuItem::new(label).show(ui).ran {
+    if MenuItem::new(tl!(label)).show(ui).ran {
         let resolved = commands::resolve(ui.ctx(), cmd.clone());
         let icon = resolved
             .icon
@@ -182,7 +183,8 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
             remove,
             id: cmd.id.clone(),
             params: cmd.params.clone(),
-            label: resolved.label.replace('\n', " "),
+            // The catalogue's English label: a command's state may title it in the interface language.
+            label: resolved.catalog_label.as_deref().unwrap_or(&resolved.label).replace('\n', " "),
             icon: icon.name().into(),
         });
     }
@@ -234,8 +236,13 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         app.ui.ribbon_collapsed = collapsed;
     }
     if let Some(pick) = pick {
-        let action = if pick.remove { "remove" } else { "add" };
-        let _ = qat::command(app, &json!({action: pick.id, "params": pick.params, "label": pick.label, "icon": pick.icon}));
+        if pick.remove {
+            let _ = qat::command(app, &json!({"remove": pick.id, "params": pick.params}));
+        } else {
+            // A ribbon caption is an English interface string, not the caller's own text, so the
+            // toolbar shows it in the current language.
+            let _ = qat::add(app, &pick.id, &pick.params, Some((pick.label, false)), Icon::from_name(&pick.icon));
+        }
     }
     // A click on a tab comes back as the shown tab; `picked` is the overflow menu's choice.
     if let Some(key) = output.picked.or(output.shown) {

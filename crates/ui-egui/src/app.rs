@@ -403,6 +403,15 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+        // The language every label this pass draws is looked up in (Preferences › Language).
+        let lang = crate::i18n::Lang::from_pref(&self.ui.language);
+        crate::i18n::set_current(lang);
+        // craft-ui draws its own words and `Word` labels in the host's language: a new host on a switch.
+        let host_lang = crate::i18n::host_lang(lang);
+        if self.host.i18n().is_some() && self.host.lang() != host_lang {
+            self.host = self.host.with_lang(host_lang);
+            self.host.clone().install(&ctx);
+        }
         let started = craft::platform::clock::monotonic_ms();
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
@@ -470,7 +479,7 @@ impl SlideApp {
                 &entries,
                 &craft::ui::menu::search::Synonyms::of(&view.words::<craft::ui::menu::search::SearchWords>()),
             );
-            let out = craft::ui::patterns::panels::CommandPalette::new("Command Palette", &entries, &index, Bind::bound(&mut self.palette_open))
+            let out = craft::ui::patterns::panels::CommandPalette::new(tl!("Command Palette"), &entries, &index, Bind::bound(&mut self.palette_open))
                 .state(Bind::bound(&mut self.palette_state))
                 .recents(Bind::bound(&mut self.palette_recents))
                 .show(ui);
