@@ -142,7 +142,7 @@ pub(crate) fn tabs(app: &SlideApp) -> Vec<RibbonTab<TabKey>> {
     tab_entries(app)
         .into_iter()
         .map(|entry| {
-            let tab = RibbonTab::new(entry.key, entry.label);
+            let tab = RibbonTab::new(entry.key, craft::i18n::Word::plain(entry.label));
             if entry.contextual { tab.contextual() } else { tab }
         })
         .collect()
@@ -165,7 +165,7 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
     let Some(cmd) = &request.command else { return };
     let remove = items.iter().any(|item| item.same(&cmd.id, &cmd.params));
     let label = if remove { "Remove from Quick Access Toolbar" } else { "Add to Quick Access Toolbar" };
-    if MenuItem::new(label).show(ui).ran {
+    if MenuItem::new(craft::i18n::Word::plain(label)).show(ui).ran {
         let resolved = commands::resolve(ui.ctx(), cmd.clone());
         let icon = resolved
             .icon

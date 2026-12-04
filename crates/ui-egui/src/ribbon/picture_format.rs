@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 
 /// Opens the picture adjustment, style, border, crop and size groups.
 pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("picture.adjust", "Adjust", Icon::Corrections.id().into()), |ui| {
-        let opener = Button::new("Remove\nBackground")
+    row.group(RibbonGroup::new("picture.adjust", craft::i18n::Word::plain("Adjust"), Icon::Corrections.id().into()), |ui| {
+        let opener = Button::new(craft::i18n::Word::plain("Remove\nBackground"))
             .enabled(resolve(ui.ctx(), "picture.removeBackground").enabled)
             .icon(Icon::RemoveBackground.id())
             .arrangement(Arrangement::Stacked)
@@ -39,7 +39,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
-        let opener = Button::new("Corrections")
+        let opener = Button::new(craft::i18n::Word::plain("Corrections"))
             .icon(Icon::Corrections.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -61,7 +61,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
-        let opener = Button::new("Color")
+        let opener = Button::new(craft::i18n::Word::plain("Color"))
             .icon(Icon::ColorAdjust.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -93,12 +93,16 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 cx.request_close();
             }
             Divider::horizontal().show(ui);
-            if MenuItem::new("Set Transparent Color").tooltip("Click a colour in the picture to make it transparent").show(ui).ran {
+            if MenuItem::new(craft::i18n::Word::plain("Set Transparent Color"))
+                .tooltip("Click a colour in the picture to make it transparent")
+                .show(ui)
+                .ran
+            {
                 crate::eyedropper::arm(app, crate::eyedropper::Target::TransparentColor);
                 cx.request_close();
             }
         });
-        let opener = Button::new("Artistic\nEffects")
+        let opener = Button::new(craft::i18n::Word::plain("Artistic\nEffects"))
             .enabled(resolve(ui.ctx(), "picture.artisticEffect").enabled)
             .icon(Icon::ArtisticEffects.id())
             .arrangement(Arrangement::Stacked)
@@ -112,7 +116,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
-        let opener = Button::new("Transparency")
+        let opener = Button::new(craft::i18n::Word::plain("Transparency"))
             .icon(Icon::Transparency.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -132,7 +136,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Stack::new().show(ui, |ui, _| {
             Button::command("app.changePictureDialog").icon(Icon::ChangePicture.id()).label("Change Picture").show(ui);
             Button::command("picture.reset").icon(Icon::ResetPicture.id()).label("Reset Picture").show(ui);
-            let opener = Button::new("Compress Pictures")
+            let opener = Button::new(craft::i18n::Word::plain("Compress Pictures"))
                 .enabled(resolve(ui.ctx(), "picture.compress").enabled)
                 .icon(Icon::CompressPictures.id())
                 .popup(PopupKind::Dialog)
@@ -142,7 +146,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui, |ui, cx| compress_options(app, ui, cx));
         });
     });
-    row.group(RibbonGroup::new("picture.styles", "Picture Styles", Icon::QuickStyles.id().into()), |ui| {
+    row.group(RibbonGroup::new("picture.styles", craft::i18n::Word::plain("Picture Styles"), Icon::QuickStyles.id().into()), |ui| {
         use deckcraft_engine::cmd::picture_style::{STYLES, look};
         let styles: Vec<_> = STYLES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
         let paints: Vec<_> = styles.iter().map(|(id, _)| move |cx: &ContentPainterCx<'_>, rect| paint_picture_style(cx, rect, look(id))).collect();
@@ -173,7 +177,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let border_key = "ribbon.pictureFormat.pictureBorder";
     // Answers outlive the menu body. Taking them outside group measurement consumes each once across repeated passes.
     apply_line_answer(app, border_key);
-    row.group(RibbonGroup::new("picture.border", "Picture Border", Icon::QuickStyles.id().into()), |ui| {
+    row.group(RibbonGroup::new("picture.border", craft::i18n::Word::plain("Picture Border"), Icon::QuickStyles.id().into()), |ui| {
         SplitButton::<()>::command(
             CommandRef::with_params("shape.line", json!({"color": "#000000", "width": 1.0})),
             SplitMenu::Body(Box::new(|ui, cx| line_menu(app, ui, cx, border_key))),
@@ -193,8 +197,8 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
     });
     arrange_group(app, row);
-    row.group(RibbonGroup::new("picture.crop", "Crop", Icon::Crop.id().into()), |ui| {
-        let opener = Button::new("Crop")
+    row.group(RibbonGroup::new("picture.crop", craft::i18n::Word::plain("Crop"), Icon::Crop.id().into()), |ui| {
+        let opener = Button::new(craft::i18n::Word::plain("Crop"))
             .icon(Icon::Crop.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
@@ -381,7 +385,7 @@ fn compress_options(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         }
     });
     Divider::horizontal().show(ui);
-    if Button::new("Compress").show(ui).clicked() {
+    if Button::new(craft::i18n::Word::plain("Compress")).show(ui).clicked() {
         let params = json!({"ppi": choices.ppi, "deleteCropped": choices.delete_cropped, "all": !choices.only_selected});
         match app.run("picture.compress", params) {
             Ok(result) => {

@@ -91,11 +91,8 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, mut host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
-        let fonts = ui_fonts().ui_language(host.language_code());
-        embed::install(ctx, install, &fonts)?;
-        host.clone().install(ctx);
 
         let mut options = craft::settings::OpenOptions::<crate::settings::DeckSettings>::new(location);
         #[cfg(not(target_arch = "wasm32"))]
@@ -126,6 +123,13 @@ impl SlideApp {
         let (store, report) = craft::settings::SettingsStore::open_with(options);
         // PLAN: assumed DeckSettings { ui: UiState, prefs: Prefs } (shell-w12)
         let saved = store.get().clone().sanitized();
+        if host.i18n().is_some() {
+            let active = crate::i18n::resolve_lang(&host, saved.ui.interface_language);
+            host = host.with_lang(active);
+        }
+        let fonts = ui_fonts().ui_language(host.language_code());
+        embed::install(ctx, install, &fonts)?;
+        host.clone().install(ctx);
         let mut session = Session::default();
         session.prefs = saved.prefs;
         let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
@@ -321,6 +325,14 @@ impl SlideApp {
     /// Supplies commands and root values once before the frame's first input pass.
     /// Additional layout passes read that input and apply only their own events.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.host.i18n().is_some() {
+            let wanted = crate::i18n::resolve_lang(&self.host, self.ui.interface_language);
+            if self.host.lang() != wanted {
+                let updated = self.host.with_lang(wanted);
+                updated.clone().install(ctx);
+                self.host = updated;
+            }
+        }
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;

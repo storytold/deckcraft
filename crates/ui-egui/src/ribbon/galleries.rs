@@ -380,7 +380,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         }
     });
     Menu::submenu_row(ui, "Glow", |ui, _| {
-        if MenuItem::new("No Glow").keep_open(true).show(ui).ran {
+        if MenuItem::new(craft::i18n::Word::plain("No Glow")).keep_open(true).show(ui).ran {
             let _ = app.run("shape.effects", json!({"glow": null}));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
@@ -417,7 +417,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             }
         }
     });
-    if MenuItem::new("Format Shape…").keep_open(true).show(ui).ran {
+    if MenuItem::new(craft::i18n::Word::plain("Format Shape…")).keep_open(true).show(ui).ran {
         let _ = app.run("view.pane", json!({"pane": "format", "tab": "effects"}));
     }
 }

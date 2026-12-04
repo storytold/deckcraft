@@ -71,14 +71,14 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
     Text::new(path.as_deref().unwrap_or("Not saved yet").to_string()).shade(Shade::Muted).show(ui);
     if let Some(path) = &path {
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Copy path").show(ui).clicked() {
+            if Button::new(craft::i18n::Word::plain("Copy path")).show(ui).clicked() {
                 match ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(path.as_str().into())]) {
                     Ok(_) => app.set_status("Copied the path"),
                     Err(reason) => app.set_status(reason.to_string()),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if Button::new("Open file location").show(ui).clicked() {
+            if Button::new(craft::i18n::Word::plain("Open file location")).show(ui).clicked() {
                 app.reveal_file(std::path::PathBuf::from(path));
             }
         });

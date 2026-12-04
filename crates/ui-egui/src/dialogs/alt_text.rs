@@ -32,10 +32,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
     let rows = vec![
         Param::read_only_text("prompt", "", PROMPT).full_width(),
         Param::new("text", PROMPT, ParamKind::text("")).multiline(6).full_width().enabled_when("decorative", false),
-        Param::new("decorative", "Mark as decorative", ParamKind::bool(false)),
+        Param::new("decorative", craft::i18n::Word::plain("Mark as decorative"), ParamKind::bool(false)),
     ];
     HostedParamDialog::new(ctx, "altText", fields, move |fields| {
-        ParamDialog::new("altText", "Alt Text", rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
+        ParamDialog::new("altText", craft::i18n::Word::plain("Alt Text"), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
     })
 }
 

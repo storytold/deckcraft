@@ -23,9 +23,9 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         let ready = ["from", "to"].iter().all(|key| !fields.text(key).unwrap_or_default().trim().is_empty());
         ParamDialog::new(
             "replaceFonts",
-            "Replace Font",
+            craft::i18n::Word::plain("Replace Font"),
             vec![
-                Param::new("from", "Replace", ParamKind::choice(options, Some(String::new()))),
+                Param::new("from", craft::i18n::Word::plain("Replace"), ParamKind::choice(options, Some(String::new()))),
                 Param::custom("to", "With", |ui, fields, custom| {
                     let mut family = fields.text("to").unwrap_or_default().to_owned();
                     let output = FontPicker::new("With", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).show(ui);

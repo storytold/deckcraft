@@ -294,8 +294,8 @@ fn view_entries(group: Vec<Nav>) -> Vec<BackstageEntry<'static, Nav>> {
     group
         .into_iter()
         .map(|nav| match nav {
-            Nav::Page(_) => BackstageEntry::page(nav, nav.label(), nav.icon().id()),
-            _ => BackstageEntry::action(nav, nav.label(), nav.icon().id()),
+            Nav::Page(_) => BackstageEntry::page(nav, craft::i18n::Word::plain(nav.label()), nav.icon().id()),
+            _ => BackstageEntry::action(nav, craft::i18n::Word::plain(nav.label()), nav.icon().id()),
         })
         .collect()
 }

@@ -99,7 +99,7 @@ fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) 
 
 /// Render ordering, align, group/ungroup, and rotate controls for the current selection.
 pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("arrange", "Arrange", IconSpec::from(Icon::AlignObjects.id())), |ui| {
+    row.group(RibbonGroup::new("arrange", craft::i18n::Word::plain("Arrange"), IconSpec::from(Icon::AlignObjects.id())), |ui| {
         for (id, label, icon, options) in [
             (
                 "arrange.bringForward",
@@ -131,7 +131,7 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
         let enabled = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
-        let align = Button::new("Align")
+        let align = Button::new(craft::i18n::Word::plain("Align"))
             .icon(Icon::AlignObjects.id())
             .arrangement(Arrangement::Stacked)
             .enabled(enabled)
@@ -172,7 +172,7 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         deckcraft_geom::Unit::Pixels => UnitKind::Pixels,
     };
     let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
-    row.group(RibbonGroup::new("size", "Size", IconSpec::from(Icon::SlideSize.id())), |ui| {
+    row.group(RibbonGroup::new("size", craft::i18n::Word::plain("Size"), IconSpec::from(Icon::SlideSize.id())), |ui| {
         Stack::new().show(ui, |ui, _| {
             for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
                 let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {

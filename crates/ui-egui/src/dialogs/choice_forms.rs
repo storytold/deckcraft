@@ -22,7 +22,7 @@ pub(crate) mod setup_show {
         let rows = vec![
             Param::new(
                 "type",
-                "Show type",
+                craft::i18n::Word::plain("Show type"),
                 ParamKind::radio(
                     vec![
                         ("speaker".into(), "Presented by a speaker (full screen)".into()),
@@ -32,15 +32,15 @@ pub(crate) mod setup_show {
                     Some(show.show_type),
                 ),
             ),
-            Param::new("loop", "Loop continuously until 'Esc'", ParamKind::bool(show.loop_until_esc)),
-            Param::new("nn", "Show without narration", ParamKind::bool(show.without_narration)),
-            Param::new("na", "Show without animation", ParamKind::bool(show.without_animation)),
-            Param::new("ut", "Use timings, if present", ParamKind::bool(show.use_timings)),
-            Param::new("kc", "Keep mouse cursor visible", ParamKind::bool(app.ui.show_keep_cursor)),
-            Param::new("custom", "Slides", ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
+            Param::new("loop", craft::i18n::Word::plain("Loop continuously until 'Esc'"), ParamKind::bool(show.loop_until_esc)),
+            Param::new("nn", craft::i18n::Word::plain("Show without narration"), ParamKind::bool(show.without_narration)),
+            Param::new("na", craft::i18n::Word::plain("Show without animation"), ParamKind::bool(show.without_animation)),
+            Param::new("ut", craft::i18n::Word::plain("Use timings, if present"), ParamKind::bool(show.use_timings)),
+            Param::new("kc", craft::i18n::Word::plain("Keep mouse cursor visible"), ParamKind::bool(app.ui.show_keep_cursor)),
+            Param::new("custom", craft::i18n::Word::plain("Slides"), ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
         ];
         HostedParamDialog::new(ctx, "setupShow", DialogFields::new(), move |fields| {
-            ParamDialog::new("setupShow", "Set Up Slide Show", rows.clone())
+            ParamDialog::new("setupShow", craft::i18n::Word::plain("Set Up Slide Show"), rows.clone())
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
@@ -94,7 +94,7 @@ pub(crate) mod paste_special {
                 .disabled_option("picture", "Copy shapes to paste them as a picture.");
         }
         HostedParamDialog::new(ctx, "pasteSpecial", DialogFields::new(), move |fields| {
-            ParamDialog::new("pasteSpecial", "Paste Special", vec![paste.clone()])
+            ParamDialog::new("pasteSpecial", craft::i18n::Word::plain("Paste Special"), vec![paste.clone()])
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)

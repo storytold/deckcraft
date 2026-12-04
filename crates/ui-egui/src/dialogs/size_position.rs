@@ -64,11 +64,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         .companions(["w", "h", "scaleW", "scaleH", "lock"])
         .on_set(set_size_field)
         .full_width(),
-        Param::new("rot", "Rotation", ParamKind::angle(rot)),
+        Param::new("rot", craft::i18n::Word::plain("Rotation"), ParamKind::angle(rot)),
         Param::section("Position"),
         Param::read_only_text("origin", "", "From the top-left corner of the slide").full_width(),
-        Param::number("x", "Horizontal", x, 1.0, 2).length(units),
-        Param::number("y", "Vertical", y, 1.0, 2).length(units),
+        Param::number("x", craft::i18n::Word::plain("Horizontal"), x, 1.0, 2).length(units),
+        Param::number("y", craft::i18n::Word::plain("Vertical"), y, 1.0, 2).length(units),
     ];
     HostedParamDialog::new(ctx, "sizePosition", fields, move |fields| {
         ParamDialog::command("sizePosition", "Size and Position", rows.clone()).values(Bind::bound(fields))

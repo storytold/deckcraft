@@ -31,7 +31,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
     let rows = vec![
         Param::new(
             "fmt",
-            "Export the presentation as:",
+            craft::i18n::Word::plain("Export the presentation as:"),
             ParamKind::radio(
                 options([
                     ("pdf", "PDF document (.pdf)"),
@@ -49,7 +49,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         ),
         Param::new(
             "layout",
-            "Print layout:",
+            craft::i18n::Word::plain("Print layout:"),
             ParamKind::choice(
                 options([
                     ("slides", "Full Page Slides"),
@@ -65,24 +65,28 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             ),
         )
         .visible_when("fmt", "pdf"),
-        Param::new("hidden", "Include hidden slides", ParamKind::bool(false)).visible_when("fmt", "pdf"),
-        Param::new("pngTransparent", "Transparent background", ParamKind::bool(false))
+        Param::new("hidden", craft::i18n::Word::plain("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "pdf"),
+        Param::new("pngTransparent", craft::i18n::Word::plain("Transparent background"), ParamKind::bool(false))
             .visible_when_in("fmt", ["png", "pngAll"])
             .tooltip("Leave the slide background out: only what is on the slide is drawn"),
-        Param::new("gifSize", "Size:", ParamKind::choice(sizes, Some("medium".into()))).visible_when("fmt", "gif"),
-        Param::new("gifWidth", "Width (pixels):", ParamKind::int(Some(i64::from(MIN_WIDTH)), Some(i64::from(MAX_WIDTH)), i64::from(DEFAULT_WIDTH)))
-            .visible_when("fmt", "gif")
-            .visible_when("gifSize", "custom"),
-        Param::number("gifSeconds", "Seconds per slide:", DEFAULT_SECONDS, 0.1, 1)
+        Param::new("gifSize", craft::i18n::Word::plain("Size:"), ParamKind::choice(sizes, Some("medium".into()))).visible_when("fmt", "gif"),
+        Param::new(
+            "gifWidth",
+            craft::i18n::Word::plain("Width (pixels):"),
+            ParamKind::int(Some(i64::from(MIN_WIDTH)), Some(i64::from(MAX_WIDTH)), i64::from(DEFAULT_WIDTH)),
+        )
+        .visible_when("fmt", "gif")
+        .visible_when("gifSize", "custom"),
+        Param::number("gifSeconds", craft::i18n::Word::plain("Seconds per slide:"), DEFAULT_SECONDS, 0.1, 1)
             .bounds(Some(MIN_SECONDS), Some(MAX_SECONDS))
             .visible_when("fmt", "gif"),
-        Param::new("gifFrom", "From slide:", ParamKind::int(Some(1), Some(n), 1)).visible_when("fmt", "gif"),
-        Param::new("gifTo", "To slide:", ParamKind::int(Some(1), Some(n), n)).visible_when("fmt", "gif"),
-        Param::new("gifLoop", "Loop forever", ParamKind::bool(true)).visible_when("fmt", "gif"),
-        Param::new("gifHidden", "Include hidden slides", ParamKind::bool(false)).visible_when("fmt", "gif"),
+        Param::new("gifFrom", craft::i18n::Word::plain("From slide:"), ParamKind::int(Some(1), Some(n), 1)).visible_when("fmt", "gif"),
+        Param::new("gifTo", craft::i18n::Word::plain("To slide:"), ParamKind::int(Some(1), Some(n), n)).visible_when("fmt", "gif"),
+        Param::new("gifLoop", craft::i18n::Word::plain("Loop forever"), ParamKind::bool(true)).visible_when("fmt", "gif"),
+        Param::new("gifHidden", craft::i18n::Word::plain("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "gif"),
     ];
     HostedParamDialog::new(ctx, "export", DialogFields::new(), move |fields| {
-        ParamDialog::new("export", "Export", rows.clone())
+        ParamDialog::new("export", craft::i18n::Word::plain("Export"), rows.clone())
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
