@@ -1,5 +1,6 @@
 //! A slide's animation sequence: click steps, effect start times and per-shape state over time.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -105,13 +106,15 @@ pub struct Timeline {
     groups: Vec<(ShapeId, usize, usize)>,
     /// Lookups built with the timeline, so evaluating a shape or paragraph costs its own effects
     /// rather than a scan of every effect, group and colour on the slide.
-    index: TimelineIndex,
+    index: Arc<TimelineIndex>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct TimelineIndex {
-    /// Effects (indices into `effects`, in order) by target shape and paragraph.
+    /// Effects in Animation Pane order by target shape and paragraph.
     by_target: HashMap<(ShapeId, Option<usize>), Vec<usize>>,
+    /// Main-sequence media cues in start-time order, with pane order breaking ties.
+    media_by_step: HashMap<usize, Vec<EffectTiming>>,
     /// Effects (indices into `effects`, in order) by target shape.
     by_shape: HashMap<ShapeId, Vec<usize>>,
     /// Owner paragraph of each member paragraph (the first group recorded wins).
@@ -128,6 +131,15 @@ impl TimelineIndex {
         for (i, e) in effects.iter().enumerate() {
             ix.by_target.entry((e.timing.shape, e.timing.paragraph)).or_default().push(i);
             ix.by_shape.entry(e.timing.shape).or_default().push(i);
+            if e.timing.class == AnimClass::Media && e.timing.sequence == Sequence::Main {
+                ix.media_by_step.entry(e.timing.step).or_default().push(e.timing.clone());
+            }
+        }
+        for indices in ix.by_target.values_mut() {
+            indices.sort_by_key(|&i| effects.get(i).map(|effect| effect.timing.anim));
+        }
+        for cues in ix.media_by_step.values_mut() {
+            cues.sort_by(|a, b| a.start.total_cmp(&b.start));
         }
         for &(shape, member, owner) in groups {
             ix.owner.entry((shape, member)).or_insert(owner);
@@ -359,7 +371,7 @@ impl Timeline {
             };
             tl.colors.push((id, c));
         }
-        tl.index = TimelineIndex::build(&tl.effects, &tl.groups, &tl.colors);
+        tl.index = Arc::new(TimelineIndex::build(&tl.effects, &tl.groups, &tl.colors));
         tl
     }
 
@@ -382,15 +394,13 @@ impl Timeline {
     /// Media effects (Play, Pause, Stop) of main step `step` that start after `from` and by `to`
     /// seconds into it, in order: what a show running the step from `from` to `to` sets off.
     pub fn media_cues(&self, step: usize, from: f64, to: f64) -> Vec<EffectTiming> {
-        let mut v: Vec<EffectTiming> = self
-            .effects
-            .iter()
-            .map(|e| &e.timing)
-            .filter(|e| e.class == AnimClass::Media && e.sequence == Sequence::Main && e.step == step && e.start > from && e.start <= to)
-            .cloned()
-            .collect();
-        v.sort_by(|a, b| a.start.total_cmp(&b.start));
-        v
+        let Some(cues) = self.index.media_by_step.get(&step) else { return Vec::new() };
+        if from.partial_cmp(&to) != Some(std::cmp::Ordering::Less) {
+            return Vec::new();
+        }
+        let first = cues.partition_point(|cue| cue.start <= from);
+        let past_last = cues.partition_point(|cue| cue.start <= to);
+        cues.get(first..past_last).unwrap_or_default().to_vec()
     }
 
     /// Total duration of the main sequence played without pauses.
@@ -492,28 +502,27 @@ impl Timeline {
         stamps: &[StepStamp],
     ) -> AnimState {
         let para = para.map(|p| self.index.owner.get(&(shape, p)).copied().unwrap_or(p));
-        let mine = self.index.by_target.get(&(shape, para)).map_or(&[][..], Vec::as_slice).iter().filter_map(|&i| self.effects.get(i));
+        let mine = self.index.by_target.get(&(shape, para)).map_or(&[][..], Vec::as_slice);
         let base_color = self.index.color.get(&shape).copied().unwrap_or(Rgba::rgb(0x15, 0x60, 0x82));
         let mut st = AnimState::default();
         // Initial visibility comes from the first effect in the Animation Pane order.
-        let mut ordered: Vec<&Effect> = mine.collect();
-        ordered.sort_by_key(|e| e.timing.anim);
-        if let Some(e0) = ordered.first()
+        if let Some(e0) = mine.first().and_then(|&i| self.effects.get(i))
             && e0.timing.class == AnimClass::Entrance
         {
             st.visible = false;
         }
         // Then play in time order: main sequence first, then triggered sequences as they were clicked.
-        if !stamps.is_empty() {
+        let mut ordered = Cow::Borrowed(mine);
+        if !stamps.is_empty() && mine.iter().filter_map(|&i| self.effects.get(i)).any(|effect| effect.timing.sequence != Sequence::Main) {
             let when = |e: &Effect| match e.timing.sequence {
                 Sequence::Main => 0,
                 Sequence::Trigger(tr) => {
                     stamps.iter().find(|s| s.trigger == tr && s.step == e.timing.step).map_or(u64::MAX, |s| s.at.saturating_add(1))
                 }
             };
-            ordered.sort_by_key(|e| (when(e), e.timing.anim));
+            ordered.to_mut().sort_by_key(|&i| self.effects.get(i).map(|effect| (when(effect), effect.timing.anim)));
         }
-        for e in &ordered {
+        for e in ordered.iter().filter_map(|&i| self.effects.get(i)) {
             let (pstep, pt) = match e.timing.sequence {
                 Sequence::Main => (step, t),
                 Sequence::Trigger(tr) => triggers.iter().find(|p| p.trigger == tr).map(|p| (p.step, p.t)).unwrap_or((0, 0.0)),
@@ -620,5 +629,73 @@ fn build_spec(a: &Animation, xf: Xfrm, sw: f64, sh: f64, resolve: &dyn Fn(&deckc
         xf,
         slide_w: sw,
         slide_h: sh,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexes_keep_pane_order_and_media_cue_boundaries() {
+        let shape = ShapeId(1);
+        let trigger = ShapeId(2);
+        let fade = Animation { shape, class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 1000, ..Default::default() };
+        let play = Animation { shape, class: AnimClass::Media, effect: "play".into(), duration_ms: 1000, ..Default::default() };
+        let slide = Slide {
+            animations: vec![
+                Animation { trigger: Some(trigger), ..fade.clone() },
+                fade,
+                Animation { start: AnimStart::WithPrevious, ..play.clone() },
+                Animation { start: AnimStart::WithPrevious, delay_ms: 250, ..play.clone() },
+                Animation { start: AnimStart::WithPrevious, ..play.clone() },
+                Animation { trigger: Some(trigger), ..play.clone() },
+                play,
+            ],
+            ..Default::default()
+        };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(Arc::ptr_eq(&timeline.index, &timeline.clone().index));
+        let pane_order: Vec<_> = timeline.index.by_target[&(shape, None)].iter().map(|&i| timeline.effects[i].timing.anim).collect();
+        assert_eq!(pane_order, (0..7).collect::<Vec<_>>());
+        assert_eq!(timeline.index.media_by_step[&0].iter().map(|cue| cue.anim).collect::<Vec<_>>(), [2, 4, 3]);
+        let cues = |step, from, to| timeline.media_cues(step, from, to).into_iter().map(|cue| cue.anim).collect::<Vec<_>>();
+        assert_eq!(cues(0, f64::NEG_INFINITY, 0.0), [2, 4]);
+        assert_eq!(cues(0, 0.0, 0.25), [3]);
+        assert!(cues(0, 0.25, f64::INFINITY).is_empty());
+        assert!(cues(0, f64::NAN, 1.0).is_empty());
+        assert_eq!(cues(1, f64::NEG_INFINITY, f64::INFINITY), [6]);
+    }
+
+    #[test]
+    fn playback_follows_pane_order_and_the_order_triggers_were_clicked() {
+        let shape = ShapeId(1);
+        let (first_trigger, second_trigger) = (ShapeId(2), ShapeId(3));
+        let fade = Animation { shape, effect: "fade".into(), duration_ms: 1000, ..Default::default() };
+        let slide = Slide {
+            animations: vec![
+                Animation { class: AnimClass::Exit, trigger: Some(first_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, trigger: Some(second_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, ..fade },
+            ],
+            ..Default::default()
+        };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+
+        // The first effect in the Animation Pane is an exit, so the shape starts out visible even though
+        // the main sequence, which the index lists first, enters it.
+        assert!(timeline.state_at(shape, None, 0.0).visible);
+        let entering = timeline.state_at(shape, None, 0.5);
+        assert!(entering.visible && entering.opacity > 0.0 && entering.opacity < 1.0);
+
+        // Both triggered steps are played: the click that came later decides if the shape stays.
+        let played = [TriggerPlay { trigger: first_trigger, step: 1, t: 0.0 }, TriggerPlay { trigger: second_trigger, step: 1, t: 0.0 }];
+        let visible_after = |first_click, second_click| {
+            let stamps =
+                [StepStamp { trigger: first_trigger, step: 0, at: first_click }, StepStamp { trigger: second_trigger, step: 0, at: second_click }];
+            timeline.state_ordered(shape, None, 1, 0.0, &played, &stamps).visible
+        };
+        assert!(visible_after(0, 1));
+        assert!(!visible_after(1, 0));
     }
 }

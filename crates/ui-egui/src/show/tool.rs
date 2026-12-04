@@ -112,6 +112,7 @@ impl CanvasTool for ShowTool<'_> {
         if !self.show.zoomed
             && !self.show.pen
             && !self.show.grid
+            && !self.show.wheel_taken
             && let Some(wheel) = space.wheel()
             && !wheel.zooms
         {
