@@ -139,7 +139,9 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
         ac_lists,
     );
     if prefs.author != draft.author {
-        prefs.author.clone_from(&draft.author);
+        // Typing a name in the dialog, clearing it, or retyping this exact placeholder is the
+        // person's own choice: it must survive the first-run system-name lookup after a restart.
+        prefs.set_author(draft.author.clone());
     }
 }
 
