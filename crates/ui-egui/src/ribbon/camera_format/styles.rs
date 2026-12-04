@@ -7,12 +7,12 @@ use super::super::SlideApp;
 use super::super::galleries::{effects_menu, outline_menu, shapes_gallery};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
-use craft::ui::contract::{PopupKind, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::{ContentPainterCx, DataWidth, PaintShape, StrokePlace};
-use craft::ui::style::DataColor;
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::style::DataColor;
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use serde_json::json;
@@ -20,7 +20,7 @@ use serde_json::json;
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
-    let current = app.session.active().and_then(|d| d.selected_shapes().first().and_then(|sh| style_of(sh)));
+    let current: Option<String> = app.session.active().and_then(|d| d.selected_shapes().first().and_then(|sh| style_of(sh))).map(str::to_owned);
     row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
@@ -37,11 +37,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label("Apply to All Slides")
             .tooltip("Copy this Cameo's shape, frame and effects to every Cameo in the deck")
             .show(ui);
-        let opener = Button::new("Camera\nShape")
-            .icon(Icon::Shapes.id())
-            .arrangement(Arrangement::Stacked)
-            .popup(PopupKind::Menu)
-            .show(ui);
+        let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             if let Some(preset) = shapes_gallery(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset}));
@@ -56,11 +52,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .arrangement(Arrangement::Stacked)
         .icon(Icon::ShapeOutline.id())
         .show(ui);
-        let opener = Button::new("Camera\nEffects")
-            .icon(Icon::ShapeEffects.id())
-            .arrangement(Arrangement::Stacked)
-            .popup(PopupKind::Menu)
-            .show(ui);
+        let opener = Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
         Divider::vertical().show(ui);
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
@@ -89,7 +81,12 @@ fn paint_style(cx: &ContentPainterCx<'_>, r: Rect, i: usize) {
     };
     let shape = match st.preset {
         "ellipse" => PaintShape::Polygon(points(48)),
-        "diamond" => PaintShape::Polygon(vec![pos2(r.center().x, r.top()), pos2(r.right(), r.center().y), pos2(r.center().x, r.bottom()), pos2(r.left(), r.center().y)]),
+        "diamond" => PaintShape::Polygon(vec![
+            pos2(r.center().x, r.top()),
+            pos2(r.right(), r.center().y),
+            pos2(r.center().x, r.bottom()),
+            pos2(r.left(), r.center().y),
+        ]),
         "hexagon" => PaintShape::Polygon(points(6)),
         _ => PaintShape::Rect(r, CornerRadius::same(2)),
     };

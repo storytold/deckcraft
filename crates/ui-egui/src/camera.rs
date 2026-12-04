@@ -356,11 +356,7 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
 
 /// Paint the live frame in every cameo of editor slide `slide`, in screen space through `view`;
 /// the returned shapes go into the canvas picture slot, in stack order.
-pub(crate) fn paint_preview(
-    app: &mut SlideApp,
-    view: &craft::behavior::CanvasView,
-    ctx: &egui::Context,
-) -> Vec<egui::Shape> {
+pub(crate) fn paint_preview(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context) -> Vec<egui::Shape> {
     if !app.camera.preview_on() {
         app.camera.over = None;
         return vec![];
@@ -393,10 +389,13 @@ pub(crate) fn paint_preview(
                 // flipped Cameo's spin and shift both turn with it.
                 let centre = Point::new(x.w / 2.0, x.h / 2.0);
                 // `opacity` is read before the closure takes `s`, which it needs by move.
-                (s.opacity, Box::new(move |p: Point| {
-                    let q = x.affine() * animated(p, centre, &s) + s.offset;
-                    view.to_screen(kurbo::Point::new(q.x, q.y))
-                }))
+                (
+                    s.opacity,
+                    Box::new(move |p: Point| {
+                        let q = x.affine() * animated(p, centre, &s) + s.offset;
+                        view.to_screen(kurbo::Point::new(q.x, q.y))
+                    }),
+                )
             }
             None => (1.0, Box::new(move |p: Point| view.to_screen(kurbo::Point::new(p.x, p.y)))),
         };
@@ -425,7 +424,7 @@ struct OverlayPaint<'a> {
 
 fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) -> Option<egui::Shape> {
     let OverlayPaint { view, doc, idx, ptr, editing, ctx } = o;
-    let live: Vec<ShapeId> = cameo_boxes(&doc.slides[idx].shapes).into_iter().map(|(s, _)| s.id).collect();
+    let live = cameo_ids(doc, idx);
     let skip = crate::show::render::below_live(doc, idx, &live);
     if skip.is_empty() {
         app.camera.over = None;
@@ -515,7 +514,6 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
 }
-
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.

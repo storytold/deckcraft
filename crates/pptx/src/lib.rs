@@ -143,10 +143,8 @@ fn read_cameo(bytes: &[u8]) -> CameoRead {
             let mut feeds = Vec::new();
             for pic in el.find_all(craft_xml::Local("pic")) {
                 let nv = pic.child(craft_xml::Local("nvPicPr"));
-                let Some(spid) = nv
-                    .and_then(|n| n.child(craft_xml::Local("cNvPr")))
-                    .and_then(|p| p.attr_local("id"))
-                    .and_then(craft_xml::value::to_u32_lossy)
+                let Some(spid) =
+                    nv.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|p| p.attr_local("id")).and_then(craft_xml::value::to_u32_lossy)
                 else {
                     continue;
                 };

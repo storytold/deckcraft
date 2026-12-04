@@ -18,11 +18,11 @@
 
 mod app_dirs;
 mod audio;
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-mod camera;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod camera;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;

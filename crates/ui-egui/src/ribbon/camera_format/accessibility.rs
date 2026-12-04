@@ -4,7 +4,7 @@ use super::super::Icon;
 use super::super::SlideApp;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
-use craft::ui::contract::Show as _;
+use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::runtime::commands::CommandRef;
 use serde_json::json;
 

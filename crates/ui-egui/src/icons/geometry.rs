@@ -872,4 +872,3 @@ pub(crate) fn triangulate(pts: &[egui::Pos2]) -> Vec<[u32; 3]> {
     }
     tris
 }
-

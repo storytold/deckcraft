@@ -380,6 +380,7 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
 }
 
 /// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
+#[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
 pub(crate) fn prepare(
     show: &mut Show,
     doc: &Arc<Presentation>,
@@ -612,11 +613,13 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     // Live frames paint in slide stack order: a video above a Cameo keeps its frame, and a
     // Cameo above a video keeps its own.
     let order = |id: ShapeId| {
-        doc.slides.get(frame.key.slide).and_then(|slide| slide.shapes.iter().position(|s| {
-            let mut found = false;
-            deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= sh.id == id);
-            found
-        }))
+        doc.slides.get(frame.key.slide).and_then(|slide| {
+            slide.shapes.iter().position(|s| {
+                let mut found = false;
+                deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= sh.id == id);
+                found
+            })
+        })
     };
     let mut videos: Vec<(usize, ShapeId, Rect, [f64; 4])> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
@@ -630,11 +633,13 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         };
         videos.push((order(id).unwrap_or(usize::MAX), id, rect, clip.crop));
     }
-    let mut layers: Vec<(usize, bool, usize)> =
-        (0..videos.len()).map(|i| (videos[i].0, false, i)).chain((0..frame.live.as_ref().map_or(0, |l| l.cameos.len())).map(|i| {
+    let mut layers: Vec<(usize, bool, usize)> = (0..videos.len())
+        .map(|i| (videos[i].0, false, i))
+        .chain((0..frame.live.as_ref().map_or(0, |l| l.cameos.len())).map(|i| {
             let id = frame.live.as_ref().map_or(ShapeId(0), |l| l.cameos[i].0);
             (order(id).unwrap_or(usize::MAX), true, i)
-        })).collect();
+        }))
+        .collect();
     layers.sort();
     let mut shapes = vec![];
     for (_, is_cameo, i) in layers {
