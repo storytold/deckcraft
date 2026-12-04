@@ -4,7 +4,9 @@
 
 mod background;
 
-use super::{SlideApp, Ui};
+use craft::menu::ribbon::RibbonRow;
+
+use super::SlideApp;
 
 /// The Cameos in the selection, in selection order. The tab also shows for a mixed selection, so
 /// each command addresses these ids instead of every selected shape.
@@ -13,6 +15,6 @@ pub(super) fn cameo_ids(app: &SlideApp) -> Vec<u32> {
 }
 
 /// The Camera Format tab.
-pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui) {
-    background::background_section(app, ui);
+pub(super) fn camera_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    background::background_section(app, row);
 }

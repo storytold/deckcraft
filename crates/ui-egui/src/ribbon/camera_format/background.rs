@@ -9,33 +9,43 @@
 //! is exercised by `cameo.backgroundPreview` (control channel and `deckcraft-cli
 //! camera-background`) until the capture seam lands.
 
+use std::path::Path;
+
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, ToggleButton};
+use craft::ui::contract::{Bind, Props as _, Show as _, TooltipSpec};
+use craft::ui::runtime::commands;
 use deckcraft_matte::service::ModelState;
 use deckcraft_model::CameraBackgroundMode;
+use egui::Ui;
+use serde_json::{Value, json};
 
-use super::super::{Icon, SlideApp, Ui, enabled, group, json, run, widgets};
+use super::super::{Icon, SlideApp};
 use super::cameo_ids;
+use crate::app::FileOperation;
+use crate::app::files::CameraPick;
 
-pub(super) fn background_section(app: &mut SlideApp, ui: &mut Ui) {
-    let current = current_mode(app);
-    // The panel is the only place the model directory can change under a running app (the user
-    // copies the file in). Re-read it when the tab opens and then at most once every few seconds:
-    // `refresh()` probes every model root, and the ribbon redraws at animation speed.
-    let now = ui.input(|i| i.time);
-    let due = app.camera_background_checked.is_none_or(|t| now - t >= MODEL_PROBE_SECONDS);
-    if due {
-        app.camera_background_checked = Some(now);
-        if let Some(matte) = app.matte.as_mut() {
-            matte.refresh();
+pub(super) fn background_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("cameo.background", "Background", Icon::Cameo.id().into()), |ui| {
+        // The panel is the only place the model directory can change under a running app (the user
+        // copies the file in). Re-read it when the tab opens and then at most once every few seconds:
+        // `refresh()` probes every model root, and the ribbon redraws at animation speed.
+        let now = ui.input(|i| i.time);
+        let due = app.camera_background_checked.is_none_or(|t| now - t >= MODEL_PROBE_SECONDS);
+        if due {
+            app.camera_background_checked = Some(now);
+            if let Some(matte) = app.matte.as_mut() {
+                matte.refresh();
+            }
         }
-    }
-    let state = app.matte.as_mut().map(|m| m.state());
-    let ready = state.as_ref().is_some_and(|s| s.is_ready());
-    // The session loads the model by itself for `cameo.backgroundPreview` and
-    // `cameo.background.state`; a model installed or removed since then must be retried, so tell
-    // the session what the service above reports.
-    app.session.sync_segmenter(ready);
-    let can_edit = enabled(app, "cameo.background");
-    group(ui, |ui| {
+        let state = app.matte.as_mut().map(|m| m.state());
+        let ready = state.as_ref().is_some_and(|s| s.is_ready());
+        // The session loads the model by itself for `cameo.backgroundPreview` and
+        // `cameo.background.state`; a model installed or removed since then must be retried, so tell
+        // the session what the service above reports.
+        app.session.sync_segmenter(ready);
+        let can_edit = commands::resolve(ui.ctx(), "cameo.background").enabled;
+        let current = current_mode(app);
         for (mode, icon) in [
             (CameraBackgroundMode::Normal, Icon::Cameo),
             (CameraBackgroundMode::Removed, Icon::Eraser),
@@ -43,12 +53,15 @@ pub(super) fn background_section(app: &mut SlideApp, ui: &mut Ui) {
             (CameraBackgroundMode::Custom, Icon::Picture),
         ] {
             let gate = mode_gate(can_edit, state.as_ref(), mode);
-            let response = widgets::small_button(ui, icon, mode.label(), gate.is_ok(), current == Some(mode));
-            let response = match &gate {
-                Ok(()) => response,
-                Err(reason) => response.on_hover_text(reason),
-            };
-            if response.clicked() {
+            let mut button = ToggleButton::new(mode.label(), Bind::given(current == Some(mode)))
+                .icon(icon.id())
+                .arrangement(Arrangement::Inline)
+                .enabled(gate.is_ok());
+            if let Err(reason) = &gate {
+                button = button.tooltip(TooltipSpec::new(reason.clone()));
+            }
+            let output = button.show(ui);
+            if output.clicks > 0 {
                 if mode == CameraBackgroundMode::Custom {
                     // A Custom background needs a replacement: ask for it first and send the mode
                     // and the picture as one edit, so the document never holds a Custom
@@ -57,29 +70,30 @@ pub(super) fn background_section(app: &mut SlideApp, ui: &mut Ui) {
                 } else {
                     let ids = cameo_ids(app);
                     let p = if ids.is_empty() { json!({"mode": mode.as_str()}) } else { json!({"mode": mode.as_str(), "ids": ids}) };
-                    run(app, "cameo.background", p);
+                    let _ = app.run("cameo.background", p);
                 }
             }
         }
-    });
-    // The replacement picker needs the same model gate as the Custom mode button: a picture with
-    // no segmentation would only be stored, never shown.
-    if current == Some(CameraBackgroundMode::Custom) {
-        let gate = mode_gate(can_edit, state.as_ref(), CameraBackgroundMode::Custom);
-        let picker = app.services.pick_open.is_some();
-        group(ui, |ui| {
-            let response = ui.add_enabled(gate.is_ok() && picker, egui::Button::new("Choose Replacement Image…"));
-            let response = match (&gate, picker) {
-                (Err(reason), _) => response.on_hover_text(reason),
-                (Ok(()), false) => response.on_hover_text(NO_PICKER),
-                (Ok(()), true) => response,
-            };
-            if response.clicked() {
+        // The replacement picker needs the same model gate as the Custom mode button: a picture with
+        // no segmentation would only be stored, never shown.
+        if current == Some(CameraBackgroundMode::Custom) {
+            let gate = mode_gate(can_edit, state.as_ref(), CameraBackgroundMode::Custom);
+            let picker = app.host.files().can_pick();
+            let mut button = Button::new("Choose Replacement Image…").enabled(gate.is_ok() && picker);
+            if let Err(reason) = &gate {
+                button = button.tooltip(TooltipSpec::new(reason.clone()));
+            } else if !picker {
+                button = button.tooltip(TooltipSpec::new(NO_PICKER.to_owned()));
+            }
+            if button.show(ui).clicked() {
                 choose_replacement(app);
             }
-        });
-    }
-    group(ui, |ui| model_panel(app, ui, state));
+        }
+    });
+    row.group(RibbonGroup::new("cameo.background.model", "Model", Icon::Folder.id().into()), |ui| {
+        let state = app.matte.as_mut().map(|m| m.state());
+        model_panel(app, ui, state);
+    });
 }
 
 /// How often the panel re-probes the model directory while it is open, in egui's seconds.
@@ -103,50 +117,79 @@ pub(super) fn mode_gate(can_edit: bool, state: Option<&ModelState>, mode: Camera
     }
 }
 
-/// Pick a PNG/JPEG through the host, check its size and header before reading it, and send it
-/// inline so the picture and the mode are one undo step. A file over the engine's limit is refused
-/// with the same sentence the command would give, before it is read or base64-encoded.
+/// Ask the host for a PNG/JPEG to send inline with the mode. The answer comes back through the
+/// file service: [`SlideApp::camera_replacement_pick`] checks its size and header before it is
+/// base64-encoded and sends it, so the picture and the mode are one undo step.
 fn choose_replacement(app: &mut SlideApp) {
-    let Some(pick) = app.services.pick_open.as_mut() else {
+    if !app.host.files().can_pick() {
         app.set_status(NO_PICKER.to_string());
-        return;
-    };
-    let Some(path) = pick("picture") else { return };
-    let Some(read) = app.services.read.as_ref() else {
-        app.set_status("This build cannot read files: the host has no file reader".to_string());
-        return;
-    };
-    // The metadata check is the cheap bound: a 500 MB file is refused before it is read into
-    // memory, and the length is checked again after the read in case it grew.
-    let limit = deckcraft_engine::cmd::cameo_background::MAX_INLINE_IMAGE_BYTES as u64;
-    if let Ok(meta) = std::fs::metadata(&path)
-        && meta.len() > limit
-    {
-        app.set_status(format!("Cannot use {path}: the picture is larger than {} MB", limit / (1024 * 1024)));
-        return;
-    }
-    let bytes = match read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            app.set_status(format!("Cannot read {path}: {e}"));
-            return;
-        }
-    };
-    if bytes.len() as u64 > limit {
-        app.set_status(format!("Cannot use {path}: the picture is larger than {} MB", limit / (1024 * 1024)));
-        return;
-    }
-    let png = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
-    let jpeg = bytes.starts_with(&[0xFF, 0xD8]);
-    if !png && !jpeg {
-        app.set_status(format!("Cannot use {path}: choose a PNG or JPEG picture"));
         return;
     }
     let ids = cameo_ids(app);
-    let data = deckcraft_engine::cmd::base64_encode(&bytes);
-    let p = if ids.is_empty() { json!({"mode": "custom", "imageData": data}) } else { json!({"mode": "custom", "imageData": data, "ids": ids}) };
-    run(app, "cameo.background", p);
-    app.camera_background_checked = None;
+    let params = if ids.is_empty() { json!({"mode": "custom"}) } else { json!({"mode": "custom", "ids": ids}) };
+    app.queue_file_pick("picture", FileOperation::Camera(CameraPick::Replacement { params }));
+}
+
+impl SlideApp {
+    /// The model pick answered with its path: install and verify it. A browser answer carries
+    /// bytes with no path to install from, and the panel only offers the pick where the desktop
+    /// service exists.
+    pub(crate) fn camera_model_pick(&mut self, path: Option<&str>) {
+        let Some(path) = path else {
+            self.set_status("This build cannot install a model: the host returned no file path".to_string());
+            return;
+        };
+        match self.matte.as_mut().map(|m| m.install(path)) {
+            Some(Ok(())) => {
+                self.camera_background_checked = None;
+                self.set_status("Background model installed and verified".to_string());
+            }
+            Some(Err(e)) => self.set_status(format!("Cannot install the model: {e}")),
+            None => {}
+        }
+    }
+
+    /// The replacement pick answered: bound it, check its header, and send it inline with the
+    /// captured mode. A file over the engine's limit is refused with the same sentence the
+    /// command would give, before it is read or base64-encoded.
+    pub(crate) fn camera_replacement_pick(&mut self, params: &Value, name: &str, path: Option<&Path>, supplied: Option<&[u8]>) {
+        let limit = deckcraft_engine::cmd::cameo_background::MAX_INLINE_IMAGE_BYTES as u64;
+        if let Some(path) = path {
+            // The metadata check is the cheap bound: a 500 MB file is refused before it is read
+            // into memory, and the length is checked again after the read in case it grew.
+            if let Ok(meta) = std::fs::metadata(path)
+                && meta.len() > limit
+            {
+                self.set_status(format!("Cannot use {name}: the picture is larger than {} MB", limit / (1024 * 1024)));
+                return;
+            }
+            match self.host.files().read(path) {
+                Ok(bytes) => self.camera_replacement_send(params, name, limit, &bytes),
+                Err(e) => self.set_status(format!("Cannot read {name}: {e}")),
+            }
+            return;
+        }
+        if let Some(bytes) = supplied {
+            self.camera_replacement_send(params, name, limit, bytes);
+        }
+    }
+
+    fn camera_replacement_send(&mut self, params: &Value, name: &str, limit: u64, bytes: &[u8]) {
+        if bytes.len() as u64 > limit {
+            self.set_status(format!("Cannot use {name}: the picture is larger than {} MB", limit / (1024 * 1024)));
+            return;
+        }
+        let png = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
+        let jpeg = bytes.starts_with(&[0xFF, 0xD8]);
+        if !png && !jpeg {
+            self.set_status(format!("Cannot use {name}: choose a PNG or JPEG picture"));
+            return;
+        }
+        let mut p = params.clone();
+        p["imageData"] = json!(deckcraft_engine::cmd::base64_encode(bytes));
+        let _ = self.run("cameo.background", p);
+        self.camera_background_checked = None;
+    }
 }
 
 /// The mode every selected Cameo shares, or `None` when the selection mixes modes (or holds no
@@ -230,8 +273,9 @@ fn wrapping_value(ui: &mut Ui, text: &str) {
 /// The consented download, offered wherever there is no usable model: missing, or present but
 /// unusable (a failed download, a corrupt install).
 fn download_button(app: &mut SlideApp, ui: &mut Ui, bytes: u64) {
-    let download = ui.add_enabled(true, egui::Button::new("Download Model…"));
-    if download.on_hover_text(format!("Downloads {:.1} MB after this click; nothing is fetched at startup", bytes as f64 / 1_000_000.0)).clicked() {
+    let tip = format!("Downloads {:.1} MB after this click; nothing is fetched at startup", bytes as f64 / 1_000_000.0);
+    let download = Button::new("Download Model…").tooltip(TooltipSpec::new(tip)).show(ui);
+    if download.clicked() {
         match app.matte.as_mut().map(|m| m.start_download()) {
             Some(Ok(())) => {
                 app.camera_background_checked = None;
@@ -244,20 +288,13 @@ fn download_button(app: &mut SlideApp, ui: &mut Ui, bytes: u64) {
 }
 
 fn import_button(app: &mut SlideApp, ui: &mut Ui) {
-    let picker = app.services.pick_open.is_some();
-    let button = ui.add_enabled(picker, egui::Button::new("Import Model…"));
-    let button = if picker { button } else { button.on_hover_text(NO_PICKER) };
-    if !button.clicked() {
-        return;
+    let picker = app.host.files().can_pick();
+    let mut button = Button::new("Import Model…").enabled(picker);
+    if !picker {
+        button = button.tooltip(TooltipSpec::new(NO_PICKER.to_owned()));
     }
-    let Some(path) = app.services.pick_open.as_mut().and_then(|pick| pick("model")) else { return };
-    match app.matte.as_mut().map(|m| m.install(&path)) {
-        Some(Ok(())) => {
-            app.camera_background_checked = None;
-            app.set_status("Background model installed and verified");
-        }
-        Some(Err(e)) => app.set_status(format!("Cannot install the model: {e}")),
-        None => {}
+    if button.show(ui).clicked() {
+        app.queue_file_pick("model", FileOperation::Camera(CameraPick::Model));
     }
 }
 

@@ -1,29 +1,99 @@
-use super::{Dialog, exact_of, field_of};
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::{LengthUnits, UnitKind, Word};
+use deckcraft_model::defaults::SLIDE_SIZES;
+use serde_json::json;
 
-/// A Slide Size field set to `pt`: two decimals of the unit shown, the exact points kept beside.
-pub(super) fn put_slide_dim(d: &mut Dialog, key: &str, pt: f64, ppu: f64) {
-    d.fields.insert(key.into(), format!("{:.2}", pt / ppu));
-    d.fields.insert(format!("{key}Pt"), pt.to_string());
+// PLAN: assumed deckcraft_engine::cmd::design::SLIDE_SIZE_RANGE re-export (ribbon-w3)
+use deckcraft_engine::cmd::design::SLIDE_SIZE_RANGE;
+
+fn oriented(w: f64, h: f64, portrait: bool) -> (f64, f64) {
+    if portrait && w > h || !portrait && h > w { (h, w) } else { (w, h) }
 }
 
-/// A Slide Size field in points: the exact value while the text is still its rendering, else
-/// the number typed (`default` when it is not one).
-pub(super) fn slide_dim_points(d: &Dialog, key: &str, ppu: f64, default: f64) -> f64 {
-    let text = field_of(d, key);
-    if let Some(pt) = exact_of(d, key)
-        && text == format!("{:.2}", pt / ppu)
-    {
-        return pt;
-    }
-    text.trim().trim_end_matches(['"', '%', ' ']).parse::<f64>().ok().filter(|v| v.is_finite()).map_or(default, |v| v * ppu)
+fn preset_size(label: &str, portrait: bool) -> Option<(f64, f64)> {
+    SLIDE_SIZES.iter().find(|(name, _, _)| *name == label).map(|(_, w, h)| oriented(*w, *h, portrait))
 }
 
-/// The unit's abbreviation in a field label, "Width (cm):".
-pub(super) fn unit_abbr(unit: deckcraft_geom::Unit) -> &'static str {
-    match unit {
-        deckcraft_geom::Unit::Inches => "in",
-        deckcraft_geom::Unit::Centimeters => "cm",
-        deckcraft_geom::Unit::Points => "pt",
-        deckcraft_geom::Unit::Pixels => "px",
+fn follow_size(fields: &mut DialogFields) {
+    let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
+    let portrait = h > w;
+    let selected = fields.text("preset").unwrap_or("custom");
+    // Labels can share dimensions; keeping a matching choice preserves the user's selection.
+    let preset = if preset_size(selected, portrait) == Some((w, h)) {
+        selected.to_owned()
+    } else {
+        SLIDE_SIZES.iter().find(|(_, pw, ph)| oriented(*pw, *ph, portrait) == (w, h)).map_or("custom", |(label, _, _)| *label).to_owned()
+    };
+    fields.set("preset", preset);
+    fields.set("orient", if portrait { "portrait" } else { "landscape" });
+}
+
+fn apply_preset(fields: &mut DialogFields) {
+    if let Some(size) = preset_size(fields.text("preset").unwrap_or("custom"), fields.text("orient") == Some("portrait")) {
+        fields.set("w", size.0);
+        fields.set("h", size.1);
+        follow_size(fields);
     }
+}
+
+fn swap(fields: &mut DialogFields) {
+    if let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) {
+        let (w, h) = oriented(w, h, fields.text("orient") == Some("portrait"));
+        fields.set("w", w);
+        fields.set("h", h);
+        follow_size(fields);
+    }
+}
+
+/// Opens Slide Size with exact point dimensions and the preferred display unit.
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_json::Value) -> HostedParamDialog {
+    let size = app.session.active().map_or(deckcraft_model::defaults::WIDE, |st| st.doc.slide_size);
+    let (shown, width, height) = match app.session.prefs.units {
+        deckcraft_geom::Unit::Inches => (UnitKind::Inches, "Width (in):", "Height (in):"),
+        deckcraft_geom::Unit::Centimeters => (UnitKind::Centimetres, "Width (cm):", "Height (cm):"),
+        deckcraft_geom::Unit::Points => (UnitKind::Points, "Width (pt):", "Height (pt):"),
+        deckcraft_geom::Unit::Pixels => (UnitKind::Pixels, "Width (px):", "Height (px):"),
+    };
+    let mut fields = DialogFields::new();
+    fields.set("w", size.width);
+    fields.set("h", size.height);
+    follow_size(&mut fields);
+    let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
+    options.push(("custom".into(), Word::plain("Custom").into()));
+    let rows = vec![
+        Param::new("preset", Word::plain("Slides sized for:"), ParamKind::choice(options, Some("custom".into()))).on_change(apply_preset),
+        Param::number("w", Word::plain(width), size.width, 0.01, 2)
+            .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
+            .bounds(Some(*SLIDE_SIZE_RANGE.start()), Some(*SLIDE_SIZE_RANGE.end()))
+            .on_change(follow_size),
+        Param::number("h", Word::plain(height), size.height, 0.01, 2)
+            .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
+            .bounds(Some(*SLIDE_SIZE_RANGE.start()), Some(*SLIDE_SIZE_RANGE.end()))
+            .on_change(follow_size),
+        Param::new(
+            "orient",
+            Word::plain("Orientation:"),
+            ParamKind::radio(vec![("portrait".into(), Word::plain("Portrait").into()), ("landscape".into(), Word::plain("Landscape").into())], None),
+        )
+        .options_in_row()
+        .on_change(swap),
+        Param::new("max", Word::plain("Maximize content (else ensure fit)"), ParamKind::bool(false)),
+    ];
+    HostedParamDialog::new(ctx, "slideSize", fields, move |fields| {
+        ParamDialog::new("slideSize", Word::plain("Slide Size"), rows.clone())
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .values(Bind::bound(fields))
+    })
+}
+
+/// Applies the accepted point dimensions with the chosen content scaling rule.
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    app.run(
+        "design.slideSize",
+        json!({"w": fields.number("w"), "h": fields.number("h"), "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }}),
+    )
+    .map(|_| ())
 }

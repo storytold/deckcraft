@@ -9,6 +9,8 @@ description = "DeckCraft egui frontend (PowerPoint-style UI); swappable — noth
 workspace = true
 
 [dependencies]
+craft = { workspace = true, features = ["ui", "platform", "settings", "window", "color-ui", "menu", "font-manager", "font-catalog", "review", "text", "web-host", "quit", "automation", "drawingml", "pages", "text-find", "timeline", "draw", "table", "color-ui-drawingml"] }
+chrono = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-model = { workspace = true }
@@ -20,21 +22,23 @@ deckcraft-engine = { workspace = true }
 deckcraft-media = { workspace = true }
 deckcraft-matte = { workspace = true }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui_extras = { workspace = true }
-craft-ui = { workspace = true }
+ttf-parser = "0.25"
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft = { workspace = true, features = ["update"] }
 craft-update = { workspace = true }
 
 [dev-dependencies]
+craft = { workspace = true, features = ["screen-testing"] }
+eframe = { workspace = true }
 skrifa = { workspace = true }
 # kittest's own dev-dependencies do not propagate; tests need both font features explicitly.
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 
 [build-dependencies]
 serde_json = { workspace = true }
