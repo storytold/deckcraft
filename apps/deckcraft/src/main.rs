@@ -29,6 +29,7 @@ mod nightly_session;
 mod platform_dir;
 mod process_identity;
 mod profile_root;
+mod window_aspect;
 
 use std::sync::{Arc, OnceLock};
 
@@ -59,6 +60,8 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 struct App {
     app: SlideApp,
     panels: FilePanels,
+    /// Holds a browsed show's window in the slide's shape while it is resized (#2215).
+    window_aspect: window_aspect::WindowAspect,
     _control: Option<Listening>,
 }
 
@@ -80,9 +83,13 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
+        if self.window_aspect.sync(&self.app.window_locks) {
+            ui.ctx().request_repaint();
+        }
         self.panels.pump(Some(frame));
     }
     fn on_exit(&mut self) {
+        self.window_aspect.release();
         self.app.leave();
     }
 }
@@ -508,7 +515,7 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App { app, panels, window_aspect: window_aspect::WindowAspect::default(), _control: listening }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -555,7 +562,8 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app =
+            App { app: SlideApp::new(&ctx, platform).unwrap(), panels, window_aspect: window_aspect::WindowAspect::default(), _control: None };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);

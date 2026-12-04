@@ -222,6 +222,9 @@ pub struct SlideApp {
     pub thesaurus_query: String,
     /// The running slide show.
     pub show: Option<show::Show>,
+    /// The windows a browsed show holds in the slide's shape this frame (#2215): the desktop app
+    /// locks each one's aspect ratio while it is resized, as a video player does.
+    pub window_locks: Vec<show::WindowLock>,
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.

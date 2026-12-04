@@ -185,6 +185,7 @@ impl SlideApp {
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            window_locks: Vec::new(),
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -421,6 +422,7 @@ impl SlideApp {
     }
 
     fn ui_pass(&mut self, ui: &mut egui::Ui) {
+        self.window_locks.clear();
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             return;

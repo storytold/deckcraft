@@ -571,6 +571,36 @@ fn show_fills_screen(reading: bool, show_type: &str) -> bool {
     !reading && show_type != "browsed"
 }
 
+/// Whether the show's window takes the slide's shape: "Browsed by an individual (window)", not Reading View (#2215).
+fn show_fits_window(reading: bool, show_type: &str) -> bool {
+    !reading && show_type == "browsed"
+}
+
+/// A window a browsed show holds in the slide's shape (#2215).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowLock {
+    /// The window's viewport.
+    pub viewport: egui::ViewportId,
+    /// The slide's width over its height.
+    pub aspect: f64,
+    /// The window's outer rectangle in the system's points (egui's zoom taken out), top-left origin.
+    pub outer: Option<egui::Rect>,
+}
+
+/// Records that the window this pass draws holds a browsed show's slide shape.
+pub(crate) fn lock_window(app: &mut SlideApp, ctx: &egui::Context, reading: bool, doc: &deckcraft_model::Presentation) {
+    if !show_fits_window(reading, &doc.show.show_type) || doc.slide_size.width <= 0.0 || doc.slide_size.height <= 0.0 {
+        return;
+    }
+    let (outer, native) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().native_pixels_per_point));
+    let zoom = native.map_or(1.0, |n| ctx.pixels_per_point() / n);
+    let outer = outer.map(|r| egui::Rect::from_min_max((r.min.to_vec2() * zoom).to_pos2(), (r.max.to_vec2() * zoom).to_pos2()));
+    let viewport = ctx.viewport_id();
+    if app.window_locks.iter().all(|l| l.viewport != viewport) {
+        app.window_locks.push(WindowLock { viewport, aspect: doc.slide_size.width / doc.slide_size.height, outer });
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
