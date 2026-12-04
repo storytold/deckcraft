@@ -120,8 +120,10 @@ struct CameoRead {
     /// The package with `r:embed` restored on the SVG-only blips a Cameo writes, so the importer
     /// registers the placeholder as the picture's media. `None` when every blip was readable.
     patched: Option<Vec<u8>>,
-    /// Per slide id, the feed XML of each Cameo picture by shape id.
-    feeds: Vec<(u32, Vec<(u32, String)>)>,
+    /// Per slide, in presentation order, the feed XML of each Cameo picture by shape id.
+    /// `craft-pptx` allocates its own slide ids on import, so the position is the only stable
+    /// key: `sldIdLst` order is the imported slide order.
+    feeds: Vec<Vec<(u32, String)>>,
 }
 
 /// Read the Cameo markers and make SVG-only Cameo blips readable.
@@ -136,11 +138,18 @@ fn read_cameo(bytes: &[u8]) -> CameoRead {
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else { return read };
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
     for s in list.children(craft_xml::Local("sldId")) {
-        let Some(slide_id) = s.attr_local("id").and_then(craft_xml::value::to_u32_lossy) else { continue };
-        let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else { continue };
-        let Some(part) = pkg.get(target) else { continue };
+        // One entry per listed slide, so a later slide's position stays its index (the importer
+        // allocates new slide ids, and a missing part still occupies its place).
+        let mut feeds = Vec::new();
+        let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
+            read.feeds.push(feeds);
+            continue;
+        };
+        let Some(part) = pkg.get(target) else {
+            read.feeds.push(feeds);
+            continue;
+        };
         if let Ok(el) = craft_drawingml::xmlx::parse(part) {
-            let mut feeds = Vec::new();
             for pic in el.find_all(craft_xml::Local("pic")) {
                 let nv = pic.child(craft_xml::Local("nvPicPr"));
                 let Some(spid) =
@@ -152,10 +161,8 @@ fn read_cameo(bytes: &[u8]) -> CameoRead {
                     feeds.push((spid, props.to_xml()));
                 }
             }
-            if !feeds.is_empty() {
-                read.feeds.push((slide_id, feeds));
-            }
         }
+        read.feeds.push(feeds);
         if let Ok(mut xml) = String::from_utf8(part.to_vec())
             && add_svg_embeds(&mut xml)
         {
@@ -203,9 +210,9 @@ fn add_svg_embeds(xml: &mut String) -> bool {
 }
 
 /// Set the Cameo marker on the imported shapes whose picture carried it.
-fn apply_cameo(pres: &mut Presentation, feeds: &[(u32, Vec<(u32, String)>)]) {
-    for (slide_id, pics) in feeds {
-        let Some(slide) = pres.slide_mut(deckcraft_model::SlideId(*slide_id)) else { continue };
+fn apply_cameo(pres: &mut Presentation, feeds: &[Vec<(u32, String)>]) {
+    for (index, pics) in feeds.iter().enumerate() {
+        let Some(slide) = pres.slides.get_mut(index).map(std::sync::Arc::make_mut) else { continue };
         for (spid, raw) in pics {
             if let Some(s) = slide.shape_mut(deckcraft_model::ShapeId(*spid))
                 && matches!(s.kind, ShapeKind::Picture { .. })
