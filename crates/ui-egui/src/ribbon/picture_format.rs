@@ -215,7 +215,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 {
                     cx.request_close();
                 }
-            });
+            }
         });
     });
     size_group(app, row);

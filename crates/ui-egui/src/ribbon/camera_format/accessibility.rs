@@ -3,7 +3,7 @@
 use craft::keymap::CommandRef;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
-use craft::ui::contract::Props as _;
+use craft::ui::contract::{Props as _, Show as _};
 use serde_json::json;
 
 use super::super::{Icon, SlideApp};

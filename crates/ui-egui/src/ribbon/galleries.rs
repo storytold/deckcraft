@@ -171,7 +171,7 @@ static FREEFORM_GLYPHS: LazyLock<Vec<FreeformGlyph>> =
 /// Shows preset categories as glyph tiles (freeform tools added when `freeform`), returning the
 /// chosen tool. `mask` keeps only the presets that enclose an area: an open preset (a line, a
 /// connector) has nothing to clip a picture to, so a picture masked to it would vanish.
-fn preset_grid(ui: &mut Ui, cx: &mut BodyCx<'_>, id: &str, freeform: bool, mask: bool) -> Option<&'static str> {
+fn preset_grid(ui: &mut Ui, cx: &mut BodyCx<'_>, id: &'static str, freeform: bool, mask: bool) -> Option<&'static str> {
     let mut tiles = Vec::new();
     let mut groups = Vec::new();
     for cat in deckcraft_geom::preset::Category::ALL {

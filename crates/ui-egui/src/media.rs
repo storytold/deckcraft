@@ -557,7 +557,10 @@ pub fn paint_clip(
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some_and(|c| c.media == clip.media));
     let Some(shape) = shape else { return paint_frame(shapes, host, id, rect, clip.crop) };
     let Some(tex) = host.texture(id) else { return false };
-    let uv = crop_uv(clip.crop);
+    // Mesh UVs live in the atlas: compose the crop window with the texture's cached region.
+    let region = tex.uv();
+    let crop = crop_uv(clip.crop);
+    let uv = Rect::from_min_max(region.min + crop.min.to_vec2() * region.size(), region.min + crop.max.to_vec2() * region.size());
     let xfrm = shape.xfrm.unwrap_or_default();
     // A round Camera Shape clips the frame; a rectangular one is its own four corners. Either way
     // the picture's turn and flips apply to the video, so playback matches the poster.
@@ -567,7 +570,7 @@ pub fn paint_clip(
     // Positions take the picture's turn; the texture stays mapped from the outline's own points,
     // so the content turns with the shape instead of the UVs turning under it.
     let turned: Vec<(f32, f32)> = points.iter().map(|p| turn(*p, rect, xfrm.rot, xfrm.flip_h, xfrm.flip_v)).collect();
-    paint_clipped(shapes, tex, rect, uv, &turned, &points);
+    paint_clipped(shapes, tex.id, rect, uv, &turned, &points);
     true
 }
 
@@ -592,7 +595,7 @@ fn turn(p: (f32, f32), rect: Rect, rot: f64, flip_h: bool, flip_v: bool) -> (f32
 
 /// Paint `tex` over `rect` showing `uv`, clipped to `outline` (points in 0–1 of `rect`): a triangle
 /// fan from the outline's centroid, so a convex Camera Shape is covered exactly.
-fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: &TextureHandle, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) {
+fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) {
     let pos = |p: (f32, f32)| rect.min + vec2(p.0 * rect.width(), p.1 * rect.height());
     let texel = |p: (f32, f32)| pos2(uv.min.x + p.0 * uv.width(), uv.min.y + p.1 * uv.height());
     let at = |p: (f32, f32), t: (f32, f32)| egui::epaint::Vertex { pos: pos(p), uv: texel(t), color: Color32::WHITE };
@@ -601,7 +604,7 @@ fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: &TextureHandle, rect: Rect,
     let mid = (mid.0 / n as f32, mid.1 / n as f32);
     let mid_texel = texels.iter().fold((0.0f32, 0.0f32), |a, p| (a.0 + p.0, a.1 + p.1));
     let mid_texel = (mid_texel.0 / n as f32, mid_texel.1 / n as f32);
-    let mut mesh = egui::Mesh::with_texture(tex.id());
+    let mut mesh = egui::Mesh::with_texture(tex);
     mesh.vertices.push(at(mid, mid_texel));
     mesh.vertices.extend(outline.iter().zip(texels).map(|(p, t)| at(*p, *t)));
     for i in 0..n {

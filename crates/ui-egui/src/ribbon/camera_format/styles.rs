@@ -25,6 +25,7 @@ use super::super::{Icon, SlideApp};
 
 /// A style tile's glyph: the style's shape, frame and shadow over a camera-blue body. The shadow
 /// and soft edge follow the same preset as the body, so an ellipse looks like an ellipse.
+#[derive(craft::ui::contract::MemoProps)]
 struct StyleGlyph {
     index: usize,
 }
@@ -54,9 +55,9 @@ impl Glyph for StyleGlyph {
 
 static STYLE_GLYPHS: LazyLock<Vec<StyleGlyph>> = LazyLock::new(|| (0..STYLES.len()).map(|index| StyleGlyph { index }).collect());
 
-fn activated(events: &[CollectionEvent<usize, ()>]) -> Option<usize> {
+fn activated<K: Clone, E>(events: &[CollectionEvent<K, E>]) -> Option<K> {
     events.iter().find_map(|event| match event {
-        CollectionEvent::Activate(key) => Some(*key),
+        CollectionEvent::Activate(key) => Some(key.clone()),
         _ => None,
     })
 }
