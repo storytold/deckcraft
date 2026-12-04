@@ -151,6 +151,9 @@ pub(crate) fn run_command(
             if show.ended {
                 keep = false;
                 None
+            } else if show.finish_transition(now) {
+                // While the slide's transition plays, Next only finishes it (#2084).
+                None
             } else {
                 Some(show.state.next(doc))
             }
