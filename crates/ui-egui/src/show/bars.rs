@@ -39,7 +39,7 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now
                 .trailing(|ui, _| {
                     IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui);
                     IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui);
-                    Button::command(ShowCommands::End).label(Word::plain("Close")).show(ui);
+                    Button::command(ShowCommands::End).label(Word::plain(tl!("Close"))).show(ui);
                 })
                 .show(ui, |ui, _| {
                     Text::new(count.clone()).show(ui);
