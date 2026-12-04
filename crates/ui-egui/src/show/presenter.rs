@@ -1,8 +1,19 @@
-use super::keys::keyboard;
-use super::render::{fit, next_rect};
-use super::zoom::{Zoom, grid_indices, paint_grid, see_all_hit, slide_aspect, toggle_blank, zoom_frame};
-use super::{Align2, Color32, CornerRadius, Presentation, Rect, RenderOpts, Sense, Show, Stroke, Ui, pos2, show_fills_screen, theme, vec2};
+use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::{Presentation, Show, ShowZoomInputs, Ui};
+use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
+use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
+use craft::behavior::kurbo::{Point, Rect, Size};
+use craft::i18n::Word;
+use craft::ui::contract::{Politeness, Show as _};
+use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
+use craft::ui::runtime::env::Env;
+use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
+use deckcraft_render::RenderOpts;
+use std::sync::Arc;
 
+/// Presenter View's window size where it has no saved place, in points.
 pub(super) const PRESENTER_SIZE: [f32; 2] = [1100.0, 700.0];
 
 /// How long after Presenter View's window opens it is moved to its place.
@@ -31,6 +42,294 @@ pub(super) fn show_settled(ctx: &egui::Context, show: &Show, displays: &crate::d
         }
     });
     fills || !(0.0..SETTLE_SECS).contains(&(now - show.settle_from))
+}
+
+/// What Presenter View's window reports in the second after it was asked to enter or leave full screen is not yet the
+/// answer.
+const FULL_SCREEN_SETTLE_SECS: f64 = 1.0;
+
+/// How long after its last full-screen request Presenter View, hidden as it opened, is shown; and the longest it stays
+/// hidden whatever happens.
+const REVEAL_AFTER_SECS: f64 = 0.5;
+const REVEAL_BY_SECS: f64 = 3.0;
+
+/// The show's window while it is full screen: its outer rect in physical pixels.
+fn show_rect(ctx: &egui::Context) -> Option<[i32; 4]> {
+    ctx.input(|i| {
+        let v = i.raw.viewports.get(&egui::ViewportId::ROOT)?;
+        if v.fullscreen != Some(true) {
+            return None;
+        }
+        let ppp = v.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(1.0);
+        let r = v.outer_rect?;
+        let px = |v: f32| (v * ppp).round() as i32;
+        Some([px(r.min.x), px(r.min.y), px(r.width()), px(r.height())])
+    })
+}
+
+/// Whether a window at `r` (physical pixels) is mostly over the show (`fills`: a show that fills its screen): its centre
+/// is on the show's window.
+fn over_show(ctx: &egui::Context, r: [i32; 4], fills: bool) -> bool {
+    if !fills {
+        return false;
+    }
+    let (cx, cy) = (i64::from(r[0]) + i64::from(r[2]) / 2, i64::from(r[1]) + i64::from(r[3]) / 2);
+    show_rect(ctx).is_some_and(|s| {
+        let (x0, y0) = (i64::from(s[0]), i64::from(s[1]));
+        (x0..x0 + i64::from(s[2])).contains(&cx) && (y0..y0 + i64::from(s[3])).contains(&cy)
+    })
+}
+
+/// How often the displays are read while Presenter View is minimized for an unplugged display, to see it come back.
+const TUCKED_READ_SECS: f64 = 1.0;
+
+/// While Presenter View is minimized for an unplugged display and the show stayed where it was: once a display other
+/// than the show's is back, Presenter View is restored and placed there ([`place_presenter`]).
+fn untuck_when_display_returns(app: &mut crate::SlideApp, ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, now: f64) {
+    if show.presenter_tucked.is_none() || now - show.presenter_tucked_read < TUCKED_READ_SECS {
+        return;
+    }
+    show.presenter_tucked_read = now;
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(TUCKED_READ_SECS));
+    let Some(at) = show_rect(ctx) else { return };
+    app.refresh_displays();
+    let displays = &app.displays;
+    let Some(on) = displays.under_centre(at) else { return };
+    if displays.list.len() < 2 {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let size = PRESENTER_SIZE.map(|v| (v * ppp).round() as i32);
+    if let Some(r) = displays.presenter(app.ui.presenter_window, Some(on), size).filter(|r| !displays.on(on, *r)) {
+        log::info!("Presenter View is restored: a display other than the show's is back");
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        show.presenter_tucked = None;
+        show.presenter_place = Some((r, false));
+        show.presenter_full_sent = Some(now);
+    }
+}
+
+/// Presenter View on the show's display stays out of the show's way. With one display from the start it opens as a
+/// window behind the show ([`place_presenter`], [`reveal`]). When a display is unplugged during the show, the system
+/// moves both windows onto the one left; Presenter View then leaves full screen and is minimized, since the show cannot
+/// be brought back in front of it. When the show moves again (the display is back), Presenter View is restored and,
+/// apart from the show, goes back to full screen when the presenter chose that (`full`).
+fn share_display(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    show: &mut Show,
+    displays: &crate::displays::Displays,
+    now: f64,
+    full: bool,
+    fills: bool,
+) {
+    // Only once the show fills its display and Presenter View is in its place and shown: before then the two windows
+    // can be on one display for a moment at the start of every show.
+    // Nor in the second after it was moved, sized, or taken into or out of full screen: the system still reports its
+    // old place then, which can be over the show (Swap Displays).
+    if show.presenter_place.is_some()
+        || !show.presenter_shown
+        || !show_settled(ctx, show, displays, now)
+        || show.presenter_full_sent.is_some_and(|t| now - t < FULL_SCREEN_SETTLE_SECS)
+    {
+        return;
+    }
+    let (fullscreen, minimized, at) = ctx.input(|i| {
+        let Some(v) = i.raw.viewports.get(&viewport) else { return (None, None, None) };
+        let ppp = v.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(1.0);
+        let px = |v: f32| (v * ppp).round() as i32;
+        (v.fullscreen, v.minimized, v.outer_rect.map(|r| [px(r.min.x), px(r.min.y), px(r.width()), px(r.height())]))
+    });
+    if let Some(tucked) = show.presenter_tucked {
+        // Restored by the presenter (taskbar), or the show moved off the display they shared.
+        let moved = show_rect(ctx).is_some_and(|r| r != tucked);
+        // A window just asked to minimize can still report that it is not, for a moment.
+        let restored = minimized == Some(false) && show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS);
+        if restored || moved {
+            log::info!("Presenter View is restored: the show {}", if moved { "moved" } else { "was left by the presenter" });
+            show.presenter_tucked = None;
+            // Still marked as sharing: the next pass sees it apart from the show and takes it back to full screen.
+            if minimized == Some(true) {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            }
+            show.presenter_full_sent = Some(now);
+        }
+        ctx.request_repaint_of(viewport);
+        return;
+    }
+    if minimized == Some(true) {
+        return;
+    }
+    let Some(at) = at else { return };
+    let shared = over_show(ctx, at, fills);
+    if shared == show.presenter_shared {
+        return;
+    }
+    show.presenter_shared = shared;
+    log::info!("Presenter View {} the show's display", if shared { "shares" } else { "no longer shares" });
+    if shared {
+        if fullscreen == Some(true) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+        }
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(true));
+        show.presenter_full_sent = Some(now);
+        show.presenter_tucked = show_rect(ctx);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+    } else if full && fullscreen != Some(true) {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(true));
+        show.presenter_full_sent = Some(now);
+    }
+    ctx.request_repaint_of(viewport);
+}
+
+/// Presenter View's window opens hidden, so it is not seen at the system's place and size before it reaches its own;
+/// it is shown once placed (and full screen, when it goes full screen), at the latest [`REVEAL_BY_SECS`] after it opened.
+/// Over the show it is shown behind it.
+fn reveal(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, now: f64) {
+    if show.presenter_shown {
+        return;
+    }
+    let Some(hidden) = show.presenter_hidden_at else {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(false));
+        show.presenter_hidden_at = Some(now);
+        ctx.request_repaint_of(viewport);
+        return;
+    };
+    let placed = show.presenter_place.is_none()
+        && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS)
+        && show.presenter_full_sent.is_none_or(|t| now - t >= REVEAL_AFTER_SECS);
+    if placed || now - hidden >= REVEAL_BY_SECS {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(true));
+        show.presenter_shown = true;
+        if show.presenter_shared {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+    } else {
+        ctx.request_repaint_of(viewport);
+    }
+}
+
+/// Moves Presenter View's window (`viewport`) to `show.presenter_place` once the show fills its display
+/// ([`show_settled`]; out of full screen first, then one pass to move it and the next to size it at the new display's
+/// scale), then takes it full screen there when `full`. Else notes where it is (`show.presenter_at`), and takes it full
+/// screen once when `full` and it was not placed.
+fn place_presenter(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    show: &mut Show,
+    displays: &crate::displays::Displays,
+    now: f64,
+    full: bool,
+    fills: bool,
+) {
+    let info = ctx.input(|i| i.raw.viewports.get(&viewport).cloned()).unwrap_or_default();
+    let full_screen = |show: &mut Show, on: bool| {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(on));
+        show.presenter_full_sent = Some(now);
+        ctx.request_repaint_of(viewport);
+    };
+    let ppp = info.native_pixels_per_point.filter(|p| p.is_finite() && *p > 0.0).unwrap_or_else(|| ctx.pixels_per_point());
+    let points = |px: i32| px as f32 / ppp;
+    match show.presenter_place {
+        Some((_, false)) if !show_settled(ctx, show, displays, now) || show.presenter_open.is_some_and(|t| now - t < MOVE_AFTER_SECS) => {
+            ctx.request_repaint_of(viewport);
+        }
+        // A window in full screen does not move: it leaves full screen first (Swap Displays).
+        Some((_, false)) if info.fullscreen == Some(true) => {
+            if show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS) {
+                full_screen(show, false);
+            }
+            ctx.request_repaint_of(viewport);
+        }
+        Some((r, false)) => {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(egui::pos2(points(r[0]), points(r[1]))));
+            show.presenter_place = Some((r, true));
+            show.presenter_full_sent = Some(now);
+            ctx.request_repaint_of(viewport);
+        }
+        // Sized once the window reports itself on its display, at that display's scale (it would otherwise be sized in
+        // the points of the display it left), and at the latest a second after the move.
+        Some((r, true))
+            if !on_its_display(&info, ppp, r, displays) && show.presenter_full_sent.is_some_and(|t| now - t < FULL_SCREEN_SETTLE_SECS) =>
+        {
+            ctx.request_repaint_of(viewport);
+        }
+        Some((r, true)) => {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::InnerSize(egui::vec2(points(r[2]), points(r[3]))));
+            show.presenter_place = None;
+            show.presenter_at = Some(r);
+            // The window changes place: what it reports in the next second is not yet where it is.
+            show.presenter_full_sent = Some(now);
+            // Over the show (one display) it stays a window, behind the show.
+            show.presenter_shared = over_show(ctx, r, fills);
+            if show.presenter_shared {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            } else if full {
+                full_screen(show, true);
+            }
+        }
+        None if full
+            && !show.presenter_shared
+            && show.presenter_full_sent.is_none()
+            && show.presenter_open.is_some_and(|t| now - t >= MOVE_AFTER_SECS) =>
+        {
+            // Not moved (one display listed, or none): full screen where the system opened it.
+            full_screen(show, true);
+        }
+        None => {
+            // A minimized window sits far off screen.
+            if info.minimized != Some(true)
+                && info.fullscreen != Some(true)
+                && let (Some(outer), Some(inner)) = (info.outer_rect, info.inner_rect)
+            {
+                let px = |v: f32| (v * ppp).round() as i32;
+                show.presenter_at = Some([px(outer.min.x), px(outer.min.y), px(inner.width()), px(inner.height())]);
+            }
+        }
+    }
+}
+
+/// Whether the window `info` reports (at `ppp` physical pixels per point) is on the display a window at `r` is on.
+fn on_its_display(info: &egui::ViewportInfo, ppp: f32, r: [i32; 4], displays: &crate::displays::Displays) -> bool {
+    let Some(target) = displays.under_centre(r) else { return true };
+    let px = |v: f32| (v * ppp).round() as i32;
+    info.outer_rect.is_some_and(|o| displays.on(target, [px(o.min.x), px(o.min.y), px(o.width()), px(o.height())]))
+}
+
+/// The Full screen button takes Presenter View's window into or out of full screen and saves that as the presenter's
+/// choice; a change made through the system (macOS's green button) is saved too, once the window has settled.
+fn full_screen_choice(ctx: &egui::Context, viewport: egui::ViewportId, show: &mut Show, ui: &mut crate::UiState, now: f64) {
+    let reported = ctx.input(|i| i.raw.viewports.get(&viewport).and_then(|v| v.fullscreen));
+    if std::mem::take(&mut show.presenter_full_toggle) {
+        let on = !reported.unwrap_or(ui.presenter_fullscreen);
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(on));
+        show.presenter_full_sent = Some(now);
+        ui.presenter_fullscreen = on;
+        return;
+    }
+    // Sharing the show's display takes it out of full screen without the presenter choosing that.
+    let settled = !show.presenter_shared
+        && show.presenter_place.is_none()
+        && show.presenter_open.is_some_and(|t| now - t >= FULL_SCREEN_SETTLE_SECS)
+        && show.presenter_full_sent.is_none_or(|t| now - t >= FULL_SCREEN_SETTLE_SECS);
+    if settled && let Some(on) = reported {
+        ui.presenter_fullscreen = on;
+    }
+}
+
+/// Swap Displays: the show moves to the display Presenter View is on (leaving full screen first,
+/// [`crate::displays::ShowMove`]) and Presenter View to the one the show leaves.
+fn swap_displays(ctx: &egui::Context, show: &mut Show, displays: &crate::displays::Displays, now: f64) {
+    let Some(d) = show.display else { return };
+    let ppp = ctx.pixels_per_point();
+    let size = PRESENTER_SIZE.map(|v| (v * ppp).round() as i32);
+    if let Some((to, r)) = displays.swap_or_default(d, show.presenter_at.or(show.presenter_place.map(|(r, _)| r)), size) {
+        show.show_move = Some(crate::displays::ShowMove::new(to));
+        show.settle_from = now;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        show.display = Some(to);
+        show.presenter_place = Some((r, false));
+    }
 }
 
 pub(super) const NOTES_DEFAULT: f32 = 18.0;
@@ -91,325 +390,280 @@ fn finite_secs(n: f64) -> f64 {
     if n.is_finite() && n >= 0.0 { n } else { 0.0 }
 }
 
-pub(super) fn format_elapsed(secs: f64) -> String {
+/// Elapsed presenter time, bounded to two hour digits.
+pub(crate) fn format_elapsed(secs: f64) -> String {
     let s = finite_secs(secs) as u64;
     let s = s.min(99 * 3600 + 59 * 60 + 59);
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-/// Local wall clock for presenter view. `--:--` where there is no clock (wasm).
-pub(super) fn wall_clock() -> String {
-    match deckcraft_text::datetime::DateTime::now_local() {
-        Some(t) if t.hour < 24 && t.minute < 60 => format!("{:02}:{:02}", t.hour, t.minute),
-        _ => "--:--".to_string(),
+/// Shows one presenter pass and returns whether the audience show continues.
+pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64) -> bool {
+    // A companion window takes no page room; measuring the page must not drain its link or open a window.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return true;
     }
-}
-
-/// Moves Presenter View's window to `show.presenter_place` once the show fills its display
-/// ([`show_settled`]; one frame to move it, the next to size it at the new display's scale), else
-/// notes where it is (`show.presenter_at`). Runs in its viewport.
-fn place_presenter(ctx: &egui::Context, show: &mut Show, displays: &crate::displays::Displays, now: f64) {
-    let ppp = ctx.pixels_per_point();
-    let points = |px: i32| px as f32 / ppp;
-    match show.presenter_place {
-        Some((_, false)) if !show_settled(ctx, show, displays, now) || show.presenter_open.is_some_and(|t| now - t < MOVE_AFTER_SECS) => {
-            ctx.request_repaint();
-        }
-        Some((r, false)) => {
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(points(r[0]), points(r[1]))));
-            show.presenter_place = Some((r, true));
-            ctx.request_repaint();
-        }
-        Some((r, true)) => {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(points(r[2]), points(r[3]))));
-            show.presenter_place = None;
-            show.presenter_at = Some(r);
-        }
-        None => {
-            let at = ctx.input(|i| {
-                let v = i.viewport();
-                // A minimized window sits far off screen.
-                if v.minimized == Some(true) || v.fullscreen == Some(true) {
-                    return None;
-                }
-                let (outer, inner) = (v.outer_rect?, v.inner_rect?);
-                let px = |v: f32| (v * ppp).round() as i32;
-                Some([px(outer.min.x), px(outer.min.y), px(inner.width()), px(inner.height())])
-            });
-            if at.is_some() {
-                show.presenter_at = at;
-            }
-        }
+    // PLAN: assumed Show::presenter_viewport: Option<egui::ViewportId> (show-w4)
+    if !show.presenter || show.reading {
+        show.presenter_viewport = None;
+        return true;
     }
-}
+    let size = Size::new(doc.slide_size.width, doc.slide_size.height);
+    // The show page scopes the fitted, edge-to-edge scheme; both windows use those same zoom units.
+    let scheme = Env::of(ui).view().get::<craft::behavior::ZoomScheme>();
+    let zoom = ShowZoomInputs { size, pixels_per_point: ui.ctx().pixels_per_point(), scheme: &scheme };
+    show.frames.initialize(ui.ctx(), &app.host, super::frames::ShowFrameOptions::default());
 
-/// Presenter View's window level: on top of a show that fills the screen it shares, else an
-/// ordinary window. On a display of its own (`apart`) it would otherwise cover other apps' windows
-/// there (#2004).
-pub(super) fn presenter_level(reading: bool, show_type: &str, apart: bool) -> egui::WindowLevel {
-    if show_fills_screen(reading, show_type) && !apart { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }
-}
-
-/// Whether Presenter View is, or is being placed, on a display other than the show's.
-pub(super) fn presenter_apart(show: &Show, displays: &crate::displays::Displays) -> bool {
-    let at = show.presenter_place.map(|(r, _)| r).or(show.presenter_at);
-    displays.list.len() > 1 && show.display.zip(at).is_some_and(|(d, r)| !displays.on(d, r))
-}
-
-/// The Presenter View's preview of slide `n`, `size` pixels.
-fn render_preview(doc: &Presentation, n: usize, size: (u32, u32), threads: u16) -> egui::ColorImage {
-    let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
-    crate::textures::to_color_image(&deckcraft_render::render_slide(doc, n, &opts), false)
-}
-
-/// Render the presenter window and set `keep` false when the user ends or closes the show.
-pub(super) fn presenter_window(
-    ctx: &egui::Context,
-    show: &mut Show,
-    doc: &std::sync::Arc<Presentation>,
-    displays: &crate::displays::Displays,
-    now: f64,
-    keep: &mut bool,
-) {
-    let cur = show.state.slide;
-    let next = show.state.peek_next(doc);
-    let cur_tex = show.tex.as_ref().map(|(_, t)| t.clone());
-    // The preview wanted: slide `n` of this presentation (an edit replaces it).
-    let is = |d: &std::sync::Arc<Presentation>, k: usize, n: usize| std::sync::Arc::ptr_eq(d, doc) && k == n;
-    if let Some(n) = next
-        && show.next_tex.as_ref().is_none_or(|(d, k, _)| !is(d, *k, n))
-    {
-        // A very tall slide shape would otherwise ask for a picture taller than the GPU's limit.
-        let next_size = crate::textures::fit_size(
-            (480, (480.0 * doc.slide_size.height / doc.slide_size.width.max(1.0)).clamp(1.0, 1e9) as u32),
-            crate::textures::max_side(ctx),
-        );
-        // Rendered on another thread, so turning the page doesn't wait for the preview (#964). One
-        // render at a time: paging faster than it renders asks for the newest preview once it is
-        // done, and a finished one no longer wanted is dropped.
-        if let Some((d, k, rx)) = show.next_job.take() {
-            match rx.try_recv() {
-                Ok(ci) if is(&d, k, n) => show.next_tex = Some((d, k, crate::textures::upload(ctx, "presenter-next", ci))),
-                Ok(_) => {}
-                Err(std::sync::mpsc::TryRecvError::Empty) => show.next_job = Some((d, k, rx)),
-                // The worker died: render this one here, as before, rather than start another.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    show.next_tex = Some((doc.clone(), n, crate::textures::upload(ctx, "presenter-next", render_preview(doc, n, next_size, 0))));
-                }
-            }
-        }
-        if show.next_job.is_none() && show.next_tex.as_ref().is_none_or(|(d, k, _)| !is(d, *k, n)) {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let worker_doc = doc.clone();
-            // The web has no threads: render it here.
-            let spawned = !cfg!(target_arch = "wasm32")
-                && std::thread::Builder::new()
-                    .name("show-next-preview".into())
-                    .spawn(move || {
-                        let _ = tx.send(render_preview(&worker_doc, n, next_size, 1));
-                    })
-                    .is_ok();
-            if spawned {
-                #[cfg(test)]
-                {
-                    show.preview_spawns += 1;
-                }
-                show.next_job = Some((doc.clone(), n, rx));
-            } else {
-                show.next_tex = Some((doc.clone(), n, crate::textures::upload(ctx, "presenter-next", render_preview(doc, n, next_size, 0))));
-            }
-        }
-        if show.next_job.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        }
+    // Presenter View's own window opens once the show fills its display, where it would otherwise follow the show
+    // there ([`show_settled`]); once open it stays open.
+    let local = app.services.presenter.is_none();
+    if local && show.presenter_open.is_none() && !show_settled(ui.ctx(), show, &app.displays, now) {
+        ui.ctx().request_repaint();
+        return true;
     }
-    let next_tex = show.next_tex.as_ref().filter(|(d, k, _)| next.is_some_and(|n| is(d, *k, n))).map(|(_, _, t)| t.clone());
-    let no_notes = deckcraft_model::text::TextBody::default();
-    let notes = doc.slides.get(cur).map_or(&no_notes, |s| &s.notes);
-    let clock = wall_clock();
-    // The presenter clock only moves when this window is drawn again.
-    ctx.request_repaint_after(std::time::Duration::from_millis(500));
-    let mut actions = vec![];
-    // The presenter window is dark; default buttons draw dark text on it (#221).
-    let button = |ui: &mut Ui, s: &str| {
-        ui.add(egui::Button::new(egui::RichText::new(s).size(15.0).color(Color32::WHITE)).fill(Color32::from_gray(60)).min_size(vec2(0.0, 30.0)))
-    };
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of("deckcraft_presenter"),
-        // On top of a full-screen show, which would otherwise hide it when they share a display. On
-        // another display, and beside a show browsed in a window, it is an ordinary window.
-        // On Wayland, set_outer_position and set_window_level are unsupported: the
-        // compositor chooses Presenter View's display and stacking order instead.
-        egui::ViewportBuilder::default().with_title("Presenter View — DeckCraft").with_inner_size(PRESENTER_SIZE).with_window_level(presenter_level(
-            show.reading,
-            &doc.show.show_type,
-            presenter_apart(show, displays),
-        )),
-        |ui, _| {
-            if !keyboard(ui.ctx(), show, doc, now, true) {
-                *keep = false;
-            }
-            place_presenter(ui.ctx(), show, displays, now);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-            let elapsed = show.timer.elapsed(now);
-            let paused = show.timer.paused();
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_gray(24)).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format_elapsed(elapsed)).size(22.0).color(if paused {
-                        Color32::from_gray(160)
-                    } else {
-                        Color32::WHITE
-                    }));
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new(clock.clone()).size(16.0).color(Color32::from_gray(200)));
-                    ui.add_space(20.0);
-                    ui.label(egui::RichText::new(format!("Slide {} of {}", cur + 1, doc.slides.len())).size(16.0).color(Color32::from_gray(200)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if button(ui, "End Show").clicked() {
-                            *keep = false;
-                        }
-                        if button(ui, "Next ▶").clicked() {
-                            actions.push(show.state.next(doc));
-                        }
-                        if button(ui, "◀ Previous").clicked() {
-                            actions.push(show.state.prev(doc));
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    if button(ui, if paused { "Resume" } else { "Pause" }).clicked() {
-                        show.timer.toggle(now);
-                    }
-                    if button(ui, "Reset").clicked() {
-                        show.timer.reset(now);
-                    }
-                    if button(ui, if show.blank == Some(Color32::BLACK) { "Black on" } else { "Black" }).clicked() {
-                        toggle_blank(show, Color32::BLACK);
-                    }
-                    if button(ui, if show.blank == Some(Color32::WHITE) { "White on" } else { "White" }).clicked() {
-                        toggle_blank(show, Color32::WHITE);
-                    }
-                    if button(ui, if show.presenter_grid { "All slides on" } else { "All slides" }).clicked() {
-                        show.presenter_grid = !show.presenter_grid;
-                    }
-                    if button(ui, show.zoom_label()).clicked() {
-                        show.zoom_key();
-                    }
-                    // Swap Displays (PowerPoint's Display Settings), with more than one display.
-                    if show_fills_screen(show.reading, &doc.show.show_type)
-                        && let Some(d) = show.display
-                        && button(ui, "Swap Displays").clicked()
-                        && let Some((to, r)) = displays.swap_or_default(
-                            d,
-                            show.presenter_at.or(show.presenter_place.map(|(r, _)| r)),
-                            PRESENTER_SIZE.map(|v| (v * ui.ctx().pixels_per_point()).round() as i32),
-                        )
-                    {
-                        // The show window leaves full screen before it moves ([`crate::displays::ShowMove`]).
-                        show.show_move = Some(crate::displays::ShowMove::new(to));
-                        show.settle_from = now;
-                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                        show.display = Some(to);
-                        show.presenter_place = Some((r, false));
-                    }
-                });
-                ui.add_space(8.0);
-                let avail = ui.available_rect_before_wrap();
-                if show.presenter_grid {
-                    // The grid fills this window; the audience keeps seeing the current slide.
-                    paint_grid(ui.painter(), ui.ctx(), show, doc, avail);
-                    let hit = ui.interact(avail, ui.scope_id().with("presenter_grid"), Sense::click());
-                    if hit.clicked()
-                        && let Some(p) = hit.interact_pointer_pos()
-                        && let Some(n) = see_all_hit(avail, grid_indices(doc.slides.len()).len(), slide_aspect(doc), p)
-                        && let Some(&i) = grid_indices(doc.slides.len()).get(n)
-                    {
-                        show.presenter_grid = false;
-                        show.blank = None;
-                        show.zoom = None;
-                        show.zoom_arm = false;
-                        actions.push(show.state.goto(doc, i));
-                    }
-                    return;
-                }
-                let left = Rect::from_min_max(avail.min, pos2(avail.min.x + avail.width() * 0.62, avail.max.y));
-                let right = Rect::from_min_max(pos2(left.max.x + 16.0, avail.min.y), avail.max);
-                let cr = fit(Rect::from_min_max(left.min, pos2(left.max.x, left.min.y + left.height() * 0.8)), doc);
-                let cr = Rect::from_min_size(left.min, cr.size());
-                if let Some(t) = &cur_tex {
-                    ui.painter().image(t.id(), cr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                if let Some(z) = show.zoom {
-                    let mark = zoom_frame(cr, z.uv());
-                    ui.painter().rect_stroke(mark, CornerRadius::ZERO, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
-                }
-                if show.zoom_arm {
-                    let hit = ui.interact(cr, ui.scope_id().with("presenter_zoom"), Sense::click());
-                    hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Zoom"));
-                    if hit.clicked()
-                        && let Some(p) = hit.interact_pointer_pos()
-                        && cr.width() > 1.0
-                        && cr.height() > 1.0
-                    {
-                        show.zoom = Some(Zoom::at((p.x - cr.min.x) / cr.width(), (p.y - cr.min.y) / cr.height()));
-                        show.zoom_arm = false;
-                    }
-                }
-                if let Some(c) = show.blank {
-                    ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
-                }
-                let nr = next_rect(right, doc);
-                ui.painter().text(right.min, Align2::LEFT_TOP, "Next", theme::font(13.0), Color32::from_gray(170));
-                match &next_tex {
-                    Some(t) => {
-                        ui.painter().image(t.id(), nr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => {
-                        ui.painter().rect_filled(nr, CornerRadius::ZERO, Color32::from_gray(40));
-                        // A next slide whose preview is still on its way is not the end.
-                        if next.is_none() {
-                            ui.painter().text(nr.center(), Align2::CENTER_CENTER, "End of slide show", theme::font(13.0), Color32::from_gray(170));
-                        }
-                    }
-                }
-                let notes_head = Rect::from_min_size(pos2(right.min.x, nr.max.y + 12.0), vec2(right.width(), 28.0));
-                let mut head = ui.new_child(egui::UiBuilder::new().max_rect(notes_head));
-                head.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Notes").size(13.0).color(Color32::from_gray(170)));
-                    if ui.button("A-").clicked() {
-                        show.nudge_notes(-NOTES_STEP);
-                    }
-                    ui.label(egui::RichText::new(format!("{}", show.notes_px as i32)).size(13.0).color(Color32::from_gray(200)));
-                    if ui.button("A+").clicked() {
-                        show.nudge_notes(NOTES_STEP);
-                    }
-                });
-                let notes_rect = Rect::from_min_max(pos2(right.min.x, notes_head.max.y + 4.0), right.max);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
-                egui::ScrollArea::vertical().show(&mut child, |ui| {
-                    presenter_notes(ui, notes, show.notes_px);
-                });
-            });
-            if ui.input(|i| i.viewport().close_requested()) {
-                show.presenter = false;
-                // A grid left open in the closed window would hold auto-advance for the rest of the show.
-                show.presenter_grid = false;
-            }
-        },
-    );
-    for a in actions {
-        if !show.apply(a, doc, now) {
-            *keep = false;
-        }
+    if local {
+        show.presenter_open = show.presenter_open.or(Some(now));
     }
-}
-
-/// The current slide's notes in the presenter's notes pane, `px` for 12 pt text.
-pub(super) fn presenter_notes(ui: &mut Ui, notes: &deckcraft_model::text::TextBody, px: f32) -> egui::Response {
-    let color = Color32::from_gray(230);
-    if notes.text().is_empty() {
-        ui.label(egui::RichText::new("No notes.").size(px).color(color))
+    let previous_display = show.display;
+    let keep = if let Some(link) = app.services.presenter.as_mut() {
+        show.presenter_viewport = None;
+        let (keep, message) = remote_pass(ui, show, doc, now, &zoom, link.as_mut());
+        if let Some(message) = message {
+            app.set_status(message);
+        }
+        keep
     } else {
-        crate::notes::view(ui, notes, &crate::notes::Look { size: px, color: Some(color) })
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), show.state.peek_next(doc));
+        let empty_notes = deckcraft_model::text::TextBody::default();
+        let source = crate::thumb_source::DeckThumbs::new(Arc::clone(doc), false);
+        let thumbs = crate::thumb_source::thumbnails(ui.ctx());
+        let mut out = Vec::new();
+        let mut viewport = None;
+        let closed = {
+            let next = show.state.peek_next(doc);
+            let model = PresenterModel {
+                aspect: slide_aspect((size.width / size.height) as f32),
+                slide: show.state.slide,
+                total: doc.slides.len(),
+                ended: show.ended,
+                elapsed: show.timer.elapsed(now),
+                paused: show.timer.paused(),
+                notes: doc.slides.get(show.state.slide).map_or(&empty_notes, |slide| &slide.notes),
+                notes_px: show.notes_px,
+                blank: show.blank,
+                grid: show.presenter_grid,
+                zoom_armed: show.zoom_arm,
+                zoomed: show.zoomed,
+                zoom_frame: show.zoom_window().and_then(|rect| {
+                    (size.width.is_finite() && size.width > 0.0 && size.height.is_finite() && size.height > 0.0)
+                        .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
+                }),
+                current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
+                next: match next {
+                    None => NextPic::End,
+                    Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
+                },
+                slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+                swap: show.display.is_some(),
+                full_screen: show
+                    .presenter_viewport
+                    .filter(|v| *v != egui::ViewportId::ROOT)
+                    .map(|v| ui.ctx().input(|i| i.raw.viewports.get(&v).and_then(|v| v.fullscreen)).unwrap_or(app.ui.presenter_fullscreen)),
+            };
+            ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
+                .kind(ViewportWindowKind::App)
+                // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
+                // notes and the grid scroll themselves.
+                .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)).body_scroll(false))
+                .takes_unfocused_keys()
+                .opens_over_full_screen()
+                .show(ui, |ui, cx| {
+                    if !craft::ui::runtime::measure::active(ui.ctx()) {
+                        viewport = Some(ui.ctx().viewport_id());
+                    }
+                    presenter_body(ui, cx, &model, &mut out);
+                })
+                .close_requested
+                .is_some()
+        };
+        show.presenter_viewport = viewport;
+        // Presenter View in a window of its own (not a layer over the show, where there are no windows).
+        if let Some(viewport) = viewport.filter(|v| *v != egui::ViewportId::ROOT) {
+            let fills = show.page_kind(doc, false) == craft::ui::shell::PageKind::Presentation;
+            reveal(ui.ctx(), viewport, show, now);
+            untuck_when_display_returns(app, ui.ctx(), viewport, show, now);
+            place_presenter(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen, fills);
+            share_display(ui.ctx(), viewport, show, &app.displays, now, app.ui.presenter_fullscreen, fills);
+            full_screen_choice(ui.ctx(), viewport, show, &mut app.ui, now);
+        }
+        let mut keep = true;
+        for command in out {
+            if !apply_command(show, doc, now, command, &zoom) {
+                keep = false;
+                break;
+            }
+        }
+        if std::mem::take(&mut show.swap_asked) {
+            swap_displays(ui.ctx(), show, &app.displays, now);
+        }
+        // Remembered for the next show, as PowerPoint does.
+        if show.presenter_at.is_some() {
+            app.ui.presenter_window = show.presenter_at;
+        }
+        if closed {
+            show.presenter = false;
+            show.presenter_grid = false;
+            show.presenter_viewport = None;
+        }
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { show.state.peek_next(doc) } else { None });
+        keep
+    };
+    // Only an explicit Swap Displays changes the saved choice; automatic and fallback placement must not replace it.
+    if show.display != previous_display {
+        app.ui.set_show_display(show.display, &app.displays);
     }
+    if !keep {
+        show.presenter_grid = false;
+        show.presenter_viewport = None;
+    }
+    keep
+}
+
+fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>) -> bool {
+    match command {
+        Command::Run { command } => {
+            if let Some(command) = ShowCommands::from_ref(&CommandRef::new(command)) {
+                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
+            }
+        }
+        Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
+            let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
+            show.zoom_at(at, zoom);
+        }
+        Command::Goto { slide } if show.presenter_grid && slide < doc.slides.len() => {
+            show.presenter_grid = false;
+            show.blank = None;
+            show.dismiss_zoom(zoom);
+            show.zoom_arm = false;
+            let action = show.state.goto(doc, slide);
+            return show.apply(action, doc, now);
+        }
+        Command::Resync => show.remote_images.resend(),
+        _ => {}
+    }
+    true
+}
+
+fn remote_pass(
+    ui: &mut Ui,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    link: &mut dyn WindowLink,
+) -> (bool, Option<String>) {
+    let mut message = None;
+    if !show.remote_opened {
+        show.remote_opened = true;
+        if let Err(error) = link.open() {
+            message = Some(link_message(ui, error));
+        }
+    }
+    for payload in link.take() {
+        if let Some(command) = Command::from_payload(&payload)
+            && !apply_command(show, doc, now, command, zoom)
+        {
+            return (false, message);
+        }
+    }
+    if !matches!(link.state(), LinkState::Opening | LinkState::Open) {
+        show.presenter_grid = false;
+    }
+    if link.state() == LinkState::Blocked && retry_notice(ui) {
+        // Notice reports activation in this pass, keeping open inside the browser's user activation.
+        if let Err(error) = link.open() {
+            message = Some(link_message(ui, error));
+        }
+    }
+    let next = show.state.peek_next(doc);
+    show.frames.request_preview(ui.ctx(), Arc::clone(doc), next);
+    if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
+        update_remote_grid(show, doc);
+        let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
+        let current = preview(show.frames.current_source(ui.ctx())).filter(|_| !show.presenter_grid);
+        let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| next.is_some() && !show.presenter_grid);
+        let snapshot = Snapshot {
+            aspect: slide_aspect((zoom.size.width / zoom.size.height) as f32),
+            slide: show.state.slide,
+            total: doc.slides.len(),
+            ended: show.ended,
+            notes: doc.slides.get(show.state.slide).map(|slide| slide.notes.clone()).unwrap_or_default(),
+            elapsed: show.timer.elapsed(now),
+            paused: show.timer.paused(),
+            notes_px: show.notes_px,
+            blank: show.blank_name().map(str::to_owned),
+            grid: show.presenter_grid,
+            zoom_armed: show.zoom_arm,
+            zoomed: show.zoomed,
+            current,
+            next: next_preview,
+            slides: show.presenter_grid.then(|| show.remote_grid.clone()),
+        };
+        let refresh = link.take_ready();
+        let seq = show.remote_images.seq();
+        if let Err(error) = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
+            link.post(&SnapshotDelta { snapshot, current_changed, next_changed, seq }.to_payload())
+        }) {
+            message = Some(link_message(ui, error));
+        }
+        show.remote_sent = now;
+    }
+    (true, message)
+}
+
+/// Longest side of a thumbnail sent to the presenter popup.
+const REMOTE_THUMB: f64 = 96.0;
+
+fn update_remote_grid(show: &mut Show, doc: &Presentation) {
+    if !show.presenter_grid {
+        show.remote_grid.clear();
+        return;
+    }
+    for slide in super::zoom::grid_indices(doc.slides.len()).into_iter().skip(show.remote_grid.len()).take(4) {
+        let (width, height) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
+        let scale = REMOTE_THUMB / width.max(height);
+        let size = (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1));
+        let image = deckcraft_render::render_slide(doc, slide, &RenderOpts { scale, size: Some(size), ..Default::default() });
+        if let Some(preview) = Preview::from_image(&crate::textures::to_color_image(&image, false)) {
+            show.remote_grid.push(preview);
+        } else {
+            break;
+        }
+    }
+}
+
+fn retry_notice(ui: &mut Ui) -> bool {
+    let mut notice = Notice::new(craft::theme::variant::Tone::Warn, Word::plain("Popup blocked. Allow popups, then click to retry."))
+        .layout(NoticeLayout::Card)
+        .announce(Politeness::Polite)
+        .action(NoticeAction::new(Word::plain("Open presenter window")));
+    let room = ui.available_rect_before_wrap();
+    let size = notice.measure_in(ui, craft::behavior::Proposal::Width(room.width()));
+    let at = match Env::of(ui).view().direction() {
+        craft::i18n::Direction::Rtl => room.min,
+        _ => egui::pos2(room.max.x - size.x, room.min.y),
+    };
+    // No framework slot places the notice at the page's top end, where production's button sat.
+    notice.show_at(ui, egui::Rect::from_min_size(at, size)).action.is_some()
+}
+
+fn link_message(ui: &Ui, error: LinkError) -> String {
+    let text = match error {
+        LinkError::Blocked => "Presenter popup was blocked. Use Open presenter window to retry.",
+        LinkError::Closed => "Presenter window is closed.",
+        LinkError::TooLarge => "Presenter window update exceeds the message size limit.",
+        LinkError::Failed(message) => return message,
+        _ => "Presenter window is unavailable.",
+    };
+    Env::of(ui).view().resolve(&Word::plain(text).into()).as_str().to_owned()
 }

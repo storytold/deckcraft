@@ -90,7 +90,7 @@ impl Displays {
     }
 
     /// The display under the centre of the window at `r`.
-    fn under_centre(&self, r: [i32; 4]) -> Option<usize> {
+    pub fn under_centre(&self, r: [i32; 4]) -> Option<usize> {
         self.under([r[0].saturating_add(r[2] / 2), r[1].saturating_add(r[3] / 2), 1, 1])
     }
 
@@ -200,6 +200,22 @@ impl Displays {
         let to = self.under(presenter).filter(|&d| d != show).unwrap_or((show + 1) % n);
         Some((to, self.list[show].centre([presenter[2], presenter[3]])))
     }
+}
+
+/// Display `i` of `list` as Set Up Slide Show names it: its name where the system gives one ("DELL U2720Q (3840 ×
+/// 2160)"), numbered too when another display has the same name, else "Display 2 (1280 × 720)"; the size in physical
+/// pixels. On macOS winit names a display "Monitor #" and a number that changes when it is re-plugged, which says less
+/// than "Display 2": that counts as no name.
+pub fn label(list: &[Display], i: usize) -> Option<String> {
+    let screen = list.get(i)?;
+    let generic = |n: &str| n.strip_prefix("Monitor #").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    let name = |d: &Display| d.name.as_deref().map(str::trim).filter(|n| !n.is_empty() && !generic(n)).map(str::to_owned);
+    let (w, h) = (screen.w, screen.h);
+    Some(match name(screen) {
+        Some(n) if list.iter().filter(|d| name(d).as_deref() == Some(n.as_str())).count() > 1 => format!("Display {}: {n} ({w} × {h})", i + 1),
+        Some(n) => format!("{n} ({w} × {h})"),
+        None => format!("Display {} ({w} × {h})", i + 1),
+    })
 }
 
 /// One step of moving a full-screen show to another display ([`ShowMove::next`]).
@@ -347,6 +363,30 @@ impl EditorRestore {
         };
         self.step += 1;
         Some(step)
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::{Display, label};
+
+    fn named(name: Option<&str>, x: i32) -> Display {
+        Display { name: name.map(Into::into), x, y: 0, w: 1920, h: 1080 }
+    }
+
+    #[test]
+    fn displays_are_listed_by_name_where_it_says_something() {
+        let list = [named(Some("DELL U2720Q"), 0), named(None, 1920), named(Some("Monitor #41031"), 3840), named(Some("  "), 5760)];
+        assert_eq!(label(&list, 0).as_deref(), Some("DELL U2720Q (1920 × 1080)"));
+        assert_eq!(label(&list, 1).as_deref(), Some("Display 2 (1920 × 1080)"));
+        // winit's macOS name is a changing number: numbered like a display without a name.
+        assert_eq!(label(&list, 2).as_deref(), Some("Display 3 (1920 × 1080)"));
+        assert_eq!(label(&list, 3).as_deref(), Some("Display 4 (1920 × 1080)"));
+        assert_eq!(label(&list, 4), None);
+        // Two with the same name are told apart by number.
+        let twins = [named(Some("DELL U2720Q"), 0), named(Some("DELL U2720Q"), 1920)];
+        assert_eq!(label(&twins, 1).as_deref(), Some("Display 2: DELL U2720Q (1920 × 1080)"));
+        assert_eq!(label(&[named(Some("Monitor #"), 0)], 0).as_deref(), Some("Monitor # (1920 × 1080)"));
     }
 }
 
