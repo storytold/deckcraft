@@ -60,3 +60,20 @@ fn standalone_emf_and_wmf_files_insert_as_pictures_and_save_as_metafile_parts() 
         );
     }
 }
+
+#[test]
+fn a_photo_album_lays_out_a_metafile_with_its_own_aspect() {
+    let (ops, region) = two_rects();
+    let emf = emf(&ops, region, "DeckCraft", "two rects").expect("EMF");
+    let wmf = wmf(&ops, region).expect("WMF").bytes;
+    for (name, bytes) in [("wide.emf", emf), ("wide.wmf", wmf)] {
+        let mut s = Session::with_new();
+        let item = json!({"data": base64_encode(&bytes), "name": name});
+        s.execute("insert.photoAlbum", &json!({"pictures": [item], "layout": "1"})).expect(name);
+        let doc = &s.doc().expect("doc").doc;
+        let sh = doc.slides.iter().flat_map(|sl| &sl.shapes).find(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).expect("album picture");
+        let x = sh.xfrm.expect("xfrm");
+        let aspect = x.w / x.h;
+        assert!((aspect - 2.0).abs() < 0.05, "{name} keeps its 2:1 frame in the album, got {aspect}");
+    }
+}
