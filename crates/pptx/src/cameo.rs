@@ -129,7 +129,7 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&((data.len() + 8) as u32).to_be_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
     let mut crc_input = Vec::with_capacity(4 + data.len());

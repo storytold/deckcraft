@@ -541,7 +541,9 @@ struct CameoMark {
     svg: Option<String>,
 }
 
-fn rel_part(rels: &craft_opc::Rels, slide_path: &str, rid: Option<&str>) -> Option<String> {
+/// The part a relationship points at. [`craft_opc::Rel::target`] is already resolved against the
+/// owning part's folder (and `%hh`-decoded), so it is a package part name, not a relative reference.
+fn rel_part(rels: &craft_opc::Rels, rid: Option<&str>) -> Option<String> {
     let rid = rid?.trim();
     if rid.is_empty() {
         return None;
@@ -550,11 +552,10 @@ fn rel_part(rels: &craft_opc::Rels, slide_path: &str, rid: Option<&str>) -> Opti
     if rel.external {
         return None;
     }
-    let dir = &slide_path[..slide_path.rfind('/').unwrap_or(0)];
-    Some(craft_opc::normalize(&craft_opc::resolve(dir, &rel.target)))
+    Some(craft_opc::normalize(&rel.target))
 }
 
-fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, slide_path: &str, ns: &[(String, String)]) -> Vec<CameoMark> {
+fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String)]) -> Vec<CameoMark> {
     let mut out = Vec::new();
     for pic in se.find_all(craft_xml::Local("pic")).take(10_000) {
         let nvp = pic.child(craft_xml::Local("nvPicPr"));
@@ -570,14 +571,14 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, slide_path: &str, ns:
             .and_then(|x| x.find(craft_xml::Local("media")))
             .and_then(|m| m.attr("r:embed"))
             .or_else(|| nvpr.and_then(|n| n.child(craft_xml::Local("videoFile"))).and_then(|f| f.attr("r:link")))
-            .and_then(|rid| rel_part(rels, slide_path, Some(rid)));
+            .and_then(|rid| rel_part(rels, Some(rid)));
         let svg = pic
             .child(craft_xml::Local("blipFill"))
             .and_then(|bf| bf.child(craft_xml::Local("blip")))
             .and_then(|b| b.child(craft_xml::Local("extLst")))
             .and_then(|x| x.find(craft_xml::Local("svgBlip")))
             .and_then(|bl| bl.attr("r:embed"))
-            .and_then(|rid| rel_part(rels, slide_path, Some(rid)));
+            .and_then(|rid| rel_part(rels, Some(rid)));
         out.push(CameoMark { spid, raw: craft_drawingml::xmlx::keep_with(&props, &[ns], None), recorded, svg });
     }
     out
@@ -696,7 +697,7 @@ fn media_node_for(e: &craft_xml::El, click: bool, spid: u32, depth: usize) -> Op
 fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &craft_xml::El, pres: &mut Presentation, slide_idx: usize) {
     let Ok(rels) = pkg.rels(slide_path) else { return };
     let ns = craft_drawingml::xmlx::ns_decls(se);
-    let marks = cameo_marks(se, &rels, slide_path, &ns);
+    let marks = cameo_marks(se, &rels, &ns);
     if marks.is_empty() {
         return;
     }
@@ -1267,7 +1268,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         let needle = format!(r#"<p:cNvPr id="{}""#, cam.spid);
         // Every insertion below shifts offsets: re-locate the anchor and the picture's end before
         // each edit rather than reusing stale positions.
-        let mut locate = |xml: &str| -> Option<(usize, usize, usize)> {
+        let locate = |xml: &str| -> Option<(usize, usize, usize)> {
             let anchor = xml.find(&needle)?;
             let after = anchor + needle.len();
             let (_, pic_end) = owning_shape_end(xml, anchor, after)?;
@@ -1284,15 +1285,15 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                 }
             }
         }
-        if let Some((anchor, _, pic_end)) = locate(&xml) {
-            if let Some(fc) = xml[anchor..pic_end].find("<p:cNvPicPr").map(|o| anchor + o) {
-                let closed = xml[fc..pic_end].find("/>").map(|o| fc + o);
-                let opened = xml[fc..pic_end].find(">").map(|o| fc + o);
-                if let Some(end) = closed.filter(|c| opened == Some(c + 1)) {
-                    xml.replace_range(fc..end + 2, &format!("<p:cNvPicPr>{}</p:cNvPicPr>", cam.feed));
-                } else if let Some(re) = xml[fc..pic_end].find("</p:cNvPicPr>") {
-                    xml.insert_str(fc + re, &cam.feed);
-                }
+        if let Some((anchor, _, pic_end)) = locate(&xml)
+            && let Some(fc) = xml[anchor..pic_end].find("<p:cNvPicPr").map(|o| anchor + o)
+        {
+            let closed = xml[fc..pic_end].find("/>").map(|o| fc + o);
+            let opened = xml[fc..pic_end].find(">").map(|o| fc + o);
+            if let Some(end) = closed.filter(|c| opened == Some(c + 1)) {
+                xml.replace_range(fc..end + 2, &format!("<p:cNvPicPr>{}</p:cNvPicPr>", cam.feed));
+            } else if let Some(re) = xml[fc..pic_end].find("</p:cNvPicPr>") {
+                xml.insert_str(fc + re, &cam.feed);
             }
         }
         if let Some(media) = cam.recorded {
@@ -1316,16 +1317,16 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                 crate::cameo::P14_MEDIA_URI,
                 crate::cameo::NS_P14
             );
-            if let Some(nv) = xml.get(after..pic_end).and_then(|r| r.find("<p:nvPr")).map(|o| o + after) {
-                if let Some(open) = xml[nv..].find('>').map(|o| nv + o) {
-                    if xml.as_bytes().get(open - 1) == Some(&b'/') {
-                        // `<p:nvPr/>`: expand the self-close.
-                        xml.replace_range(nv..open + 1, &format!("<p:nvPr>{vf}{ext_frag}</p:nvPr>"));
-                    } else {
-                        xml.insert_str(open + 1, &vf);
-                        if let Some(close) = xml[open..].find("</p:nvPr>").map(|o| open + o) {
-                            xml.insert_str(close, &ext_frag);
-                        }
+            if let Some(nv) = xml.get(after..pic_end).and_then(|r| r.find("<p:nvPr")).map(|o| o + after)
+                && let Some(open) = xml[nv..].find('>').map(|o| nv + o)
+            {
+                if xml.as_bytes().get(open - 1) == Some(&b'/') {
+                    // `<p:nvPr/>`: expand the self-close.
+                    xml.replace_range(nv..open + 1, &format!("<p:nvPr>{vf}{ext_frag}</p:nvPr>"));
+                } else {
+                    xml.insert_str(open + 1, &vf);
+                    if let Some(close) = xml[open..].find("</p:nvPr>").map(|o| open + o) {
+                        xml.insert_str(close, &ext_frag);
                     }
                 }
             }
@@ -1333,18 +1334,18 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         }
         if cam.svg_fill {
             let needle2 = r#"<a:blip r:embed="rId"#;
-            if let Some((_, after, pic_end)) = locate(&xml) {
-                if let Some(bl) = xml[after..pic_end].find(needle2).map(|o| after + o) {
-                    // The relationship id starts right after `r:embed="`, before the `rId` the
-                    // needle already contains.
-                    let val_start = bl + "<a:blip r:embed=\"".len();
-                    if let Some(re) = xml[val_start..].find('"').map(|o| val_start + o) {
-                        let rid = xml[val_start..re].to_string();
-                        if let Some(gt) = xml[re..].find('>').map(|o| re + o)
-                            && xml.as_bytes().get(gt - 1) == Some(&b'/')
-                        {
-                            xml.replace_range(bl..gt + 1, &crate::cameo::svg_blip(&rid));
-                        }
+            if let Some((_, after, pic_end)) = locate(&xml)
+                && let Some(bl) = xml[after..pic_end].find(needle2).map(|o| after + o)
+            {
+                // The relationship id starts right after `r:embed="`, before the `rId` the
+                // needle already contains.
+                let val_start = bl + "<a:blip r:embed=\"".len();
+                if let Some(re) = xml[val_start..].find('"').map(|o| val_start + o) {
+                    let rid = xml[val_start..re].to_string();
+                    if let Some(gt) = xml[re..].find('>').map(|o| re + o)
+                        && xml.as_bytes().get(gt - 1) == Some(&b'/')
+                    {
+                        xml.replace_range(bl..gt + 1, &crate::cameo::svg_blip(&rid));
                     }
                 }
             }

@@ -369,7 +369,8 @@ impl CameoRun {
     /// so there is no further recording to share the encoding with.
     fn drain_closing(&mut self) {
         while !self.closing.is_empty() {
-            self.step_closing(&mut u64::MAX);
+            let mut budget = u64::MAX;
+            self.step_closing(&mut budget);
         }
     }
 
