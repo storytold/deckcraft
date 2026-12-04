@@ -143,6 +143,19 @@ fn spelling_params(word: &MenuWord, start: usize, cut: &str, to: &str) -> Value 
     }
 }
 
+/// Open Link, when the right-click landed on a link (on text or a shape), or else the text caret
+/// or the selected shape has one. Ctrl+Click does the same.
+fn open_link_item(app: &SlideApp, ui: &mut Ui) {
+    let Some(st) = app.session.active() else { return };
+    let params = match app.session.tool.context_link {
+        Some(p) => json!({"at": [p.x, p.y]}),
+        None if deckcraft_engine::cmd::link::selected_link(st).is_some() => json!({}),
+        None => return,
+    };
+    // A refused link (not a web or mail address) is reported like any failed command.
+    MenuItem::command(CommandRef::with_params("link.follow", params)).label("Open Link").show(ui);
+}
+
 fn text_items(app: &mut SlideApp, ui: &mut Ui) {
     for (label, id) in [("Paragraph…", "format.paragraphDialog"), ("Bullets", "format.bullets"), ("Numbering", "format.numbering")] {
         MenuItem::command(id).label(label).show(ui);
@@ -150,6 +163,7 @@ fn text_items(app: &mut SlideApp, ui: &mut Ui) {
     if MenuItem::new("Link…").show(ui).ran {
         app.open_dialog("hyperlink", json!({}));
     }
+    open_link_item(app, ui);
     Divider::horizontal().show(ui);
     MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "format"}))).label("Format Shape…").show(ui);
 }
@@ -182,10 +196,12 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
     if picture {
         MenuItem::command("app.changePictureDialog").label("Change Picture…").show(ui);
     }
-    for (label, id) in [("Link…", "hyperlink"), ("Edit Alt Text…", "altText")] {
-        if MenuItem::new(label).show(ui).ran {
-            app.open_dialog(id, json!({}));
-        }
+    if MenuItem::new("Link…").show(ui).ran {
+        app.open_dialog("hyperlink", json!({}));
+    }
+    open_link_item(app, ui);
+    if MenuItem::new("Edit Alt Text…").show(ui).ran {
+        app.open_dialog("altText", json!({}));
     }
     for (label, id) in [("Set as Default Shape", "shape.setDefault"), ("Size and Position…", "shape.sizePosition")] {
         MenuItem::command(id).label(label).show(ui);
