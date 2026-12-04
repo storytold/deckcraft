@@ -48,8 +48,8 @@ pub struct CameraHost {
     wanted: bool,
     /// The editor overlay of shapes stacked above a Cameo (repainted over the live frame so the
     /// preview keeps slide z-order): slide identity, texture size, skipped ids, grayscale, GIF
-    /// frames, edited shape, texture.
-    over: Option<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle)>,
+    /// frames, edited shape, texture, and whether the animation preview was moving the shapes.
+    over: Option<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -189,10 +189,14 @@ impl CameraHost {
             return;
         }
         self.show_instance = instance;
-        self.show_wants = match (instance, doc) {
+        // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
+        // must not request capture: it would report Unsupported on every Cameo slide. An explicit
+        // preview request still reports it, so the toggle stays honest.
+        let wants = match (instance, doc) {
             (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| !s.hidden && !cameo_boxes(&s.shapes).is_empty()),
             _ => false,
         };
+        self.show_wants = wants && self.source.is_some();
         self.refresh_want();
     }
 
@@ -354,29 +358,34 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
-/// Paint the live frame in every cameo of editor slide `slide`, in screen space through `view`;
-/// the returned shapes go into the canvas picture slot, in stack order.
-pub(crate) fn paint_preview(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context) -> Vec<egui::Shape> {
+/// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
+/// through `view`; the caller interleaves them with video frames by stack position and appends
+/// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
+pub(crate) fn preview_layers(
+    app: &mut SlideApp,
+    view: &craft::behavior::CanvasView,
+    ctx: &egui::Context,
+) -> (Vec<(ShapeId, Vec<egui::Shape>)>, Option<egui::Shape>) {
     if !app.camera.preview_on() {
         app.camera.over = None;
-        return vec![];
+        return (vec![], None);
     }
-    let Some(texture) = app.camera.texture().cloned() else { return vec![] };
+    let Some(texture) = app.camera.texture().cloned() else { return (vec![], None) };
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
             let editing = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
             (d.doc.clone(), d.selection.slide, ptr, editing)
         }
-        _ => return vec![],
+        _ => return (vec![], None),
     };
-    let Some(ptr) = ptr else { return vec![] };
-    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    let Some(ptr) = ptr else { return (vec![], None) };
+    let Some(slide) = doc.slides.get(idx) else { return (vec![], None) };
     let view = *view;
     // The animation preview can hide, move, scale or fade a Cameo: the live frame follows the
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
-    let mut shapes = Vec::new();
+    let mut layers = Vec::new();
     for (shape, x) in cameo_boxes(&slide.shapes) {
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
@@ -397,14 +406,20 @@ pub(crate) fn paint_preview(app: &mut SlideApp, view: &craft::behavior::CanvasVi
                     }),
                 )
             }
-            None => (1.0, Box::new(move |p: Point| view.to_screen(kurbo::Point::new(p.x, p.y)))),
+            None => (
+                1.0,
+                // No animation: the shape's own box (translation, rotation, flips) still maps the
+                // shape-local mesh into slide space, exactly once, then the canvas view.
+                Box::new(move |p: Point| {
+                    let q = x.affine() * p;
+                    view.to_screen(kurbo::Point::new(q.x, q.y))
+                }),
+            ),
         };
-        shapes.extend(cameo_shapes(&texture, shape, x, opacity, &to_screen));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, &to_screen)));
     }
-    if let Some(over) = paint_preview_overlay(app, OverlayPaint { view: &view, doc: &doc, idx, ptr, editing, ctx }) {
-        shapes.push(over);
-    }
-    shapes
+    let overlay = paint_preview_overlay(app, OverlayPaint { view: &view, doc: &doc, idx, ptr, editing, ctx });
+    (layers, overlay)
 }
 
 /// Repaint the shapes stacked above a Cameo over its live frame, so the editor preview keeps
@@ -430,7 +445,7 @@ fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) -> Option<egui
         app.camera.over = None;
         return None;
     }
-    let moving = app.anim_preview_draw().is_some();
+    let animated = app.anim_preview_draw().is_some();
     let corner = |x: f64, y: f64| view.to_screen(kurbo::Point::new(x, y));
     let rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
     let ppp = ctx.pixels_per_point();
@@ -447,8 +462,12 @@ fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) -> Option<egui
     let gkey = crate::media::gif_key(&gifs);
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
-    let fresh = app.camera.over.as_ref().is_some_and(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing);
-    if !fresh || moving {
+    let fresh = app
+        .camera
+        .over
+        .as_ref()
+        .is_some_and(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing && o.7 == animated);
+    if !fresh || animated {
         let frame = app.anim_preview_draw();
         let state_of = |id: ShapeId| frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, id, *t)).unwrap_or_default();
         let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = Some(&state_of);
@@ -468,14 +487,16 @@ fn paint_preview_overlay(app: &mut SlideApp, o: OverlayPaint<'_>) -> Option<egui
         let same_slot =
             app.camera.over.as_ref().is_some_and(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing);
         if same_slot {
-            if let Some((_, _, _, _, _, _, tex)) = app.camera.over.as_mut() {
+            if let Some((_, _, _, _, _, _, tex, moving)) = app.camera.over.as_mut() {
                 crate::textures::replace(ctx, tex, ci);
+                *moving = animated;
             }
         } else {
-            app.camera.over = Some((ptr, size, skip.clone(), gray, gkey, editing, crate::textures::upload_editor(ctx, "cameo-overlay", ci)));
+            app.camera.over =
+                Some((ptr, size, skip.clone(), gray, gkey, editing, crate::textures::upload_editor(ctx, "cameo-overlay", ci), animated));
         }
     }
-    let tex = app.camera.over.as_ref().map(|(_, _, _, _, _, _, t)| t.clone())?;
+    let tex = app.camera.over.as_ref().map(|(_, _, _, _, _, _, t, _)| t.clone())?;
     Some(egui::Shape::image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE))
 }
 
@@ -522,10 +543,11 @@ fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, 
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
-/// triangles, then the textured mesh.
+/// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
+/// both meshes.
 fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Vec<egui::Shape> {
-    let polygons = cameo_polygons(shape, x.w, x.h);
-    if polygons.is_empty() {
+    let fills = cameo_fills(shape, x.w, x.h);
+    if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
     }
     let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -533,7 +555,7 @@ fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, t
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mesh = cameo_mesh(&polygons, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
     if mesh.is_empty() {
         return vec![];
     }
@@ -560,25 +582,36 @@ pub(crate) fn paint_cameo_clipped(
     paint_cameo(painter, texture, shape, x, opacity, to_screen);
 }
 
-/// The filled outline of `shape` as simple polygons in shape-local space (`0..w`, `0..h`),
-/// flattened, so a curved Camera Shape masks the frame instead of showing its box's corners.
-fn cameo_polygons(shape: &Shape, w: f64, h: f64) -> Vec<Vec<Point>> {
+/// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
+/// `0..h`) and whether the opening is an even-odd hole, as Donut and Frame draw it.
+struct CameoFill {
+    contours: Vec<Vec<Point>>,
+    even_odd: bool,
+}
+
+/// The Camera Shape's filled outline, flattened and grouped by fill rule, so a curved or holed
+/// preset masks the frame instead of showing its box's corners or filling its opening.
+fn cameo_fills(shape: &Shape, w: f64, h: f64) -> Vec<CameoFill> {
     if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
         return vec![];
     }
-    let mut out: Vec<Vec<Point>> = vec![];
+    let mut out: Vec<CameoFill> = vec![];
     for sub in deckcraft_render::shape_geometry(shape, w, h).paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None) {
+        let mut contours: Vec<Vec<Point>> = vec![];
         let mut cur: Vec<Point> = vec![];
         deckcraft_geom::preset_flatten(&sub.path, &mut |el| match el {
             deckcraft_geom::PathEl::MoveTo(p) => {
-                push_polygon(&mut cur, &mut out);
+                push_polygon(&mut cur, &mut contours);
                 cur.push(p);
             }
             deckcraft_geom::PathEl::LineTo(p) => cur.push(p),
-            deckcraft_geom::PathEl::ClosePath => push_polygon(&mut cur, &mut out),
+            deckcraft_geom::PathEl::ClosePath => push_polygon(&mut cur, &mut contours),
             _ => {}
         });
-        push_polygon(&mut cur, &mut out);
+        push_polygon(&mut cur, &mut contours);
+        if !contours.is_empty() {
+            out.push(CameoFill { contours, even_odd: sub.even_odd });
+        }
     }
     out
 }
@@ -591,13 +624,12 @@ fn push_polygon(cur: &mut Vec<Point>, out: &mut Vec<Vec<Point>>) {
     }
 }
 
-/// A textured mesh that covers `polygons` (shape-local) with the frame: the caller owns the
-/// shape transform (flips, rotation, animation) inside `to_screen`, so points arrive here in
-/// shape-local space. UVs still index the shape box, and [`PictureFill::crop`] stretches its
-/// selection over the box as PowerPoint shows a cropped video (plus the centre crop from
-/// [`cover_uv`] for the rest).
+/// A textured mesh that covers the Camera Shape's filled outline with the frame: the caller owns
+/// the shape transform (flips, rotation, animation) inside `to_screen`, so points arrive here in
+/// shape-local space. Triangles whose centre falls in a hole under the contour's fill rule are
+/// dropped, so the image and the backing keep the shape's transparency.
 fn cameo_mesh(
-    polygons: &[Vec<Point>],
+    fills: &[CameoFill],
     x: Xfrm,
     crop: [f64; 4],
     tex: egui::TextureId,
@@ -605,33 +637,88 @@ fn cameo_mesh(
     tint: Color32,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
-    let uv = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
+    let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
     let uv_at = |p: Point| {
-        let mut u = (p.x / x.w) as f32;
-        let mut v = (p.y / x.h) as f32;
+        let u = (p.x / x.w).clamp(0.0, 1.0) as f32;
+        let v = (p.y / x.h).clamp(0.0, 1.0) as f32;
         if cropped {
-            u = l + u * ((1.0 - r).max(l + 0.01) - l);
-            v = t + v * ((1.0 - b).max(t + 0.01) - t);
+            // A crop selects a rectangle of the whole frame; it is not a zoom inside the
+            // centre-cover window. This matches the rendered picture's `crop_dest`.
+            pos2(l + u * (1.0 - l - r).max(0.01), t + v * (1.0 - t - b).max(0.01))
+        } else {
+            pos2(cover.min.x + u * cover.width(), cover.min.y + v * cover.height())
         }
-        pos2(uv.min.x + u * uv.width(), uv.min.y + v * uv.height())
     };
     let mut mesh = Mesh::with_texture(tex);
-    for poly in polygons {
-        let points: Vec<Pos2> = poly.iter().map(|p| to_screen(*p)).collect();
-        if points.len() < 3 {
-            continue;
-        }
-        let base = mesh.vertices.len() as u32;
-        for (p, at) in poly.iter().zip(&points) {
-            mesh.vertices.push(egui::epaint::Vertex { pos: *at, uv: uv_at(*p), color: tint });
-        }
-        for [a, b, c] in triangulate_polygon(&points) {
-            mesh.add_triangle(base + a, base + b, base + c);
+    for fill in fills {
+        let screen: Vec<Vec<Pos2>> = fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect();
+        for (ci, contour) in fill.contours.iter().enumerate() {
+            let points = &screen[ci];
+            if points.len() < 3 {
+                continue;
+            }
+            for [a, b, c] in triangulate_polygon(points) {
+                let (pa, pb, pc) = (points[a as usize], points[b as usize], points[c as usize]);
+                let centre = pos2((pa.x + pb.x + pc.x) / 3.0, (pa.y + pb.y + pc.y) / 3.0);
+                if !fill_contains(&screen, centre, fill.even_odd) {
+                    continue;
+                }
+                let base = mesh.vertices.len() as u32;
+                for idx in [a, b, c] {
+                    mesh.vertices.push(egui::epaint::Vertex { pos: points[idx as usize], uv: uv_at(contour[idx as usize]), color: tint });
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+            }
         }
     }
     mesh
+}
+
+/// Whether `p` is inside the filled area of `contours`: even-odd counts ray crossings, non-zero
+/// sums the signed winding of every contour (holes in a non-zero fill wind the other way).
+fn fill_contains(contours: &[Vec<Pos2>], p: Pos2, even_odd: bool) -> bool {
+    if even_odd {
+        let crossings: u32 = contours.iter().map(|c| ray_crossings(c, p)).sum();
+        crossings % 2 == 1
+    } else {
+        contours.iter().map(|c| winding_number(c, p)).sum::<i32>() != 0
+    }
+}
+
+/// Crossings of a ray from `p` to +x with a contour (edges straddling `p.y`).
+fn ray_crossings(points: &[Pos2], p: Pos2) -> u32 {
+    let n = points.len();
+    let mut count = 0;
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if x > p.x {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Signed winding number of `points` around `p` (positive counter-clockwise on screen).
+fn winding_number(points: &[Pos2], p: Pos2) -> i32 {
+    let n = points.len();
+    let mut winding = 0;
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        if a.y <= p.y {
+            if b.y > p.y && side > 0.0 {
+                winding += 1;
+            }
+        } else if b.y <= p.y && side < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding
 }
 
 /// Triangles for one simple polygon in screen space: a fan when it is convex (the usual Camera
@@ -1127,16 +1214,17 @@ mod tests {
         assert!(h.state().camera.over.is_none(), "nothing above the Cameo: no overlay");
     }
 
-    /// A Cameo nested in a group keeps the editor's stack order too: a shape above the group is
-    /// repainted over the live frame (the overlay covers grouped Cameos, not only top-level ones).
-    /// A shape stacked above the Cameo *inside the same group* is a known limitation: the group
-    /// paints as one skipped unit (same as the show's `below_live`), so the frame covers that
-    /// sibling — matching how the renderer would treat the group's own layer.
+    /// A Cameo nested in a group keeps the editor's stack order: a sibling above it inside the
+    /// same group, like a shape above the group, is repainted over the live frame instead of
+    /// being covered by it.
     #[test]
     fn a_grouped_cameo_keeps_shapes_above_it_over_the_preview() {
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
-        session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [300.0, 300.0, 60.0, 60.0]})).expect("buddy");
+        let buddy = session
+            .execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 200.0]}))
+            .expect("an overlapping sibling above the Cameo");
+        let buddy = deckcraft_model::ShapeId(buddy["id"].as_u64().unwrap() as u32);
         let doc = session.active().unwrap().doc.clone();
         let ids: Vec<u32> = doc.slides[0].shapes.iter().map(|s| s.id.0).collect();
         session.execute("arrange.group", &serde_json::json!({"ids": ids})).expect("group");
@@ -1146,7 +1234,12 @@ mod tests {
         h.state_mut().camera.set_preview(true);
         h.run_steps(5);
         assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
-        assert!(h.state().camera.over.is_some(), "a shape above the grouped Cameo gets an overlay");
+        assert!(h.state().camera.over.is_some(), "shapes above the grouped Cameo get an overlay");
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let cameo = cameo_ids(&doc, 0);
+        let skip = crate::show::render::below_live(&doc, 0, &cameo);
+        assert!(skip.contains(&cameo[0]), "the live child is left to the camera layer");
+        assert!(!skip.contains(&buddy), "the overlapping sibling inside the group paints over the frame");
     }
 
     /// Starting (or ending) a text edit above a Cameo refreshes the camera overlay in the same
@@ -1204,7 +1297,7 @@ mod tests {
     fn the_frame_is_masked_to_the_cameo_shape() {
         // The Cameo is an ellipse by default: no painted vertex may reach the box's corners.
         let (shape, x) = cameo("ellipse");
-        let mesh = cameo_mesh(&cameo_polygons(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the ellipse is painted");
         let inv = x.affine().inverse();
         let (cx, cy) = (x.w / 2.0, x.h / 2.0);
@@ -1219,7 +1312,7 @@ mod tests {
     #[test]
     fn a_rectangular_camera_shape_still_fills_its_box() {
         let (shape, x) = cameo("rect");
-        let mesh = cameo_mesh(&cameo_polygons(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         for (dx, dy) in [(0.0, 0.0), (x.w, 0.0), (x.w, x.h), (0.0, x.h)] {
             let (px, py) = (x.x + dx, x.y + dy);
             let painted = mesh.vertices.iter().any(|v| (v.pos.x as f64 - px).abs() < 0.01 && (v.pos.y as f64 - py).abs() < 0.01);
@@ -1232,30 +1325,60 @@ mod tests {
         // Crop 50% off the left: the box's left edge must sample half a frame further right than
         // the uncropped mesh (which centre-crops the 640x480 frame into the wide box).
         let (shape, x) = cameo("rect");
-        let polys = cameo_polygons(&shape, x.w, x.h);
+        let polys = cameo_fills(&shape, x.w, x.h);
         let plain = cameo_mesh(&polys, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let cropped = cameo_mesh(&polys, x, [0.5, 0.0, 0.0, 0.0], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let at_left =
             |m: &Mesh, x0: f64| m.vertices.iter().filter(|v| (v.pos.x as f64 - x0).abs() < 0.01).map(|v| v.uv.x).fold(f32::INFINITY, f32::min);
         let (u_plain, u_cropped) = (at_left(&plain, x.x), at_left(&cropped, x.x));
         assert!(u_plain.is_finite() && u_cropped.is_finite(), "both meshes paint the left edge");
-        assert!(u_cropped - u_plain > 0.3, "crop shifts the sample right (plain u={u_plain}, cropped u={u_cropped})");
+        // 50% off the left starts at half the source (the whole frame, not a zoom in the cover window).
+        assert!((u_cropped - 0.5).abs() < 0.01, "crop starts at half the frame (u={u_cropped})");
+        assert!(u_cropped - u_plain > 0.05, "crop shifts the sample right (plain u={u_plain}, cropped u={u_cropped})");
     }
 
     #[test]
     fn a_concave_camera_shape_is_filled_by_its_own_triangles() {
         // Star reachable from Camera Shape: an ear-clipped fill, not a fan that spans the notches.
         let (shape, x) = cameo("star5");
-        let polygons = cameo_polygons(&shape, x.w, x.h);
-        assert_eq!(polygons.len(), 1, "one filled outline");
-        let mesh = cameo_mesh(&polygons, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let fills = cameo_fills(&shape, x.w, x.h);
+        assert_eq!(fills.len(), 1, "one filled outline");
+        assert_eq!(fills[0].contours.len(), 1, "one contour");
+        let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the star is painted");
         let inv = x.affine().inverse();
         for t in mesh.indices.chunks(3) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
             let centroid = inv * Point::new(((a.x + b.x + c.x) / 3.0) as f64, ((a.y + b.y + c.y) / 3.0) as f64);
-            assert!(inside_polygon(&polygons[0], centroid), "a triangle at ({}, {}) fills a notch", centroid.x, centroid.y);
+            assert!(inside_polygon(&fills[0].contours[0], centroid), "a triangle at ({}, {}) fills a notch", centroid.x, centroid.y);
         }
+    }
+
+    /// A preset whose opening is an even-odd hole (Donut) keeps that hole in both meshes: the
+    /// centre of the shape stays unpainted, as the ordinary slide leaves it.
+    #[test]
+    fn a_donut_camera_shape_keeps_its_hole() {
+        let (shape, x) = cameo("donut");
+        let fills = cameo_fills(&shape, x.w, x.h);
+        assert!(fills.iter().any(|f| f.even_odd), "the donut's opening is even-odd");
+        let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        assert!(!mesh.is_empty(), "the ring is painted");
+        let centre = placed(x)(Point::new(x.w / 2.0, x.h / 2.0));
+        let covers = |tri: [u32; 3]| {
+            let [a, b, c] = tri.map(|i| mesh.vertices[i as usize].pos);
+            point_in_triangle(centre, a, b, c)
+        };
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            assert!(!covers([tri[0], tri[1], tri[2]]), "a triangle at {tri:?} fills the donut's opening");
+        }
+    }
+
+    fn point_in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+        let sign = |p1: Pos2, p2: Pos2, p3: Pos2| (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+        let (d1, d2, d3) = (sign(p, a, b), sign(p, b, c), sign(p, c, a));
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
     }
 
     /// Even-odd containment for a simple polygon (test helper).
@@ -1276,9 +1399,9 @@ mod tests {
         let (shape, mut x) = cameo("rect");
         x.w = 200.0;
         x.h = 100.0;
-        let flat = cameo_mesh(&cameo_polygons(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let flat = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         x.rot = 45.0;
-        let turned = cameo_mesh(&cameo_polygons(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let turned = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let inv = x.affine().inverse();
         for v in &turned.vertices {
             let p = inv * Point::new(v.pos.x as f64, v.pos.y as f64);
@@ -1302,7 +1425,7 @@ mod tests {
         x.y = 50.0;
         x.w = 200.0;
         x.h = 100.0;
-        let mesh = cameo_mesh(&cameo_polygons(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.vertices.is_empty(), "the Cameo paints");
         for v in &mesh.vertices {
             // Exactly one translation: inside the slide box, and far from the doubly-applied

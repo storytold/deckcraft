@@ -459,9 +459,11 @@ pub(crate) fn prepare(
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
     // Cameos paint their live frame like a playing video: they are live shapes for the overlay
     // skip list, and the editor paints the same frames (see `crate::camera`).
+    // Only a painted camera frame is a live layer: without one the slide texture already shows
+    // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen {
+    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
     } else {
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
@@ -641,7 +643,6 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         }))
         .collect();
     layers.sort();
-    let mut shapes = vec![];
     for (_, is_cameo, i) in layers {
         if is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
@@ -656,11 +657,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             let clipped = cx.painter.with_clip_rect(slide_rect);
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
+            // A video stacked below a later Cameo must reach the painter before it, so each live
+            // frame is added at its own position in the merged order.
             let (_, id, rect, crop) = videos[i];
-            crate::media::paint_frame(&mut shapes, media, id, rect, crop);
+            let mut video_shapes = Vec::new();
+            crate::media::paint_frame(&mut video_shapes, media, id, rect, crop);
+            cx.painter.extend(video_shapes);
         }
     }
-    cx.painter.extend(shapes);
     if let Some(texture) = frame.overlay.as_ref().and_then(texture) {
         image(texture);
     }

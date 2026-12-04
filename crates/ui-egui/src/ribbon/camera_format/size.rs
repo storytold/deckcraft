@@ -3,7 +3,7 @@
 use super::super::Icon;
 use super::super::SlideApp;
 use super::super::arrange::size_group;
-use super::super::galleries::shapes_gallery;
+use super::super::galleries::shapes_gallery_presets;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -22,7 +22,7 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
     MenuItem::heading("Crop to Shape").show(ui);
-    if let Some(preset) = shapes_gallery(ui, cx) {
+    if let Some(preset) = shapes_gallery_presets(ui, cx) {
         let _ = app.run("shape.change", json!({"preset": preset}));
         cx.request_close();
     }

@@ -57,6 +57,21 @@ fn clean_feed(raw: &str) -> Option<String> {
     Some(doc.root.to_xml())
 }
 
+/// The kept feed element with its own prefix bound: a declaration inherited from an ancestor
+/// (`xmlns:alf` on `p:sld`) is not part of the element's serialization, and exporting it without
+/// one would leave an undeclared prefix that PowerPoint repairs.
+pub(crate) fn kept_feed(el: &El) -> String {
+    let mut xml = el.to_xml();
+    let prefix = el.prefix();
+    let decl = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+    if !xml.contains(&format!("{decl}="))
+        && let Some(name_end) = xml.find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+    {
+        xml.insert_str(name_end, &format!(r#" {decl}="{NS_ALF}""#));
+    }
+    xml
+}
+
 /// Insert [`feed_ext`] into the `p:cNvPicPr` of the picture starting at `start`, searching no
 /// further than `end`.
 pub(crate) fn add_feed_ext(xml: &mut String, start: usize, end: usize, raw: Option<&str>) -> bool {
@@ -106,6 +121,20 @@ pub(crate) fn to_svg_blip(xml: &mut String, start: usize, end: usize) -> bool {
         }
     }
     true
+}
+
+/// Whether a start tag carries `name` (whitespace around `=` allowed), so a second attribute is
+/// never inserted beside one that is already there.
+pub(crate) fn has_attr(tag: &str, name: &str) -> bool {
+    let mut rest = tag;
+    while let Some(pos) = rest.find(name) {
+        let before_ok = rest[..pos].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '<');
+        if before_ok && rest[pos + name.len()..].trim_start().starts_with('=') {
+            return true;
+        }
+        rest = &rest[pos + name.len()..];
+    }
+    false
 }
 
 /// The `r:embed` of the `asvg:svgBlip` inside one blip's content, when the blip is the SVG-only

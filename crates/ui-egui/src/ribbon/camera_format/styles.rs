@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{effects_menu, outline_menu, shapes_gallery};
+use super::super::galleries::{effects_menu, outline_menu, shapes_gallery_presets};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -40,7 +40,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            if let Some(preset) = shapes_gallery(ui, cx) {
+            if let Some(preset) = shapes_gallery_presets(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset}));
                 cx.request_close();
             }

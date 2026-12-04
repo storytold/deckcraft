@@ -120,10 +120,11 @@ struct CameoRead {
     /// The package with `r:embed` restored on the SVG-only blips a Cameo writes, so the importer
     /// registers the placeholder as the picture's media. `None` when every blip was readable.
     patched: Option<Vec<u8>>,
-    /// Per slide, in presentation order, the feed XML of each Cameo picture by shape id.
-    /// `craft-pptx` allocates its own slide ids on import, so the position is the only stable
-    /// key: `sldIdLst` order is the imported slide order.
-    feeds: Vec<Vec<(u32, String)>>,
+    /// Per listed slide, in presentation order: its part (or `None` when the relationship or
+    /// part is missing, so the importer never keeps it) and the feed XML of each Cameo picture by
+    /// shape id. `craft-pptx` allocates its own slide ids and drops unreadable slides, so the
+    /// import pairs these by position after removing the slides it reports lost.
+    feeds: Vec<(Option<String>, Vec<(u32, String)>)>,
 }
 
 /// Read the Cameo markers and make SVG-only Cameo blips readable.
@@ -138,15 +139,13 @@ fn read_cameo(bytes: &[u8]) -> CameoRead {
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else { return read };
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
     for s in list.children(craft_xml::Local("sldId")) {
-        // One entry per listed slide, so a later slide's position stays its index (the importer
-        // allocates new slide ids, and a missing part still occupies its place).
         let mut feeds = Vec::new();
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
-            read.feeds.push(feeds);
+            read.feeds.push((None, feeds));
             continue;
         };
         let Some(part) = pkg.get(target) else {
-            read.feeds.push(feeds);
+            read.feeds.push((None, feeds));
             continue;
         };
         if let Ok(el) = craft_drawingml::xmlx::parse(part) {
@@ -158,11 +157,11 @@ fn read_cameo(bytes: &[u8]) -> CameoRead {
                     continue;
                 };
                 if let Some(props) = cameo::live_feed_props(nv.and_then(|n| n.child(craft_xml::Local("cNvPicPr")))) {
-                    feeds.push((spid, props.to_xml()));
+                    feeds.push((spid, cameo::kept_feed(props)));
                 }
             }
         }
-        read.feeds.push(feeds);
+        read.feeds.push((Some(target.to_string()), feeds));
         if let Ok(mut xml) = String::from_utf8(part.to_vec())
             && add_svg_embeds(&mut xml)
         {
@@ -192,7 +191,7 @@ fn add_svg_embeds(xml: &mut String) -> bool {
         let start = search + rel;
         let Some(tag_end) = xml[start..].find('>').map(|i| start + i) else { break };
         let head = &xml[start..=tag_end];
-        if head.ends_with("/>") || head.contains("r:embed=") || head.contains("r:link=") {
+        if head.ends_with("/>") || cameo::has_attr(head, "r:embed") || cameo::has_attr(head, "r:link") {
             search = tag_end + 1;
             continue;
         }
@@ -210,10 +209,10 @@ fn add_svg_embeds(xml: &mut String) -> bool {
 }
 
 /// Set the Cameo marker on the imported shapes whose picture carried it.
-fn apply_cameo(pres: &mut Presentation, feeds: &[Vec<(u32, String)>]) {
+fn apply_cameo(pres: &mut Presentation, feeds: &[&Vec<(u32, String)>]) {
     for (index, pics) in feeds.iter().enumerate() {
         let Some(slide) = pres.slides.get_mut(index).map(std::sync::Arc::make_mut) else { continue };
-        for (spid, raw) in pics {
+        for (spid, raw) in pics.iter() {
             if let Some(s) = slide.shape_mut(deckcraft_model::ShapeId(*spid))
                 && matches!(s.kind, ShapeKind::Picture { .. })
             {
@@ -789,10 +788,18 @@ fn import_all(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), 
     let cameo = read_cameo(bytes);
     let src = cameo.patched.as_deref().unwrap_or(bytes);
     let (p, lost, warnings) = craft_pptx::import_report(src, &DeckDefaults)?;
-    missing.extend(lost);
+    missing.extend(lost.iter().cloned());
     let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
-    apply_cameo(&mut pres, &cameo.feeds);
+    // The importer drops unreadable slides (reported in `lost`) and never keeps a slide whose
+    // relationship or part is missing (`None` here), so these entries now align with its slides.
+    let kept: Vec<&Vec<(u32, String)>> = cameo
+        .feeds
+        .iter()
+        .filter(|(part, _)| part.as_ref().is_some_and(|part| !lost.iter().any(|lost| lost == part)))
+        .map(|(_, feeds)| feeds)
+        .collect();
+    apply_cameo(&mut pres, &kept);
     Ok((pres, missing, warnings))
 }
 
@@ -819,7 +826,10 @@ pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentat
     let src = cameo.patched.as_deref().unwrap_or(bytes);
     let mut pres = craft_pptx::import_with_chart_budget(src, &DeckDefaults, points).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
-    apply_cameo(&mut pres, &cameo.feeds);
+    // This helper has no report of skipped slides; the listed slides whose parts exist keep their
+    // order, which is aligned for the readable files it is used with.
+    let kept: Vec<&Vec<(u32, String)>> = cameo.feeds.iter().filter(|(part, _)| part.is_some()).map(|(_, feeds)| feeds).collect();
+    apply_cameo(&mut pres, &kept);
     Ok(pres)
 }
 

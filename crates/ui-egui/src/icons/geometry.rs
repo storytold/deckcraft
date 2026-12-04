@@ -825,8 +825,20 @@ fn point_in_tri(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> b
     !(neg && pos)
 }
 
-/// Ear-clipping triangulation of a simple polygon.
-pub(crate) fn triangulate(pts: &[egui::Pos2]) -> Vec<[u32; 3]> {
+/// Ear-clipping triangulation of a simple polygon. Consecutive repeated points (and a closing
+/// point equal to the first) are dropped first: a repeated corner blocks every ear that touches
+/// it and can collapse the whole outline to zero-area triangles.
+pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(input.len());
+    for &p in input {
+        if pts.last().is_none_or(|l: &egui::Pos2| (l.x - p.x).abs() > 1e-6 || (l.y - p.y).abs() > 1e-6) {
+            pts.push(p);
+        }
+    }
+    if pts.len() > 2 && (pts[0].x - pts[pts.len() - 1].x).abs() <= 1e-6 && (pts[0].y - pts[pts.len() - 1].y).abs() <= 1e-6 {
+        pts.pop();
+    }
+    let pts = &pts[..];
     let n = pts.len();
     let mut tris = Vec::new();
     if n < 3 {

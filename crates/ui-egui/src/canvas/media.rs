@@ -18,22 +18,48 @@ fn screen_rect(space: &CanvasSpace, x: &Xfrm) -> Rect {
     Rect::from_min_max(space.view.to_screen(Point::new(x.x, x.y)), space.view.to_screen(Point::new(x.x + x.w, x.y + x.h)))
 }
 
-/// Appends live video frames and Cameo camera frames, then the overlay of shapes stacked above
-/// them, to the slide picture's paint slot.
+/// Appends live video frames and Cameo camera frames in slide stack order, then the overlay of
+/// shapes stacked above them, to the slide picture's paint slot.
 pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) {
     let Some((doc, slide, target)) = app.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.selection.target)) else { return };
     if target != Target::Slides {
         return;
     }
-    let mut shapes = Vec::new();
+    let (cameos, overlay) = crate::camera::preview_layers(app, &space.view, ui.ctx());
+    let cameo_ids: Vec<deckcraft_model::ShapeId> = cameos.iter().map(|(id, _)| *id).collect();
+    let mut cameo_layers: Vec<Vec<egui::Shape>> = cameos.into_iter().map(|(_, shapes)| shapes).collect();
+    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip)> = Vec::new();
     if app.media.any_active() {
         for (id, x, clip) in crate::media::slide_media(&doc, slide) {
-            if clip.video {
-                crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
-            }
+            videos.push((id, x, clip));
         }
     }
-    shapes.extend(crate::camera::paint_preview(app, &space.view, ui.ctx()));
+    let Some(slide_shapes) = doc.slides.get(slide).map(|s| s.shapes.as_slice()) else { return };
+    let order = |id: deckcraft_model::ShapeId| {
+        slide_shapes
+            .iter()
+            .position(|s| {
+                let mut found = false;
+                deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= sh.id == id);
+                found
+            })
+            .unwrap_or(usize::MAX)
+    };
+    let mut layers: Vec<(usize, bool, usize)> =
+        (0..videos.len()).map(|i| (order(videos[i].0), false, i)).chain((0..cameo_layers.len()).map(|i| (order(cameo_ids[i]), true, i))).collect();
+    layers.sort();
+    let mut shapes = Vec::new();
+    for (_, is_cameo, i) in layers {
+        if is_cameo {
+            shapes.extend(std::mem::take(&mut cameo_layers[i]));
+        } else {
+            let (id, x, clip) = &videos[i];
+            crate::media::paint_frame(&mut shapes, &app.media, *id, screen_rect(space, x), clip.crop);
+        }
+    }
+    if let Some(overlay) = overlay {
+        shapes.push(overlay);
+    }
     if !shapes.is_empty() {
         space.paint_picture(ui.ctx(), shapes);
     }
