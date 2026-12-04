@@ -434,3 +434,20 @@ fn mp4_sample_tables_that_overrun_the_file_are_corrupt() {
         assert!(audio::decode(&fixture(name)).is_ok() || name.starts_with("clip"), "{name} still decodes");
     }
 }
+
+/// `stsz-size.m4a` with its mvhd, tkhd and mdhd durations zeroed: `probe_headers` describes the
+/// AAC track but finds no length, so `probe` demuxes it. The 4 GB sample must not reach symphonia.
+#[test]
+fn probe_rejects_damaged_stsz_without_header_duration() {
+    let mut b = fixture("damaged/stsz-size.m4a").to_vec();
+    // The duration fields of mvhd, tkhd and mdhd (all version 0).
+    for at in [4538, 4658, 4790] {
+        b[at..at + 4].copy_from_slice(&[0; 4]);
+    }
+    let b: Bytes = Arc::new(b);
+    let head = probe::probe_headers(&b).expect("our MP4 parser still accepts the file");
+    assert_eq!(head.duration_ms, 0);
+    assert!(head.audio.as_ref().is_some_and(|a| a.decodable && a.sample_rate > 0));
+    assert!(matches!(probe::probe(&b), Err(MediaError::Corrupt(_))), "probe must reject the damaged sample table");
+    assert!(probe::probe(&fixture("tone.m4a")).is_ok_and(|i| i.duration_ms > 0), "an intact MP4 still probes");
+}
