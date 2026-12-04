@@ -1265,7 +1265,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         return xml_bytes.to_vec();
     };
     let mut next_id = 1u32;
-    if let Ok(el) = craft_drawingml::xmlx::parse(&xml) {
+    if let Ok(el) = craft_drawingml::xmlx::parse(xml.as_bytes()) {
         max_ctn_id(&el, &mut next_id, 0);
     }
     let mut taken: Vec<u32> = Vec::new();
