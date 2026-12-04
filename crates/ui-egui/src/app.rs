@@ -372,15 +372,8 @@ impl SlideApp {
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
     pub fn logic(&mut self, ctx: &egui::Context) {
-        // The interface language is drawn from this frame on; `ui()` sets it too, for callers that
-        // lay the window out without running `logic` first (`ui_shot`, tests).
-        crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.ui.language));
         if !Self::root_viewport_admitted(ctx) {
             return;
-        }
-        let scale = self.ui.ui_scale.clamp(0.5, 3.0);
-        if (ctx.zoom_factor() - scale).abs() > 1e-3 {
-            ctx.set_zoom_factor(scale);
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
@@ -404,10 +397,18 @@ impl SlideApp {
 
     /// Lays out the title, ribbon, status and document, or the one active full-window page.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.ui.language));
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             return;
+        }
+        // The language every label this pass draws is looked up in (Preferences › Language).
+        let lang = crate::i18n::Lang::from_pref(&self.ui.language);
+        crate::i18n::set_current(lang);
+        // craft-ui draws its own words and `Word` labels in the host's language: a new host on a switch.
+        let host_lang = crate::i18n::host_lang(lang);
+        if self.host.i18n().is_some() && self.host.lang() != host_lang {
+            self.host = self.host.with_lang(host_lang);
+            self.host.clone().install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
         self.media.sync_video_textures(&ctx);
@@ -476,7 +477,7 @@ impl SlideApp {
                 &entries,
                 &craft::ui::menu::search::Synonyms::of(&view.words::<craft::ui::menu::search::SearchWords>()),
             );
-            let out = craft::ui::patterns::panels::CommandPalette::new("Command Palette", &entries, &index, Bind::bound(&mut self.palette_open))
+            let out = craft::ui::patterns::panels::CommandPalette::new(tl!("Command Palette"), &entries, &index, Bind::bound(&mut self.palette_open))
                 .state(Bind::bound(&mut self.palette_state))
                 .recents(Bind::bound(&mut self.palette_recents))
                 .show(ui);

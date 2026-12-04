@@ -97,14 +97,14 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
         Button::command("insert.textBox").icon(Icon::TextBox.id()).label(tl!("Text Box")).arrangement(Arrangement::Stacked).show(ui);
-        let response = Button::new("Edit Shape")
+        let response = Button::new(crate::i18n::t_flat("Edit Shape"))
             .icon(Icon::EditShape.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
-        Menu::new("Edit Shape").opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+        Menu::new(crate::i18n::t_flat("Edit Shape")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
             MenuItem::heading(tl!("Change Shape")).show(ui);
             if let Some(preset) = shapes_gallery(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset}));
@@ -118,7 +118,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::MergeShapes.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "shape.merge").enabled)
-            .tooltip(TooltipSpec::new("Merge Shapes"))
+            .tooltip(TooltipSpec::new(tl!("Merge Shapes")))
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
@@ -129,14 +129,14 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
     });
     row.group(RibbonGroup::new("shapeFormat.styles", "Shape Styles", Icon::QuickStyles.id().into()), |ui| {
-        let response = Button::new("Shape Styles")
+        let response = Button::new(crate::i18n::t_flat("Shape Styles"))
             .icon(Icon::QuickStyles.id())
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
-        Menu::new("Shape Styles").opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| quick_styles(app, ui, cx));
+        Menu::new(crate::i18n::t_flat("Shape Styles")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| quick_styles(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
             let command = CommandRef::with_params("shape.fill", json!({"color": app.last_fill.clone()}));
             SplitButton::<String>::command(
@@ -145,12 +145,14 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.shapeFill", Some("No Fill")) {
                         apply_fill(app, pick);
                     }
-                    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "fill"}))).label(tl!("Gradient…")).show(ui);
+                    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "fill"})))
+                        .label(tl!("Gradient…"))
+                        .show(ui);
                 })),
             )
             .icon(Icon::ShapeFill.id())
             .label(tl!("Shape Fill"))
-            .arrow_label("Shape Fill options")
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Fill"))]))
             .show(ui);
             let command = CommandRef::with_params("shape.line", json!({"color": app.last_outline.clone()}));
             SplitButton::<String>::command(
@@ -161,7 +163,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             )
             .icon(Icon::ShapeOutline.id())
             .label(tl!("Shape Outline"))
-            .arrow_label("Shape Outline options")
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Outline"))]))
             .show(ui);
             let response = Button::new(tl!("Shape Effects"))
                 .icon(Icon::ShapeEffects.id())
@@ -209,7 +211,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             Menu::new(tl!("Text Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
                 MenuItem::command("format.textShadow").label(tl!("Shadow")).show(ui);
                 Divider::horizontal().show(ui);
-                MenuItem::heading("Transform").show(ui);
+                MenuItem::heading(tl!("Transform")).show(ui);
                 let follow: Vec<_> =
                     deckcraft_geom::warp::CATALOG.iter().filter(|p| deckcraft_geom::warp::is_follow(p.id)).map(|p| (p.id, p.label)).collect();
                 let warp: Vec<_> = std::iter::once(("none", "No Transform"))
@@ -234,7 +236,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("shapeFormat.format", tl!("Format"), Icon::FormatBackground.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
             .icon(Icon::FormatBackground.id())
-            .label("Format Pane")
+            .label(crate::i18n::t_flat("Format Pane"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
@@ -303,11 +305,11 @@ fn smooth_corners_row(app: &mut SlideApp, ui: &mut Ui) {
         state.0 = radius;
     }
     let usable = radius.is_some() || app.smooth_corners.contains_key(&id);
-    let output = SliderField::new("Smooth Corners", Bind::given(state.1), 0.0..=100.0)
+    let output = SliderField::new(tl!("Smooth Corners"), Bind::given(state.1), 0.0..=100.0)
         .unit_kind(UnitKind::Percent)
         .step(1.0)
         .enabled(usable)
-        .tooltip(TooltipSpec::new("Smooth Corners").disabled_text("For rectangles and rounded rectangles"))
+        .tooltip(TooltipSpec::new(tl!("Smooth Corners")).disabled_text(tl!("For rectangles and rounded rectangles")))
         .show(ui);
     if let Some(value) = output.edit.events.landed() {
         state.1 = *value;

@@ -34,7 +34,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("themes", tl!("Themes"), Icon::Themes.id().into()), |ui| {
         let mut more_pick = None;
         let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            if let Some(i) = grid_pick(ui, TileGrid::new("Themes").card_columns(4), themes.len(), selected, |i| {
+            if let Some(i) = grid_pick(ui, TileGrid::new(tl!("Themes")).card_columns(4), themes.len(), selected, |i| {
                 let th = &themes[i];
                 Tile::new(names[i].clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
             }) {
@@ -42,7 +42,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 cx.request_close();
             }
         };
-        let output = Gallery::new("Themes", &items, selected.as_ref())
+        let output = Gallery::new(tl!("Themes"), &items, selected.as_ref())
             .tiles(5, 2)
             .aspect(ThumbAspect::new(3, 2))
             .caption(CaptionPlace::Below)
@@ -69,7 +69,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .map(|(i, (th, paint))| GalleryItem { key: i, label: th.colors.name.clone().into(), face: GalleryFace::Paint(&**paint) })
             .collect();
         row.group(RibbonGroup::new("variants", tl!("Variants"), Icon::Themes.id().into()), |ui| {
-            if let Some(index) = Gallery::new("Variants", &items, current.as_ref())
+            if let Some(index) = Gallery::new(tl!("Variants"), &items, current.as_ref())
                 .tiles(4, 2)
                 .aspect(ThumbAspect::new(3, 2))
                 .caption(CaptionPlace::Below)
@@ -122,9 +122,12 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     }
                 }
             });
-            let button =
-                Button::new(tl!("Background\nStyles")).icon(Icon::BackgroundStyles.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Background Styles").opened_by(&button.response, Trigger::Click).show(ui, |ui, cx| {
+            let button = Button::new(tl!("Background\nStyles"))
+                .icon(Icon::BackgroundStyles.id())
+                .arrangement(Arrangement::Stacked)
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(crate::i18n::t_flat("Background Styles")).opened_by(&button.response, Trigger::Click).show(ui, |ui, cx| {
                 let scheme = app.color_scheme();
                 let slots = [
                     deckcraft_color::SchemeSlot::Lt1,
@@ -132,7 +135,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     deckcraft_color::SchemeSlot::Dk2,
                     deckcraft_color::SchemeSlot::Dk1,
                 ];
-                let grid = TileGrid::new("Background Styles")
+                let grid = TileGrid::new(crate::i18n::t_flat("Background Styles"))
                     .natural_height(true)
                     .card_columns(4)
                     .thumb_size(ThumbSize::Large)
@@ -146,7 +149,8 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         1 => base.lerp_to_gamma(Color32::GRAY, 0.15),
                         _ => base.lerp_to_gamma(Color32::BLACK, 0.12),
                     };
-                    Tile::new(format!("Style {}", i + 1)).tooltip(format!("Style {}", i + 1)).thumb(ThumbAspect::new(12, 7), move |cx, r| {
+                    let style = crate::i18n::fmt(tl!("Style {n}"), &[("n", (i + 1).to_string().as_str())]);
+                    Tile::new(style.clone()).tooltip(style).thumb(ThumbAspect::new(12, 7), move |cx, r| {
                         cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(r, CornerRadius::same(2)), DataColor::new(shade)));
                     })
                 }) {
@@ -164,7 +168,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let button = Button::new(tl!("Slide\nSize")).icon(Icon::SlideSize.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
             Menu::new(tl!("Slide Size")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for (label, preset) in [("Standard (4:3)", "standard"), ("Widescreen (16:9)", "widescreen")] {
-                    if MenuItem::new(label).show(ui).ran {
+                    if MenuItem::new(tl!(label)).show(ui).ran {
                         let _ = app.run("design.slideSize", json!({"preset": preset}));
                     }
                 }
@@ -179,7 +183,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
         });
     });
-    row.group(RibbonGroup::new("designer", "Design Ideas", Icon::DesignIdeas.id().into()), |ui| {
+    row.group(RibbonGroup::new("designer", tl!("Design Ideas"), Icon::DesignIdeas.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "designer"})))
             .label(tl!("Design\nIdeas"))
             .icon(Icon::DesignIdeas.id())

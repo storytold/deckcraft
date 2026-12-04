@@ -4,7 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
-/// An English UI string in the current interface language ([`crate::i18n::t`]).
+/// Interface text in the current language: `tl!("Insert")`. See [`i18n`].
 #[macro_export]
 macro_rules! tl {
     ($s:expr) => {
@@ -297,9 +297,6 @@ mod tests;
 mod texture_limit_tests;
 #[cfg(test)]
 mod thumb_source_tests;
-#[cfg(test)]
-mod language_tests;
-
 #[cfg(test)]
 mod ui_soak_tests;
 #[cfg(test)]

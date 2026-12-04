@@ -1,162 +1,204 @@
-//! Interface language tests: catalog format, system-language detection, the setting's fallback,
-//! switching the UI language and English fallback for strings without a translation.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::catalog::{Catalog, parse_entries, placeholders};
+use deckcraft_engine::Session;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+
 use super::*;
+use crate::test_harness::harness;
+use crate::{Services, UiState};
 
-fn lang(code: &str) -> Lang {
-    Lang::from_code(code).unwrap_or_else(|| panic!("{code} registered"))
+/// A German catalog for the tests, in craft-i18n's format (context, English, translation).
+macro_rules! de_catalog {
+    () => {
+        "@id\tlanguage.name\tDeutsch
+\tHome\tStart
+\tInsert\tEinfügen
+\tFile\tDatei
+\tNew\\nSlide\tNeue\\nFolie
+\tSlide {n} of {total}\tFolie {n} von {total}
+\tNotes\tNotizen
+\t{name} options\tOptionen für {name}
+\tSystem language\tSystemsprache
+"
+    };
 }
-
-/// A language tag no catalog will ever have: `qaa`–`qtz` are reserved for local use (ISO 639-2),
-/// so these tests keep working as real languages land.
-const UNSUPPORTED: &str = "qaa-QM";
+const DE: &str = de_catalog!();
+/// [`DE`] plus the one-line `New Slide` the Home tab's button asks for (craft-i18n has both forms).
+/// Kept out of [`DE`] so `t_flat` there still has to find the caption through its line break.
+const DE_RIBBON: &str = concat!(de_catalog!(), "\tNew Slide\tNeue Folie\n");
 
 #[test]
-fn system_locales_map_to_languages() {
-    assert_eq!(lang_from_tag("ja_JP.UTF-8"), Some(lang("ja")));
-    assert_eq!(lang_from_tag("ja-JP"), Some(lang("ja")));
-    assert_eq!(lang_from_tag("ja"), Some(lang("ja")));
-    assert_eq!(lang_from_tag("JA-jp"), Some(lang("ja")));
-    assert_eq!(lang_from_tag("en-GB"), Some(Lang::EN));
-    assert_eq!(lang_from_tag("C"), Some(Lang::EN));
-    assert_eq!(lang_from_tag("POSIX"), Some(Lang::EN));
-    assert_eq!(lang_from_tag(UNSUPPORTED), None);
-    assert_eq!(lang_from_tag(""), None);
-    assert_eq!(lang_from_tag("_"), None);
+fn a_string_without_a_translation_stays_english() {
+    let de = fixture_lang("de", DE);
+    assert_eq!(tr(de, "Insert"), "Einfügen");
+    assert_eq!(tr(de, "New\nSlide"), "Neue\nFolie", "`\\n` in a catalog is a line break");
+    assert_eq!(tr(de, "Not in the catalog"), "Not in the catalog");
+    assert_eq!(tr(Lang::EN, "Insert"), "Insert");
+    assert!(has(de, "Insert") && !has(Lang::EN, "Insert"));
+    assert_eq!(de.name(), "Deutsch");
+    set_current(de);
+    assert_eq!(fmt(t("Slide {n} of {total}"), &[("n", "2"), ("total", "9")]), "Folie 2 von 9");
+    assert_eq!(location("Home › Insert"), "Start › Einfügen");
+    // A Quick Access Toolbar label is a ribbon caption with its line break saved as a space.
+    assert_eq!(t_flat("New Slide"), "Neue Folie");
+    assert_eq!(t_flat("Insert"), "Einfügen");
+    assert_eq!(t_flat("Not in the catalog"), "Not in the catalog");
+    set_current(Lang::EN);
 }
 
 #[test]
-fn the_first_supported_preferred_language_wins() {
-    // Windows and macOS list several preferred languages in order.
-    assert_eq!(first_supported([UNSUPPORTED, "ja-JP", "en-US"]), Some(lang("ja")));
-    assert_eq!(first_supported(["en-US", "ja-JP"]), Some(Lang::EN));
-    assert_eq!(first_supported([UNSUPPORTED, "qtz"]), None);
-    assert_eq!(first_supported(["qtz", "ja-JP"]), Some(lang("ja")));
-    assert_eq!(first_supported([]), None);
-}
-
-#[test]
-fn a_cjk_interface_asks_for_a_cjk_face() {
-    assert!(lang("ja").uses_cjk(), "Japanese needs a CJK interface face");
-    assert!(!Lang::EN.uses_cjk());
-    assert!(lang("ja").catalog_text().contains("挿入"), "the catalog text is what the interface draws");
-}
-
-#[test]
-fn settings_resolve_with_fallback() {
-    assert_eq!(Lang::from_pref("ja"), lang("ja"));
-    assert_eq!(Lang::from_pref("JA"), lang("ja"));
-    assert_eq!(Lang::from_pref("en"), Lang::EN);
-    // `auto` and unknown codes follow the system (English under test).
+fn the_language_setting_is_auto_or_an_offered_code() {
+    assert_eq!(normalize_pref("auto"), Some(AUTO));
+    assert_eq!(normalize_pref(" AUTO "), Some(AUTO));
+    assert_eq!(normalize_pref("EN"), Some("en"));
+    for bad in ["", "xx", "en-US-x-whatever", "Deutsch"] {
+        assert_eq!(normalize_pref(bad), None, "{bad:?}");
+    }
+    // Tests always resolve the system language to English, so labels can be queried in English.
     assert_eq!(Lang::from_pref(AUTO), Lang::EN);
-    assert_eq!(Lang::from_pref("xx-unknown"), Lang::EN);
-    assert_eq!(normalize_pref("Ja"), Some("ja"));
-    assert_eq!(normalize_pref("Auto"), Some(AUTO));
-    assert_eq!(normalize_pref("xx"), None);
-    assert_eq!(normalize_pref("jp"), None, "only exact codes are settings");
-}
-
-#[test]
-fn lookups_fall_back_to_english() {
-    let ja = lang("ja");
-    assert_eq!(tr(ja, "File"), "ファイル");
-    assert_eq!(tr(ja, "Undo"), "元に戻す");
-    assert_eq!(tr(ja, "no such label"), "no such label");
-    assert_eq!(tr(Lang::EN, "File"), "File");
-    assert!(has(ja, "Save") && !has(Lang::EN, "Save"));
-}
-
-#[test]
-fn switching_the_interface_language_changes_what_is_drawn() {
-    let ja = lang("ja");
-    set_current(ja);
-    assert_eq!(t("Insert"), "挿入");
-    assert_eq!(t("Slide Sorter"), "スライド一覧");
-    assert_eq!(fmt(t("Slide {current} of {total}"), &[("current", "3"), ("total", "9")]), "スライド 3 / 9");
-    // An untranslated string stays English: coverage can grow one entry at a time.
-    assert_eq!(t("A label no catalog has"), "A label no catalog has");
-    set_current(Lang::EN);
-    assert_eq!(t("Insert"), "Insert");
-}
-
-#[test]
-fn current_language_is_per_thread() {
-    set_current(lang("ja"));
-    assert_eq!(t("Edit"), "編集");
-    std::thread::spawn(|| assert_eq!(current(), Lang::EN)).join().unwrap();
-    set_current(Lang::EN);
-    assert_eq!(t("Edit"), "Edit");
-}
-
-#[test]
-fn placeholders_fill_without_reinterpreting_values() {
-    let args = [("path", "a-{pages}.pptx"), ("pages", "2")];
-    assert_eq!(fmt("{pages}: {path}; {unknown}", &args), "2: a-{pages}.pptx; {unknown}");
-    assert_eq!(fmt("text {unfinished", &args), "text {unfinished");
-    assert_eq!(fmt(tr(lang("ja"), "Slide {current} of {total}"), &[("current", "3"), ("total", "9")]), "スライド 3 / 9");
-}
-
-#[test]
-fn malformed_catalog_lines_are_skipped_not_fatal() {
-    let (c, errors) = Catalog::parse("# c\nHello\tこんにちは\nOpen\t開く\nPage {n}\tページ\nno tabs\nHello\t重複\nLine\\nTwo\t一\\n二\n");
-    // `\tHello\t...` has an empty source column; `Page {n}` keeps a different placeholder.
-    assert_eq!(errors.len(), 3, "{errors:?}");
-    assert_eq!(c.plain("Hello"), Some("こんにちは"), "the first entry wins");
-    assert_eq!(c.plain("Line\nTwo"), Some("一\n二"));
-    assert_eq!(c.plain("Page {n}"), None, "a different placeholder set is rejected");
-    assert_eq!(c.plain("Open"), Some("開く"));
-}
-
-/// Every bundled catalog parses without errors, and its entries keep the English placeholders.
-#[test]
-fn bundled_catalogs_are_well_formed() {
-    let mut codes = std::collections::HashSet::new();
-    for l in &LANGUAGES {
-        assert!(codes.insert(l.code), "duplicate code {}", l.code);
-        if l.code == "en" {
-            assert!(l.source.is_empty(), "English is the source language, not a catalog");
-            continue;
-        }
-        let (entries, errors) = parse_entries(l.source);
-        assert!(errors.is_empty(), "{}: {errors:?}", l.code);
-        assert!(entries.len() > 100, "{}: {} entries", l.code, entries.len());
-        for e in &entries {
-            assert!(!e.source.trim().is_empty() && !e.translation.trim().is_empty(), "{}: empty entry", l.code);
-            assert_eq!(placeholders(&e.source), placeholders(&e.translation), "{}: {:?}", l.code, e.source);
-        }
+    assert_eq!(Lang::from_pref("a code from a newer version"), Lang::EN);
+    assert_eq!(Lang::all().next(), Some(Lang::EN), "English is first and always offered");
+    // A damaged or hand-edited `ui.json` follows the system.
+    for bad in ["klingon", "", "d", "de-", "<script>"] {
+        assert_eq!(UiState { language: bad.into(), ..Default::default() }.sanitized().language, AUTO, "{bad:?}");
+    }
+    assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
+    // A code this build doesn't offer (German saved by a release, read by a build without the
+    // catalogs) is kept, and the interface follows the system meanwhile.
+    for kept in ["fr", "PT-br", "zh_Hans"] {
+        let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
+        assert_eq!(ui.language, kept.to_ascii_lowercase());
+        assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
     }
 }
 
-/// The first step's coverage: the Japanese catalog translates the menus, the ribbon's tabs and
-/// buttons and the status bar, not just a handful of strings.
+/// A Quick Access Toolbar label a caller supplies through `app.qat` is its own text: it stays as
+/// given even when it matches a catalog key, while a built-in label follows the language.
 #[test]
-fn japanese_covers_the_menus_ribbon_and_status_bar() {
-    let ja = lang("ja");
-    for (english, japanese) in [
-        ("File", "ファイル"),
-        ("Edit", "編集"),
-        ("View", "表示"),
-        ("Insert", "挿入"),
-        ("Home", "ホーム"),
-        ("Design", "デザイン"),
-        ("Transitions", "画面切り替え"),
-        ("Animations", "アニメーション"),
-        ("Slide Show", "スライドショー"),
-        ("Review", "校閲"),
-        ("Undo", "元に戻す"),
-        ("Redo", "やり直し"),
-        ("Paste", "貼り付け"),
-        ("Bold", "太字"),
-        ("Italic", "斜体"),
-        ("Align Left", "左揃え"),
-        ("Paragraph", "段落"),
-        ("Slide Sorter", "スライド一覧"),
-        ("Fit slide to current window", "スライドをウィンドウに合わせる"),
-        ("Interface language:", "表示言語:"),
-        ("Cancel", "キャンセル"),
-    ] {
-        assert_eq!(tr(ja, english), japanese, "{english}");
+fn a_callers_toolbar_label_stays_literal() {
+    let de = fixture_lang("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().run("app.qat", json!({"add": "insert.table", "label": "Home"})).unwrap();
+    let saved: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    let find = |id: &str| saved.qat.iter().find(|q| q.id == id).unwrap().clone();
+    let (home, table) = (find("app.home"), find("insert.table"));
+    set_current(de);
+    // The toolbar button's label and tooltip both come from `shown_label` (`qat::bar` hands it to `BarItems`).
+    let (home_shown, table_shown) = (home.shown_label(), table.shown_label());
+    set_current(Lang::EN);
+    assert_eq!(home_shown, "Start", "a built-in label translates");
+    assert_eq!(table_shown, "Home", "a caller's label stays literal");
+}
+
+/// A toolbar saved before `literal` existed has no record of where a label came from. The built-in
+/// item still translates. A custom caption stays as saved, even when its command and label
+/// match a built-in item but its icon or parameters differ.
+#[test]
+fn a_toolbar_saved_before_labels_recorded_their_origin_keeps_custom_labels() {
+    let de = fixture_lang("de", DE);
+    let old: UiState = serde_json::from_value(json!({"qat": [
+        {"id": "app.home", "label": "Home", "icon": "home"},
+        {"id": "app.home", "label": "Home", "icon": "table"},
+        {"id": "app.home", "label": "Home", "icon": "home", "params": {"context": "custom"}},
+        {"id": "insert.table", "label": "Home", "icon": "table"},
+        {"id": "insert.table", "params": {"rows": 2}, "label": "New Slide", "icon": "table"},
+    ]}))
+    .unwrap();
+    let new = crate::qat::QatItem::new("app.home", "Home", crate::icons::Icon::Home);
+    set_current(de);
+    let shown: Vec<String> = old.qat.iter().chain([&new]).map(|q| q.shown_label()).collect();
+    set_current(Lang::EN);
+    assert_eq!(shown, ["Start", "Home", "Home", "Home", "New Slide", "Start"]);
+}
+
+#[test]
+fn app_language_reports_and_changes_the_setting() {
+    use_fixture("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    let app = h.state_mut();
+    let v = app.run("app.language", json!({})).unwrap();
+    assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
+    let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
+    assert_eq!(codes, ["en", "de"]);
+    let v = app.run("app.language", json!({"language": "DE"})).unwrap();
+    assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
+    assert_eq!(app.ui.language, "de");
+    for bad in [json!({"language": "xx"}), json!({"language": 7}), json!({"language": null})] {
+        assert!(app.run("app.language", bad.clone()).is_err(), "{bad}");
+        assert_eq!(app.ui.language, "de", "a refused value keeps the setting");
     }
-    assert_eq!(ja.translated_strings(), parse_entries(ja.0.source).0.len());
+    app.run("app.language", json!({"language": "auto"})).unwrap();
+    assert_eq!(app.ui.language, AUTO);
+}
+
+/// Switching the language redraws the ribbon and accessible names in German, while the tab ids the
+/// control channel and `view.tab` use stay English. The status bar (slide counter, Notes) draws
+/// craft-ui `words!` in the host's language, which a fixture language leaves English
+/// (`host_lang`), so it is checked here only in English.
+#[test]
+fn switching_to_german_translates_the_interface_and_back() {
+    use_fixture("de", DE_RIBBON);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Insert");
+    h.get_by_value("Slide 1 of 1");
+
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "Insert").is_none(), "the English tab name is gone");
+    h.get_by_role_and_label(Role::Tab, "Einfügen").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tab, "Insert", "the tab id stays English");
+    // Insert › New Slide names its arrow part through the catalog's `{name} options`.
+    h.get_by_role_and_label(Role::Button, "Optionen für Neue Folie");
+    h.state_mut().run("view.tab", json!({"tab": "Home"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Neue Folie");
+    h.get_by_role_and_label(Role::Tab, "Datei");
+    // A string the catalog lacks shows in English.
+    h.get_by_role_and_label(Role::Tab, "Design");
+
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Insert");
+    h.get_by_value("Slide 1 of 1");
+}
+
+/// Cancel in Preferences puts the language back, like the other settings there.
+#[test]
+fn preferences_cancel_restores_the_language() {
+    use_fixture("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().run("app.preferences", json!({})).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "Cancel closes Preferences");
+    assert_eq!(h.state().ui.language, AUTO);
+}
+
+/// The catalogs `build.rs` embedded parse without a problem. `build.rs` embeds every locale
+/// craft-i18n has a DeckCraft catalog for; one [`LANGUAGES`] doesn't list (yet) is embedded but
+/// not offered, so a new catalog there never fails a pin bump here.
+/// Skipped in a build without craft-i18n (`CRAFT_I18N_DIR`), which is English only.
+#[test]
+fn embedded_catalogs_parse_cleanly() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    assert!(problems.is_empty(), "{problems:?}");
+    let rows = i18n.check_all();
+    assert!(rows.is_empty(), "{rows:#?}");
+    for (code, ..) in CRAFT_I18N {
+        if !LANGUAGES.contains(code) {
+            assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
+            assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
+        }
+    }
 }

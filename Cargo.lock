@@ -2469,6 +2469,7 @@ name = "deckcraft-engine"
 version = "0.20.0"
 dependencies = [
  "chrono",
+ "craft-metafile",
  "craft-mime",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2656,6 +2657,7 @@ version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
+ "craft-i18n",
  "craft-update",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2669,7 +2671,6 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
- "js-sys",
  "log",
  "serde",
  "serde_json",
