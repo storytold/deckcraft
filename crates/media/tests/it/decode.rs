@@ -449,5 +449,14 @@ fn probe_rejects_damaged_stsz_without_header_duration() {
     assert_eq!(head.duration_ms, 0);
     assert!(head.audio.as_ref().is_some_and(|a| a.decodable && a.sample_rate > 0));
     assert!(matches!(probe::probe(&b), Err(MediaError::Corrupt(_))), "probe must reject the damaged sample table");
-    assert!(probe::probe(&fixture("tone.m4a")).is_ok_and(|i| i.duration_ms > 0), "an intact MP4 still probes");
+    // Control: the intact file with the same fields zeroed takes the same demux path, and the
+    // table check must let it through, with the length coming from the demux.
+    let mut intact = fixture("tone.m4a").to_vec();
+    for at in [4538, 4658, 4790] {
+        intact[at..at + 4].copy_from_slice(&[0; 4]);
+    }
+    let intact: Bytes = Arc::new(intact);
+    assert_eq!(probe::probe_headers(&intact).expect("headers parse").duration_ms, 0, "the header gives no length");
+    let info = probe::probe(&intact).expect("an intact MP4 without a header duration still probes");
+    assert!(info.duration_ms > 0, "the demux still finds a length");
 }
