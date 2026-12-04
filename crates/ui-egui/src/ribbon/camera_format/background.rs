@@ -131,9 +131,10 @@ fn choose_replacement(app: &mut SlideApp) {
 }
 
 impl SlideApp {
-    /// The model pick answered with its path: install and verify it. A browser answer carries
-    /// bytes with no path to install from, and the panel only offers the pick where the desktop
-    /// service exists.
+    /// The model pick answered with its path: start the install. The copy and the hash run on
+    /// the service's own job — never on this thread — and [`ModelState::Installing`] stays on
+    /// screen until it finishes as Ready or Failed. A browser answer carries bytes with no path
+    /// to install from, and the panel only offers the pick where the desktop service exists.
     pub(crate) fn camera_model_pick(&mut self, path: Option<&str>) {
         let Some(path) = path else {
             self.set_status("This build cannot install a model: the host returned no file path".to_string());
@@ -142,7 +143,7 @@ impl SlideApp {
         match self.matte.as_mut().map(|m| m.install(path)) {
             Some(Ok(())) => {
                 self.camera_background_checked = None;
-                self.set_status("Background model installed and verified".to_string());
+                self.set_status("Installing the model…".to_string());
             }
             Some(Err(e)) => self.set_status(format!("Cannot install the model: {e}")),
             None => {}
@@ -237,6 +238,12 @@ fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>) {
                 app.set_status("Download cancelled".to_string());
             }
         }
+        ModelState::Installing => {
+            ui.label(state.message());
+            // The copy and hash run on the install job's thread; repaint so the panel sees the
+            // Ready or Failed answer as soon as it lands.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
         ModelState::Missing { root, url, bytes, sha256, license } => {
             ui.label("Background model not installed. Camera background removal needs it.");
             ui.collapsing("Model details", |ui| {
@@ -317,6 +324,7 @@ mod tests {
                 }),
             ),
             ("downloading", Some(ModelState::Downloading { received: 1, total: 2 })),
+            ("installing", Some(ModelState::Installing)),
             ("failed", Some(ModelState::Failed { detail: "hash mismatch".into() })),
         ]
     }

@@ -17,6 +17,9 @@ pub enum ModelState {
     Missing { root: String, url: String, bytes: u64, sha256: String, license: String },
     /// A download is running. `total` is 0 until the server sends a length.
     Downloading { received: u64, total: u64 },
+    /// A picked file is being copied into the model directory and verified, on a background
+    /// thread. [`MatteService::state`] reports this until the job finishes as Ready or Failed.
+    Installing,
     /// The file exists but is the wrong size or hash.
     Failed { detail: String },
 }
@@ -34,6 +37,7 @@ impl ModelState {
                     format!("Downloading background model… {}%", (received.saturating_mul(100) / total.max(&1)).min(100))
                 }
             }
+            ModelState::Installing => "Installing the background model…".into(),
             ModelState::Failed { detail } => format!("Background model unusable: {detail}"),
         }
     }
@@ -63,8 +67,10 @@ pub trait MatteService: Send {
     /// copied in while the app ran is noticed. A no-op for a host with no model of its own, and
     /// never while a download runs.
     fn refresh(&mut self) {}
-    /// Copy a file the user picked into the model directory and verify it. Never leaves a partial
-    /// file behind.
+    /// Copy a file the user picked into the model directory and verify it. Returns once the job
+    /// has started: the copy and the hash run on a background thread, [`MatteService::state`]
+    /// reports [`ModelState::Installing`] until the job finishes as Ready or Failed. Never
+    /// leaves a partial file behind; refused while another install or download runs.
     fn install(&mut self, path: &str) -> Result<(), String>;
     /// Start the consented download on a worker; returns before any network work.
     fn start_download(&mut self) -> Result<(), String>;
@@ -117,6 +123,7 @@ mod tests {
         let downloading = ModelState::Downloading { received: 50, total: 100 };
         assert!(downloading.message().contains("50%"), "{}", downloading.message());
         assert!(ModelState::Downloading { received: 5, total: 0 }.message().contains("5 B"));
+        assert!(ModelState::Installing.message().contains("Installing"), "{}", ModelState::Installing.message());
         assert!(ModelState::Failed { detail: "hash".into() }.message().contains("hash"));
     }
 }

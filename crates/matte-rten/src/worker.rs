@@ -41,9 +41,10 @@ struct Prepared {
     matte: Matte,
 }
 
-/// The last replacement picture resized for the frame size, with the picture it came from. Exact
-/// equality on the source is the invalidation: a caller that draws the same replacement repeatedly
-/// resizes it once, and a new picture replaces it.
+/// The last replacement picture resized for the frame size, with the picture it came from.
+/// Invalidation is the source picture AND the destination size: the same replacement drawn at
+/// one size resizes once, a new picture replaces it, and a frame-size change resizes the
+/// original again instead of stretching the copy made for the old size.
 struct Replacement {
     source: RgbaFrame,
     resized: RgbaFrame,
@@ -187,7 +188,7 @@ impl MatteWorker {
         let mut resized = self.replacement.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = replacement
             && (r.width(), r.height()) != (width, height)
-            && resized.as_ref().is_none_or(|c| c.source != *r)
+            && resized.as_ref().is_none_or(|c| c.source != *r || c.resized.width() != width || c.resized.height() != height)
         {
             *resized = Some(Replacement { source: r.clone(), resized: r.resize(width, height)? });
         }
@@ -454,5 +455,53 @@ mod tests {
         }
         assert!(matches!(error, Some(MatteError::Unavailable(_))), "{error:?}");
         assert!(w.process(&f, &CompositeOptions::new(CameraBackgroundMode::Blur), None, false).is_err());
+    }
+
+    /// The replacement resize cache is keyed by the destination size as well as the picture:
+    /// after a frame-size change the resize must come from the original again, not from the
+    /// copy made for the old size.
+    #[test]
+    fn a_frame_size_change_resizes_the_replacement_again() {
+        // A far larger interval keeps later submissions from replacing the matte, so the second
+        // composite uses the same matte this test captured.
+        let w = MatteWorker::new(Box::new(EllipseSegmenter::default()), Duration::from_secs(3_600)).expect("worker");
+        let opts = CompositeOptions::new(CameraBackgroundMode::Custom);
+        // A gradient that a resample of the wrong size cannot reproduce.
+        let mut px = Vec::new();
+        for y in 0..5 {
+            for x in 0..5 {
+                px.extend_from_slice(&[(x * 40) as u8, (y * 40) as u8, 200, 255]);
+            }
+        }
+        let replacement = RgbaFrame::new(5, 5, px).expect("replacement");
+        let small = frame();
+        let _ = w.process(&small, &opts, Some(&replacement), true);
+        for _ in 0..200 {
+            if w.latest().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let matte = w.latest().expect("a matte");
+        let _ = w.process(&small, &opts, Some(&replacement), true).expect("composited").expect("composite");
+        // Odd sizes on both axes: a resize of the cached 16x16 copy cannot land on the same
+        // samples as a resize of the original 5x5.
+        let mut px = Vec::new();
+        for y in 0..17 {
+            for x in 0..31 {
+                px.extend_from_slice(&[(x * 8) as u8, (y * 15) as u8, 90, 255]);
+            }
+        }
+        let big = RgbaFrame::new(31, 17, px).expect("frame");
+        let out = w.process(&big, &opts, Some(&replacement), true).expect("composited").expect("composite");
+        {
+            let cache = w.replacement.lock().unwrap_or_else(|e| e.into_inner());
+            let cached = cache.as_ref().expect("the small frame cached a resize");
+            assert_eq!((cached.resized.width(), cached.resized.height()), (31, 17), "the cache was rebuilt for the new frame size");
+        }
+        let prepared = prepare_matte(&matte, 31, 17, opts.feather).expect("prepared");
+        let resized = replacement.resize(31, 17).expect("resized");
+        let expected = composite_prepared(&big, &prepared, &opts, Some(&resized)).expect("composite");
+        assert_eq!(out, expected, "the replacement is resized from the original at the new size");
     }
 }

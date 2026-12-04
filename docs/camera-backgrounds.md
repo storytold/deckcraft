@@ -53,6 +53,8 @@ file swapped between a hash and a reopen cannot be run; `install_from` opens the
 and copies it, and the copy is verified and renamed into place. Temporary files are created with
 `create_new` under a per-run random name (never the fixed `model.onnx.part`), and a symbolic link at
 the source, the target or the temporary name is refused. Every failure removes its temporary file.
+The install runs as the service's one file job on a background thread: the panel's `Installing`
+state covers the copy and hash, and an import and a download never run at once.
 The download has a 30-minute total budget (about 106 KB/s minimum) on top of the per-read stall
 detector, and the panel's Downloading state offers **Cancel**.
 

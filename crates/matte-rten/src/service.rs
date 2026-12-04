@@ -18,19 +18,23 @@ use crate::worker::MatteWorker;
 /// shorter interval only queues a frame the worker cannot reach sooner.
 pub const DEFAULT_INTERVAL_MS: u64 = 2_000;
 
-/// What the desktop host installs into `Services::matte`.
+/// What the desktop host installs into `Platform::matte`.
 pub struct Service {
     root: PathBuf,
     state: ModelState,
     worker: Option<MatteWorker>,
-    download: Option<std::thread::JoinHandle<()>>,
-    download_state: Option<Arc<Mutex<ModelState>>>,
+    /// The one file job at a time: a consented download or a picked-file import. Both write the
+    /// same `model.onnx.part`, so they share this slot and cannot race each other.
+    job: Option<std::thread::JoinHandle<()>>,
+    job_state: Option<Arc<Mutex<ModelState>>>,
     /// A running download can be stopped (the panel's Cancel button), and its thread fails on the
-    /// next read instead of trickling on for ever.
-    download_control: Option<Arc<model::DownloadControl>>,
-    /// The current `Failed` state came from a download and stays on screen until the user acts
+    /// next read instead of trickling on for ever. An import has no cancel.
+    job_control: Option<Arc<model::DownloadControl>>,
+    /// Whether the running (or last) job was an import rather than the download.
+    job_install: bool,
+    /// The current `Failed` state came from a file job and stays on screen until the user acts
     /// on it; probe and load failures are re-probed by [`Service::refresh`].
-    download_failed: bool,
+    job_failed: bool,
     /// The model path whose worker load failed, so `refresh` only starts a new load when the
     /// ready path actually changed: re-hashing 191 MB every probe interval would be worse than
     /// the cached failure.
@@ -71,10 +75,11 @@ impl Service {
             root,
             state,
             worker: None,
-            download: None,
-            download_state: None,
-            download_control: None,
-            download_failed: false,
+            job: None,
+            job_state: None,
+            job_control: None,
+            job_install: false,
+            job_failed: false,
             failed_load_path: None,
             interval: Duration::from_millis(interval_ms.clamp(0, 60_000)),
             accelerator: Accelerator::default(),
@@ -90,7 +95,7 @@ impl Service {
     pub fn refresh(&mut self) {
         let (root, state) = model::probe();
         self.root = root;
-        if self.download.is_some() {
+        if self.job.is_some() {
             return;
         }
         // A worker whose load failed keeps that failure for ever. Drop it only when the ready path
@@ -109,13 +114,13 @@ impl Service {
             self.worker = None;
             self.failed_load_path = None;
         }
-        // Only a download failure is sticky: the panel should keep showing why the download failed
+        // Only a file-job failure is sticky: the panel should keep showing why the job failed
         // until the user acts on it. A wrong-size file or a load failure is re-probed, so deleting
         // or replacing the bad file clears it.
-        if self.download_failed && !state.is_ready() {
+        if self.job_failed && !state.is_ready() {
             return;
         }
-        self.download_failed = false;
+        self.job_failed = false;
         self.state = state;
     }
 
@@ -142,29 +147,32 @@ impl Service {
         Ok(())
     }
 
-    fn poll_download(&mut self) {
-        let Some(handle) = &self.download else { return };
+    fn poll_job(&mut self) {
+        let Some(handle) = &self.job else { return };
         if !handle.is_finished() {
-            if let Some(shared) = &self.download_state
+            if let Some(shared) = &self.job_state
                 && let Ok(s) = shared.lock()
             {
                 self.state = s.clone();
             }
             return;
         }
-        if let Some(h) = self.download.take() {
+        if let Some(h) = self.job.take() {
             let _ = h.join();
         }
-        self.download_control = None;
-        // The thread records why the download failed. Probing the disk cannot tell a network
+        let install = self.job_install;
+        self.job_install = false;
+        self.job_control = None;
+        // The thread records why the job failed. Probing the disk cannot tell a network
         // error, a size mismatch or a hash failure from "never installed" — both leave no
         // file — so keep the failure sentence for the panel.
         let failure =
-            self.download_state.take().and_then(|shared| shared.lock().ok().map(|s| s.clone())).filter(|s| matches!(s, ModelState::Failed { .. }));
-        // A *successful* download replaced whatever the worker failed to load at this path: drop the
-        // cached failure before probing, so `refresh` can report Ready. A failed download left the
-        // file alone, so its worker failure (and the retry path the panel offers for it) stays.
-        if failure.is_none() && self.worker.as_ref().is_some_and(|w| matches!(w.error(), Some(MatteError::Unavailable(_)))) {
+            self.job_state.take().and_then(|shared| shared.lock().ok().map(|s| s.clone())).filter(|s| matches!(s, ModelState::Failed { .. }));
+        // A *successful* job replaced whatever the worker had: an import always starts the worker
+        // from the new bytes, and a successful download drops the cached failure before probing,
+        // so `refresh` can report Ready. A failed job left the file alone, so its worker failure
+        // (and the retry path the panel offers for it) stays.
+        if failure.is_none() && (install || self.worker.as_ref().is_some_and(|w| matches!(w.error(), Some(MatteError::Unavailable(_))))) {
             self.worker = None;
             self.failed_load_path = None;
         }
@@ -173,9 +181,9 @@ impl Service {
             && let Some(failed) = failure
         {
             if let ModelState::Failed { detail } = &failed {
-                log::warn!("camera background model download did not install: {detail}");
+                log::warn!("camera background model file job did not install: {detail}");
             }
-            self.download_failed = true;
+            self.job_failed = true;
             self.state = failed;
         }
     }
@@ -183,7 +191,7 @@ impl Service {
 
 impl MatteService for Service {
     fn state(&mut self) -> ModelState {
-        self.poll_download();
+        self.poll_job();
         self.state.clone()
     }
 
@@ -192,25 +200,45 @@ impl MatteService for Service {
     }
 
     fn install(&mut self, path: &str) -> Result<(), String> {
-        // A finished download no longer blocks an install; a running one does: both write the same
-        // `model.onnx.part`, so racing them can install a truncated file.
-        self.poll_download();
-        if self.download.is_some() {
-            return Err("a download is running: wait for it to finish before importing the model".into());
+        // A finished job no longer blocks an install; a running one does: both write the same
+        // `model.onnx.part`, so racing them can install a truncated file. The copy and the hash
+        // of a ~191 MB file run on this thread's own job, never on the panel's.
+        self.poll_job();
+        if self.job.is_some() {
+            return Err("a model download or import is running: wait for it to finish before importing the model".into());
         }
-        let target = model::install_from(Path::new(path), &self.root)?;
-        self.download_failed = false;
-        self.failed_load_path = None;
-        self.state = ModelState::Ready { path: target.display().to_string(), bytes: deckcraft_matte::manifest::MODEL_BYTES };
-        self.worker = None;
+        let root = self.root.clone();
+        let path = path.to_string();
+        let shared = Arc::new(Mutex::new(ModelState::Installing));
+        let progress = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("deckcraft-matte-install".into())
+            .spawn(move || {
+                let outcome = match model::install_from(Path::new(&path), &root) {
+                    Ok(target) => ModelState::Ready { path: target.display().to_string(), bytes: deckcraft_matte::manifest::MODEL_BYTES },
+                    Err(e) => ModelState::Failed { detail: e },
+                };
+                if let Ok(mut s) = progress.lock() {
+                    *s = outcome;
+                }
+            })
+            .map_err(|e| format!("cannot start the model import: {e}"))?;
+        self.job = Some(handle);
+        self.job_state = Some(shared);
+        self.job_control = None;
+        self.job_install = true;
+        self.job_failed = false;
+        self.state = ModelState::Installing;
         Ok(())
     }
 
     fn start_download(&mut self) -> Result<(), String> {
-        // A finished download must not block a retry: `download` is `Some` until the next poll
-        // joins it.
-        self.poll_download();
-        if self.download.is_some() {
+        // A finished job must not block a retry: `job` is `Some` until the next poll joins it.
+        self.poll_job();
+        if self.job.is_some() {
+            if self.job_install {
+                return Err("a model import is running: wait for it to finish before downloading the model".into());
+            }
             return Ok(());
         }
         let root = self.root.clone();
@@ -233,26 +261,27 @@ impl MatteService for Service {
                 }
             })
             .map_err(|e| format!("cannot start the download: {e}"))?;
-        self.download = Some(handle);
-        self.download_state = Some(shared);
-        self.download_control = Some(control);
-        self.download_failed = false;
+        self.job = Some(handle);
+        self.job_state = Some(shared);
+        self.job_control = Some(control);
+        self.job_install = false;
+        self.job_failed = false;
         self.state = ModelState::Downloading { received: 0, total: deckcraft_matte::manifest::MODEL_BYTES };
         Ok(())
     }
 
     fn cancel_download(&mut self) {
-        if let Some(control) = &self.download_control {
+        if let Some(control) = &self.job_control {
             control.cancel();
         }
-        self.poll_download();
+        self.poll_job();
     }
 
     fn process(&mut self, frame: &RgbaFrame, options: &CompositeOptions, replacement: Option<&RgbaFrame>) -> Result<Option<RgbaFrame>, MatteError> {
         if options.mode == deckcraft_model::CameraBackgroundMode::Normal {
             return Ok(Some(frame.clone()));
         }
-        self.poll_download();
+        self.poll_job();
         self.ensure_worker()?;
         let result = match self.worker.as_ref() {
             Some(worker) => worker.process(frame, options, replacement, true),
@@ -274,7 +303,7 @@ impl MatteService for Service {
     }
 
     fn unavailable_reason(&mut self) -> Option<String> {
-        self.poll_download();
+        self.poll_job();
         match &self.state {
             ModelState::Ready { .. } => None,
             other => Some(other.message()),
@@ -312,13 +341,58 @@ mod tests {
         // The thread stays alive until this test releases it, so a slow CI machine cannot
         // finish the "download" before `install` looks.
         let (tx, rx) = std::sync::mpsc::channel::<()>();
-        s.download = Some(std::thread::spawn(move || {
+        s.job = Some(std::thread::spawn(move || {
             let _ = rx.recv();
         }));
         let e = s.install("picked-model.onnx").expect_err("download running");
         assert!(e.contains("download"), "{e}");
         drop(tx);
-        if let Some(h) = s.download.take() {
+        if let Some(h) = s.job.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// An import returns at once and reports its outcome through `state`: the copy and hash of a
+    /// ~191 MB file must not run on the panel's thread.
+    #[test]
+    fn an_install_runs_in_the_background_and_reports_its_failure() {
+        let dir = crate::test_temp::TempDir::new("async-install");
+        let mut s = Service::with_root(dir.path().to_path_buf(), 0);
+        let picked = dir.path().join("picked.onnx");
+        std::fs::write(&picked, b"not the model").expect("file");
+        s.install(&picked.to_string_lossy()).expect("the job started without blocking");
+        assert!(matches!(s.state, ModelState::Installing), "{:?}", s.state);
+        let mut outcome = None;
+        for _ in 0..400 {
+            match s.state() {
+                ModelState::Installing => std::thread::sleep(Duration::from_millis(5)),
+                other => {
+                    outcome = Some(other);
+                    break;
+                }
+            }
+        }
+        match outcome.expect("the import finished") {
+            ModelState::Failed { detail } => assert!(detail.contains("model") || detail.contains("bytes"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// An import and a download write the same temporary file: neither starts while the other
+    /// runs.
+    #[test]
+    fn a_download_is_refused_while_an_install_runs() {
+        let dir = crate::test_temp::TempDir::new("install-blocks-download");
+        let mut s = Service::with_root(dir.path().to_path_buf(), 0);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        s.job = Some(std::thread::spawn(move || {
+            let _ = rx.recv();
+        }));
+        s.job_install = true;
+        let e = s.start_download().expect_err("import running");
+        assert!(e.contains("import"), "{e}");
+        drop(tx);
+        if let Some(h) = s.job.take() {
             let _ = h.join();
         }
     }
@@ -354,7 +428,7 @@ mod tests {
     fn a_download_failure_is_sticky_until_acted_on() {
         let dir = crate::test_temp::TempDir::new("sticky");
         let mut s = Service::with_root(dir.path().to_path_buf(), 0);
-        s.download_failed = true;
+        s.job_failed = true;
         s.state = ModelState::Failed { detail: "download failed: connection reset".into() };
         s.refresh();
         assert!(matches!(&s.state, ModelState::Failed { detail } if detail.contains("connection reset")), "{:?}", s.state);
@@ -367,8 +441,8 @@ mod tests {
         let dir = crate::test_temp::TempDir::new("download-sentence");
         let mut s = Service::with_root(dir.path().to_path_buf(), 0);
         let shared = Arc::new(Mutex::new(ModelState::Failed { detail: "download failed: connection reset".into() }));
-        s.download = Some(std::thread::spawn(|| {}));
-        s.download_state = Some(Arc::clone(&shared));
+        s.job = Some(std::thread::spawn(|| {}));
+        s.job_state = Some(Arc::clone(&shared));
         match s.state() {
             ModelState::Failed { detail } => assert!(detail.contains("connection reset"), "{detail}"),
             other => panic!("{other:?}"),
