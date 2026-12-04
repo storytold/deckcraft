@@ -1,5 +1,5 @@
 use super::geometry::{
-    Caster, blur, border_outside, camera_turn, color, drawable, fill_opacity, outside_line, scale_of, shadow_local, shape_geometry,
+    Caster, blur, border_outside, camera_turn, color, drawable, draws_effects, fill_opacity, outside_line, scale_of, shadow_local, shape_geometry,
 };
 use super::opts::{RenderOpts, ShapeState, SlideFields};
 use super::raster::Image;
@@ -91,7 +91,21 @@ struct ShapeDraw<'a, 'ctx> {
     empty_ph: bool,
 }
 
-impl ShapeDraw<'_, '_> {
+impl<'a, 'ctx> ShapeDraw<'a, 'ctx> {
+    /// The same shape placed by `pre` before its own transform (a local raster's view).
+    fn placed(&self, pre: Affine) -> ShapeDraw<'a, 'ctx> {
+        ShapeDraw {
+            m: pre * self.m,
+            geo: self.geo.clone(),
+            fades: self.fades.clone(),
+            fill: self.fill.clone(),
+            line: self.line.clone(),
+            effects: self.effects.clone(),
+            outline: self.outline.clone(),
+            ..*self
+        }
+    }
+
     /// How much of the fill and stroke of path `i` shows (morphing outlines fade).
     fn fade(&self, i: usize) -> deckcraft_geom::morph::Fade {
         self.fades.get(i).copied().unwrap_or(deckcraft_geom::morph::Fade { fill: 1.0, stroke: 1.0 })
@@ -140,7 +154,7 @@ impl Renderer {
     }
 
     /// Background plus the master and layout graphics the slide shows.
-    fn backdrop(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, slide: &Slide, view: Affine) {
+    fn backdrop(&mut self, ctx: &mut dyn Canvas, f: &Frame, rctx: &Ctx, slide: &Slide, view: Affine) {
         // Backdrop graphics never take shape states: their ids may clash with the slide's shapes.
         let bopts = RenderOpts { state: None, date_text: f.opts.date_text.clone(), ..*f.opts };
         let bf = Frame { pres: f.pres, opts: &bopts, fields: f.fields.clone() };
@@ -166,19 +180,24 @@ impl Renderer {
     }
 
     pub(crate) fn slide(&mut self, pres: &Presentation, slide: &Slide, index: usize, opts: &RenderOpts) -> Image {
+        let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
+        self.slide_on(&mut ctx, pres, slide, index, opts, view);
+        self.finish(ctx, w, h)
+    }
+
+    /// The slide drawn onto any canvas, `view` mapping slide points to canvas units.
+    pub(crate) fn slide_on(&mut self, ctx: &mut dyn Canvas, pres: &Presentation, slide: &Slide, index: usize, opts: &RenderOpts, view: Affine) {
         self.render_work = 0;
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
-        let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
-            self.backdrop(&mut ctx, &f, &rctx, slide, view);
+            self.backdrop(ctx, &f, &rctx, slide, view);
             for s in &slide.shapes {
-                self.shape(&mut ctx, &f, &rctx, s, view, 0);
+                self.shape(ctx, &f, &rctx, s, view, 0);
             }
         }
-        self.finish(ctx, w, h)
     }
 
     pub(crate) fn slide_part(&mut self, pres: &Presentation, slide: &Slide, index: usize, part: SlidePart, opts: &RenderOpts) -> Image {
@@ -310,7 +329,7 @@ impl Renderer {
         Image { width: w as u32, height: h as u32, pixels }
     }
 
-    fn background(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, slide: Option<&Slide>, view: Affine) {
+    fn background(&mut self, ctx: &mut dyn Canvas, f: &Frame, rctx: &Ctx, slide: Option<&Slide>, view: Affine) {
         let (fill, ph) = resolve::background(rctx, slide);
         if f.opts.transparent_background {
             self.bg = Some((fill, ph, view));
@@ -327,7 +346,7 @@ impl Renderer {
         self.bg = Some((fill, ph, view));
     }
 
-    pub(crate) fn shape(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
+    pub(crate) fn shape(&mut self, ctx: &mut dyn Canvas, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
         if depth == 0 {
             let outer = std::mem::replace(&mut self.view, parent);
             self.shape_at(ctx, f, rctx, s, parent, depth);
@@ -409,7 +428,7 @@ impl Renderer {
         }
     }
 
-    fn shape_at(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
+    fn shape_at(&mut self, ctx: &mut dyn Canvas, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
         if depth > 32 || (s.hidden && !f.opts.show_hidden) || self.skipped(f.opts.skip, s.id) {
             return;
         }
@@ -443,7 +462,7 @@ impl Renderer {
         if layered {
             ctx.set_transform(m);
             let clip = st.clip.map(|[l, t, r, b]| Rect::new(l * x.w, t * x.h, r * x.w, b * x.h).to_path(0.1));
-            ctx.push_layer(clip.as_ref(), None, Some(st.opacity.clamp(0.0, 1.0) as f32), None, None);
+            ctx.push_layer(clip.as_ref(), Some(st.opacity.clamp(0.0, 1.0) as f32));
         }
         match &s.kind {
             ShapeKind::Group { children, child } => {
@@ -471,20 +490,42 @@ impl Renderer {
                     let det = m.determinant();
                     if det.is_finite() && det.abs() > 1e-12 {
                         let shift = pre * m * own * m.inverse();
-                        ctx.set_transform(Affine::IDENTITY);
-                        ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k)));
-                        self.in_shadow_pass = true;
-                        for ch in children {
-                            self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
-                        }
-                        self.in_shadow_pass = false;
-                        ctx.set_transform(Affine::IDENTITY);
-                        ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
-                        ctx.set_paint(color(c.with_alpha(255), 1.0));
-                        let (w, h) = (f.opts.scale * f.pres.slide_size.width, f.opts.scale * f.pres.slide_size.height);
-                        ctx.fill_rect(&Rect::new(-w, -h, 3.0 * w, 3.0 * h).inflate(1e4, 1e4));
-                        ctx.pop_layer();
-                        ctx.pop_layer();
+                        // Pixels (a blurred, recoloured layer); vector canvases get the shadow
+                        // rasterized over the area it can reach.
+                        let reach = sh.blur.max(0.0) * 2.0 + 2.0;
+                        let area = (shift * m).transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h)).inflate(reach * k, reach * k);
+                        let area = area.union(m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h)));
+                        canvas::pixels(ctx, area, &mut |v, vpre| {
+                            // A local raster: what is placed through the slide-level view moves
+                            // with it, and the editor's drawn extent stays as it was.
+                            let saved = (self.view, self.bg.clone(), self.group_fill.clone(), self.drawn);
+                            self.view = vpre * self.view;
+                            if let Some(bg) = self.bg.as_mut() {
+                                bg.2 = vpre * bg.2;
+                            }
+                            if let Some(gf) = self.group_fill.as_mut() {
+                                gf.1 = vpre * gf.1;
+                            }
+                            v.set_transform(Affine::IDENTITY);
+                            v.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k * scale_of(vpre))));
+                            self.in_shadow_pass = true;
+                            for ch in children {
+                                self.shape(v, f, rctx, ch, vpre * shift * gm, depth + 1);
+                            }
+                            self.in_shadow_pass = false;
+                            v.set_transform(Affine::IDENTITY);
+                            v.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
+                            v.set_paint(color(c.with_alpha(255), 1.0));
+                            let (w, h) = (f.opts.scale * f.pres.slide_size.width, f.opts.scale * f.pres.slide_size.height);
+                            v.fill_rect(&Rect::new(-w, -h, 3.0 * w, 3.0 * h).inflate(1e4, 1e4));
+                            v.pop_layer();
+                            v.pop_layer();
+                            let drawn = self.drawn;
+                            (self.view, self.bg, self.group_fill, self.drawn) = saved;
+                            if vpre == Affine::IDENTITY {
+                                self.drawn = drawn;
+                            }
+                        });
                     }
                 }
                 for c in children {
@@ -558,7 +599,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     fn fill_geometry(
         &self,
-        ctx: &mut RenderContext,
+        ctx: &mut dyn Canvas,
         f: &Frame,
         rctx: &Ctx,
         fl: &Fill,
@@ -602,18 +643,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn geometry_shape(
-        &mut self,
-        ctx: &mut RenderContext,
-        f: &Frame,
-        rctx: &Ctx,
-        s: &Shape,
-        m: Affine,
-        w: f64,
-        h: f64,
-        st: &ShapeState,
-        depth: usize,
-    ) {
+    fn geometry_shape(&mut self, ctx: &mut dyn Canvas, f: &Frame, rctx: &Ctx, s: &Shape, m: Affine, w: f64, h: f64, st: &ShapeState, depth: usize) {
         let (geo, fades) = match self.paths.iter().find(|p| p.id == s.id) {
             Some(pm) => self.morphs.geometry(pm, s, w, h),
             None => (self.scaled_geometry(s, m, depth, w, h), Vec::new()),
@@ -626,32 +656,63 @@ impl Renderer {
         let (line, line_ph) = resolve::line(rctx, s);
         let (effects, fx_ph) = resolve::effects(rctx, s);
         let reach = extent::spill(Some(&line), effects.as_ref(), w, h);
-        self.track(m, Rect::new(0.0, 0.0, w, h).inflate(reach, reach));
+        let area = Rect::new(0.0, 0.0, w, h).inflate(reach, reach);
+        self.track(m, area);
         let is_pic = matches!(s.kind, ShapeKind::Picture { .. });
         let outline = geo.outline();
         // Placeholders in the editor: dashed outline and prompt, nothing else when empty.
         let empty_ph = s.ph.is_some() && s.text.as_ref().is_none_or(TextBody::is_empty) && !is_pic && !matches!(s.kind, ShapeKind::Media(_));
         let fill = if let Some(t) = st.tint { Some(Fill::solid(deckcraft_model::ColorRef::rgb(t))) } else { fill };
         let d = ShapeDraw { f, rctx, s, st, m, w, h, depth, geo, fades, fill, fill_ph, line, line_ph, effects, fx_ph, outline, is_pic, empty_ph };
-        self.cast_effects(ctx, &d);
-        let soft = d.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0);
-        if let Some(r) = soft {
-            ctx.set_transform(Affine::IDENTITY);
-            ctx.push_layer(None, None, None, None, None);
-            let _ = r;
+        // Vector canvases get the art of a shape with blur-based effects or a blended fill overlay
+        // as pixels covering it and its effects; its text stays vector (effects follow the
+        // geometry only).
+        let pixel_only = d.effects.as_ref().is_some_and(|e| draws_effects(e) || e.fill_overlay.is_some());
+        match ctx.fallback().filter(|_| pixel_only) {
+            Some(fb) => {
+                canvas::rasterize(ctx, fb, m.transform_rect_bbox(area), &mut |v, pre| {
+                    // Lines and `useBgFill` backgrounds are placed through the slide-level view.
+                    let saved = (self.view, self.bg.clone(), self.group_fill.clone());
+                    self.view = pre * self.view;
+                    if let Some(bg) = self.bg.as_mut() {
+                        bg.2 = pre * bg.2;
+                    }
+                    // `grpFill`: the group's fill is laid out through the same view.
+                    if let Some(gf) = self.group_fill.as_mut() {
+                        gf.1 = pre * gf.1;
+                    }
+                    self.draw_art(v, &d.placed(pre));
+                    (self.view, self.bg, self.group_fill) = saved;
+                });
+            }
+            None => self.draw_art(ctx, &d),
         }
-        let pt = self.point_scale(&d);
-        self.draw_extrusion(ctx, &d, pt);
-        self.draw_contour(ctx, &d, pt);
-        self.draw_fill(ctx, &d);
-        self.draw_fill_overlay(ctx, &d);
-        self.draw_bevel(ctx, &d, pt);
-        self.draw_outline(ctx, &d);
-        if let Some(r) = soft {
-            self.draw_feather(ctx, &d, r);
-        }
-        self.draw_inner_shadow(ctx, &d);
         self.draw_text_body(ctx, &d);
+    }
+
+    /// A shape's effects, fill and outline: everything but its text.
+    fn draw_art(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
+        self.cast_effects(ctx, d);
+        // Soft edges need pixels: vector canvases draw such shapes as pixels (`draws_effects`).
+        let soft = d.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0);
+        let soft = soft.filter(|_| ctx.raster().is_some());
+        if soft.is_some()
+            && let Some(px) = ctx.raster()
+        {
+            px.set_transform(Affine::IDENTITY);
+            px.push_layer(None, None, None, None, None);
+        }
+        let pt = self.point_scale(d);
+        self.draw_extrusion(ctx, d, pt);
+        self.draw_contour(ctx, d, pt);
+        self.draw_fill(ctx, d);
+        self.draw_fill_overlay(ctx, d);
+        self.draw_bevel(ctx, d, pt);
+        self.draw_outline(ctx, d);
+        if let Some(r) = soft {
+            self.draw_feather(ctx, d, r);
+        }
+        self.draw_inner_shadow(ctx, d);
     }
 
     /// Shape-space units per point for the 3-D sizes, measured without the camera's turn (which
@@ -667,7 +728,7 @@ impl Renderer {
         self.per_point(turn.map_or(d.m, |t| d.m * t.inverse()), d.depth)
     }
 
-    fn cast_effects(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn cast_effects(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -682,8 +743,10 @@ impl Renderer {
         let fill = &d.fill;
         let effects = &d.effects;
         let line = &d.line;
-        // Effects below the shape.
-        if let Some(e) = &effects {
+        // Effects below the shape (pixels only: vector canvases draw such shapes as pixels).
+        if let Some(e) = &effects
+            && let Some(px) = ctx.raster()
+        {
             // A picture (or picture fill) casts its shadow from its pixels, not its frame. A tile
             // is sized in points on the slide, as the face's is, and so is its shadow and reflection.
             let content = match (&s.kind, &fill) {
@@ -705,11 +768,11 @@ impl Renderer {
                 let outside = if border_outside(is_pic, effects.as_ref()) { outside_line(line, lw) } else { None };
                 Caster { line: outside.map_or(std::borrow::Cow::Borrowed(line), std::borrow::Cow::Owned), ph: line_ph, alpha: a, base, rel }
             });
-            self.effects_below(ctx, rctx, e, fx_ph, FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), m, w, h });
+            self.effects_below(px, rctx, e, fx_ph, FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), m, w, h });
         }
     }
 
-    fn draw_extrusion(&mut self, ctx: &mut RenderContext, d: &ShapeDraw, pt: f64) {
+    fn draw_extrusion(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw, pt: f64) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -736,7 +799,7 @@ impl Renderer {
         }
     }
 
-    fn draw_contour(&mut self, ctx: &mut RenderContext, d: &ShapeDraw, pt: f64) {
+    fn draw_contour(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw, pt: f64) {
         let m = d.m;
         let fill_ph = d.fill_ph;
         let rctx = d.rctx;
@@ -756,7 +819,7 @@ impl Renderer {
         }
     }
 
-    fn draw_fill(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn draw_fill(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -835,7 +898,7 @@ impl Renderer {
         }
     }
 
-    fn draw_fill_overlay(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn draw_fill_overlay(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -850,6 +913,7 @@ impl Renderer {
         // a gradient over a tiled picture), inside the filled outline, under the line.
         if let Some(ov) = effects.as_ref().and_then(|e| e.fill_overlay.as_ref())
             && fill.as_ref().is_some_and(|f| !f.is_none())
+            && let Some(px) = ctx.raster()
         {
             let mix = match ov.blend.as_str() {
                 "mult" => peniko::Mix::Multiply,
@@ -859,15 +923,15 @@ impl Renderer {
                 _ => peniko::Mix::Normal,
             };
             for (i, sp) in geo.paths.iter().enumerate().filter(|(i, sp)| sp.fill != FillMode::None && fade(*i).fill > 0.0) {
-                ctx.set_transform(m);
-                ctx.push_layer(Some(&sp.path), Some(peniko::BlendMode::new(mix, peniko::Compose::SrcOver)), None, None, None);
-                paint::fill_path(ctx, rctx, &ov.fill, fx_ph, &sp.path, Rect::new(0.0, 0.0, w, h), m, FillMode::Norm, fade(i).fill, f.pres);
-                ctx.pop_layer();
+                px.set_transform(m);
+                px.push_layer(Some(&sp.path), Some(peniko::BlendMode::new(mix, peniko::Compose::SrcOver)), None, None, None);
+                paint::fill_path(px, rctx, &ov.fill, fx_ph, &sp.path, Rect::new(0.0, 0.0, w, h), m, FillMode::Norm, fade(i).fill, f.pres);
+                px.pop_layer();
             }
         }
     }
 
-    fn draw_bevel(&mut self, ctx: &mut RenderContext, d: &ShapeDraw, pt: f64) {
+    fn draw_bevel(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw, pt: f64) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -894,12 +958,15 @@ impl Renderer {
                 if is_pic || area.elements().is_empty() {
                     area = outline.clone();
                 }
-                bevel::draw(ctx, &bv, if is_pic { None } else { solid }, &area, Rect::new(0.0, 0.0, w, h), m, 1.0);
+                // Pixels (a lit image); vector canvases get them rasterized over the shape.
+                let bounds = Rect::new(0.0, 0.0, w, h);
+                let fill = if is_pic { None } else { solid };
+                canvas::pixels(ctx, m.transform_rect_bbox(bounds), &mut |v, pre| bevel::draw(v, &bv, fill, &area, bounds, pre * m, 1.0));
             }
         }
     }
 
-    fn draw_outline(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn draw_outline(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -941,7 +1008,7 @@ impl Renderer {
             let line = match see_through {
                 Some(c) => {
                     ctx.set_transform(Affine::IDENTITY);
-                    ctx.push_layer(None, None, Some(c.a as f32 / 255.0), None, None);
+                    ctx.push_layer(None, Some(c.a as f32 / 255.0));
                     std::borrow::Cow::Owned(Line {
                         fill: Some(Fill::solid(deckcraft_model::style::ColorRef::rgb(c.with_alpha(255)))),
                         ..line.clone()
@@ -993,9 +1060,10 @@ impl Renderer {
         }
     }
 
-    fn draw_feather(&mut self, ctx: &mut RenderContext, d: &ShapeDraw, r: f64) {
+    fn draw_feather(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw, r: f64) {
         let m = d.m;
         let outline = &d.outline;
+        let Some(ctx) = ctx.raster() else { return };
         // Feather: the shape (fill and line) fades to nothing at its outline. Measured on
         // PowerPoint's export: the mask is the outline shrunk by 0.85 r, blurred by a third of
         // r, so it's half opaque 0.85 r inside the edge and transparent at the edge itself.
@@ -1017,7 +1085,7 @@ impl Renderer {
         ctx.pop_layer();
     }
 
-    fn draw_inner_shadow(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn draw_inner_shadow(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;
@@ -1028,6 +1096,7 @@ impl Renderer {
         // Inner shadow.
         if let Some(e) = &effects
             && let Some(sh) = &e.inner_shadow
+            && let Some(ctx) = ctx.raster()
         {
             ctx.set_transform(m);
             ctx.push_clip_layer(outline);
@@ -1050,7 +1119,7 @@ impl Renderer {
         }
     }
 
-    fn draw_text_body(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+    fn draw_text_body(&mut self, ctx: &mut dyn Canvas, d: &ShapeDraw) {
         let m = d.m;
         let w = d.w;
         let h = d.h;

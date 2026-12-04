@@ -252,7 +252,7 @@ fn export_tool_lists_pdf_and_its_options() {
     assert_eq!(props["perPage"]["type"], "integer");
     assert!(props["perPage"].get("enum").is_none(), "{export}");
     assert!(props["perPage"]["description"].as_str().unwrap().contains("1, 2, 3, 4, 6 or 9"), "{export}");
-    for p in ["dpi", "slides", "includeHidden", "textLayer", "frame", "paper", "orientation"] {
+    for p in ["vector", "dpi", "slides", "includeHidden", "textLayer", "frame", "paper", "orientation"] {
         assert!(props.get(p).is_some(), "{p}: {export}");
     }
     // What the schema describes is accepted.
