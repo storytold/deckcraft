@@ -2,6 +2,7 @@ pub(crate) mod catalog;
 pub(crate) mod scheme;
 
 use super::services::Services;
+use crate::screen;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -185,6 +186,7 @@ impl SlideApp {
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            screen: Default::default(),
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),

@@ -219,7 +219,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
     // take that could not be inserted, for instance) belongs here too, and it has to expire like
     // the status bar's does. `fresh_status` needs `&mut app`, so read it before the closure holds
     // the borrow.
-    let status = app.fresh_status();
+    let status = app.fresh_status().map(str::to_owned);
     egui::Window::new("Screen Recording")
         .id(egui::Id::new("deckcraft-screen-recording"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-28.0, -28.0))
@@ -317,7 +317,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                         ui.label(RichText::new(note).color(Color32::from_gray(170)));
                     } else {
                         let current = app.screen.targets.get(app.screen.selected).map(TargetRow::label).unwrap_or_default();
-                        craft_ui::ComboBox::from_id_salt("screen-target").selected_text(current).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("screen-target").selected_text(current).show_ui(ui, |ui| {
                             for (i, t) in app.screen.targets.iter().enumerate() {
                                 if ui.selectable_label(app.screen.selected == i, t.label()).clicked() {
                                     app.screen.selected = i;
@@ -396,7 +396,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
             }
             // The status bar is not drawn during a slide show: a message it would carry (the path
             // of a take that could not be inserted, for instance) belongs here too.
-            if let Some(status) = &status
+            if let Some(status) = status.as_deref()
                 && !status.is_empty()
             {
                 ui.add_space(6.0);
@@ -451,8 +451,10 @@ mod tests {
     /// fails only on the device.
     #[test]
     fn a_control_click_cannot_start_a_screen_recording_from_the_picker() {
-        let mut app = crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
-        app.session.execute("slide.new", &serde_json::json!({})).expect("slide");
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &serde_json::json!({})).expect("slide");
+        let mut h = crate::test_harness::harness(session, crate::Services::default());
+        let mut app = h.state_mut();
         // What `SlideApp::ui` sets while the control channel's synthetic batch is the live input.
         app.session.set_ui_caller(false);
         super::start(&mut app);

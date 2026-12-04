@@ -18,7 +18,7 @@ mod views;
 use std::sync::Arc;
 
 use deckcraft_model::Presentation;
-use egui::{Color32, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Color32, Rect, Ui, pos2, vec2};
 
 use super::presenter::PresenterTimer;
 use super::{Show, SlideApp};
@@ -240,12 +240,6 @@ impl RecordView {
         self.notes_px = notes::clamp_size(self.notes_px + delta);
     }
 
-    /// Whether `pos` is over shell chrome rather than the live slide. Chrome must not advance the
-    /// show or take an ink stroke.
-    pub(super) fn chrome_contains(&self, full: Rect, pos: Pos2) -> bool {
-        let top = top_rect(full);
-        top.contains(pos) || notes_rect(full, top, self).contains(pos) || bottom_rect(full, top).contains(pos)
-    }
 }
 
 /// Run a Record-view command on the shell's state: `record.start`, `record.toggle`, `record.pause`,
@@ -376,11 +370,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         keep &= show.apply(action, doc, now);
     }
     keep
-}
-
-/// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
-pub(super) fn notes_has_focus(ctx: &egui::Context) -> bool {
-    notes::has_focus(ctx)
 }
 
 fn clock(secs: f64) -> String {

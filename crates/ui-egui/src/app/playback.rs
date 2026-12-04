@@ -66,20 +66,6 @@ impl SlideApp {
         self.show = Some(show);
     }
 
-    /// End the show now, through the path its last visible frame uses: close the presenter window,
-    /// stop show-owned media, leave fullscreen and save a take. A hidden show a command ended calls
-    /// this too, so its recording data is never dropped.
-    pub(crate) fn end_show(&mut self, ctx: &egui::Context, mut show: show::Show, doc: &std::sync::Arc<deckcraft_model::Presentation>, now: f64) {
-        if let Some(host) = self.services.presenter.as_mut() {
-            host.close();
-        }
-        self.media.stop_owned(media::Owner::Show);
-        if !show.reading {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
-        show.save_take(self, doc, now);
-    }
-
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
     pub fn start_custom_show(&mut self, name: &str, reading: bool) {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));

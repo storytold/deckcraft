@@ -234,7 +234,7 @@ impl SlideApp {
                 // A take ends through the show's own finish path, and it ends *now*: a control
                 // client can save or export in the very next request, and the file must already
                 // contain the recording.
-                let Some(show) = self.show.take() else {
+                let Some(mut show) = self.show.take() else {
                     self.stop_mic();
                     self.media.stop_owned(media::Owner::Show);
                     return Ok(json!({"state": "idle"}));

@@ -77,6 +77,10 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     // The Record view draws its own shell around the slide: the slide goes into the shell's
     // canvas area, and the shell's bars and panes are drawn around it.
     let record_layout = if show.record { Some(super::record::layout(room, &doc, &show.record_view)) } else { None };
+    if record_layout.is_some() {
+        // The Record view sits on its own backdrop, painted under the slide.
+        ui.painter().rect_filled(room, egui::CornerRadius::ZERO, super::record::BACKDROP);
+    }
     let canvas_room = match &record_layout {
         Some(layout) => layout.slide,
         None => bars::slide_room(room, show.reading),

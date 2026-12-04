@@ -539,15 +539,6 @@ impl Show {
         self.record && self.record_view.status == record::RecordStatus::Recording
     }
 
-    /// Whether the pointer is over the Record view's chrome: clicks there must not advance the
-    /// show, take a stroke, or follow a link.
-    pub(crate) fn record_bar_hit(&self, ctx: &egui::Context) -> bool {
-        if !self.record {
-            return false;
-        }
-        ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.record_view.chrome_contains(ctx.content_rect(), p))
-    }
-
 
     /// Play this slide's transition from the previous slide (or black for slide 0) as a preview (#1654).
     pub fn start_transition_preview(&mut self, doc: &Presentation, now: f64) {
@@ -697,10 +688,14 @@ impl Show {
         !self.pointer_awake(now) && !self.reading && !self.keep_cursor
     }
 
-    /// Whether a slide's media clip starts when the show enters the slide: the clip is set to
-    /// autoplay, and a narration clip waits for "Play Narrations" to be on.
-    pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
-        clip.autoplay && !(clip.narration && without_narration)
+    /// Erase the ink on screen. A take's laser samples are already recorded data and are saved
+    /// when the take finishes, so erasing keeps them while the take exists at all (running,
+    /// paused or stopped), not only while it captures.
+    pub(crate) fn erase_ink(&mut self) {
+        self.strokes.clear();
+        if !self.take_captured() {
+            self.laser_live.clear();
+        }
     }
 
     /// Pen and laser are different pointers: turning one on puts the other away.
@@ -1151,6 +1146,12 @@ fn saved_status(narr: bool, ink: bool, laser: bool, narration_cut: bool) -> Stri
         return format!("{base} The narration was cut at ten minutes.");
     }
     base.to_string()
+}
+
+/// Whether a slide's media clip starts when the show enters the slide: the clip is set to
+/// autoplay, and a narration clip waits for "Play Narrations" to be on.
+pub(crate) fn play_on_enter(clip: &deckcraft_model::MediaClip, without_narration: bool) -> bool {
+    clip.autoplay && !(clip.narration && without_narration)
 }
 
 /// The laser dot: the button (or L while recording) leaves it on, and holding Ctrl shows it

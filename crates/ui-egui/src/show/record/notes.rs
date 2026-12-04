@@ -71,12 +71,3 @@ fn view(ui: &mut Ui, notes: &deckcraft_model::text::TextBody, size: f32) {
     ui.label(RichText::new(text).size(size).color(Color32::from_gray(224)));
 }
 
-/// Whether a notes editor owns the keyboard this frame. The shell skips show navigation while it
-/// does.
-///
-/// Nothing in the Record view owns text input yet: the notes pane is read-only, so the show's
-/// navigation keys must keep working even when a button holds focus. A notes editor that lands
-/// later replaces this with its own id (`ctx.memory(|m| m.has_focus(id))`).
-pub(super) fn has_focus(_ctx: &egui::Context) -> bool {
-    false
-}

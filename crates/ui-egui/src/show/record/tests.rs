@@ -127,14 +127,11 @@ fn erasing_ink_keeps_a_paused_or_stopped_takes_laser_samples() {
     show.laser_live = vec![(1.0, 2.0, 0)];
     // A paused or stopped take owns its samples, so erasing keeps them.
     show.record_view.captured = true;
-    let mut actions = vec![];
-    let (_, consumed) = crate::show::keys::handle_keys(&mut show, &doc, 0.0, vec![(egui::Key::E, egui::Modifiers::NONE)], false, &mut actions);
-    assert_eq!(consumed.len(), 1, "E is handled");
+    show.erase_ink();
     assert_eq!(show.laser_live.len(), 1, "a paused or stopped take keeps its samples");
     // No take: erase clears the buffer.
     show.record_view.captured = false;
-    let (_, consumed) = crate::show::keys::handle_keys(&mut show, &doc, 0.0, vec![(egui::Key::E, egui::Modifiers::NONE)], false, &mut actions);
-    assert_eq!(consumed.len(), 1, "E is handled");
+    show.erase_ink();
     assert!(show.laser_live.is_empty(), "no take: erase clears the buffer");
 }
 
@@ -233,24 +230,33 @@ fn view_kind_resizes_the_notes() {
     assert_eq!(slide_only.notes.height(), 0.0, "Slide view hides the script");
 }
 
-fn app_with(slides: usize) -> SlideApp {
+/// A session with `slides` slides.
+fn session_with(slides: usize) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = SlideApp::new(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    app
+    session
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+/// The window on the harness's own context, with isolated settings and file picks.
+fn harness_with_session(session: deckcraft_engine::Session) -> Harness<'static, SlideApp> {
+    harness_with_session_sized(session, vec2(1600.0, 1000.0))
+}
+
+/// The same window at a given size.
+fn harness_with_session_sized(session: deckcraft_engine::Session, size: egui::Vec2) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_with(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(size).with_step_dt(0.05),
+        |_| {},
     )
+}
+
+/// The window over a session with `slides` slides.
+fn harness_with_slides(slides: usize) -> Harness<'static, SlideApp> {
+    harness_with_session(session_with(slides))
 }
 
 fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
@@ -261,7 +267,7 @@ fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
 
 #[test]
 fn record_and_stop_are_wired_to_show_record() {
-    let mut h = harness(app_with(2));
+    let mut h = harness_with_slides(2);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Idle);
     h.get_by_label("Record").click();
@@ -276,7 +282,7 @@ fn record_and_stop_are_wired_to_show_record() {
 
 #[test]
 fn pause_and_resume_are_buttons_on_the_top_bar() {
-    let mut h = harness(app_with(1));
+    let mut h = harness_with_slides(1);
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -308,15 +314,7 @@ fn the_right_control_group_stays_clear_of_the_clock() {
     ];
     let narrow = ["Reset", "Undo", "Record", "Pause"];
     for (width, expected) in [(900.0, narrow.as_slice()), (1600.0, wide.as_slice())] {
-        let mut app = app_with(1);
-        app.ui.presenter_view = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 620.0)).with_step_dt(0.05).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = harness_with_session_sized(session_with(1), vec2(width, 620.0));
         open_record(&mut h, 0);
         h.run_steps(3);
         let top = {
@@ -341,9 +339,7 @@ fn the_record_backdrop_is_behind_the_slide() {
     let mut session = deckcraft_engine::Session::with_new();
     let size = session.active().unwrap().doc.slide_size;
     session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, size.width, size.height]})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness_with_session(session);
     open_record(&mut h, 0);
     h.run_steps(3);
     let layout = {
@@ -376,7 +372,7 @@ fn the_record_backdrop_is_behind_the_slide() {
 /// edits text, so the navigation keys keep working while a take records.
 #[test]
 fn a_focused_button_keeps_the_show_navigation_keys_and_the_take() {
-    let mut h = harness(app_with(3));
+    let mut h = harness_with_slides(3);
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -393,7 +389,7 @@ fn a_focused_button_keeps_the_show_navigation_keys_and_the_take() {
 
 #[test]
 fn the_bottom_chevrons_navigate_the_show() {
-    let mut h = harness(app_with(3));
+    let mut h = harness_with_slides(3);
     open_record(&mut h, 0);
     h.get_by_label("Next slide").click();
     h.run_steps(3);
@@ -407,7 +403,7 @@ fn the_bottom_chevrons_navigate_the_show() {
 /// take closes the departing slide's timing segment.
 #[test]
 fn a_wheel_over_the_notes_does_not_turn_the_page() {
-    let mut h = harness(app_with(3));
+    let mut h = harness_with_slides(3);
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -436,9 +432,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = SlideApp::new(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness_with_session(session);
     open_record(&mut h, 0);
     assert!(h.query_by_label_contains("Open with the market chart").is_some(), "slide 1 notes");
     assert!(h.query_by_label_contains("Then the roadmap").is_none(), "not the next slide's notes");
@@ -453,7 +447,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
 
 #[test]
 fn the_ink_bar_selects_tools_and_colours() {
-    let mut h = harness(app_with(1));
+    let mut h = harness_with_slides(1);
     open_record(&mut h, 0);
     h.get_by_label("Highlighter").click();
     h.run_steps(2);
@@ -474,7 +468,7 @@ fn the_ink_bar_selects_tools_and_colours() {
 
 #[test]
 fn the_views_menu_switches_layouts() {
-    let mut h = harness(app_with(2));
+    let mut h = harness_with_slides(2);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
     h.get_by_label("Views").click();
@@ -488,7 +482,7 @@ fn the_views_menu_switches_layouts() {
 
 #[test]
 fn devices_report_unavailable_instead_of_faking_success() {
-    let mut h = harness(app_with(1));
+    let mut h = harness_with_slides(1);
     open_record(&mut h, 0);
     let rec = &h.state().show.as_ref().unwrap().record_view.devices;
     assert_eq!(rec.camera.status, devices::DeviceStatus::Unavailable);
@@ -509,7 +503,7 @@ fn devices_report_unavailable_instead_of_faking_success() {
 #[test]
 #[ignore = "writes a screenshot for review"]
 fn a_shell_snapshot() {
-    let mut h = harness(app_with(3));
+    let mut h = harness_with_slides(3);
     open_record(&mut h, 0);
     let img = h.render().unwrap();
     img.save(std::env::temp_dir().join("record_window_shell.png")).unwrap();

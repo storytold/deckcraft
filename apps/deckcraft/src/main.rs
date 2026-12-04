@@ -23,12 +23,8 @@ mod build_channel;
 mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
-#[cfg(any(target_os = "windows", test))]
-mod graphics;
 mod launch_profile;
-mod logging;
 mod nightly_session;
-mod pasteboard;
 mod process_identity;
 mod profile_root;
 mod screen;
@@ -416,7 +412,7 @@ fn main() -> eframe::Result {
             } else {
                 app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
             };
-            let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
+            let (mut platform, panels) = desktop_platform(install, settings, wake.clone(), at_exit);
             platform.intake = Some(intake);
             // The output device clocks media; disabling audio leaves playback silent.
             platform.audio_out =

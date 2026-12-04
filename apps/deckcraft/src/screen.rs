@@ -169,7 +169,7 @@ fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>)
                 }
             }
         }
-        let Ok(craft::platform::screen::Capture::Images(images)) = result else {
+        let Some(Ok(craft::platform::screen::Capture::Images(images))) = result else {
             if let Ok(mut state) = shared.lock() {
                 state.error = Some(ScreenError::Failed("the screen capture failed".into()));
                 state.running = false;
