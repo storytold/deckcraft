@@ -578,11 +578,7 @@ mod tests {
     fn the_mask_gallery_offers_no_open_preset() {
         // `mask_gallery` filters with the same predicate `preset_grid` uses; every open preset
         // (a line, a connector) must be excluded — a picture clipped to it would vanish.
-        let open: Vec<&str> = deckcraft_geom::preset::CATALOG
-            .iter()
-            .map(|p| p.name)
-            .filter(|name| !deckcraft_geom::fills_area(name))
-            .collect();
+        let open: Vec<&str> = deckcraft_geom::preset::CATALOG.iter().map(|p| p.name).filter(|name| !deckcraft_geom::fills_area(name)).collect();
         assert!(!open.is_empty(), "the catalog has open presets to exclude");
         for name in ["line", "lineInv", "straightConnector1"] {
             assert!(open.contains(&name), "open preset `{name}` is not excluded");

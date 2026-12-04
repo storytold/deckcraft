@@ -127,12 +127,8 @@ impl H264Mp4Track {
         }
         let key = packets.first().is_some_and(|p| p.keyframe);
         for p in &packets {
-            let sample = WriteSample {
-                data: &p.data,
-                duration: 1,
-                composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX),
-                is_sync: p.keyframe,
-            };
+            let sample =
+                WriteSample { data: &p.data, duration: 1, composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX), is_sync: p.keyframe };
             self.mux.write_sample(self.track, sample).map_err(mp4)?;
         }
         self.bytes += size as u64;
@@ -143,12 +139,8 @@ impl H264Mp4Track {
     /// Finish the movie (`moov` first, so a player can start without the whole file).
     pub fn finish(mut self) -> Result<Vec<u8>> {
         for p in self.enc.flush() {
-            let sample = WriteSample {
-                data: &p.data,
-                duration: 1,
-                composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX),
-                is_sync: p.keyframe,
-            };
+            let sample =
+                WriteSample { data: &p.data, duration: 1, composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX), is_sync: p.keyframe };
             self.mux.write_sample(self.track, sample).map_err(mp4)?;
             self.bytes += p.data.len() as u64;
         }
