@@ -2611,6 +2611,48 @@ fn a_text_hyperlink_belongs_to_the_shape_that_holds_the_text() {
     assert!(placed.shapes.iter().all(|s| s.link.is_none()), "a text link is not the shape's own action");
 }
 
+/// #2125: a Mouse Over action on text that bidi layout splits into several visual pieces gets a
+/// box for each piece, all one target, and none over the unlinked text drawn between them.
+#[test]
+fn a_mouse_over_action_split_by_bidi_text_leaves_the_text_between_inactive() {
+    use deckcraft_model::text::{Action, Align, Bullet, Hyperlink, Paragraph, Run};
+    // "سنة 2024 (Retrait) فقط" with the action on "24 (R" (characters 6..11). Drawn right to left:
+    // سنة | 2024 | (Retrait) | فقط, so "20" and "etrait" sit between the pieces of "24 (R".
+    let link =
+        Hyperlink { action: Action::FirstSlide, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+    let run = |text: &str, hover: bool| {
+        let mut r = Run::new(text);
+        r.props.lang = Some("ar-SA".into());
+        r.props.size = Some(24.0);
+        r.props.hover = hover.then(|| link.clone());
+        r
+    };
+    let mut body = TextBody::from_text("x");
+    body.paragraphs = vec![Paragraph { runs: vec![run("سنة 20", false), run("24 (R", true), run("etrait) فقط", false)], ..Default::default() }];
+    let pp = &mut body.paragraphs[0].props;
+    pp.rtl = Some(true);
+    pp.align = Some(Align::Right);
+    pp.bullet = Some(Bullet::None);
+    let sh = Shape { id: ShapeId(7), xfrm: Some(Xfrm::new(20.0, 100.0, 900.0, 80.0)), text_box: true, text: Some(body), ..Default::default() };
+    let placed = place_slide(&deck_with(vec![sh]), 0);
+    let text = placed.texts.iter().find(|t| t.layout.lines.first().is_some_and(|l| l.rtl)).expect("the Arabic text is placed");
+    let line = &text.layout.lines[0];
+    assert_eq!(text.layout.lines.len(), 1, "one line");
+    let at = |k: usize| {
+        let (x0, x1) = line.edges[k];
+        text.transform * kurbo::Point::new((x0 + x1) / 2.0, (line.top + line.bottom) / 2.0)
+    };
+    let inside = |p: kurbo::Point| placed.hovers.iter().any(|h| h.rect.contains(p));
+    for k in [6, 7, 9, 10] {
+        assert!(inside(at(k)), "character {k} of the action is a target");
+    }
+    for k in [4, 5, 12, 13] {
+        assert!(!inside(at(k)), "unlinked character {k} between the pieces is not a target");
+    }
+    assert!(placed.hovers.len() > 1, "the action is drawn in several pieces");
+    assert!(placed.hovers.iter().all(|h| h.span == placed.hovers[0].span), "all pieces are one target");
+}
+
 #[test]
 fn metafile_intersect_clip_rect_hides_the_rest_of_the_picture() {
     let rec = |typ: u32, payload: &[u8]| {

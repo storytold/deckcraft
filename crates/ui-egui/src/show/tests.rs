@@ -358,6 +358,74 @@ fn a_mouse_over_target_under_the_pointer_when_the_pen_is_put_away_waits_for_a_ne
     assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.5)), Some(2), "leaving and entering again runs it");
 }
 
+/// #2125: after a Mouse Over jump, the destination's targets count from where the pointer landed:
+/// moving straight from a clear spot onto one runs it on the first move.
+#[test]
+fn a_mouse_over_target_entered_on_the_first_move_after_a_jump_runs() {
+    let (mut session, w, h) = deck_of(3);
+    for (slide, x, to) in [(0, 0.0, 1), (1, w / 2.0, 2)] {
+        session.execute("slide.go", &json!({"index": slide})).unwrap();
+        let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 0.0, w / 2.0, h]})).unwrap();
+        session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": to, "ids": [r["id"]]})).unwrap();
+    }
+    let mut harness = show_of(session);
+
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(0));
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.5)), Some(1), "the second slide's left half is clear");
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(2), "the next move enters the right half");
+}
+
+/// Move the pointer to slide point `at` and send `buttons` (true for a press) in the same frame:
+/// the slide the show is then on.
+fn point_and_click(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Point, buttons: &[bool]) -> Option<usize> {
+    let p = harness.state().show.as_ref().unwrap().view.to_screen(at);
+    harness.event(egui::Event::PointerMoved(p));
+    for &pressed in buttons {
+        harness.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    harness.step();
+    harness.state().show.as_ref().map(|s| s.state.slide)
+}
+
+/// #2125: a click that arrives with the move that runs a Mouse Over jump stays with the slide it
+/// was aimed at: it does not act on the slide the jump shows, whether the button went down there
+/// too or before. The next click acts as usual.
+#[test]
+fn a_click_with_the_move_that_runs_a_mouse_over_jump_does_not_reach_the_destination() {
+    let (mut session, w, h) = deck_of(3);
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 1, "ids": [r["id"]]})).unwrap();
+    session.execute("slide.go", &json!({"index": 1})).unwrap();
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, w / 2.0, h]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 0, "ids": [r["id"]]})).unwrap();
+    let mut harness = show_of(session);
+    let (left, right) = (Point::new(w * 0.25, h * 0.5), Point::new(w * 0.75, h * 0.5));
+
+    assert_eq!(point_at(&mut harness, right), Some(0));
+    assert_eq!(point_and_click(&mut harness, left, &[true, false]), Some(1), "a press and release with the move");
+    assert_eq!(point_at(&mut harness, right), Some(1));
+    assert_eq!(point_and_click(&mut harness, right, &[true]), Some(1));
+    assert_eq!(point_and_click(&mut harness, left, &[false]), Some(0), "a release with the move, after a press before it");
+    assert_eq!(point_at(&mut harness, right), Some(0));
+    assert_eq!(point_and_click(&mut harness, right, &[true, false]), Some(1), "a later click advances");
+}
+
+/// #2125: a Mouse Over target runs only on the slide: the part of a shape out in the black bars
+/// around a letterboxed slide is not shown, so pointing there runs nothing.
+#[test]
+fn a_mouse_over_target_outside_the_slide_runs_nothing() {
+    let (mut session, w, h) = deck_of(2);
+    let r = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, -h * 0.25, w / 2.0, h * 0.5]})).unwrap();
+    session.execute("shape.action", &json!({"on": "hover", "action": "slide", "slide": 1, "ids": [r["id"]]})).unwrap();
+    let mut harness = show_of(session);
+    let above = Point::new(w * 0.25, -h * 0.05);
+    assert!(harness.state().show.as_ref().unwrap().view.to_screen(above).y > 0.0, "the point is on the canvas, above the slide");
+
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.75, h * 0.5)), Some(0));
+    assert_eq!(point_at(&mut harness, above), Some(0), "the part outside the slide runs nothing");
+    assert_eq!(point_at(&mut harness, Point::new(w * 0.25, h * 0.1)), Some(1), "moving onto the slide enters the shape");
+}
+
 /// #1445: Set Up Slide Show turns Keep mouse cursor visible on and off.
 #[test]
 fn set_up_slide_show_keeps_the_cursor_visible() {

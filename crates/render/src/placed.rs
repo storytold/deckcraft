@@ -216,10 +216,13 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
                 if prev != Some(link) {
                     span = out.hovers.len() + 1;
                 }
+                // A box per visual piece: bidi text can draw the run in several pieces with other
+                // text between them, which must not take the action.
                 for line in layout.lines.iter().filter(|l| l.para == pi) {
-                    let Some((x0, x1)) = line.span(pos, end) else { continue };
-                    let r = Rect::new(x0, line.top, x1, line.bottom);
-                    out.hovers.push(PlacedLink { rect: m.transform_rect_bbox(r), link: link.clone(), shape: owner, text: true, span });
+                    for (x0, x1) in line.spans(pos, end) {
+                        let r = Rect::new(x0, line.top, x1, line.bottom);
+                        out.hovers.push(PlacedLink { rect: m.transform_rect_bbox(r), link: link.clone(), shape: owner, text: true, span });
+                    }
                 }
             }
             prev = run.props.hover.as_ref();

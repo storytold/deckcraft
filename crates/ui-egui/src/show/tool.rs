@@ -1,5 +1,5 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::media::{Pick, Under, media_hit, shapes_under_pointer};
+use super::media::{Hover, Pick, Under, media_hit, shapes_under_pointer};
 use super::{Blank, Click, Hyperlink, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
@@ -72,32 +72,47 @@ impl ShowTool<'_> {
     }
 
     /// Follow `link` from the slide: a jump in the show, a page outside it, or the end of the show.
-    fn follow(&mut self, link: &Hyperlink, cx: &mut ToolContext<'_>) {
+    /// Whether it ran a show action.
+    fn follow(&mut self, link: &Hyperlink, cx: &mut ToolContext<'_>) -> bool {
         match self.show.state.follow_link(self.doc, link, self.show.last_viewed) {
-            LinkJump::Show(action) => self.out.actions.push(action),
+            LinkJump::Show(action) => {
+                self.out.actions.push(action);
+                return true;
+            }
             LinkJump::Open(url) => cx.open_url(url),
             LinkJump::Exit => self.out.keep = false,
             LinkJump::None => {}
         }
+        false
+    }
+
+    /// The Mouse Over target at slide point `at` of the current slide. Only the slide is shown:
+    /// a shape's part out in the bars around it is no target.
+    fn hover_at(&mut self, at: Option<Point>, cx: &ToolContext<'_>) -> Option<Hover> {
+        let at = at.filter(|&at| self.slide_point(at))?;
+        shapes_under_pointer(self.show, self.doc, at, self.time(cx))?.hover
     }
 
     /// Run a Mouse Over action when the pointer moves into its shape or text, as PowerPoint does:
     /// once per entry, not again while the pointer stays inside, and not for one that is under the
     /// pointer when its slide appears. Only a pointer move runs one. The pen, laser, a blank
     /// screen, See All Slides and zoom leave the slide as if for another one.
-    fn mouse_over(&mut self, cx: &mut ToolContext<'_>) {
+    fn mouse_over(&mut self, at: Option<Point>, cx: &mut ToolContext<'_>) {
         if !self.on_slide() {
             self.show.hovered = None;
             return;
         }
         let slide = self.show.state.slide;
-        let now = self.under.as_ref().and_then(|under| under.hover.clone());
-        let before = self.show.hovered.replace((slide, now.clone()));
+        let now = if at.is_some_and(|at| self.slide_point(at)) { self.under.as_ref().and_then(|under| under.hover.clone()) } else { None };
+        let Some((shown, was, from)) = self.show.hovered.replace((slide, now.clone(), at)) else { return };
+        // On a slide that appeared since the last pass, the target where the pointer was then counts as entered.
+        let was = if shown == slide { was } else { self.hover_at(from, cx) };
         if cx.pointer_moved()
-            && before.is_some_and(|(at, was)| at == slide && was != now)
+            && was != now
             && let Some(hover) = now
+            && self.follow(&hover.link, cx)
         {
-            self.follow(&hover.link, cx);
+            self.show.hover_jumped = Some(0);
         }
     }
 
@@ -156,12 +171,15 @@ impl CanvasTool for ShowTool<'_> {
                 }
             }
         }
+        if let Some(passes) = &mut self.show.hover_jumped {
+            *passes = passes.saturating_add(1);
+        }
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
         } else {
             self.under = None;
         }
-        self.mouse_over(cx);
+        self.mouse_over(cx.pointer.map(|pointer| self.show.view.to_doc(pointer.pos)), cx);
         if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
             cx.request_repaint();
         }
@@ -172,6 +190,13 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // A press that came with the move that ran a Mouse Over jump reaches the tool in that pass or
+        // the next: it was aimed at the slide before. A later press starts anew.
+        match self.show.hover_jumped {
+            Some(passes) if passes <= 1 => return ToolAction::Claimed,
+            Some(_) => self.show.hover_jumped = None,
+            None => {}
+        }
         if self.show.grid {
             return ToolAction::Ignored;
         }
@@ -201,6 +226,10 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // The gesture during which a Mouse Over action moved the show ends here, without acting on the new slide.
+        if self.show.hover_jumped.take().is_some() {
+            return;
+        }
         if self.show.grid {
             return;
         }

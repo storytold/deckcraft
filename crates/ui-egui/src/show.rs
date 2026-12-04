@@ -90,8 +90,12 @@ pub struct Show {
     /// Click areas on slide `.0`, in slide points: hyperlinks and shape actions, the slide's
     /// shapes in drawing order, and the boxes of text Mouse Over actions.
     links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>, Vec<PlacedLink>)>,
-    /// The slide at the last pass and the Mouse Over target the pointer was inside there, if any.
-    hovered: Option<(usize, Option<media::Hover>)>,
+    /// The slide at the last pass, the Mouse Over target the pointer was inside there, if any, and
+    /// the pointer's slide point then.
+    hovered: Option<(usize, Option<media::Hover>, Option<Point>)>,
+    /// A Mouse Over action ran a show action (a jump or a step) this many passes ago: the rest of
+    /// that pointer gesture, up to its release, is ignored.
+    hover_jumped: Option<u8>,
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
@@ -239,6 +243,7 @@ impl Show {
             last_viewed: None,
             links: None,
             hovered: None,
+            hover_jumped: None,
             media_clock: None,
             media_cues: vec![],
             hidden_anchor: None,
