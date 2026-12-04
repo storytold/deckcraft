@@ -192,7 +192,7 @@ fn squiggles_in_table_cells_and_notes_and_on_the_ui_thread() {
     assert_eq!(h.state_mut().squiggles.settle(&st).len(), 1);
     // The Spelling dialog's list has the cell and the notes too.
     let v = h.state_mut().session.execute("review.spelling", &json!({})).unwrap();
-    let words: Vec<&str> = v.as_array().unwrap().iter().filter_map(|w| w["word"].as_str()).collect();
+    let words: Vec<&str> = v["issues"].as_array().unwrap().iter().filter_map(|w| w["word"].as_str()).collect();
     let mut expected = vec!["Soth"];
     expected.extend(flagged.iter().map(String::as_str));
     assert_eq!(words, expected);

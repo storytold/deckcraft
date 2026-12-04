@@ -118,12 +118,14 @@ pub(super) fn line_spacing(s: &mut Session, p: &Value) -> Result<Value> {
     format_para(s, &move |para| para.props.line_spacing = Some(sp))
 }
 
+/// The Paragraph dialog's fields that `format.paragraph` does not set. It answers them itself,
+/// naming `format.paragraphDialog`, so they are not refused earlier as keys it doesn't take.
+pub(crate) const DIALOG_ONLY: [&str; 5] = ["special", "specialBy", "indentRight", "spaceBeforeKind", "spaceAfterKind"];
+
 pub(super) fn paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     // The Paragraph dialog's other fields are format.paragraphDialog's; say so instead of
     // calling the call empty.
-    if let Some(k) =
-        ["special", "specialBy", "indentRight", "spaceBeforeKind", "spaceAfterKind"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
-    {
+    if let Some(k) = DIALOG_ONLY.iter().copied().find(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
         // The dialog applies a kind or `specialBy` only with the value it qualifies.
         let with = match k {
             "spaceBeforeKind" => " together with `spaceBefore`",

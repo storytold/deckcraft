@@ -631,10 +631,19 @@ impl SlideApp {
             self.set_status(e);
             return;
         }
-        params["name"] = json!(name);
-        params["data"] = json!(deckcraft_engine::cmd::base64_encode(bytes));
-        if picture {
-            params["picture"] = params["data"].clone();
+        // A command refuses a key it doesn't take, so the file goes under the keys this one lists:
+        // `data` for most, `picture` for a fill or a background.
+        let listed = deckcraft_engine::find_command(&cmd).and_then(|spec| deckcraft_engine::cmd::parse_params(spec.params).ok());
+        let takes = |key: &str| listed.as_ref().is_none_or(|keys| keys.iter().any(|k| k.name == key));
+        let data = json!(deckcraft_engine::cmd::base64_encode(bytes));
+        if takes("name") {
+            params["name"] = json!(name);
+        }
+        if picture && takes("picture") {
+            params["picture"] = data.clone();
+        }
+        if takes("data") {
+            params["data"] = data;
         }
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())

@@ -51,7 +51,7 @@ pub(crate) struct SpellingRun {
 }
 
 fn items(app: &mut SlideApp, ignored: &[String]) -> (Vec<SpellingItem>, Vec<Value>) {
-    let locations = app.run("review.spelling", json!({"ignore": ignored})).unwrap_or_default().as_array().cloned().unwrap_or_default();
+    let locations = app.run("review.spelling", json!({"ignore": ignored})).unwrap_or_default()["issues"].as_array().cloned().unwrap_or_default();
     let items = locations
         .iter()
         .enumerate()
