@@ -18,20 +18,24 @@ fn screen_rect(space: &CanvasSpace, x: &Xfrm) -> Rect {
     Rect::from_min_max(space.view.to_screen(Point::new(x.x, x.y)), space.view.to_screen(Point::new(x.x + x.w, x.y + x.h)))
 }
 
-/// Appends live video frames and Cameo camera frames in slide stack order, then the overlay of
-/// shapes stacked above them, to the slide picture's paint slot.
+/// Appends live video frames and Cameo camera frames in slide stack order, each preceded by the
+/// overlay of what is stacked above the frames painted so far, so content between two live frames
+/// stays at its stack position. Overlays are masked to the live frames: outside them the base
+/// slide already draws the same shapes.
 pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) {
     let Some((doc, slide, target)) = app.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.selection.target)) else { return };
     if target != Target::Slides {
         return;
     }
-    let (cameos, overlay) = crate::camera::preview_layers(app, &space.view, ui.ctx());
+    let cameos = crate::camera::preview_layers(app, &space.view);
     let cameo_ids: Vec<deckcraft_model::ShapeId> = cameos.iter().map(|(id, _)| *id).collect();
     let mut cameo_layers: Vec<Vec<egui::Shape>> = cameos.into_iter().map(|(_, shapes)| shapes).collect();
-    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip)> = Vec::new();
+    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect)> = Vec::new();
     if app.media.any_active() {
         for (id, x, clip) in crate::media::slide_media(&doc, slide) {
-            videos.push((id, x, clip));
+            if app.media.texture(id).is_some() {
+                videos.push((id, x, clip, screen_rect(space, &x)));
+            }
         }
     }
     let Some(slide_shapes) = doc.slides.get(slide).map(|s| s.shapes.as_slice()) else { return };
@@ -48,17 +52,38 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let mut layers: Vec<(usize, bool, usize)> =
         (0..videos.len()).map(|i| (order(videos[i].0), false, i)).chain((0..cameo_layers.len()).map(|i| (order(cameo_ids[i]), true, i))).collect();
     layers.sort();
+    let live_ids: Vec<deckcraft_model::ShapeId> =
+        layers.iter().map(|(_, is_cameo, i)| if *is_cameo { cameo_ids[*i] } else { videos[*i].0 }).collect();
+    let corner = |x: f64, y: f64| space.view.to_screen(craft::behavior::kurbo::Point::new(x, y));
+    let slide_rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
     let mut shapes = Vec::new();
-    for (_, is_cameo, i) in layers {
-        if is_cameo {
-            shapes.extend(std::mem::take(&mut cameo_layers[i]));
+    let mut meshes = Vec::new();
+    let mut rects = Vec::new();
+    for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
+        if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids[..k])
+            && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
+        {
+            shapes.push(over);
+        }
+        if *is_cameo {
+            let layer = std::mem::take(&mut cameo_layers[*i]);
+            if let Some(mask) = crate::camera::mask_of(&layer) {
+                meshes.push(mask);
+            }
+            shapes.extend(layer);
         } else {
-            let (id, x, clip) = &videos[i];
-            crate::media::paint_frame(&mut shapes, &app.media, *id, screen_rect(space, x), clip.crop);
+            let (id, _, clip, rect) = &videos[*i];
+            let mut frame = Vec::new();
+            if crate::media::paint_frame(&mut frame, &app.media, *id, *rect, clip.crop) {
+                rects.push(*rect);
+                shapes.extend(frame);
+            }
         }
     }
-    if let Some(overlay) = overlay {
-        shapes.push(overlay);
+    if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids)
+        && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
+    {
+        shapes.push(over);
     }
     if !shapes.is_empty() {
         space.paint_picture(ui.ctx(), shapes);

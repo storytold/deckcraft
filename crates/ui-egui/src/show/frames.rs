@@ -112,7 +112,9 @@ struct PaintFrame {
     key: Key,
     hidden: Vec<ShapeId>,
     live: Option<CameraLayer>,
-    overlay: Option<FrameKey>,
+    /// One overlay per prefix of the live layers (`overlays[k]` covers the first `k` layers), so
+    /// content between two live frames paints at its stack position.
+    overlays: Vec<Option<FrameKey>>,
     morph: Option<FrameKey>,
     old: Option<FrameKey>,
     parts: [Option<FrameKey>; 4],
@@ -474,21 +476,37 @@ pub(crate) fn prepare(
             })
             .collect()
     };
-    let live_ids: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _)| *id)).collect();
-    let skip = if full_screen { vec![] } else { below_playing_video(doc, slide, &live_ids) };
-    let overlay = if skip.is_empty() {
-        None
-    } else {
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _)| *id)).collect();
+    let top_order = |id: ShapeId| {
+        doc.slides
+            .get(slide)
+            .and_then(|s| {
+                s.shapes.iter().position(|shape| {
+                    let mut found = false;
+                    deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| found |= sh.id == id);
+                    found
+                })
+            })
+            .unwrap_or(usize::MAX)
+    };
+    live_order.sort_by_key(|id| top_order(*id));
+    let mut overlays = Vec::with_capacity(live_order.len() + 1);
+    for k in 0..=live_order.len() {
+        let skip = if full_screen || k == 0 { vec![] } else { below_playing_video(doc, slide, &live_order[..k]) };
+        if skip.is_empty() {
+            overlays.push(None);
+            continue;
+        }
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
             let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
-        Some(overlay)
-    };
+        overlays.push(Some(overlay));
+    }
     let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, cameos });
     let mut prepared =
-        PaintFrame { key: key.clone(), hidden, live, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+        PaintFrame { key: key.clone(), hidden, live, overlays, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
@@ -625,7 +643,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     };
     let mut videos: Vec<(usize, ShapeId, Rect, [f64; 4])> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
-        if !clip.video || frame.hidden.contains(&id) {
+        if !clip.video || frame.hidden.contains(&id) || media.texture(id).is_none() {
             continue;
         }
         let rect = if clip.full_screen && media.is_playing(id) {
@@ -643,31 +661,46 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         }))
         .collect();
     layers.sort();
-    for (_, is_cameo, i) in layers {
-        if is_cameo {
+    let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
+    let mut meshes: Vec<egui::Mesh> = Vec::new();
+    let mut rects: Vec<Rect> = Vec::new();
+    // The overlay for the frames painted so far, masked to them: outside their area the base
+    // slide already draws the same shapes, and a second translucent pass would darken it.
+    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+        let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
+        let Some(tex) = texture(key) else { return };
+        if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
+            painter.add(shape);
+        }
+    };
+    for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
+        over(k, &cx.painter, &meshes, &rects);
+        if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
-            let (id, x, st) = &live.cameos[i];
+            let (id, x, st) = &live.cameos[*i];
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let to_screen = |p: deckcraft_geom::Point| {
                 let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
-            let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
+            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
+                meshes.push(mask);
+            }
             let clipped = cx.painter.with_clip_rect(slide_rect);
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.
-            let (_, id, rect, crop) = videos[i];
+            let (_, id, rect, crop) = videos[*i];
             let mut video_shapes = Vec::new();
-            crate::media::paint_frame(&mut video_shapes, media, id, rect, crop);
-            cx.painter.extend(video_shapes);
+            if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
+                rects.push(rect);
+                cx.painter.extend(video_shapes);
+            }
         }
     }
-    if let Some(texture) = frame.overlay.as_ref().and_then(texture) {
-        image(texture);
-    }
+    over(layers.len(), &cx.painter, &meshes, &rects);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {
