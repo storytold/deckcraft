@@ -109,7 +109,7 @@ pub(crate) fn gif_buttons(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, 
         let mut button = IconButton::new(IconId::new(if g.paused { "play" } else { "pause" }))
             .id_salt(("gif_button", g.id.0))
             .variant(IconButton::OVER_PICTURE)
-            .label(if g.paused { "Play animated GIF" } else { "Pause animated GIF" });
+            .label(tl!(if g.paused { "Play animated GIF" } else { "Pause animated GIF" }));
         if rect.width() < button.measure_in(ui, Proposal::Ideal).x {
             button = button.size(ControlSize::Sm);
         }
