@@ -98,7 +98,7 @@ impl SlideApp {
             .scrim(true)
             .opened(Bind::bound(&mut open))
             .message(format!("Opening {name}…"))
-            .cancel("Cancel")
+            .cancel(tl!("Cancel"))
             .show(ui, |ui, _| {
                 Text::new(format!("Reading the file: {secs:.0} s")).shade(Shade::Muted).show(ui);
             });

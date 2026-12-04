@@ -24,7 +24,7 @@ const ROTATE: [(&str, &str, Icon); 4] = [
 
 fn command_rows(ui: &mut Ui, rows: &[(&'static str, &'static str, Icon)]) {
     for (label, id, icon) in rows {
-        MenuItem::command(*id).label(*label).icon(icon.id()).show(ui);
+        MenuItem::command(*id).label(tl!(*label)).icon(icon.id()).show(ui);
     }
 }
 
@@ -32,30 +32,30 @@ fn entries(ui: &Ui, rows: &[(&'static str, &'static str, Icon)]) -> Vec<Entry<Co
     rows.iter()
         .map(|(label, id, icon)| {
             let command = CommandRef::new(*id);
-            Entry::new(command.clone(), *label).icon(icon.id()).enabled(commands::resolve(ui.ctx(), command).enabled)
+            Entry::new(command.clone(), tl!(*label)).icon(icon.id()).enabled(commands::resolve(ui.ctx(), command).enabled)
         })
         .collect()
 }
 
 /// Shows ordering, grouping and positioning commands for the selected objects.
 pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
-    MenuItem::heading("Order Objects").show(ui);
+    MenuItem::heading(tl!("Order Objects")).show(ui);
     for (l, id, ic) in [
         ("Bring to Front", "arrange.bringToFront", Icon::BringToFront),
         ("Send to Back", "arrange.sendToBack", Icon::SendToBack),
         ("Bring Forward", "arrange.bringForward", Icon::BringForward),
         ("Send Backward", "arrange.sendBackward", Icon::SendBackward),
     ] {
-        MenuItem::command(id).label(l).icon(ic.id()).show(ui);
+        MenuItem::command(id).label(tl!(l)).icon(ic.id()).show(ui);
     }
     Divider::horizontal().show(ui);
-    MenuItem::heading("Group Objects").show(ui);
+    MenuItem::heading(tl!("Group Objects")).show(ui);
     command_rows(ui, &GROUP);
     Divider::horizontal().show(ui);
-    MenuItem::heading("Position Objects").show(ui);
-    Menu::submenu_row(ui, "Align", |ui, cx| align_menu(app, ui, cx));
-    Menu::submenu_row(ui, "Rotate", |ui, _| command_rows(ui, &ROTATE));
-    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label("Selection Pane…").show(ui);
+    MenuItem::heading(tl!("Position Objects")).show(ui);
+    Menu::submenu_row(ui, tl!("Align"), |ui, cx| align_menu(app, ui, cx));
+    Menu::submenu_row(ui, tl!("Rotate"), |ui, _| command_rows(ui, &ROTATE));
+    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label(tl!("Selection Pane…")).show(ui);
 }
 
 /// Shows alignment commands and the target choice retained for this selection.
@@ -71,17 +71,17 @@ pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         ("Align Middle", "middle", Icon::AlignObjMiddle),
         ("Align Bottom", "bottom", Icon::AlignObjBottom),
     ] {
-        MenuItem::command(CommandRef::with_params("arrange.align", json!({"edge": e, "to": to}))).label(l).icon(ic.id()).show(ui);
+        MenuItem::command(CommandRef::with_params("arrange.align", json!({"edge": e, "to": to}))).label(tl!(l)).icon(ic.id()).show(ui);
     }
     Divider::horizontal().show(ui);
     for (label, dir, icon) in [("Distribute Horizontally", "horizontal", Icon::DistributeH), ("Distribute Vertically", "vertical", Icon::DistributeV)]
     {
-        MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(label).icon(icon.id()).show(ui);
+        MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(tl!(label)).icon(icon.id()).show(ui);
     }
     Divider::horizontal().show(ui);
     let en = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
     for (l, slide) in [("Align to Slide", true), ("Align Selected Objects", false)] {
-        if MenuItem::new(l).check(to_slide == slide).enabled(en).show(ui).ran {
+        if MenuItem::new(tl!(l)).check(to_slide == slide).enabled(en).show(ui).ran {
             app.align_to = Some((selection.clone(), slide));
             cx.request_close();
         }
@@ -99,7 +99,7 @@ fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) 
 
 /// Render ordering, align, group/ungroup, and rotate controls for the current selection.
 pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("arrange", "Arrange", IconSpec::from(Icon::AlignObjects.id())), |ui| {
+    row.group(RibbonGroup::new("arrange", tl!("Arrange"), IconSpec::from(Icon::AlignObjects.id())), |ui| {
         for (id, label, icon, options) in [
             (
                 "arrange.bringForward",
@@ -116,29 +116,31 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ] {
             let choices = entries(ui, &options);
             let out = SplitButton::command(id, SplitMenu::Entries(&choices))
-                .label(label)
+                .label(tl!(label))
                 .icon(icon.id())
                 .arrangement(Arrangement::Stacked)
-                .arrow_label(format!("{label} options"))
+                .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!(label))]))
                 .show(ui);
             if let Some(command) = out.chosen {
                 let _ = app.run(&command.id, command.params);
             }
         }
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "selection"})))
-            .label("Selection Pane")
+            .label(crate::i18n::t_flat("Selection Pane"))
             .icon(Icon::SelectionPane.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
         let enabled = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
-        let align = Button::new("Align")
+        let align = Button::new(tl!("Align"))
             .icon(Icon::AlignObjects.id())
             .arrangement(Arrangement::Stacked)
             .enabled(enabled)
             .trailing_icon(DisclosureGlyph::menu_button())
             .popup(PopupKind::Menu)
             .show(ui);
-        Menu::new("Align options").opened_by(&align.response, Trigger::Click).show(ui, |ui, cx| align_menu(app, ui, cx));
+        Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Align"))]))
+            .opened_by(&align.response, Trigger::Click)
+            .show(ui, |ui, cx| align_menu(app, ui, cx));
         Stack::new().show(ui, |ui, _| {
             // The arrow follows its entries: Ungroup stays reachable while Group is disabled for one selected group.
             for (id, label, icon, options) in
@@ -146,10 +148,10 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             {
                 let choices = entries(ui, options);
                 let out = SplitButton::command(id, SplitMenu::Entries(&choices))
-                    .label(label)
+                    .label(tl!(label))
                     .icon(icon.id())
                     .menu_enablement(SplitMenuEnablement::Independent)
-                    .arrow_label(format!("{label} options"))
+                    .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!(label))]))
                     .show(ui);
                 if let Some(command) = out.chosen {
                     let _ = app.run(&command.id, command.params);
@@ -172,9 +174,11 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         deckcraft_geom::Unit::Pixels => UnitKind::Pixels,
     };
     let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
-    row.group(RibbonGroup::new("size", "Size", IconSpec::from(Icon::SlideSize.id())), |ui| {
+    row.group(RibbonGroup::new("size", tl!("Size"), IconSpec::from(Icon::SlideSize.id())), |ui| {
         Stack::new().show(ui, |ui, _| {
             for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
+                // `param` keeps the field's identity; only the caption follows the language.
+                let label = tl!(label);
                 let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {
                     NumberField::length(label, Bind::given(initial), lengths)
                         .step_arrows(StepArrows::Trailing)

@@ -4,6 +4,14 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+/// Interface text in the current language: `tl!("Insert")`. See [`i18n`].
+#[macro_export]
+macro_rules! tl {
+    ($s:expr) => {
+        $crate::i18n::t($s)
+    };
+}
+
 /// DeckCraft's identity for the update prompt and installed application menu.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
@@ -19,6 +27,7 @@ pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
 pub mod flavor;
+pub mod i18n;
 pub mod icons;
 pub mod media;
 pub mod menus;
