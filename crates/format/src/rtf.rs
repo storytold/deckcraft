@@ -215,8 +215,8 @@ impl Outline {
     fn run(&mut self, rtf: &str) {
         let mut tokens = craft_rtf::Tokens::new(rtf.as_bytes());
         while let Some(token) = tokens.next() {
-            // Text can supply an unescaped trail byte. Controls end the run.
-            if !matches!(token, craft_rtf::Token::Hex(_) | craft_rtf::Token::Text(_)) {
+            // Text and escaped literals can supply trail bytes. Structural and semantic tokens end the run.
+            if !matches!(token, craft_rtf::Token::Hex(_) | craft_rtf::Token::Text(_) | craft_rtf::Token::Symbol(b'\\' | b'{' | b'}')) {
                 self.hex_decoder.finish(&mut self.line);
             }
             match token {
@@ -338,7 +338,7 @@ impl Outline {
             return;
         }
         match n {
-            b'\\' | b'{' | b'}' => self.line.push(n as char),
+            b'\\' | b'{' | b'}' => self.hex_decoder.byte(n, self.code_page, &mut self.line),
             b'~' => self.line.push('\u{a0}'),
             b'_' => self.line.push('\u{2011}'),
             b'\n' | b'\r' => self.flush(true),
@@ -685,9 +685,20 @@ mod tests {
     }
 
     #[test]
+    fn escaped_literals_match_hex_escaped_trail_bytes() {
+        let mixed = r"{\rtf1\ansi\ansicpg932 \'95\\\'93\{\'93\}\par}";
+        let escaped = r"{\rtf1\ansi\ansicpg932 \'95\'5c\'93\'7b\'93\'7d\par}";
+        assert_eq!(rtf_to_outline(mixed), "表怒党\n");
+        assert_eq!(rtf_to_outline(mixed), rtf_to_outline(escaped));
+
+        let literals = r"{\rtf1\ansi\ansicpg932 \{\}\\{\*\ignored \'95\\}\uc1\u65\{\'83\b B\par}";
+        assert_eq!(rtf_to_outline(literals), "{}\\A\u{fffd}B\n");
+    }
+
+    #[test]
     fn multibyte_escapes_respect_unicode_fallback_and_group_boundaries() {
         let rtf = r"{\rtf1\ansi\ansicpg932\outlinelevel0 \'93\'fa{\uc2\u26412\'96A}\'8c\'ea\par\pard\outlinelevel1 {\'93}A\'93\{\b \'93\'fa\par}";
-        assert_eq!(rtf_to_outline(rtf), "日本語\n\t\u{fffd}A\u{fffd}{日\n");
+        assert_eq!(rtf_to_outline(rtf), "日本語\n\t\u{fffd}A怒日\n");
     }
 
     #[test]
