@@ -36,7 +36,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape, 
     let (base_w, base_h) = *app.format_pane.scale_base.entry((uid, sh.id.0)).or_insert((x.w, x.h));
     let locked = app.format_pane.lock_aspect;
 
-    Section::fixed(Word::plain("Size")).id_salt((uid, sh.id.0, "size")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("Size"))).id_salt((uid, sh.id.0, "size")).show(ui, |ui, _| {
         for (label, value, key) in [("Height", x.h, "h"), ("Width", x.w, "w")] {
             if let Some(value) = number(ui, label, value, Some(lengths), UnitKind::Points, true) {
                 let mut params = json!({key: value});
@@ -59,13 +59,13 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape, 
                 run(app, "shape.sizePosition", params);
             }
         }
-        if let Some(value) = Checkbox::new(Bind::given(locked)).label(Word::plain("Lock aspect ratio")).show(ui).events.committed() {
+        if let Some(value) = Checkbox::new(Bind::given(locked)).label(Word::plain(tl!("Lock aspect ratio"))).show(ui).events.committed() {
             app.format_pane.lock_aspect = *value;
         }
     });
-    Section::fixed(Word::plain("Position")).id_salt((uid, sh.id.0, "position")).show(ui, |ui, _| {
-        let entries = [Entry::new(false, Word::plain("Top Left Corner")), Entry::new(true, Word::plain("Center"))];
-        let mut origin = Field::new(Word::plain("From"))
+    Section::fixed(Word::plain(tl!("Position"))).id_salt((uid, sh.id.0, "position")).show(ui, |ui, _| {
+        let entries = [Entry::new(false, Word::plain(tl!("Top Left Corner"))), Entry::new(true, Word::plain(tl!("Center")))];
+        let mut origin = Field::new(Word::plain(tl!("From")))
             .enabled(single)
             .show(ui, |ui, _| Select::new(Word::plain("From"), Bind::given(single && app.format_pane.centre_origin), &entries).show(ui));
         if let Some(value) = origin.settle(|_, out| out.events.committed().copied()).flatten() {
@@ -78,8 +78,8 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape, 
             }
         }
     });
-    Section::fixed(Word::plain("Alt Text")).id_salt((uid, sh.id.0, "altText")).show(ui, |ui, _| {
-        if let Some(value) = AltTextField::new(Word::plain("Alt text"), Bind::given(alt.clone())).show(ui).events.committed() {
+    Section::fixed(Word::plain(tl!("Alt Text"))).id_salt((uid, sh.id.0, "altText")).show(ui, |ui, _| {
+        if let Some(value) = AltTextField::new(Word::plain(tl!("Alt text")), Bind::given(alt.clone())).show(ui).events.committed() {
             let mut params = json!({});
             if let Mixed::Same(text) = &value.text {
                 params["text"] = json!(text);

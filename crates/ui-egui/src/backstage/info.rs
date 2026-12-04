@@ -50,7 +50,7 @@ pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'st
             let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
                 Text::new(title).role(TypeRole::Heading).show(ui);
-                Text::new(detail).shade(Shade::Muted).show(ui);
+                Text::new(tl!(detail)).shade(Shade::Muted).show(ui);
             });
             pressed
         })
@@ -61,24 +61,24 @@ pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'st
 /// The presentation's location, inspection actions and editable document properties.
 pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
     let Ok(v) = app.session.execute("file.info", &json!({})) else {
-        Text::new("No presentation is open.").shade(Shade::Muted).show(ui);
+        Text::new(tl!("No presentation is open.")).shade(Shade::Muted).show(ui);
         return;
     };
     let path = v.get("path").and_then(Value::as_str).map(str::to_string);
     let title = v.get("title").and_then(Value::as_str).unwrap_or("");
     let dirty = v.get("dirty").and_then(Value::as_bool).unwrap_or(false);
     Text::new(title.to_string()).role(TypeRole::Display).tone(Tone::Accent).show(ui);
-    Text::new(path.as_deref().unwrap_or("Not saved yet").to_string()).shade(Shade::Muted).show(ui);
+    Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
     if let Some(path) = &path {
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Copy path").show(ui).clicked() {
+            if Button::new(tl!("Copy path")).show(ui).clicked() {
                 match ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(path.as_str().into())]) {
                     Ok(_) => app.set_status("Copied the path"),
                     Err(reason) => app.set_status(reason.to_string()),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if Button::new("Open file location").show(ui).clicked() {
+            if Button::new(tl!("Open file location")).show(ui).clicked() {
                 app.reveal_file(std::path::PathBuf::from(path));
             }
         });
@@ -105,14 +105,14 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
             }
         });
         Stack::new().show(ui, |ui, _| {
-            Text::new("Properties").role(TypeRole::Heading).show(ui);
+            Text::new(tl!("Properties")).role(TypeRole::Heading).show(ui);
             let props = v.get("properties").cloned().unwrap_or_default();
             // The values stand in their own column, apart from the longest name ("Hidden slides").
             let wide = |overrides: &mut Overrides| {
                 overrides.values.set(LabelGap::Section);
             };
             with_env(ui, wide, |ui| {
-                FieldGroup::new("Properties").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                     let readout = |ui: &mut Ui, label: &'static str, value: String| {
                         Field::new(label).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
                             Text::new(value.clone()).show(ui);
@@ -139,7 +139,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
                             }
                         });
                     }
-                    readout(ui, "Location", path.clone().unwrap_or_else(|| "Not saved yet".into()));
+                    readout(ui, "Location", path.clone().unwrap_or_else(|| tl!("Not saved yet").into()));
                 })
             });
         });
@@ -177,10 +177,10 @@ pub fn format_bytes(b: u64) -> String {
 pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
     let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
     Text::new(title).role(TypeRole::Heading).show(ui);
-    Text::new(path.as_deref().unwrap_or("Not saved yet").to_string()).shade(Shade::Muted).show(ui);
+    Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
     let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
-    Field::new("Save as type").show(ui, |ui, _| {
-        Select::new("Save as type", Bind::bound(&mut bs.file_type), &entries).show(ui);
+    Field::new(tl!("Save as type")).show(ui, |ui, _| {
+        Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
     });
     let files = app.host.files();
     let download = files.browser_saves() && !files.saves_to_page();
@@ -205,7 +205,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
         }
     }
     if let Some((_, _, detail)) = SAVE_TYPES.iter().find(|entry| entry.0 == bs.file_type) {
-        Text::new(*detail).shade(Shade::Muted).show(ui);
+        Text::new(tl!(*detail)).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -213,27 +213,27 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
 pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
     Row::new().wrap(true).show(ui, |ui, _| {
         Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
-            Text::new("Product Information").role(TypeRole::Heading).show(ui);
+            Text::new(tl!("Product Information")).role(TypeRole::Heading).show(ui);
             Row::new().show(ui, |ui, _| {
-                Picture::svg("DeckCraft", include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")).show(ui);
-                Text::styled(vec![Span::new("DeckCraft").strong()]).role(TypeRole::Display).show(ui);
+                Picture::svg(tl!("DeckCraft"), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")).show(ui);
+                Text::styled(vec![Span::new(tl!("DeckCraft")).strong()]).role(TypeRole::Display).show(ui);
             });
             Text::new(crate::dialogs::version_line()).shade(Shade::Muted).show(ui);
-            Text::new("Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.").shade(Shade::Muted).show(ui);
+            Text::new(tl!("Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.")).shade(Shade::Muted).show(ui);
             if task_row(ui, Icon::Help, "Credits", "Credits", "The people and models who built DeckCraft.", true) {
                 let _ = app.run("app.about", json!({}));
             }
             for (label, url) in
                 [("Join our community on Discord", deckcraft_engine::links::DISCORD), ("Source on GitHub", deckcraft_engine::links::GITHUB)]
             {
-                Link::new(label).url(url).show(ui);
+                Link::new(tl!(label)).url(url).show(ui);
             }
         });
         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
-            Text::new("Appearance").role(TypeRole::Heading).show(ui);
+            Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
             let dark = app.ui.brightness == crate::state::Brightness::Dark;
             let entries = [Entry::new(false, "Light"), Entry::new(true, "Dark")];
-            if let Some(on) = Select::new("Appearance", Bind::given(dark), &entries).show(ui).value() {
+            if let Some(on) = Select::new(tl!("Appearance"), Bind::given(dark), &entries).show(ui).value() {
                 let _ = app.run("view.dark", json!({"on": on}));
             }
         });

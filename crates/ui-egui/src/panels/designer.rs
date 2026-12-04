@@ -93,7 +93,7 @@ fn grid(
 
 /// Shows layout ideas and presentation themes using background-rendered document copies.
 pub(super) fn designer(app: &mut SlideApp, ui: &mut Ui) {
-    Text::new(Word::plain("Pick a design for this slide. Ideas are generated on your device.")).shade(Shade::Muted).show(ui);
+    Text::new(Word::plain(tl!("Pick a design for this slide. Ideas are generated on your device."))).shade(Shade::Muted).show(ui);
     let Some(st) = app.session.active() else { return };
     let source = IdeaThumbs { doc: st.doc.clone(), selection: st.selection.clone(), slide: st.selection.slide, uid: st.uid, revision: st.revision };
     let ideas: Vec<_> = deckcraft_engine::cmd::ideas::ideas_for(&source.doc, source.slide)
@@ -104,10 +104,10 @@ pub(super) fn designer(app: &mut SlideApp, ui: &mut Ui) {
         deckcraft_model::theme::builtin_themes().into_iter().map(|theme| (format!("theme:{}", theme.name), Label::from(theme.name))).collect();
     let thumbs = Thumbnails::in_context(ui.ctx(), "deckcraft.ideas", ThumbnailOptions::new());
     if ideas.is_empty() {
-        Text::new(Word::plain("Add a title with a picture or some text to get layout ideas.")).shade(Shade::Muted).show(ui);
+        Text::new(Word::plain(tl!("Add a title with a picture or some text to get layout ideas."))).shade(Shade::Muted).show(ui);
     }
     let mut events = grid(ui, Word::plain("Layout ideas"), &ideas, &source, &thumbs);
-    Text::new(Word::plain("Themes (whole presentation)")).shade(Shade::Muted).show(ui);
+    Text::new(Word::plain(tl!("Themes (whole presentation)"))).shade(Shade::Muted).show(ui);
     events.extend(grid(ui, Word::plain("Presentation themes"), &themes, &source, &thumbs));
     for event in events {
         if let CollectionEvent::Activate(key) = event {

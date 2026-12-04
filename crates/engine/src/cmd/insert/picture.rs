@@ -33,6 +33,12 @@ pub fn content_type(name: &str, bytes: &[u8]) -> &'static str {
         "image/bmp"
     } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
         "image/tiff"
+    } else if let Some(kind) = craft_metafile::sniff(bytes) {
+        // The MIME types the PPTX writer saves as `.emf` / `.wmf` parts (#2392).
+        match kind {
+            craft_metafile::Kind::Emf => "image/x-emf",
+            craft_metafile::Kind::Wmf => "image/x-wmf",
+        }
     } else if bytes.starts_with(b"fLaC") {
         "audio/flac"
     } else if bytes.starts_with(b"OggS") {
