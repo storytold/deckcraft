@@ -113,9 +113,9 @@ struct Outline {
     /// non-ASCII `Token::Symbol`.
     skip_cont: usize,
     line: String,
-    /// The document's code page (`\ansicpg`), which `\'hh` bytes are in: Windows-1252 until it
-    /// names another single-byte one (#2394).
+    /// The document's code page for `\'hh` bytes (Windows-1252 unless `\ansicpg` names a supported page).
     code_page: u16,
+    hex_decoder: craft_rtf::TextDecoder,
     /// Paragraphs so far: outline level and text (empty only for an empty level-0 title).
     out: Vec<(usize, String)>,
 }
@@ -203,6 +203,7 @@ fn paragraphs(rtf: &str) -> Vec<(usize, String)> {
         skip_cont: 0,
         line: String::new(),
         code_page: 1252,
+        hex_decoder: craft_rtf::TextDecoder::new(),
         out: vec![],
     };
     p.run(rtf);
@@ -214,6 +215,10 @@ impl Outline {
     fn run(&mut self, rtf: &str) {
         let mut tokens = craft_rtf::Tokens::new(rtf.as_bytes());
         while let Some(token) = tokens.next() {
+            // Text and escaped literals can supply trail bytes. Structural and semantic tokens end the run.
+            if !matches!(token, craft_rtf::Token::Hex(_) | craft_rtf::Token::Text(_) | craft_rtf::Token::Symbol(b'\\' | b'{' | b'}')) {
+                self.hex_decoder.finish(&mut self.line);
+            }
             match token {
                 craft_rtf::Token::Open => self.open_group(),
                 craft_rtf::Token::Close => self.close_group(),
@@ -235,6 +240,7 @@ impl Outline {
                 craft_rtf::Token::Bin(_) => self.skip_cont = 0,
             }
         }
+        self.hex_decoder.finish(&mut self.line);
     }
 
     fn open_group(&mut self) {
@@ -277,9 +283,10 @@ impl Outline {
                 self.style_level = arg.filter(|a| (1..=9).contains(a) && self.headings[*a as usize]).map(|a| a as u32 - 1);
             }
             "li" => self.indent = i64::from(arg.unwrap_or(0)),
-            // A code page read a byte at a time; any other (East Asian multibyte, unknown) keeps Windows-1252.
             "ansicpg" => {
-                if let Some(cp) = arg.and_then(|a| u16::try_from(a).ok()).filter(|cp| craft_rtf::codepage::is_byte_code_page(*cp)) {
+                use craft_rtf::codepage::{is_byte_code_page, multibyte_encoding_name};
+                let cp = arg.and_then(|a| u16::try_from(a).ok());
+                if let Some(cp) = cp.filter(|&cp| is_byte_code_page(cp) || multibyte_encoding_name(cp).is_some()) {
                     self.code_page = cp;
                 }
             }
@@ -311,7 +318,7 @@ impl Outline {
             return;
         }
         if !self.st.skip && h != 0 {
-            self.line.push(craft_rtf::codepage::code_page_byte(self.code_page, h));
+            self.hex_decoder.byte(h, self.code_page, &mut self.line);
         }
     }
 
@@ -331,7 +338,7 @@ impl Outline {
             return;
         }
         match n {
-            b'\\' | b'{' | b'}' => self.line.push(n as char),
+            b'\\' | b'{' | b'}' => self.hex_decoder.byte(n, self.code_page, &mut self.line),
             b'~' => self.line.push('\u{a0}'),
             b'_' => self.line.push('\u{2011}'),
             b'\n' | b'\r' => self.flush(true),
@@ -358,6 +365,15 @@ impl Outline {
             }
         }
         if !self.st.skip {
+            // The decoder consumes the first ASCII byte as a trail only when the code page allows it.
+            // Any remaining text is already UTF-8.
+            if craft_rtf::codepage::multibyte_encoding_name(self.code_page).is_some()
+                && let Some(&first) = s.as_bytes().first().filter(|b| b.is_ascii())
+            {
+                self.hex_decoder.byte(first, self.code_page, &mut self.line);
+                s = &s[1..];
+            }
+            self.hex_decoder.finish(&mut self.line);
             self.line.push_str(s);
         }
     }
@@ -631,9 +647,7 @@ mod tests {
         assert_eq!(crate::slides_to_outline(&reopened), expected);
     }
 
-    /// A writer on a non-Western Windows locale names its code page with `\ansicpg` and writes
-    /// non-ASCII letters as `\'hh` bytes of that page (#2394); `\ansicpg1252` and no `\ansicpg`
-    /// both stay Windows-1252.
+    /// `\ansicpg` names the code page of the escapes, including pages with multibyte letters.
     #[test]
     fn hex_escapes_decode_in_the_code_page_ansicpg_names() {
         let outline = |cpg: &str, title: &str, body: &str| {
@@ -651,6 +665,40 @@ mod tests {
         assert_eq!(outline(r"\ansicpg1251", r"\'cf\'f0\'e8\'e2\'e5\'f2", r"\'ec\'e8\'f0"), "Привет\n\tмир\nPlain\n");
         assert_eq!(outline(r"\ansicpg1252", r"Caf\'e9", r"\'93a\'94"), "Café\n\t“a”\nPlain\n");
         assert_eq!(outline("", r"Caf\'e9", r"\'93a\'94"), "Café\n\t“a”\nPlain\n");
+        assert_eq!(outline(r"\ansicpg932", r"\'93\'fa\'96\'7b", r"\'8c\'ea"), "日本\n\t語\nPlain\n");
+        assert_eq!(outline(r"\ansicpg936", r"\'d6\'d0\'ce\'c4", r"\'bc\'f2\'cc\'e5"), "中文\n\t简体\nPlain\n");
+        assert_eq!(outline(r"\ansicpg949", r"\'c7\'d1\'b1\'b9", r"\'be\'ee"), "한국\n\t어\nPlain\n");
+        assert_eq!(outline(r"\ansicpg950", r"\'a4\'a4\'a4\'e5", r"\'a4\'e5"), "中文\n\t文\nPlain\n");
+    }
+
+    #[test]
+    fn raw_ascii_trail_bytes_match_hex_escaped_trail_bytes() {
+        for (cp, lead) in [(932, "83"), (936, "81"), (949, "81"), (950, "a4")] {
+            let mixed = format!(r"{{\rtf1\ansi\ansicpg{cp} \'{lead}A\par}}");
+            let escaped = format!(r"{{\rtf1\ansi\ansicpg{cp} \'{lead}\'41\par}}");
+            let decoded = rtf_to_outline(&mixed);
+            assert_eq!(decoded, rtf_to_outline(&escaped), "CP{cp}");
+            assert!(!decoded.contains('\u{fffd}'), "CP{cp}: {decoded:?}");
+        }
+        assert_eq!(rtf_to_outline(r"{\rtf1\ansi\ansicpg932 \'83AB界\par}"), "アB界\n");
+        assert_eq!(rtf_to_outline(r"{\rtf1\ansi\ansicpg932 \'83!\'83界\par}"), "\u{fffd}!\u{fffd}界\n");
+    }
+
+    #[test]
+    fn escaped_literals_match_hex_escaped_trail_bytes() {
+        let mixed = r"{\rtf1\ansi\ansicpg932 \'95\\\'93\{\'93\}\par}";
+        let escaped = r"{\rtf1\ansi\ansicpg932 \'95\'5c\'93\'7b\'93\'7d\par}";
+        assert_eq!(rtf_to_outline(mixed), "表怒党\n");
+        assert_eq!(rtf_to_outline(mixed), rtf_to_outline(escaped));
+
+        let literals = r"{\rtf1\ansi\ansicpg932 \{\}\\{\*\ignored \'95\\}\uc1\u65\{\'83\b B\par}";
+        assert_eq!(rtf_to_outline(literals), "{}\\A\u{fffd}B\n");
+    }
+
+    #[test]
+    fn multibyte_escapes_respect_unicode_fallback_and_group_boundaries() {
+        let rtf = r"{\rtf1\ansi\ansicpg932\outlinelevel0 \'93\'fa{\uc2\u26412\'96A}\'8c\'ea\par\pard\outlinelevel1 {\'93}A\'93\{\b \'93\'fa\par}";
+        assert_eq!(rtf_to_outline(rtf), "日本語\n\t\u{fffd}A怒日\n");
     }
 
     #[test]
