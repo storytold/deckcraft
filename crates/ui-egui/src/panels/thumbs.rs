@@ -11,7 +11,7 @@ use craft::ui::display::Divider;
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup, TileMark};
 use deckcraft_engine::Target;
 use egui::{Response, Ui};
@@ -255,9 +255,9 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
             }
         });
         // The registry's labels are the ribbon's ("Reset", the pane toggle); the slide menu names what they do to the slide.
-        let _ = MenuItem::command(CommandRef::new("slide.reset")).label(words.reset_slide.clone()).show(ui);
+        let _ = MenuItem::command(CommandRef::new("slide.reset")).label(tl!("Reset Slide")).show(ui);
         let pane = CommandRef::with_params("view.pane", json!({"pane": "background"}));
-        let _ = MenuItem::command(pane).label(words.format_background.clone()).show(ui);
+        let _ = MenuItem::command(pane).label(tl!("Format Background…")).show(ui);
         let label = if hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
         let _ = MenuItem::command(CommandRef::with_params("slide.hide", json!({"index": at}))).label(label).show(ui);
     });
@@ -278,15 +278,15 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
         menu = menu.anchor(anchor);
     }
     let out = menu.show(ui, |ui, cx| {
-        if MenuItem::new(words.rename_section.clone()).show(ui).ran {
+        if MenuItem::new(tl!("Rename Section…")).show(ui).ran {
             app.open_dialog("renameSection", json!({"index": at, "name": name}));
             cx.request_close();
         }
         for (label, id, params) in [
-            (words.remove_section.clone(), "section.remove", json!({"index": at})),
-            (words.remove_section_slides.clone(), "section.remove", json!({"index": at, "slides": true})),
-            (words.move_section_up.clone(), "section.move", json!({"index": at, "to": at.saturating_sub(1)})),
-            (words.move_section_down.clone(), "section.move", json!({"index": at, "to": at + 1})),
+            (Label::from(tl!("Remove Section")), "section.remove", json!({"index": at})),
+            (Label::from(tl!("Remove Section & Slides").replace('&', "&&")), "section.remove", json!({"index": at, "slides": true})),
+            (Label::from(tl!("Move Section Up")), "section.move", json!({"index": at, "to": at.saturating_sub(1)})),
+            (Label::from(tl!("Move Section Down")), "section.move", json!({"index": at, "to": at + 1})),
         ] {
             let _ = MenuItem::command(CommandRef::with_params(id, params)).label(label).show(ui);
         }
