@@ -107,6 +107,7 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
 
 /// Old widget helpers used by the Camera Format sections.
 pub(super) mod widgets {
+    #[allow(clippy::wildcard_imports)]
     use super::*;
 
     pub(super) struct PopupAnchor {
@@ -142,6 +143,7 @@ pub(super) mod widgets {
 /// which the contextual tab's own group body does not have; these draw the small local pickers
 /// the sections need and leave the shared galleries to their own tabs.
 pub(super) mod galleries {
+    #[allow(clippy::wildcard_imports)]
     use super::*;
 
     pub(super) fn shapes_gallery(ui: &mut Ui) -> Option<&'static str> {

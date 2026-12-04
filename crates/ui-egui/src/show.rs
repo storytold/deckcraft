@@ -30,6 +30,7 @@ impl InkMode {
         matches!(self, Self::Pen | Self::Highlighter)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn width_scale(self) -> f64 {
         if self == Self::Highlighter { 3.0 } else { 1.0 }
     }
@@ -130,6 +131,7 @@ pub struct Show {
     /// The colour the pen and highlighter draw with.
     ink_color: Rgba,
     /// The pen's width in slide points; the highlighter scales this by three.
+    #[allow(dead_code)]
     ink_width: f64,
     /// Ink with tool, colour and timestamp, kept for a recorded take.
     ink_strokes: Vec<InkStroke>,
@@ -518,15 +520,27 @@ impl Show {
     fn without_narration(&self, doc: &Presentation) -> bool {
         doc.show.without_narration && !self.recording_preview
     }
+    /// Whether hidden logic still has time-driven work and should keep requesting wake-ups.
+    pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
+        self.started
+            && !self.ended
+            && (self.state.playing
+                || self.trans.is_some()
+                || self.autoplay
+                || self.state.advance_after(doc).is_some()
+                || !self.pending_media.is_empty())
+    }
     /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
     fn keeps_recording(&self) -> bool {
         if self.recording_preview {
             return false;
         }
+
         self.rehearse || (self.record && self.capturing)
     }
 
     /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
+    #[allow(dead_code)]
     pub(crate) fn has_unsaved_take(&self) -> bool {
         if self.recording_preview {
             return false;
@@ -535,6 +549,7 @@ impl Show {
     }
 
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
+    #[allow(dead_code)]
     fn record_chrome(&self) -> bool {
         self.record && !self.recording_preview
     }
@@ -664,6 +679,7 @@ impl Show {
         }
     }
 
+    #[allow(dead_code)]
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
         if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
             return;
@@ -677,10 +693,12 @@ impl Show {
         self.laser_live.push((x, y, t_ms));
     }
 
+    #[allow(dead_code)]
     fn record_bar_hit(&self, ctx: &egui::Context) -> bool {
         ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.record_bar_hit_at(ctx, p))
     }
 
+    #[allow(dead_code)]
     fn record_bar_hit_at(&self, ctx: &egui::Context, pos: Pos2) -> bool {
         self.record_chrome() && self.record_view.chrome_contains(ctx.content_rect(), pos)
     }
@@ -1071,6 +1089,7 @@ fn saved_status(narr: bool, ink: bool, laser: bool) -> &'static str {
 }
 
 /// Queue the clip a slide starts with on a hidden logic pass.
+#[allow(dead_code)]
 pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     media::show_media(app, show, doc_uid, doc, now);
 }
@@ -1082,6 +1101,7 @@ pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, actio
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, action: &ShowAction) {
     before_slide_change_with(&mut app.services.mic, show, action);
 }
