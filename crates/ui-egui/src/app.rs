@@ -6,8 +6,8 @@ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
-    media, menus, preview, qat, ribbon, show, sorter, status, toast,
+    AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, camera, dialogs,
+    doc_window, json, media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
@@ -91,7 +91,7 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, camera_in, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -183,6 +183,7 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
+            camera: camera::CameraHost::new(camera_in),
             status: None,
             opening: None,
             fonts_noted: Default::default(),
@@ -385,6 +386,7 @@ impl SlideApp {
         }
         self.autosave_if_due(ctx);
         self.tick_media_clock(ctx);
+        self.tick_camera(ctx);
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();

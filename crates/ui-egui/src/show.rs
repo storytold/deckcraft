@@ -15,7 +15,7 @@ use crate::SlideApp;
 
 mod media;
 mod presenter;
-mod render;
+pub(crate) mod render;
 mod ui;
 mod zoom;
 
@@ -559,6 +559,18 @@ fn state_for(tl: &Timeline, id: ShapeId, step: usize, t: f64, plays: &[TriggerPl
             })
             .collect(),
     }
+}
+
+/// The show's animation state for a layer the UI paints itself (a live Cameo's camera) rather
+/// than the renderer, so both treat the shape the same way.
+pub(crate) fn live_state<'a>(
+    tl: &'a Timeline,
+    step: usize,
+    t: f64,
+    plays: &'a [TriggerPlay],
+    stamps: &'a [StepStamp],
+) -> impl Fn(ShapeId) -> ShapeState + 'a {
+    move |id| state_for(tl, id, step, t, plays, stamps)
 }
 
 /// Whether starting the show takes the whole screen. Reading view and "Browsed by an individual (window)" stay in the window.

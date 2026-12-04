@@ -1,6 +1,6 @@
 use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
 
-pub(super) fn render_threads() -> u16 {
+pub(crate) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
 }
 
@@ -70,7 +70,7 @@ pub(super) fn render_frame(
 /// Render only the slide's own shapes except `skip`, over transparency: what is stacked above a
 /// playing video, to be drawn over the video frame.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_overlay(
+pub(crate) fn render_overlay(
     doc: &Presentation,
     idx: usize,
     tl: Timeline,
@@ -108,16 +108,34 @@ pub(super) fn render_overlay(
 /// playing `videos` (that video, everything below it and the other videos). Empty when nothing
 /// is above a video: the video frame is then painted last.
 pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[ShapeId]) -> Vec<ShapeId> {
+    below_live(doc, idx, videos)
+}
+
+/// The shapes of slide `idx` to leave out when drawing what is stacked above the lowest of the
+/// `live` shapes — those the UI paints itself (a playing video's frame, a Cameo's camera): the
+/// shape itself, everything below it and the other live shapes. Empty when nothing is above a
+/// live shape: its frame is then painted last. A live shape nested in a group counts at its
+/// outermost group's position, and the whole group is skipped (the overlay paints after the
+/// frame, so nothing below the frame is lost).
+pub(crate) fn below_live(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec<ShapeId> {
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
-    let Some(first) = slide.shapes.iter().position(|s| videos.contains(&s.id)) else { return vec![] };
-    if slide.shapes.iter().skip(first + 1).all(|s| videos.contains(&s.id)) {
+    if live.is_empty() {
         return vec![];
     }
-    slide.shapes.iter().enumerate().filter(|(i, s)| *i <= first || videos.contains(&s.id)).map(|(_, s)| s.id).collect()
+    let subtree_live = |s: &deckcraft_model::Shape| {
+        let mut hits = false;
+        deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| hits |= live.contains(&sh.id));
+        hits
+    };
+    let Some(first) = slide.shapes.iter().position(subtree_live) else { return vec![] };
+    if slide.shapes.iter().skip(first + 1).all(|s| live.contains(&s.id) || subtree_live(s)) {
+        return vec![];
+    }
+    slide.shapes.iter().enumerate().filter(|(i, s)| *i <= first || live.contains(&s.id) || subtree_live(s)).map(|(_, s)| s.id).collect()
 }
 
 /// Media on slide `idx` hidden until it plays, as it is when the slide is entered.
-pub(super) fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
+pub(crate) fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
     crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hide_while_not_playing).map(|m| m.0).collect()
 }
 

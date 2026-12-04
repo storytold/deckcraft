@@ -21,6 +21,8 @@ mod audio;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod camera;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;
@@ -96,7 +98,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     .files(Arc::new(service))
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    (Platform { install, host, settings, intake: None, audio_out: None, camera_in: None, control: None, frame, at_exit }, panels)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
@@ -415,6 +417,15 @@ fn main() -> eframe::Result {
             // The output device clocks media; disabling audio leaves playback silent.
             platform.audio_out =
                 std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+            // The Cameo preview opens a camera only when the user asks for it. `DECKCRAFT_NO_CAMERA`
+            // keeps the backend out (headless runs, stores that prohibit camera access); off the
+            // desktop OSes there is no backend at all.
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            {
+                platform.camera_in = std::env::var_os("DECKCRAFT_NO_CAMERA")
+                    .is_none()
+                    .then(|| Box::new(camera::SystemCamera::default()) as Box<dyn deckcraft_media::camera::CameraIn>);
+            }
             let mut listening = None;
             if let Some(port) = control.port {
                 let token = control.server_token().unwrap_or_else(|error| {

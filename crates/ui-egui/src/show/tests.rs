@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{below_playing_video, render_frame};
+use super::render::{below_live, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -34,12 +34,104 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
     slide.shapes[1].kind = deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
     // Video in the middle: the shape above it is drawn over it.
-    assert_eq!(below_playing_video(&doc, 0, &[ids[1]]), vec![ids[0], ids[1]]);
+    assert_eq!(below_live(&doc, 0, &[ids[1]]), vec![ids[0], ids[1]]);
     // Video on top: nothing above it, the frame is painted last as before.
     std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.swap(1, 2);
-    assert!(below_playing_video(&doc, 0, &[ids[1]]).is_empty());
+    assert!(below_live(&doc, 0, &[ids[1]]).is_empty());
     // No video playing.
-    assert!(below_playing_video(&doc, 0, &[]).is_empty());
+    assert!(below_live(&doc, 0, &[]).is_empty());
+}
+
+/// #1837: a Cameo's live frame is composited where the Cameo sits in the stack, so a shape placed
+/// above it is drawn over the frame instead of being covered by it.
+#[test]
+fn shapes_above_a_cameo_are_the_overlay() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("insert.cameo", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let cameo = crate::camera::cameo_ids(&doc, 0);
+    assert_eq!(cameo.len(), 1);
+    // The Cameo is the topmost object: nothing is above it, so its frame is painted last.
+    assert!(below_live(&doc, 0, &cameo).is_empty());
+    let above = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 60.0, 60.0]})).unwrap();
+    let above = ShapeId(above["id"].as_u64().unwrap() as u32);
+    let doc = session.active().unwrap().doc.clone();
+    let skip = below_live(&doc, 0, &cameo);
+    assert!(!skip.contains(&above), "the shape above the Cameo goes into the overlay");
+    assert!(skip.contains(&cameo[0]), "the Cameo's own box is left to the camera layer");
+    assert_eq!(skip.len(), doc.slides[0].shapes.len() - 1, "everything at or below it is skipped");
+}
+
+/// A Cameo nested in a group counts at the group's stack position: a shape above the group goes
+/// into the overlay, and the group itself is skipped (its frame belongs to the camera layer).
+#[test]
+fn a_grouped_cameo_counts_at_its_group() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("insert.cameo", &json!({})).unwrap();
+    let cameo_doc = session.active().unwrap().doc.clone();
+    let cameo = crate::camera::cameo_ids(&cameo_doc, 0);
+    assert_eq!(cameo.len(), 1);
+    let _buddy = session.execute("shape.insert", &json!({"preset": "rect", "rect": [300.0, 300.0, 60.0, 60.0]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let ids: Vec<u32> = doc.slides[0].shapes.iter().map(|s| s.id.0).collect();
+    session.execute("arrange.group", &json!({"ids": ids})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].shapes.len(), 1, "the Cameo and its buddy are one group");
+    let group = doc.slides[0].shapes[0].id;
+    // No shape above the group: the frame is painted last.
+    assert!(below_live(&doc, 0, &cameo).is_empty());
+    let above = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 60.0, 60.0]})).unwrap();
+    let above = ShapeId(above["id"].as_u64().unwrap() as u32);
+    let doc = session.active().unwrap().doc.clone();
+    let skip = below_live(&doc, 0, &cameo);
+    assert!(skip.contains(&group), "the group holding the Cameo is left to the camera layer");
+    assert!(!skip.contains(&above), "the shape above the group goes into the overlay");
+}
+
+/// Two live Cameos with a shape between them: the middle slice covers the lower Cameo and what
+/// is below it while leaving the middle shape out, so the interleaved paint lands it between
+/// the two frames instead of above both.
+#[test]
+fn a_shape_between_two_cameos_lands_between_their_frames() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("insert.cameo", &json!({})).expect("first Cameo");
+    let bottom = crate::camera::cameo_ids(&session.active().unwrap().doc, 0);
+    assert_eq!(bottom.len(), 1);
+    let middle = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 60.0, 60.0]})).unwrap();
+    let middle = ShapeId(middle["id"].as_u64().unwrap() as u32);
+    session.execute("insert.cameo", &json!({})).expect("second Cameo");
+    let doc = session.active().unwrap().doc.clone();
+    let live: Vec<ShapeId> = crate::camera::cameo_ids(&doc, 0);
+    assert_eq!(live.len(), 2, "both Cameos paint a frame");
+    let (lower, upper) = (live[0], live[1]);
+    let lower_slice = below_live(&doc, 0, &[lower]);
+    assert!(lower_slice.contains(&lower), "the lower Cameo is left to the camera layer");
+    assert!(!lower_slice.contains(&middle), "the middle shape is not part of the lower slice");
+    assert!(!lower_slice.contains(&upper), "the upper Cameo is not part of the lower slice");
+    let full = below_live(&doc, 0, &live);
+    assert!(full.contains(&lower) && full.contains(&upper), "both frames are left to the camera layer");
+    assert!(!full.contains(&middle), "the middle shape paints over the frames");
+}
+
+/// A playing video stacked above an overlapping Cameo keeps its frame: the merged paint orders
+/// live layers by top-level stack position, so the video's slice leaves the Cameo's slice below
+/// it instead of painting the Cameo over the video.
+#[test]
+fn a_video_above_a_cameo_keeps_stack_order() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("insert.cameo", &json!({})).expect("Cameo");
+    let cameo = crate::camera::cameo_ids(&session.active().unwrap().doc, 0);
+    assert_eq!(cameo.len(), 1);
+    let above = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 60.0, 60.0]})).unwrap();
+    let above = ShapeId(above["id"].as_u64().unwrap() as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    slide.shapes.iter_mut().find(|s| s.id == above).expect("the top rect").kind =
+        deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
+    let cameo_slice = below_live(&doc, 0, &[cameo[0]]);
+    assert!(cameo_slice.contains(&cameo[0]), "the Cameo is left to the camera layer");
+    assert!(!cameo_slice.contains(&above), "the video above is not part of the Cameo's slice");
+    assert!(below_live(&doc, 0, &[cameo[0], above]).is_empty(), "nothing is above the topmost frame");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
@@ -489,11 +581,11 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     show.frames.run_inline(16);
     let enter = show.state.goto(&doc, 1);
     assert!(show.apply(enter, &doc, 1.0));
-    let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
@@ -575,7 +667,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     let old = *show.frames.current_texture().expect("the slide left is shown");
     let enter = show.state.goto(&doc, 1);
     assert_eq!(enter, ShowAction::Slide(1));
@@ -584,7 +676,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     assert_eq!(tr.from, Some(0));
     assert_eq!(show.frames.current_texture(), Some(&old), "the transition keeps the frame left on screen");
     assert_eq!(show.frames.shown_slide(), Some(0));
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.1, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.1, &[], room);
     let new = show.frames.current_texture().expect("the new slide has a frame");
     // Store pages share texture ids; a picture is its page and its place on it.
     assert_ne!(*new, old, "the new slide cannot overwrite the transition's old picture");
@@ -662,14 +754,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
     let mut show = Show::new(&doc, 0, false, false);
     initialize_inline_frames(&mut show, ctx, &h.state().host);
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     let a = show.state.next(&doc);
     assert_eq!(a, ShowAction::Slide(1));
     assert!(show.apply(a, &doc, 0.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
-    let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
     let a = show.state.prev(&doc);
     assert_eq!(a, ShowAction::Slide(0));
     assert!(show.apply(a, &doc, 1.0));
@@ -677,14 +769,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     assert_eq!((tr.kind.as_str(), tr.reverse, tr.from), ("push", true, Some(1)), "B's push, reversed, not A's fade");
 
     // Forward again: B's own transition, forward.
-    let _ = prepare(&mut show, &doc, &media, ctx, 2.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 2.0, &[], room);
     let a = show.state.next(&doc);
     assert!(show.apply(a, &doc, 2.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
     // A jump to an earlier slide is not Back: the slide's own transition plays.
-    let _ = prepare(&mut show, &doc, &media, ctx, 3.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 3.0, &[], room);
     let a = show.state.goto(&doc, 0);
     assert!(show.apply(a, &doc, 3.0));
     let tr = show.trans.as_ref().expect("A's fade plays");
@@ -1436,7 +1528,7 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))) };
+    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))), ..Services::default() };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);

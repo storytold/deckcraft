@@ -72,6 +72,7 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
             settings: craft::settings::Location::Memory,
             intake: None,
             audio_out: None,
+            camera_in: None,
             control: None,
             frame: craft::window::policy::Frame::Native,
             at_exit: None,
@@ -80,6 +81,8 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
         let mut app = SlideApp::new(&cc.egui_ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
         app.session = session;
         app.services = services;
+        // The scripted or real camera rides in the services the test passes.
+        app.camera = crate::camera::CameraHost::new(app.services.camera_in.take());
         let generation = app.catalog.generation().wrapping_add(1);
         app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
         app

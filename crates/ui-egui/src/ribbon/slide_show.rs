@@ -66,12 +66,16 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 /// Opens rehearsal recording and its help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    let camera_on = app.camera_preview_on();
+    let camera_available = app.camera_available();
+    let camera_status = app.camera_status_text();
+    let mut camera_state = camera_on;
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
-        Button::new("Cameo")
+        ToggleButton::new("Cameo".to_owned(), Bind::bound(&mut camera_state))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
-            .enabled(false)
-            .tooltip(TooltipSpec::new("Cameo").disabled_text("Camera capture is not available yet"))
+            .enabled(camera_available)
+            .tooltip(TooltipSpec::new(camera_status.clone()))
             .show(ui);
         Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
             .icon(Icon::PlayFromStart.id())
@@ -85,6 +89,9 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+    if camera_state != camera_on {
+        app.set_camera_preview(camera_state);
+    }
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new("Learn More").icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);

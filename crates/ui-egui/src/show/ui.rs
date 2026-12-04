@@ -405,7 +405,7 @@ fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid
     #[cfg(target_arch = "wasm32")]
     show.frames.run_inline(1);
     let room_px = (room.size() * ctx.pixels_per_point()).min(egui::Vec2::splat(texture_side(ctx) as f32));
-    frames::prepare(show, doc, &app.media, ctx, now, &gifs, room_px)
+    frames::prepare(show, doc, &app.media, &app.camera, ctx, now, &gifs, room_px)
 }
 
 fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {

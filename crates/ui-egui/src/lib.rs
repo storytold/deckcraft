@@ -13,6 +13,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 };
 
 pub mod backstage;
+pub mod camera;
 pub mod canvas;
 pub mod control;
 pub mod dialogs;
@@ -204,6 +205,8 @@ pub struct SlideApp {
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
+    /// The Cameo live preview: the injected camera session, its latest frame and texture.
+    pub camera: camera::CameraHost,
     /// A transient status message and its monotonic timestamp in milliseconds.
     pub status: Option<(String, f64)>,
     /// A presentation being read in the background.

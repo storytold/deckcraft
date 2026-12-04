@@ -18,19 +18,25 @@ fn screen_rect(space: &CanvasSpace, x: &Xfrm) -> Rect {
     Rect::from_min_max(space.view.to_screen(Point::new(x.x, x.y)), space.view.to_screen(Point::new(x.x + x.w, x.y + x.h)))
 }
 
-/// Appends live video frames to the slide picture's paint slot.
+/// Appends live video frames and Cameo camera frames, then the overlay of shapes stacked above
+/// them, to the slide picture's paint slot.
 pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) {
-    let Some(d) = app.session.active() else { return };
-    if d.selection.target != Target::Slides || !app.media.any_active() {
+    let Some((doc, slide, target)) = app.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.selection.target)) else { return };
+    if target != Target::Slides {
         return;
     }
     let mut shapes = Vec::new();
-    for (id, x, clip) in crate::media::slide_media(&d.doc, d.selection.slide) {
-        if clip.video {
-            crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
+    if app.media.any_active() {
+        for (id, x, clip) in crate::media::slide_media(&doc, slide) {
+            if clip.video {
+                crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
+            }
         }
     }
-    space.paint_picture(ui.ctx(), shapes);
+    shapes.extend(crate::camera::paint_preview(app, &space.view, ui.ctx()));
+    if !shapes.is_empty() {
+        space.paint_picture(ui.ctx(), shapes);
+    }
 }
 
 /// Hosts the selected or hovered clip's controls within the canvas clip.

@@ -12,6 +12,10 @@ pub struct Platform {
     pub intake: Option<craft::platform::open::FileIntake>,
     /// The platform audio output.
     pub audio_out: Option<Box<dyn deckcraft_media::AudioOut>>,
+    /// The Cameo live capture backend (Media Foundation, AVFoundation or V4L2); absent off the
+    /// desktop OSes, so the UI disables the camera buttons instead of offering one that always
+    /// reports `Unsupported`.
+    pub camera_in: Option<Box<dyn deckcraft_media::camera::CameraIn>>,
     /// The automation control channel.
     pub control: Option<craft::automation::control::ControlChannel>,
     /// The platform window frame policy.

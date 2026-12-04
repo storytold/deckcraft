@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod cameo;
 mod cfb;
 mod convert;
 mod xml;
@@ -111,6 +112,164 @@ fn preflight_slides(bytes: &[u8]) -> Result<Vec<String>, PptxError> {
         }
     }
     Ok(lost)
+}
+
+/// The Cameo markers of a package, read before `craft-pptx` (which models neither extension
+/// list) sees it.
+struct CameoRead {
+    /// The package with `r:embed` restored on the SVG-only blips a Cameo writes, so the importer
+    /// registers the placeholder as the picture's media. `None` when every blip was readable.
+    patched: Option<Vec<u8>>,
+    /// Per slide, in presentation order, the feed XML of each Cameo picture by shape id.
+    /// `craft-pptx` allocates its own slide ids on import, so the position is the only stable
+    /// key: `sldIdLst` order is the imported slide order.
+    feeds: Vec<Vec<(u32, String)>>,
+}
+
+/// Read the Cameo markers and make SVG-only Cameo blips readable.
+fn read_cameo(bytes: &[u8]) -> CameoRead {
+    let mut read = CameoRead { patched: None, feeds: Vec::new() };
+    let Ok(pkg) = craft_opc::Package::open(bytes, &craft_pptx::LIMITS) else { return read };
+    let root_rels = pkg.rels("");
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let pres_rels = pkg.rels(&pres_path);
+    let Some(pres_bytes) = pkg.get(&pres_path) else { return read };
+    let Ok(pres_el) = craft_drawingml::xmlx::parse(pres_bytes) else { return read };
+    let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else { return read };
+    let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for s in list.children(craft_xml::Local("sldId")) {
+        // One entry per listed slide, so a later slide's position stays its index (the importer
+        // allocates new slide ids, and a missing part still occupies its place).
+        let mut feeds = Vec::new();
+        let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
+            read.feeds.push(feeds);
+            continue;
+        };
+        let Some(part) = pkg.get(target) else {
+            read.feeds.push(feeds);
+            continue;
+        };
+        if let Ok(el) = craft_drawingml::xmlx::parse(part) {
+            for pic in el.find_all(craft_xml::Local("pic")) {
+                let nv = pic.child(craft_xml::Local("nvPicPr"));
+                let Some(spid) =
+                    nv.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|p| p.attr_local("id")).and_then(craft_xml::value::to_u32_lossy)
+                else {
+                    continue;
+                };
+                if let Some(props) = cameo::live_feed_props(nv.and_then(|n| n.child(craft_xml::Local("cNvPicPr")))) {
+                    feeds.push((spid, props.to_xml()));
+                }
+            }
+        }
+        read.feeds.push(feeds);
+        if let Ok(mut xml) = String::from_utf8(part.to_vec())
+            && add_svg_embeds(&mut xml)
+        {
+            patches.insert(target.to_string(), xml.into_bytes());
+        }
+    }
+    if patches.is_empty() {
+        return read;
+    }
+    let entries: Vec<(String, Vec<u8>)> = pkg
+        .names()
+        .filter_map(|name| {
+            let data = patches.remove(name).or_else(|| pkg.get(name).map(<[u8]>::to_vec))?;
+            Some((name.to_string(), data))
+        })
+        .collect();
+    read.patched = craft_opc::zip_entries(&entries).ok();
+    read
+}
+
+/// Give the SVG-only blips a Cameo writes an `r:embed` naming their `asvg:svgBlip`: the form the
+/// importer reads, and the one PowerPoint itself leaves off.
+fn add_svg_embeds(xml: &mut String) -> bool {
+    let mut changed = false;
+    let mut search = 0;
+    while let Some(rel) = xml[search..].find("<a:blip") {
+        let start = search + rel;
+        let Some(tag_end) = xml[start..].find('>').map(|i| start + i) else { break };
+        let head = &xml[start..=tag_end];
+        if head.ends_with("/>") || head.contains("r:embed=") || head.contains("r:link=") {
+            search = tag_end + 1;
+            continue;
+        }
+        let Some(close) = xml[tag_end..].find("</a:blip>").map(|i| tag_end + i) else { break };
+        let Some(rid) = cameo::svg_blip_embed(&xml[tag_end..close]).map(str::to_string) else {
+            search = close + "</a:blip>".len();
+            continue;
+        };
+        let attr = format!(r#" r:embed="{rid}""#);
+        xml.insert_str(tag_end, &attr);
+        changed = true;
+        search = tag_end + attr.len() + 1;
+    }
+    changed
+}
+
+/// Set the Cameo marker on the imported shapes whose picture carried it.
+fn apply_cameo(pres: &mut Presentation, feeds: &[Vec<(u32, String)>]) {
+    for (index, pics) in feeds.iter().enumerate() {
+        let Some(slide) = pres.slides.get_mut(index).map(std::sync::Arc::make_mut) else { continue };
+        for (spid, raw) in pics {
+            if let Some(s) = slide.shape_mut(deckcraft_model::ShapeId(*spid))
+                && matches!(s.kind, ShapeKind::Picture { .. })
+            {
+                s.cameo = Some(deckcraft_model::Cameo { live: true, raw: Some(raw.clone()), ..Default::default() });
+            }
+        }
+    }
+}
+
+/// The Cameo plans of a slide: shape id (`p:cNvPr` id), the feed to write, and whether the
+/// placeholder is the SVG form PowerPoint writes for a camera.
+type CameoPlan<'a> = Vec<(u32, Option<&'a str>, bool)>;
+
+fn collect_cameo_plans(p: &Presentation) -> Vec<CameoPlan<'_>> {
+    p.slides
+        .iter()
+        .map(|slide| {
+            let mut plans = Vec::new();
+            assign_spids(&slide.shapes, |spid, s| {
+                if let (Some(c), ShapeKind::Picture { fill }) = (&s.cameo, &s.kind) {
+                    // Linked media has no part inside the package: the raster blip's `r:link`
+                    // carries it, so no SVG blip is written.
+                    let svg = p.media(fill.media).is_some_and(|m| {
+                        let linked = m.data.is_empty() && m.link.is_some();
+                        !linked && (m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg"))
+                    });
+                    plans.push((spid, c.raw.as_deref(), svg));
+                }
+            });
+            plans
+        })
+        .collect()
+}
+
+fn patch_cameo_pics(xml_bytes: &[u8], plans: &[(u32, Option<&str>, bool)]) -> Vec<u8> {
+    let Ok(mut xml) = String::from_utf8(xml_bytes.to_vec()) else { return xml_bytes.to_vec() };
+    for &(spid, raw, svg) in plans {
+        let needle = format!(r#"<p:cNvPr id="{spid}""#);
+        let mut search_from = 0;
+        while let Some(rel) = xml[search_from..].find(&needle) {
+            let start = search_from + rel;
+            let after = start + needle.len();
+            let boundary_ok = xml.as_bytes().get(after).is_some_and(|b| matches!(b, b' ' | b'/' | b'>'));
+            if boundary_ok && matches!(owning_shape_end(&xml, start, after), Some((ShapeOwner::Pic, _))) {
+                if let Some((ShapeOwner::Pic, pic_end)) = owning_shape_end(&xml, start, after) {
+                    cameo::add_feed_ext(&mut xml, after, pic_end, raw);
+                }
+                if svg && let Some((ShapeOwner::Pic, pic_end)) = owning_shape_end(&xml, start, after) {
+                    cameo::to_svg_blip(&mut xml, after, pic_end);
+                }
+                break;
+            }
+            search_from = after;
+        }
+    }
+    xml.into_bytes()
 }
 
 fn has_unfolded_paragraph_builds(p: &Presentation) -> bool {
@@ -621,10 +780,20 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
-    preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    import_all(bytes).map(|(pres, _, _)| pres)
+}
+
+/// The shared import: preflight, the Cameo pre-pass, `craft-pptx`, and the post-passes.
+fn import_all(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
+    let mut missing = preflight_slides(bytes)?;
+    let cameo = read_cameo(bytes);
+    let src = cameo.patched.as_deref().unwrap_or(bytes);
+    let (p, lost, warnings) = craft_pptx::import_report(src, &DeckDefaults)?;
+    missing.extend(lost);
+    let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
-    Ok(pres)
+    apply_cameo(&mut pres, &cameo.feeds);
+    Ok((pres, missing, warnings))
 }
 
 /// [`import`], plus the part names of slides the file lists but that couldn't be read and were
@@ -638,12 +807,7 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// [`import_checked`], plus warnings for content cut to fit a limit (a table past the cell cap
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
-    let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
-    missing.extend(lost);
-    let mut pres = convert::pres_from_craft(p);
-    post_import_timing(bytes, &mut pres);
-    Ok((pres, missing, warnings))
+    import_all(bytes)
 }
 
 /// [`import`] with a lower presentation-wide chart point budget, so tests reach the over-budget
@@ -651,8 +815,11 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    let cameo = read_cameo(bytes);
+    let src = cameo.patched.as_deref().unwrap_or(bytes);
+    let mut pres = craft_pptx::import_with_chart_budget(src, &DeckDefaults, points).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
+    apply_cameo(&mut pres, &cameo.feeds);
     Ok(pres)
 }
 
@@ -951,7 +1118,11 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
+    let slide_cameos = collect_cameo_plans(p);
+    if slide_media.iter().all(Vec::is_empty)
+        && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
+        && slide_adjs.iter().all(Vec::is_empty)
+        && slide_cameos.iter().all(Vec::is_empty)
     {
         return Ok(bytes);
     }
@@ -968,8 +1139,9 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             let media = slide_media.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let cameos = slide_cameos.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
-            if media.is_empty() && !need_grp && adjs.is_empty() {
+            if media.is_empty() && !need_grp && adjs.is_empty() && cameos.is_empty() {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
@@ -983,6 +1155,9 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 }
                 if !adjs.is_empty() {
                     patched = patch_large_geom_adjs(&patched, adjs);
+                }
+                if !cameos.is_empty() {
+                    patched = patch_cameo_pics(&patched, cameos);
                 }
                 patches.insert(target.to_string(), patched);
             }

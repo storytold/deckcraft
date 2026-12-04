@@ -32,6 +32,8 @@ craft = { workspace = true, features = ["update"] }
 craft-update = { workspace = true }
 
 [dev-dependencies]
+# The scripted camera the UI tests inject through `Services.camera_in`.
+deckcraft-media = { workspace = true, features = ["test-util"] }
 craft = { workspace = true, features = ["screen-testing"] }
 eframe = { workspace = true }
 skrifa = { workspace = true }
