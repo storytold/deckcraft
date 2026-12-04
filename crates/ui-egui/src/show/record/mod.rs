@@ -372,6 +372,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
 }
 
 /// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
+#[allow(dead_code)]
 pub(super) fn notes_has_focus(ctx: &egui::Context) -> bool {
     notes::has_focus(ctx)
 }

@@ -62,6 +62,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 
 /// Start the automatic clips whose slide-start delay has come. Entries for a slide the show has
 /// left are dropped, so a pending start never fires late on another slide.
+#[allow(dead_code)]
 pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
@@ -353,7 +354,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        SlideApp::new(s, crate::Services::default())
+        crate::test_harness::test_app(s, crate::Services::default())
     }
 
     /// A delayed automatic clip waits for its delay instead of starting with the slide.

@@ -175,11 +175,11 @@ mod tests {
         let text_before = xfrm(h.state(), text);
         h.get_by_label("Size and Position…").click();
         h.run_steps(2);
-        let d = h.state().dialog.as_ref().expect("the dialog opened");
+        let d = h.state().dialogs.requests.first().expect("the dialog opened");
         assert_eq!(d.params.get("ids").and_then(|v| v.as_array()).map(|a| a.len()), Some(1), "the launcher names the Cameo");
         h.get_by_label("OK").click_accesskit();
         h.run_steps(3);
-        assert!(h.state().dialog.is_none(), "OK closes the dialog");
+        assert!(h.state().dialogs.requests.is_empty(), "OK closes the dialog");
         assert_eq!(xfrm(h.state(), text), text_before, "the text box is not one of the dialog's targets");
     }
 
@@ -188,7 +188,7 @@ mod tests {
         let (mut h, _) = cameo_app(1600.0);
         h.get_by_label("Size and Position…").click();
         h.run_steps(2);
-        let d = h.state().dialog.as_ref().expect("the dialog opened");
+        let d = h.state().dialogs.requests.first().expect("the dialog opened");
         assert_eq!(d.id, "sizePosition");
         assert_eq!(d.fields.get("lock").map(String::as_str), Some("1"));
     }

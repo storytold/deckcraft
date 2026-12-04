@@ -10,7 +10,7 @@ use deckcraft_media::MicIn;
 use deckcraft_model::ShapeKind;
 use serde_json::json;
 
-use crate::{Services, SlideApp};
+use crate::Services;
 
 use crate::record::{MAX_SECONDS, MAX_WAV_BYTES, MIN_SECONDS, Recorder, check, elapsed_text, encode, max_samples};
 
