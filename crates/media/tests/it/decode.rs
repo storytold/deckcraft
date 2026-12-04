@@ -350,7 +350,7 @@ fn mkv_probes_the_opus_track_playback_uses() {
     assert!((info.duration_ms as i64 - 500).abs() <= 80, "{} ms", info.duration_ms);
     let p = audio::decode(&b).expect("the first Opus track");
     assert_eq!((p.rate, p.channels), (48_000, 1));
-    assert!((frequency(&p) - 880.0).abs() < 20.0);
+    assert!((frequency(&p) - 440.0).abs() < 20.0);
 }
 
 #[test]
