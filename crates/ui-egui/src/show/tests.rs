@@ -1620,3 +1620,263 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
 }
+
+/// #975: wide, square, very tall and very wide slide shapes on narrow and wide windows: the strip always has room for
+/// the previous slide, the current one and five coming up, never more than the deck, and lines up on the previous slide
+/// unless that would leave it short at the end.
+#[test]
+fn the_slide_strip_fits_the_previous_and_current_slides_and_five_ahead() {
+    use super::strip::{AHEAD, MAX_CELLS, cells, first_for};
+    for aspect in [16.0 / 9.0, 1.0, 0.2, 8.0, crate::presenter_view::slide_aspect(f32::NAN)] {
+        for width in [300.0, 1100.0, 3800.0, 0.0, f32::NAN] {
+            let n = cells(width, 8.0, 128.0, aspect, 100);
+            assert!((AHEAD + 2..=MAX_CELLS).contains(&n), "aspect {aspect}, width {width}: {n} cells");
+        }
+        assert!(cells(3800.0, 8.0, 128.0, aspect, 100) >= cells(1100.0, 8.0, 128.0, aspect, 100), "a wider window shows no fewer slides");
+        assert_eq!(cells(1100.0, 8.0, 128.0, aspect, 3), 3, "a short deck shows all of its slides and no more");
+    }
+    assert_eq!(first_for(5, 20, 7), 4, "the previous slide comes first");
+    assert_eq!(first_for(0, 20, 7), 0);
+    assert_eq!(first_for(19, 20, 7), 13, "the end of the deck fills the strip");
+    assert_eq!(first_for(2, 3, 7), 0);
+}
+
+/// Presenter view (shown over the audience window here) on a deck of `slides` slides, from the first.
+fn strip_harness(slides: usize) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 1..slides {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    harness.state_mut().show = Some(Show::new(&doc, 0, false, true));
+    harness.run_steps(3);
+    harness
+}
+
+fn strip_show<'h>(harness: &'h egui_kittest::Harness<'static, SlideApp>) -> &'h Show {
+    harness.state().show.as_ref().unwrap()
+}
+
+/// #975: a click on a slide in the strip goes there; the scroll control moves the strip and leaves the show where it is,
+/// and once the show moves on the strip lines up with it again.
+#[test]
+fn the_presenter_strip_goes_to_a_clicked_slide_and_scrolls_through_the_deck() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(16);
+    assert!(harness.query_by_label("2").is_some(), "the strip shows the slides coming up");
+    harness.get_by_label("5").click();
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 4, "a click goes to that slide");
+    assert!(harness.query_by_label("4").is_some(), "the strip lines up on the previous slide");
+
+    harness.get_by_label("Scroll the slide strip").focus();
+    harness.run_steps(1);
+    harness.key_press(egui::Key::End);
+    harness.run_steps(3);
+    let show = strip_show(&harness);
+    assert_eq!(show.state.slide, 4, "scrolling the strip leaves the show where it is");
+    assert!(show.strip_first.is_some_and(|first| first > 3), "the strip moved toward the end: {:?}", show.strip_first);
+    assert!(harness.query_by_label("16").is_some(), "the last slide is in the strip");
+
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let mut show = harness.state_mut().show.take().unwrap();
+    let action = show.state.next(&doc);
+    show.apply(action, &doc, 0.0);
+    harness.state_mut().show = Some(show);
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).strip_first, None, "the show moved on: the strip follows it again");
+    assert!(harness.query_by_label("5").is_some() && harness.query_by_label("16").is_none());
+}
+
+/// #975: the Slide strip button hides the strip and brings it back, the choice outlasts the show, and
+/// `show.presenterStrip` sets it from automation, in a running show too.
+#[test]
+fn the_presenter_strip_can_be_turned_off_and_its_setting_outlasts_the_show() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    let current = |harness: &egui_kittest::Harness<'static, SlideApp>| harness.get_by_label("Current slide").rect();
+    assert!(harness.query_by_label("2").is_some(), "the strip starts on");
+    let with_strip = current(&harness);
+    harness.get_by_label("Slide strip").click();
+    harness.run_steps(3);
+    assert!(!strip_show(&harness).strip && harness.query_by_label("2").is_none(), "the button hides the strip");
+    assert!(!harness.state().ui.presenter_strip, "and the choice is kept for the next show");
+    let without = current(&harness);
+    assert!((with_strip.width() - without.width()).abs() < 1.0, "the current slide keeps its size: {with_strip:?} and {without:?}");
+
+    harness.state_mut().start_show(0, false);
+    assert!(!strip_show(&harness).strip, "a new show starts with the saved setting");
+    harness.state_mut().run("show.presenterStrip", json!({"on": true})).unwrap();
+    assert!(harness.state().ui.presenter_strip && strip_show(&harness).strip, "automation turns it on in the running show");
+    harness.state_mut().run("show.presenterStrip", json!({})).unwrap();
+    assert!(!harness.state().ui.presenter_strip, "no `on` toggles it");
+}
+
+/// #975: All slides in presenter view covers the strip, the bigger way to pick a slide; a pick there brings the strip
+/// back, lined up on the chosen slide.
+#[test]
+fn the_presenter_grid_covers_the_strip_until_a_slide_is_picked() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    assert!(harness.query_by_label("Scroll the slide strip").is_some());
+    harness.get_by_label("All slides").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Scroll the slide strip").is_none(), "the grid covers the strip");
+    harness.get_by_label("6").click();
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 5);
+    assert!(harness.query_by_label("Scroll the slide strip").is_some(), "the strip is back");
+    assert!(harness.query_by_label("5").is_some(), "lined up on the chosen slide");
+}
+
+/// #975: a slide clicked in the strip while All slides covers the audience screen closes that grid, as a pick in the grid
+/// does, so the audience sees the slide the presenter chose.
+#[test]
+fn a_strip_click_closes_all_slides_on_the_audience_screen() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    harness.state_mut().show.as_mut().unwrap().grid = true;
+    harness.run_steps(2);
+    harness.get_by_label("Strip slides").get_by_label("4").click();
+    harness.run_steps(3);
+    let show = strip_show(&harness);
+    assert_eq!(show.state.slide, 3, "the click goes to that slide");
+    assert!(!show.grid, "and the audience screen shows it, not the grid");
+}
+
+/// #975: after a click on a slide in the strip, the show's keys move through the show as in the rest of presenter view,
+/// instead of staying with the strip.
+#[test]
+fn the_show_keys_move_through_the_show_after_a_click_in_the_strip() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    harness.get_by_label("Strip slides").get_by_label("4").click();
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 3);
+    for (key, expect) in [(egui::Key::ArrowRight, 4), (egui::Key::PageDown, 5), (egui::Key::Space, 6), (egui::Key::ArrowLeft, 5)] {
+        harness.key_press(key);
+        harness.run_steps(3);
+        assert_eq!(strip_show(&harness).state.slide, expect, "{key:?} after a click in the strip");
+    }
+}
+
+/// #975: the wheel over the strip turns the page as it does over the audience window: one page a notch, down to the
+/// next slide and up to the previous one.
+#[test]
+fn the_wheel_over_the_strip_turns_the_page() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    let wheel = |harness: &mut egui_kittest::Harness<'static, SlideApp>, lines: f32| {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.run_steps(3);
+    };
+    let over = harness.get_by_label("Strip slides").rect().center();
+    harness.hover_at(over);
+    harness.run_steps(1);
+    wheel(&mut harness, -2.0);
+    assert_eq!(strip_show(&harness).state.slide, 2, "two notches down: two slides on");
+    wheel(&mut harness, 1.0);
+    assert_eq!(strip_show(&harness).state.slide, 1, "a notch up: one slide back");
+}
+
+/// #975: a drag on the strip's scroll control leaves the show's keys with the show once the button is let go.
+#[test]
+fn the_show_keys_move_through_the_show_after_dragging_the_scroll_control() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(16);
+    let bar = harness.get_by_label("Scroll the slide strip").rect();
+    harness.drag_at(bar.left_center() + vec2(4.0, 0.0));
+    harness.run_steps(1);
+    harness.hover_at(bar.right_center() - vec2(4.0, 0.0));
+    harness.run_steps(1);
+    harness.drop_at(bar.right_center() - vec2(4.0, 0.0));
+    harness.run_steps(3);
+    let show = strip_show(&harness);
+    assert!(show.strip_first.is_some_and(|first| first > 0), "the drag scrolled the strip: {:?}", show.strip_first);
+    assert_eq!(show.state.slide, 0, "and left the show where it was");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 1, "Right then goes to the next slide");
+}
+
+/// Presenter view on four slides, the second with notes far taller than the notes area.
+fn long_notes_harness() -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 1..4 {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    let long = (1..=80).map(|n| format!("Note line {n}")).collect::<Vec<_>>().join("\n");
+    session.execute("slide.notes", &json!({"index": 1, "text": long})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 1100.0)), |_| {});
+    harness.state_mut().show = Some(Show::new(&doc, 0, false, true));
+    harness.run_steps(3);
+    harness
+}
+
+fn wheel_at(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Pos2, lines: f32) {
+    harness.hover_at(at);
+    harness.run_steps(1);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(3);
+}
+
+/// #975: the strip stands on the bottom edge of presenter view; a slide with long notes does not move it.
+#[test]
+fn the_strip_stays_on_the_bottom_edge_whatever_the_notes() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = long_notes_harness();
+    let strip = |harness: &egui_kittest::Harness<'static, SlideApp>| harness.get_by_label("Strip slides").rect();
+    let short = strip(&harness);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 1);
+    let long = strip(&harness);
+    assert!((short.top() - long.top()).abs() < 1.0, "the strip moved with the notes: {short:?} and {long:?}");
+    assert!(short.top() > 1100.0 * 0.6, "the strip is in the bottom part of the window: {short:?}");
+}
+
+/// #975: the wheel turns the page anywhere in presenter view, as over the audience window, except over notes long
+/// enough to scroll, which it scrolls.
+#[test]
+fn the_wheel_turns_the_page_anywhere_in_presenter_view_but_long_notes() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = long_notes_harness();
+    let notes_text = |harness: &egui_kittest::Harness<'static, SlideApp>| {
+        harness.query_all_by_label("Notes").map(|node| node.rect()).max_by(|a, b| a.height().total_cmp(&b.height())).expect("the notes")
+    };
+    let current = harness.get_by_label("Current slide").rect().center();
+    // Just inside the top of the notes text: long notes run on far below the window.
+    let short = notes_text(&harness);
+    wheel_at(&mut harness, pos2(short.center().x, short.top() + 20.0), -1.0);
+    assert_eq!(strip_show(&harness).state.slide, 1, "over notes that fit, the wheel turns the page");
+    wheel_at(&mut harness, current, 1.0);
+    assert_eq!(strip_show(&harness).state.slide, 0, "a notch up over the current slide: back");
+    wheel_at(&mut harness, current, -1.0);
+    assert_eq!(strip_show(&harness).state.slide, 1, "a notch down over the current slide: the next slide");
+    let long = notes_text(&harness);
+    wheel_at(&mut harness, pos2(long.center().x, long.top() + 20.0), -1.0);
+    assert_eq!(strip_show(&harness).state.slide, 1, "over notes that scroll, the wheel scrolls them");
+}

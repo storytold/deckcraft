@@ -80,6 +80,13 @@ pub struct Show {
     timer: PresenterTimer,
     /// Speaker-notes size in presenter view, in points.
     notes_px: f32,
+    /// The slide strip along the bottom of presenter view (#975).
+    pub strip: bool,
+    /// The strip's first slide once its scroll control moved it; `None` lines it up with the show (the previous slide
+    /// first).
+    strip_first: Option<usize>,
+    /// The slide the strip was last lined up for: when the show moves on, the strip follows it again.
+    strip_for: usize,
     timings: Vec<(usize, f64)>,
     last_move: f64,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
@@ -235,6 +242,9 @@ impl Show {
             show_start: 0.0,
             timer: PresenterTimer::start(0.0),
             notes_px: NOTES_DEFAULT,
+            strip: true,
+            strip_first: None,
+            strip_for: 0,
             timings: vec![],
             last_move: 0.0,
             wheel_carry: 0.0,
@@ -731,6 +741,8 @@ pub(crate) mod bars;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
+pub(crate) mod page_wheel;
+pub(crate) mod strip;
 pub(crate) mod tool;
 
 /// The show command scope shared with the browser presenter shell.
