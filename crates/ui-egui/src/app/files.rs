@@ -310,6 +310,9 @@ impl SlideApp {
     }
 
     pub fn open_path(&mut self, path: &str) -> Result<(), String> {
+        if self.show_if_open(path) {
+            return Ok(());
+        }
         let files = self.host.files();
         let loaded = deckcraft_engine::cmd::file::read_presentation_file_with(
             path,
