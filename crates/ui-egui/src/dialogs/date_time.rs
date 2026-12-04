@@ -41,7 +41,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
     HostedParamDialog::new(ctx, "dateTime", DialogFields::new(), |fields| {
         let params = vec![
             // A Word keeps its colon: the list's heading reads "Available formats:", as production's does.
-            Param::custom("format", Word::plain("Available formats:"), |ui, fields, _| {
+            Param::custom("format", Word::plain(tl!("Available formats:")), |ui, fields, _| {
                 let language = fields.text("language").unwrap_or("en-US");
                 let rows = date_rows(language);
                 if !rows.iter().any(|(kind, _)| Some(*kind) == fields.text("format"))
@@ -77,19 +77,19 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             .opens_with("datetime1"),
             Param::new(
                 "language",
-                "Language",
+                tl!("Language"),
                 ParamKind::choice(DATE_LANGS.iter().map(|(tag, name)| ((*tag).into(), (*name).into())).collect(), Some("en-US".into())),
             ),
             // PLAN: plan error: no secondary-text note row in ParamKind
             Param::read_only_text(
                 "language_note",
                 "",
-                "English and Japanese list their own date and time forms. Other languages list the numeric date and the 24-hour time.",
+                tl!("English and Japanese list their own date and time forms. Other languages list the numeric date and the 24-hour time."),
             )
             .full_width(),
-            Param::new("update", "Update automatically", ParamKind::bool(true)),
+            Param::new("update", tl!("Update automatically"), ParamKind::bool(true)),
         ];
-        ParamDialog::new("dateTime", "Date and Time", params).layout(ParamLayout::Document).values(Bind::bound(fields))
+        ParamDialog::new("dateTime", tl!("Date and Time"), params).layout(ParamLayout::Document).values(Bind::bound(fields))
     })
 }
 

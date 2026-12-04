@@ -3,6 +3,7 @@ use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 
@@ -73,6 +74,13 @@ impl SlideApp {
             self.slide_reveal = d.current_slide().map(|slide| slide.id);
         }
         r
+    }
+
+    /// The `language` setting, the language the interface is drawn in, and every one it can be
+    /// (`app.language`).
+    fn language_state(&self) -> Value {
+        let available: Vec<Value> = i18n::Lang::all().map(|l| json!({"code": l.code(), "name": l.name()})).collect();
+        json!({"language": self.ui.language, "current": i18n::Lang::from_pref(&self.ui.language).code(), "available": available})
     }
 
     fn flag(&mut self, params: &Value, cur: bool) -> bool {
@@ -292,6 +300,16 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.language" => {
+                if let Some(v) = p.get("language") {
+                    let code = v.as_str().and_then(i18n::normalize_pref).ok_or_else(|| {
+                        let offered: Vec<&str> = std::iter::once(i18n::AUTO).chain(i18n::Lang::all().map(i18n::Lang::code)).collect();
+                        format!("`language` must be one of {}", offered.join(", "))
+                    })?;
+                    self.ui.language = code.to_string();
+                }
+                return Ok(self.language_state());
+            }
             "app.openDialog" => self.pick_and_open(),
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;

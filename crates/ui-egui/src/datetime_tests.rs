@@ -136,9 +136,7 @@ fn cancel_closes_the_dialog_without_a_date() {
     h.state_mut().run("insert.dateTime", json!({})).unwrap();
     h.run_steps(2);
     assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "dateTime"));
-    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Date and Time")
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
-        .click();
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Date and Time").get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
     h.run_steps(2);
     assert!(crate::dialogs::open_keys(&h.ctx).is_empty());
     assert!(date_run(&h).is_none());
