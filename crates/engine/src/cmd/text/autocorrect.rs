@@ -221,6 +221,16 @@ pub struct AutoList {
     revision: u64,
 }
 
+impl AutoList {
+    /// A failed command that put the presentation back as it was at revision `from` gave it the
+    /// new revision `to`: a list started at `from` can still be undone.
+    pub(crate) fn restamp(&mut self, from: u64, to: u64) {
+        if self.revision == from {
+            self.revision = to;
+        }
+    }
+}
+
 /// The list a paragraph that starts with `lead` and a space or tab becomes, as the command and
 /// parameters that make it: `*` •, `-` or `–` –, `--` or `—` ■, `>` ➢, `<>` ◆, and the numbering
 /// styles `1.`, `1)`, `I.`, `i.`, `A.`, `a.` and `a)`.

@@ -5448,6 +5448,19 @@ fn autoformat_starts_bulleted_and_numbered_lists_as_you_type() {
     assert_eq!(para(&s), ("* ".to_string(), none.clone()));
     s.execute("text.insert", &json!({"text": "x"})).unwrap();
     assert_eq!(para(&s), ("* x".to_string(), none.clone()));
+    // A batch whose Backspace step undoes the list and whose later step fails changes nothing,
+    // so the next Backspace still puts the lead and the space back.
+    assert_eq!(typed(&mut s, "*"), ("*".to_string(), none.clone()));
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(para(&s), (String::new(), ch("•")));
+    let steps = json!({"commands": [
+        {"command": "text.delete", "params": {"dir": "backward"}},
+        {"command": "text.insert", "params": {}},
+    ]});
+    assert!(s.execute("edit.batch", &steps).is_err());
+    assert_eq!(para(&s), (String::new(), ch("•")));
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    assert_eq!(para(&s), ("* ".to_string(), none.clone()));
     // After anything else Backspace deletes as usual.
     assert_eq!(typed(&mut s, "1. xy"), ("xy".to_string(), num("arabicPeriod")));
     s.execute("text.delete", &json!({"dir": "backward"})).unwrap();

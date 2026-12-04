@@ -84,9 +84,13 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "batch",
             "Run several commands",
-            "Run commands in order; stops at the first error unless keepGoing. Returns each result.",
+            "Run commands in order; stops at the first error unless keepGoing. Returns each result. With atomic, every change to the presentation is made or none, as one undo step. A shape.rotate gesture open before an atomic batch that one of its commands ends keeps its own undo step, before the batch's. An atomic batch also fails when a shape.rotate gesture one of its commands started is still open after the last one (end it in the batch with gesture: end). A failing atomic batch also puts back the selection, the default shape look, the Format and Animation Painters, whether a shape.rotate gesture is open, the AutoCorrect options, which GIFs are paused and Edit Points, and drops the dialogs, panes and playback its commands asked for; some state is not rolled back, such as the clipboard (edit.copy, edit.cut) and the user dictionary (review.addToDictionary).",
             obj(
-                json!({"commands": {"type": "array", "items": obj(json!({"command": string("id"), "params": {"type": "object"}}), &["command"])}, "keepGoing": boolean("Continue after errors")}),
+                json!({
+                    "commands": {"type": "array", "items": obj(json!({"command": string("id"), "params": {"type": "object"}}), &["command"])},
+                    "keepGoing": boolean("Continue after errors"),
+                    "atomic": boolean("All or nothing (command edit.batch): when one command fails, none of them changes the presentation; one undo undoes them all. Not with keepGoing")
+                }),
                 &["commands"],
             ),
             false,
@@ -359,9 +363,48 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "batch" => {
             use crate::server::{MAX_BATCH_BYTES, MAX_BATCH_ITEMS};
             let keep = a.get("keepGoing").and_then(Value::as_bool).unwrap_or(false);
+            // An `atomic` that is not a boolean is refused: read as false, it would keep the
+            // changes made before a failing command.
+            let atomic = match a.get("atomic") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(v)) => *v,
+                Some(v) => {
+                    let kind = match v {
+                        Value::String(_) => "a string",
+                        Value::Number(_) => "a number",
+                        Value::Array(_) => "a list",
+                        _ => "an object",
+                    };
+                    return ToolResult::error(format!("batch: `atomic` takes true or false, not {kind}; no command ran"));
+                }
+            };
             let commands = a.get("commands").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             if commands.len() > MAX_BATCH_ITEMS {
                 return ToolResult::error(format!("a batch holds at most {MAX_BATCH_ITEMS} commands"));
+            }
+            if atomic {
+                if keep {
+                    return ToolResult::error(
+                        "`atomic` and `keepGoing` together: an atomic batch stops at the first error and leaves the presentation as it was",
+                    );
+                }
+                let raw = a.get("commands").cloned().unwrap_or_else(|| json!([]));
+                return match exec(b, "edit.batch", json!({"commands": raw})) {
+                    Ok(v) => {
+                        let steps = v.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+                        let out: Vec<Value> = steps
+                            .into_iter()
+                            .map(|r| json!({"command": r.get("command").cloned().unwrap_or(Value::Null), "ok": true, "result": r.get("result").cloned().unwrap_or(Value::Null)}))
+                            .collect();
+                        let reply = ToolResult::json(&Value::Array(out));
+                        let text = reply.content[0]["text"].as_str().unwrap_or_default();
+                        if json!(text).to_string().len() > MAX_BATCH_BYTES {
+                            return ToolResult::error("the batch's results passed 64 MiB; nothing is returned");
+                        }
+                        reply
+                    }
+                    Err(e) => ToolResult::error(e),
+                };
             }
             let mut out = vec![];
             let mut used = 0usize;
