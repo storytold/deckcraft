@@ -506,14 +506,41 @@ pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize
 /// plays in its frame): (id, box in slide points, clip).
 pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
-    s.shapes
-        .iter()
-        .filter_map(|sh| match (&sh.kind, sh.xfrm) {
-            (ShapeKind::Media(m), Some(x)) => Some((sh.id, x, m.clone())),
-            (ShapeKind::Picture { .. }, Some(x)) => cameo_clip(sh).map(|c| (sh.id, x, c)),
-            _ => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    collect_media(&s.shapes, deckcraft_geom::Affine::IDENTITY, &mut out);
+    out
+}
+
+/// Media shapes and recorded Cameos at any nesting depth, in paint order, with the group chain's
+/// transform applied: a grouped Cameo still enters with its slide, takes its click where it is
+/// topmost, and paints in the box the group draws — the poster no longer sits there unplayed.
+fn collect_media(shapes: &[Shape], parent: deckcraft_geom::Affine, out: &mut Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)>) {
+    if out.len() >= 10_000 {
+        return;
+    }
+    for sh in shapes {
+        match (&sh.kind, sh.xfrm) {
+            (ShapeKind::Media(m), Some(x)) => out.push((sh.id, map_xfrm(parent, x), m.clone())),
+            (ShapeKind::Picture { .. }, Some(x)) => {
+                if let Some(c) = cameo_clip(sh) {
+                    out.push((sh.id, map_xfrm(parent, x), c));
+                }
+            }
+            (ShapeKind::Group { children, child }, gx) => {
+                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                let base = parent * deckcraft_geom::group_child_affine(&gx.unwrap_or_default(), ch);
+                collect_media(children, base, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A shape's frame in slide points: the box its group chain draws it in. The shape's own turn and
+/// flips are kept; a group's turn shows up through the mapped corners.
+fn map_xfrm(parent: deckcraft_geom::Affine, x: deckcraft_geom::Xfrm) -> deckcraft_geom::Xfrm {
+    let r = parent.transform_rect_bbox(deckcraft_geom::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h));
+    deckcraft_geom::Xfrm { x: r.x0, y: r.y0, w: r.width(), h: r.height(), rot: x.rot, flip_h: x.flip_h, flip_v: x.flip_v }
 }
 
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
@@ -880,6 +907,34 @@ mod tests {
             ..Default::default()
         });
         (doc, id, media)
+    }
+
+    /// A recorded Cameo inside a group (translated at first, then the group scaled 2x): the
+    /// playback list carries it with the box the group actually draws it in, so the show starts
+    /// it on slide entry and frames it there instead of leaving the poster on screen.
+    #[test]
+    fn a_recorded_cameo_inside_a_group_plays_in_the_groups_box() {
+        let (doc, id, _) = cameo_deck(false, true);
+        let inner = doc.slides[0].shape(id).expect("cameo").clone();
+        let build = |gx: Xfrm, ch: Xfrm| {
+            let mut doc = Presentation::default();
+            std::sync::Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: ShapeId(77),
+                xfrm: Some(gx),
+                kind: ShapeKind::Group { children: vec![inner.clone()], child: ch },
+                ..Default::default()
+            }];
+            doc
+        };
+        // Child space equals the placed box: pure translation by the group's position.
+        let moved = build(Xfrm::new(100.0, 100.0, 240.0, 200.0), Xfrm::new(0.0, 0.0, 240.0, 200.0));
+        let (_mid, x, clip) = slide_media(&moved, 0).into_iter().find(|(i, _, _)| *i == id).expect("the nested Cameo is listed");
+        assert!(clip.video && clip.autoplay, "the recorded take enters with its slide");
+        assert_eq!((x.x, x.y, x.w, x.h), (110.0, 120.0, 120.0, 100.0), "translated by the group");
+        // The same group placed twice as wide: the clip's box scales with it.
+        let scaled = build(Xfrm::new(100.0, 100.0, 480.0, 400.0), Xfrm::new(0.0, 0.0, 240.0, 200.0));
+        let (_, x, _) = slide_media(&scaled, 0).into_iter().find(|(i, _, _)| *i == id).expect("the scaled Cameo is listed");
+        assert_eq!((x.x, x.y, x.w, x.h), (120.0, 140.0, 240.0, 200.0), "scaled 2x with the group");
     }
 
     #[test]

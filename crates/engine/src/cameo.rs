@@ -69,9 +69,13 @@ pub struct CameoRun {
     /// up by encoding. A queue, not one slot: two slides can change faster than a close completes.
     closing: VecDeque<Closing>,
     slide: Option<usize>,
+    /// Counts takes: bumped whenever a recorder starts, so a slide revisited keeps its newest
+    /// successfully sealed clip even when an older, longer take seals later.
+    take: u64,
+    rec_take: u64,
     status: CameoStatus,
     reason: Option<String>,
-    clips: Vec<(usize, CameoClip)>,
+    clips: Vec<(usize, u64, CameoClip)>,
     bytes: usize,
     qp: u8,
 }
@@ -80,6 +84,7 @@ pub struct CameoRun {
 /// show time it was closed at (both fixed, so the passes finish the same clip).
 struct Closing {
     slide: Option<usize>,
+    take: u64,
     rec: CameoRecorder,
     at: u64,
 }
@@ -112,6 +117,8 @@ impl CameoRun {
             session: None,
             recorder: None,
             closing: VecDeque::new(),
+            take: 0,
+            rec_take: 0,
             slide: None,
             status: CameoStatus::NoCamera,
             reason: None,
@@ -136,7 +143,7 @@ impl CameoRun {
         self.reason.as_deref()
     }
 
-    pub fn clips(&self) -> &[(usize, CameoClip)] {
+    pub fn clips(&self) -> &[(usize, u64, CameoClip)] {
         &self.clips
     }
 
@@ -153,6 +160,8 @@ impl CameoRun {
         }
         match CameoRecorder::new(target, 15, self.qp, now_ms) {
             Ok(rec) => {
+                self.take += 1;
+                self.rec_take = self.take;
                 self.recorder = Some(rec);
                 self.slide = Some(slide);
                 self.status = CameoStatus::Recording;
@@ -171,8 +180,10 @@ impl CameoRun {
     /// camera queued; the rest is caught up by later passes.
     pub fn poll(&mut self, now_ms: u64) {
         // A clip that left its slide still owing samples is finished here, a budget per pass, so
-        // the slide change that started it never paid for the whole gap.
-        self.step_closing();
+        // the slide change that started it never paid for the whole gap. One budget is shared
+        // with the active recording below: a pass never encodes more than the hook promises.
+        let mut budget = deckcraft_media::MAX_SAMPLES_PER_CALL;
+        self.step_closing(&mut budget);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -204,8 +215,9 @@ impl CameoRun {
             }
         }
         if lost.is_none()
+            && budget > 0
             && let Some(rec) = &mut self.recorder
-            && let Err(e) = rec.tick(deckcraft_media::MAX_SAMPLES_PER_CALL)
+            && let Err(e) = rec.tick(budget)
         {
             lost = Some(CameraError::Backend(e.to_string()));
         }
@@ -243,12 +255,25 @@ impl CameoRun {
     /// Close the current slide, stop the camera, and return every clip in slide order. The show is
     /// over, so whatever samples a pending close still owes are written here.
     pub fn finish(&mut self, now_ms: u64) -> Vec<(usize, CameoClip)> {
+        self.finish_takes(now_ms).into_iter().map(|(slide, _, clip)| (slide, clip)).collect()
+    }
+
+    /// Every pending close is written out first, then the takes are ordered by slide and take:
+    /// when a slide has several, only the newest successfully sealed one is committed.
+    fn finish_takes(&mut self, now_ms: u64) -> Vec<(usize, u64, CameoClip)> {
         self.close(now_ms);
         self.drain_closing();
         self.stop_camera();
         let mut clips = std::mem::take(&mut self.clips);
-        clips.sort_by_key(|(slide, _)| *slide);
-        clips
+        clips.sort_by_key(|(slide, take, _)| (*slide, *take));
+        let mut out: Vec<(usize, u64, CameoClip)> = Vec::new();
+        for (slide, take, clip) in clips {
+            match out.last_mut() {
+                Some(last) if last.0 == slide => *last = (slide, take, clip),
+                _ => out.push((slide, take, clip)),
+            }
+        }
+        out
     }
 
     /// Execute `show.cameo` for every finished clip, through the byte path (no base64/JSON).
@@ -257,10 +282,10 @@ impl CameoRun {
     /// report or retry it, and appears in the report with its slide index and error. `Err` is
     /// returned only when nothing committed at all.
     pub fn commit(&mut self, s: &mut Session, now_ms: u64) -> Result<CommitReport> {
-        let clips = self.finish(now_ms);
+        let clips = self.finish_takes(now_ms);
         let mut report = CommitReport::default();
         let mut first_err = None;
-        for (slide, clip) in clips {
+        for (slide, take, clip) in clips {
             let CameoClip { mp4, width, height, duration_ms, frames } = clip;
             let bytes: deckcraft_media::Bytes = Arc::new(mp4);
             let recorded = crate::cmd::camera::Recorded {
@@ -287,7 +312,7 @@ impl CameoRun {
                         Ok(v) => v,
                         Err(shared) => (*shared).clone(),
                     };
-                    self.clips.push((slide, CameoClip { mp4, width, height, duration_ms, frames }));
+                    self.clips.push((slide, take, CameoClip { mp4, width, height, duration_ms, frames }));
                     first_err.get_or_insert(e);
                 }
             }
@@ -310,33 +335,46 @@ impl CameoRun {
     fn close(&mut self, now_ms: u64) {
         let Some(rec) = self.recorder.take() else { return };
         let slide = self.slide.take();
-        self.seal(slide, rec, now_ms);
+        let take = self.rec_take;
+        let mut budget = deckcraft_media::MAX_SAMPLES_PER_CALL;
+        self.seal(slide, take, rec, now_ms, &mut budget);
     }
 
-    fn seal(&mut self, slide: Option<usize>, rec: CameoRecorder, now_ms: u64) {
-        match rec.seal(now_ms, deckcraft_media::MAX_SAMPLES_PER_CALL) {
-            Ok(Seal::Done(clip)) => self.keep(slide, clip),
-            Ok(Seal::Pending(rec)) => self.closing.push_back(Closing { slide, rec, at: now_ms }),
+    /// Seal one recorder, charging what it encoded against `budget` (the pass's remaining
+    /// samples), so a pending close and the active clip share one budget per host pass.
+    fn seal(&mut self, slide: Option<usize>, take: u64, rec: CameoRecorder, now_ms: u64, budget: &mut u64) {
+        let cap = (*budget).min(deckcraft_media::MAX_SAMPLES_PER_CALL);
+        let before = rec.frames();
+        match rec.seal(now_ms, cap) {
+            Ok(Seal::Done(clip)) => {
+                *budget = budget.saturating_sub(clip.frames.saturating_sub(before));
+                self.keep(slide, take, clip);
+            }
+            Ok(Seal::Pending(rec)) => {
+                *budget = budget.saturating_sub(rec.frames().saturating_sub(before));
+                self.closing.push_back(Closing { slide, take, rec, at: now_ms });
+            }
             Err(e) => self.reject(e),
         }
     }
 
-    /// Finish the oldest pending close, one budget.
-    fn step_closing(&mut self) {
-        if let Some(Closing { slide, rec, at }) = self.closing.pop_front() {
-            self.seal(slide, rec, at);
+    /// Finish the oldest pending close, from the pass's remaining budget.
+    fn step_closing(&mut self, budget: &mut u64) {
+        if let Some(Closing { slide, take, rec, at }) = self.closing.pop_front() {
+            self.seal(slide, take, rec, at, budget);
         }
     }
 
-    /// Write whatever the pending closes still owe; the clips belong to the show that just ended.
+    /// Write whatever the pending closes still owe; the clips belong to the show that just ended,
+    /// so there is no further recording to share the encoding with.
     fn drain_closing(&mut self) {
         while !self.closing.is_empty() {
-            self.step_closing();
+            self.step_closing(&mut u64::MAX);
         }
     }
 
     /// Keep a finished clip, unless the show's total is full.
-    fn keep(&mut self, slide: Option<usize>, clip: CameoClip) {
+    fn keep(&mut self, slide: Option<usize>, take: u64, clip: CameoClip) {
         let total = self.bytes.saturating_add(clip.mp4.len());
         if total > MAX_TOTAL_BYTES {
             self.status = CameoStatus::Capped;
@@ -347,7 +385,7 @@ impl CameoRun {
         }
         self.bytes = total;
         if let Some(slide) = slide {
-            self.clips.push((slide, clip));
+            self.clips.push((slide, take, clip));
         }
     }
 
@@ -651,12 +689,12 @@ mod tests {
     fn a_failed_clip_stays_for_the_host_instead_of_being_dropped() {
         let mut s = Session::with_new();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(0, small_clip()), (1, small_clip())];
+        run.clips = vec![(0, 1, small_clip()), (1, 2, small_clip())];
         let report = run.commit(&mut s, 0).expect("the clip that fits its slide commits");
         assert_eq!(report.committed, vec![0]);
         assert_eq!(report.failed.iter().map(|(sl, _)| *sl).collect::<Vec<_>>(), vec![1], "the rejected slide and its error are reported");
         assert!(report.failed[0].1.contains("no slide 2"), "the report carries the command's own reason: {}", report.failed[0].1);
-        assert_eq!(run.clips().iter().map(|(sl, _)| *sl).collect::<Vec<_>>(), vec![1], "the rejected clip is kept");
+        assert_eq!(run.clips().iter().map(|(sl, ..)| *sl).collect::<Vec<_>>(), vec![1], "the rejected clip is kept");
         // A kept clip can be retried once its slide exists.
         let mut s = Session::with_new();
         s.execute("slide.new", &json!({})).expect("slide");
@@ -669,7 +707,7 @@ mod tests {
     fn when_every_clip_fails_commit_is_an_error_and_none_is_dropped() {
         let mut s = Session::with_new();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(42, small_clip()), (43, small_clip())];
+        run.clips = vec![(42, 1, small_clip()), (43, 2, small_clip())];
         assert!(run.commit(&mut s, 0).is_err(), "nothing committed is an error");
         assert_eq!(run.clips().len(), 2, "both clips stay for a retry");
         assert!(s.take_staged_cameo().is_none(), "a refused clip is not left staged in the session");
@@ -699,7 +737,7 @@ mod tests {
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 40.0, 40.0]})).expect("rect");
         let before = s.doc().expect("doc").doc.slides[1].shapes.len();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(1, small_clip())];
+        run.clips = vec![(1, 3, small_clip())];
         let report = run.commit(&mut s, 0).expect("commit through the command");
         assert_eq!(report.committed, vec![1]);
         assert_eq!(s.doc().expect("doc").doc.slides[1].shapes.len(), before + 1, "the Cameo is on the slide");
@@ -806,5 +844,55 @@ mod tests {
         run.poll(4_000);
         let after = run.recorder.as_ref().map(CameoRecorder::frames).unwrap_or(0);
         assert!(after > deckcraft_media::MAX_SAMPLES_PER_CALL, "the next pass catches up, got {after}");
+    }
+
+    /// A pending close and the clip being recorded share one encoding budget: a pass that owes
+    /// pictures on both sides never encodes more than the hook promises.
+    #[test]
+    fn a_pass_splits_its_budget_between_a_pending_close_and_the_active_clip() {
+        let (camera, events, _) = fake();
+        let mut run = CameoRun::start(Some(camera), &CameraConfig::default());
+        run.enter_slide(0, (32, 32), 0);
+        for i in 0..40u64 {
+            send(&events, CameraEvent::Frame(frame(i, 32, 32)));
+        }
+        run.poll(2_000);
+        // Leave slide 0 with a long gap owed, so its close stays pending for passes to come.
+        run.leave_slide(60_000);
+        run.enter_slide(1, (32, 32), 60_100);
+        for i in 0..40u64 {
+            send(&events, CameraEvent::Frame(frame(100 + i, 32, 32)));
+        }
+        let before = run.recorder.as_ref().expect("recording").frames();
+        run.poll(60_200);
+        let active = run.recorder.as_ref().map(CameoRecorder::frames).unwrap_or(0);
+        assert!(
+            active - before <= deckcraft_media::MAX_SAMPLES_PER_CALL,
+            "the active clip wrote {} pictures beside its pending close",
+            active.saturating_sub(before)
+        );
+        assert!(run.clips().is_empty(), "the older close still owes samples");
+    }
+
+    /// Revisiting a slide can leave the long first take in the closing queue while the short retake
+    /// seals first; the retake is what reaches the slide.
+    #[test]
+    fn the_newest_take_of_a_revisited_slide_is_the_one_committed() {
+        let (camera, events, _) = fake();
+        let mut run = CameoRun::start(Some(camera), &CameraConfig::default());
+        run.enter_slide(0, (32, 32), 0);
+        for i in 0..40u64 {
+            send(&events, CameraEvent::Frame(frame(i, 32, 32)));
+        }
+        run.poll(2_000);
+        run.leave_slide(60_000);
+        assert!(run.clips().is_empty(), "the first take is still closing");
+        // The presenter goes back to the same slide and records a take that seals at once.
+        run.enter_slide(0, (32, 32), 60_100);
+        send(&events, CameraEvent::Frame(frame(0, 32, 32)));
+        run.poll(60_200);
+        let clips = run.finish(60_300);
+        assert_eq!(clips.len(), 1, "one slide gets one clip: the newest take");
+        assert!(clips[0].1.duration_ms < 60_000, "the short retake wins, got {}", clips[0].1.duration_ms);
     }
 }

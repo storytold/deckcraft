@@ -632,13 +632,15 @@ mod tests {
         probe.push_rgba(&noisy).expect("probe sample");
         let one = probe.bytes();
         assert!(one > 0, "the probe wrote a sample to measure");
-        // A budget that holds samples but not another one of the probe's size: the next sample
-        // is refused for its own bytes, and the capped clip still finalizes inside the budget.
+        // A budget one byte short of the sample's own size refuses it on its own bytes — not on
+        // the size of an earlier sample — and the refusal writes nothing.
         let mut small = H264Mp4Track::new(64, 64, 15, 10).expect("track");
-        small.push_rgba(&vec![128u8; 64 * 64 * 4]).expect("small sample");
-        let budget = small.bytes() + one.saturating_sub(1);
-        assert!(!small.push_rgba_capped(&noisy, budget).expect("checked push"), "the oversized sample is refused");
-        assert!(small.bytes() <= budget, "the refused sample wrote nothing: {}", small.bytes());
+        assert!(!small.push_rgba_capped(&noisy, one - 1).expect("checked push"), "the oversized sample is refused");
+        assert_eq!(small.bytes(), 0, "the refused sample wrote nothing");
+        // With room for exactly one sample it is accepted, and the clip still finalizes.
+        let mut fit = H264Mp4Track::new(64, 64, 15, 10).expect("track");
+        assert!(fit.push_rgba_capped(&noisy, one).expect("fit push"), "the sample fits its measured size");
+        assert!(fit.finish().is_ok(), "the capped clip finalizes");
     }
 
     /// Once the byte cap refuses a sample, later passes write nothing more: the refused picture
