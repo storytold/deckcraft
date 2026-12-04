@@ -223,19 +223,36 @@ impl Renderer {
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
         let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
-        if mix < 1.0 {
-            let f = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
-            self.backdrop(&mut ctx, &f, &co, old.0, view);
-        }
-        if mix > 0.0 {
+        let same_layout = match (co.layout, cn.layout) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_backdrop = !opts.transparent_background
+            && std::ptr::eq(co.master, cn.master)
+            && same_layout
+            && old.0.background == new.0.background
+            && old.0.color_map == new.0.color_map
+            && old.0.show_master_shapes == new.0.show_master_shapes
+            && (pres.slide_number(old.1) == pres.slide_number(new.1) || !backdrop_has_slide_number(&co, old.0));
+        if same_backdrop {
             let f = Frame { pres, opts, fields: Self::fields(pres, new.1, opts) };
-            let layered = mix < 1.0;
-            if layered {
-                ctx.push_layer(None, None, Some(mix as f32), None, None);
-            }
             self.backdrop(&mut ctx, &f, &cn, new.0, view);
-            if layered {
-                ctx.pop_layer();
+        } else {
+            if mix < 1.0 {
+                let f = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
+                self.backdrop(&mut ctx, &f, &co, old.0, view);
+            }
+            if mix > 0.0 {
+                let f = Frame { pres, opts, fields: Self::fields(pres, new.1, opts) };
+                let layered = mix < 1.0;
+                if layered {
+                    ctx.push_layer(None, None, Some(mix as f32), None, None);
+                }
+                self.backdrop(&mut ctx, &f, &cn, new.0, view);
+                if layered {
+                    ctx.pop_layer();
+                }
             }
         }
         let fo = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
@@ -1265,4 +1282,30 @@ impl Renderer {
             ctx.pop_layer();
         }
     }
+}
+
+fn body_has_slide_number(body: &TextBody) -> bool {
+    use deckcraft_model::text::RunKind;
+    body.paragraphs.iter().any(|p| p.runs.iter().any(|r| matches!(&r.kind, RunKind::Field { field } if field == "slidenum")))
+}
+
+fn shape_has_slide_number(s: &Shape, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    if s.text.as_ref().is_some_and(body_has_slide_number) {
+        return true;
+    }
+    match &s.kind {
+        ShapeKind::Group { children, .. } => children.iter().any(|ch| shape_has_slide_number(ch, depth + 1)),
+        ShapeKind::Table(t) => t.rows.iter().flat_map(|r| &r.cells).any(|c| body_has_slide_number(&c.text)),
+        _ => false,
+    }
+}
+
+fn backdrop_has_slide_number(rctx: &Ctx, slide: &Slide) -> bool {
+    let (show_layout, show_master) = resolve::show_master_shapes(slide, rctx.layout);
+    let master_has = show_master && rctx.master.shapes.iter().any(|s| s.ph.is_none() && shape_has_slide_number(s, 0));
+    let layout_has = show_layout && rctx.layout.is_some_and(|l| l.shapes.iter().any(|s| s.ph.is_none() && shape_has_slide_number(s, 0)));
+    master_has || layout_has
 }
