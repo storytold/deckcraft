@@ -10,7 +10,7 @@ system language (#15), or Preferences › Interface language and `app.language` 
 `de`). Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
 English. The status bar looks its message up as it draws it (#2110): the UI's own messages and
 the engine's fixed ones follow the interface language, and switch with it while they show. A
-message built from a template (`Saved {name}`, `Inserted {n} slides`) is kept as the template and
+message built from a template (`Saved {name}`, `Inserted {n} slides`, `Couldn't save {name}: {error}`) is kept as the template and
 its values and filled in as it is drawn; the control channel and scripts read its English text. Still English: slide placeholder prompts
 (drawn by the renderer), engine messages with variable parts (they need `@msg` template matching,
 which the `craft-i18n` crate doesn't have yet), the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
@@ -80,7 +80,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-13 | minor | Status bar messages follow the interface language (#2110); engine messages with variable parts stay English |
+| 2026-11-13 | minor | Status bar messages follow the interface language (#2110), also a failed save's; engine messages with variable parts stay English |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |
 | 2026-10-24 | minor | Local 0.37 candidate adds an opt-in native LXGW WenKai Lite glyph fallback and CJK interface-test coverage. This records local implementation only: managed tests, formatting, clippy, wasm-size and native GUI qualification remain pending. Browser font budget and uniform Chinese typography are unchanged. |

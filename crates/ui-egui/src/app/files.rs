@@ -884,6 +884,15 @@ impl SlideApp {
         SaveOutcome::Failed(reason)
     }
 
+    /// A save of `name` that failed with `error`: the status bar shows the message in the interface
+    /// language, and the outcome and the control channel keep the English text (#2110).
+    fn save_failure(&mut self, name: &str, error: String) -> SaveOutcome {
+        let message = crate::i18n::Message::Fmt("Couldn't save {name}: {error}", vec![("name", name.to_owned()), ("error", error)]);
+        let reason = message.english();
+        self.set_status_message(message);
+        SaveOutcome::Failed(reason)
+    }
+
     fn submit_save(
         &mut self,
         uid: u64,
@@ -970,16 +979,16 @@ impl SlideApp {
                         self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
-                    Err(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+                    Err(e) => self.save_failure(name, e.to_string()),
                 }
             }
             Picked::Downloaded(name) => {
                 self.set_status(format!("Downloaded {name}"));
                 SaveOutcome::Downloaded
             }
-            Picked::Failed(e) | Picked::Unavailable(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+            Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),
             Picked::Cancelled => SaveOutcome::Cancelled,
-            _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
+            _ => self.save_failure(name, "the picker did not return a save result".into()),
         };
         if transfer.snapshot.is_some() {
             self.save_settled(uid, outcome.clone());
