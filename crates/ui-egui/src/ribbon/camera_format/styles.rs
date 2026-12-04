@@ -9,6 +9,7 @@ use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, Ribbon
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
+use craft::ui::list::ThumbAspect;
 use craft::ui::menu::Menu;
 use craft::ui::primitives::{ContentPainterCx, DataWidth, PaintShape, StrokePlace};
 use craft::ui::runtime::commands::CommandRef;
@@ -28,7 +29,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .zip(&paints)
             .map(|(style, paint)| GalleryItem { key: style.id.to_owned(), label: style.label.into(), face: GalleryFace::Paint(paint) })
             .collect();
-        let out = Gallery::<String>::new("Camera Styles", &items, current.as_ref()).tiles(5, 2).show(ui);
+        let out = Gallery::<String>::new("Camera Styles", &items, current.as_ref()).tiles(9, 3).aspect(ThumbAspect::new(40, 34)).show(ui);
         if let Some(id) = out.picked {
             let _ = app.run("camera.style", json!({"style": id}));
         }

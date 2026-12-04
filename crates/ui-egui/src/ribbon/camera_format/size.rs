@@ -13,7 +13,7 @@ use egui::Ui;
 use serde_json::json;
 
 pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("camera.crop", "Crop", Icon::Crop.id().into()), |ui| {
+    row.group(RibbonGroup::new("camera.crop", "Camera Size", Icon::Crop.id().into()), |ui| {
         let opener = Button::new("Crop").icon(Icon::Crop.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Crop").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| crop_menu(app, ui, cx));
     });
