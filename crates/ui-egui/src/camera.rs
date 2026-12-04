@@ -437,6 +437,7 @@ pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView
 /// The editor overlay of the shapes stacked above `live`, at the slide texture's pixel size so it
 /// lands texel-aligned, cached on the slide identity, size and skip list (re-rendered while the
 /// animation preview moves shapes).
+#[allow(clippy::too_many_arguments)] // the slice needs the doc/slide identity, cache key and source context
 fn overlay_texture(
     app: &mut SlideApp,
     view: &craft::behavior::CanvasView,
