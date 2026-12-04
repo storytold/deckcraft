@@ -249,6 +249,56 @@ fn save_as_and_export_run_the_file_commands() {
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
 }
 
+/// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
+/// native DeckCraft bytes over it in place.
+#[test]
+fn save_of_an_opened_pptm_asks_for_a_new_file_and_leaves_it_alone() {
+    let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+    let pptm = Path::new("deck.pptm");
+    let files = Arc::new(ScriptedFiles::new().saving_suggested().with_file(pptm, original.clone()));
+    let mut h = harness(Session::new(), files.clone());
+    h.state_mut().open_path("deck.pptm").unwrap();
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some("deck.pptm"));
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let slides = h.state().session.active().unwrap().doc.slides.len();
+
+    h.state_mut().save();
+
+    assert_eq!(files.file(pptm), Some(original), "the macro-enabled file is never written");
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].kind, PickKind::Save);
+    assert!(requests[0].save_as);
+    let copy = saved_path(&files, "pptx");
+    assert_ne!(copy.as_path(), pptm);
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), copy.to_str());
+    assert!(!doc.is_dirty());
+    let mut reopened = Session::new();
+    reopened
+        .execute("file.openBytes", &json!({"name": "copy.pptx", "data": deckcraft_engine::cmd::base64_encode(&files.file(&copy).unwrap())}))
+        .unwrap();
+    assert_eq!(reopened.doc().unwrap().doc.slides.len(), slides, "the copy is a PowerPoint file with the edit");
+}
+
+#[test]
+fn save_as_to_an_unwritable_extension_is_refused() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: PathBuf::from("other.pptm"), file_type: None }]));
+    let mut h = harness(Session::with_new(), files.clone());
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let before = h.state().session.active().unwrap().path.clone();
+
+    h.state_mut().save_as_dialog("deckcraft");
+
+    assert!(files.file(Path::new("other.pptm")).is_none(), "nothing is written under a type DeckCraft can't write");
+    assert!(files.written().is_empty());
+    let status = h.state().status.as_ref().map(|(msg, _)| msg.clone()).unwrap_or_default();
+    assert!(status.contains("file type"), "the status says why: {status}");
+    let doc = h.state().session.active().unwrap();
+    assert!(doc.is_dirty());
+    assert_eq!(doc.path, before);
+}
+
 #[test]
 fn change_file_type_exports_all_slides_as_pictures() {
     let files = Arc::new(ScriptedFiles::new().saving_suggested());

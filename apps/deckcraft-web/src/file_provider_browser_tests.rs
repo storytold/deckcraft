@@ -15,9 +15,7 @@ use deckcraft_ui_egui::file_providers::Host;
 use deckcraft_ui_egui::{Platform, SlideApp};
 use js_sys::{Array, Function, Object, RangeError, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-
-wasm_bindgen_test_configure!(run_in_browser);
+use wasm_bindgen_test::wasm_bindgen_test;
 
 const API: &str = "deckcraftFileProviders";
 const EVENT: &str = "deckcraft-file-provider";
