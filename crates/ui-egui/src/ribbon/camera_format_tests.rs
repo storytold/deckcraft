@@ -3,8 +3,9 @@
 
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeId;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -79,8 +80,13 @@ fn a_plain_picture_keeps_picture_format_and_has_no_camera_tab() {
 fn the_tab_wires_the_camera_and_picture_commands() {
     for width in [1600.0, 1920.0] {
         let (h, _) = cameo_app(width);
-        for label in ["Apply to All Slides", "Camera Shape", "Camera Border", "Camera Effects", "Alt Text", "Crop", "Height value", "Width value"] {
+        for label in ["Apply to All Slides", "Camera Shape", "Camera Border", "Camera Effects", "Alt Text", "Crop"] {
             assert!(h.query_all_by_label(label).next().is_some(), "{label} missing at {width} px");
+        }
+        // The Size group's number fields are spin buttons named by their side labels.
+        for label in ["Height", "Width"] {
+            let field = h.get_by_role_and_label(Role::SpinButton, label);
+            assert!(!field.accesskit_node().is_disabled(), "{label} is editable at {width} px");
         }
         for style in deckcraft_engine::cmd::camera::STYLES.iter() {
             assert!(h.query_by_label(style.label).is_some(), "{} missing at {width} px", style.label);
