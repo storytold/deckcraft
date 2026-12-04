@@ -53,6 +53,7 @@ pub struct UiState {
     pub brightness: Brightness,
     pub tab: String,
     pub ribbon_collapsed: bool,
+    pub show_wingman: bool,
     pub view: ViewMode,
     pub notes: bool,
     pub notes_height: f32,
@@ -94,6 +95,7 @@ impl Default for UiState {
             brightness: Brightness::Light,
             tab: "Home".into(),
             ribbon_collapsed: false,
+            show_wingman: false,
             view: ViewMode::Normal,
             notes: true,
             // Two lines of notes with the pane's padding: the height the pane stood at, and saved, in 0.19.

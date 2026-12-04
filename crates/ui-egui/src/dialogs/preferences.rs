@@ -29,6 +29,8 @@ use crate::state::Brightness;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrefDraft {
     dark: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: bool,
     ui_scale: f64,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
@@ -80,6 +82,8 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     let prefs = &app.session.prefs;
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
+        #[cfg(not(target_arch = "wasm32"))]
+        wingman: app.ui.show_wingman,
         ui_scale: f64::from(app.ui.ui_scale),
         units: prefs.units,
         smart_guides: prefs.smart_guides,
@@ -99,6 +103,10 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
 
 /// Applies the shared preferences value; persistence belongs to the shell's settings store.
 pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.ui.show_wingman = draft.wingman;
+    }
     if draft.dark != (app.ui.brightness == Brightness::Dark)
         && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
     {
@@ -214,6 +222,8 @@ impl PreferencesModel for PreferencesDialog {
             Some("General"),
             vec![
                 RowSpec::new("dark", "Dark appearance", RowKind::Bool(d.dark)),
+                #[cfg(not(target_arch = "wasm32"))]
+                RowSpec::new("wingman", "Show Wingman pane", RowKind::Bool(d.wingman)),
                 RowSpec::new("uiScale", "Interface size", RowKind::Custom),
                 RowSpec::new(
                     "units",

@@ -28,6 +28,8 @@ log = { workspace = true }
 web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-wingman.workspace = true
+image.workspace = true
 craft = { workspace = true, features = ["update"] }
 craft-update = { workspace = true }
 

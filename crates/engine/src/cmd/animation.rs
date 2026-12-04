@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Timing",
             ["Animations", "Timing"],
             None,
-            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id | null}",
+            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id|null}",
             has_slide,
             timing
         ),
@@ -392,7 +392,15 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
     let delay = p.get("delay").and_then(Value::as_u64).map(|v| v.min(600_000) as u32);
     let repeat = p.get("repeat").and_then(Value::as_u64).map(|v| v.min(u32::MAX as u64) as u32);
     let rewind = bool_param(p, "rewind");
-    let trigger = p.get("trigger").map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(deckcraft_model::ShapeId));
+    let trigger = match p.get("trigger") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => {
+            let id =
+                v.as_u64().and_then(|x| u32::try_from(x).ok()).ok_or_else(|| bad("animation.timing", "expected a shape ID or null for trigger"))?;
+            Some(Some(deckcraft_model::ShapeId(id)))
+        }
+    };
     each_target(s, p, |a| {
         if let Some(x) = start {
             a.start = x;
@@ -695,6 +703,20 @@ mod tests {
 
     fn triggers(s: &Session) -> Vec<Option<deckcraft_model::ShapeId>> {
         s.doc().unwrap().current_slide().unwrap().animations.iter().map(|x| x.trigger).collect()
+    }
+
+    #[test]
+    fn trigger_is_cleared_only_by_explicit_null() {
+        let (mut s, [a, b, _, _]) = setup_triggers();
+        s.execute("animation.add", &json!({"effect":"fade","ids":[a]})).unwrap();
+        s.execute("animation.timing", &json!({"index":0,"trigger":b})).unwrap();
+        for invalid in [json!(true), json!(-1), json!(4294967296_u64)] {
+            assert!(s.execute("animation.timing", &json!({"index":0,"trigger":invalid})).is_err());
+        }
+        s.execute("animation.timing", &json!({"index":0,"rewind":true})).unwrap();
+        assert_eq!(triggers(&s), vec![Some(deckcraft_model::ShapeId(b as u32))]);
+        s.execute("animation.timing", &json!({"index":0,"trigger":null})).unwrap();
+        assert_eq!(triggers(&s), vec![None]);
     }
 
     #[test]
