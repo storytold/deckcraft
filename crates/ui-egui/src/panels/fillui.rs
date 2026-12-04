@@ -213,7 +213,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         ["Color to dark", "Light to color", "Color to shade", "Light through color to shade", "Radial light to shade", "Color to transparent"];
     let presets: Vec<_> = preset_names.into_iter().enumerate().map(|(i, name)| (i, Word::plain(name).into())).collect();
     let mut grid = Field::new(Word::plain(tl!("Preset gradients"))).layout(FieldLayout::Above).show(ui, |ui, _| {
-        preset_grid(ui, "Preset gradients", &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
+        preset_grid(ui, tl!("Preset gradients"), &presets, None, ThumbAspect::new(17, 11), |cx, rect, i| {
             let stops: Vec<_> = variants[*i].stops.iter().map(|s| (s.pos as f32, c32(&s.color, sc).into())).collect();
             cx.checker(rect);
             cx.ramp(rect, CornerRadius::ZERO, &stops, craft::behavior::Axis::X);
@@ -448,8 +448,8 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
     let mut out: Option<PatternFill> = None;
     let (fg, bg) = (c32(&pt.fg, sc), c32(&pt.bg, sc));
     let presets: Vec<_> = pattern_gallery().map(|name| (name.to_owned(), Word::plain(pattern_label(name)).into())).collect();
-    let mut grid = Field::new(Word::plain("Pattern")).layout(FieldLayout::Above).show(ui, |ui, _| {
-        preset_grid(ui, "Pattern", &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
+    let mut grid = Field::new(Word::plain(tl!("Pattern"))).layout(FieldLayout::Above).show(ui, |ui, _| {
+        preset_grid(ui, tl!("Pattern"), &presets, Some(pt.preset.clone()), ThumbAspect::SQUARE, |cx, rect, name| {
             paint_pattern(&cx.painter, rect, name, fg, bg);
         })
     });

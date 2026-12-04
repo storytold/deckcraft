@@ -18,7 +18,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("media.playback", tl!("Playback"), Icon::Play.id().into()), |ui| {
         Button::command("media.toggle")
             .icon(if playing { Icon::Pause } else { Icon::Play }.id())
-            .label(if playing { "Pause" } else { "Play" })
+            .label(if playing { tl!("Pause") } else { tl!("Play") })
             .arrangement(Arrangement::Stacked)
             .enabled(m.is_some())
             .show(ui);
@@ -43,14 +43,14 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ] {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for (label, key, on) in column {
-                    if let Some(value) = Checkbox::new(Bind::given(on)).label(label).enabled(m.is_some()).show(ui).value() {
+                    if let Some(value) = Checkbox::new(Bind::given(on)).label(tl!(label)).enabled(m.is_some()).show(ui).value() {
                         let _ = app.run("media.options", json!({key: *value}));
                     }
                 }
             });
         }
     });
-    row.group(RibbonGroup::new("media.volume", tl!("Volume"), Icon::Volume.id().into()), |ui| {
+    row.group(RibbonGroup::new("media.volume", "Volume", Icon::Volume.id().into()), |ui| {
         let opener = Button::new(tl!("Volume"))
             .icon(Icon::Volume.id())
             .arrangement(Arrangement::Stacked)

@@ -29,7 +29,7 @@ pub enum GridSource<'a> {
 }
 
 fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
-    TileGrid::new(Word::plain("All slides"))
+    TileGrid::new(Word::plain(tl!("All slides")))
         .column_rule(ColumnRule::fit_to_view(8))
         .aspect(aspect)
         .select(SelectMode::Single)
@@ -41,7 +41,7 @@ fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
 fn heading(ui: &mut Ui, note: bool) {
     let centred = || Row::new().fill_width().align(RowAlign::Center);
     centred().show(ui, |ui, _| {
-        Text::new(Word::plain("All slides")).role(TypeRole::Heading).elide(Elide::End).show(ui);
+        Text::new(Word::plain(tl!("All slides"))).role(TypeRole::Heading).elide(Elide::End).show(ui);
     });
     if note {
         let env = Env::of(ui);

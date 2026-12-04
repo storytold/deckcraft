@@ -186,8 +186,8 @@ fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> 
     ] {
         let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(*value, Word::plain(label))).collect();
         let current = choices.iter().find(|(value, _)| *value == current).unwrap_or(&choices[0]).0;
-        let mut field = Field::new(Word::plain(label))
-            .show(ui, |ui, _| Select::new(Word::plain(label), Bind::given(current), &entries).show(ui).events.committed().copied());
+        let mut field = Field::new(Word::plain(tl!(label)))
+            .show(ui, |ui, _| Select::new(Word::plain(tl!(label)), Bind::given(current), &entries).show(ui).events.committed().copied());
         if let Some(value) = field.settle(|_, value| value.take()).flatten() {
             commands.push(json!({"pictureProps": {key: value}}));
         }

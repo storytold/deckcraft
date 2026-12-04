@@ -18,7 +18,7 @@ struct LineAction {
 /// Shift+Tab demote and promote, Backspace in an empty line removes it.
 pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let Some((gid, d)) = app.session.active().and_then(deckcraft_engine::cmd::smartart::selected) else {
-        Text::new("Select a Diagram graphic to edit its text.").show(ui);
+        Text::new(tl!("Select a Diagram graphic to edit its text.")).show(ui);
         return;
     };
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
@@ -34,9 +34,9 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
                 for (i, node) in d.nodes.iter().enumerate() {
                     let line = Row::new().indent(node.level).id_salt((gid.0, i)).show(ui, |ui, _| {
                         Text::new("•").show(ui);
-                        let mut field = TextField::new("Diagram text", Bind::given(node.text.clone()))
+                        let mut field = TextField::new(tl!("Diagram text"), Bind::given(node.text.clone()))
                             .id_salt((gid.0, i))
-                            .placeholder("Diagram text")
+                            .placeholder(tl!("Diagram text"))
                             .sizing(Sizing::FillWidth)
                             .submits()
                             .tab_reports()

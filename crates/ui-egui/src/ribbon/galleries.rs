@@ -105,7 +105,7 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
         if layouts.len() > start {
             // Headers and tiles share one key space, and a category's id is also a layout's ("list", "process"), so a
             // header is keyed by its title: else the current layout's selection would land on its namesake header.
-            groups.push(TileGroup::new(title, start, layouts.len() - start, title));
+            groups.push(TileGroup::new(title, start, layouts.len() - start, crate::i18n::t(title)));
         }
     }
     let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
@@ -185,7 +185,7 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
         groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
     }
     let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| (*label).into());
-    let out = TileGrid::new("Shapes")
+    let out = TileGrid::new(tl!("Shapes"))
         .card_columns(12)
         .content_cells()
         .caption(CaptionPlace::None)
@@ -306,7 +306,7 @@ fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) 
 
 /// Shows outline colours, weights and dashes for the opener's colour-answer key.
 pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str) {
-    if let Some(pick) = crate::panels::color_row::color_menu(app, ui, cx, key, Some("No Outline")) {
+    if let Some(pick) = crate::panels::color_row::color_menu(app, ui, cx, key, Some(tl!("No Outline"))) {
         apply_line_pick(app, pick);
         cx.request_close();
     }
@@ -328,7 +328,7 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
             ("Long Dash", "lgDash"),
             ("Long Dash Dot", "lgDashDot"),
         ] {
-            if MenuItem::new(l).show(ui).ran {
+            if MenuItem::new(tl!(l)).show(ui).ran {
                 let _ = app.run("shape.line", json!({"dash": d}));
                 cx.request_close();
             }
@@ -348,7 +348,7 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &
             ("Stealth end", "none", "stealth"),
             ("Oval ends", "oval", "oval"),
         ] {
-            if MenuItem::new(l).show(ui).ran {
+            if MenuItem::new(tl!(l)).show(ui).ran {
                 let _ = app.run("shape.line", json!({"head": h, "tail": tl}));
                 cx.request_close();
             }
@@ -367,14 +367,14 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             ("Inner", "inner"),
             ("Perspective", "perspective"),
         ] {
-            if MenuItem::new(l).keep_open(true).show(ui).ran {
+            if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"shadow": v}));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Reflection"), |ui, _| {
         for (l, v) in [("No Reflection", "none"), ("Tight", "tight"), ("Half", "half"), ("Full", "full")] {
-            if MenuItem::new(l).keep_open(true).show(ui).ran {
+            if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"reflection": v}));
             }
         }
@@ -391,7 +391,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
     });
     Menu::submenu_row(ui, tl!("Soft Edges"), |ui, _| {
         for r in [0.0, 1.0, 2.5, 5.0, 10.0, 25.0] {
-            if MenuItem::new(if r == 0.0 { "No Soft Edges".to_string() } else { format!("{r} pt") }).keep_open(true).show(ui).ran {
+            if MenuItem::new(if r == 0.0 { tl!("No Soft Edges").to_string() } else { format!("{r} pt") }).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"softEdges": r}));
             }
         }
@@ -436,7 +436,7 @@ pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
     ];
     let indices: Vec<usize> = (0..6 * slots.len()).collect();
     let source = craft::behavior::keyed(&indices, |index| *index);
-    let out = TileGrid::new("Quick Styles")
+    let out = TileGrid::new(tl!("Quick Styles"))
         .natural_height(true)
         .card_columns(slots.len())
         .thumb_size(ThumbSize::Large)

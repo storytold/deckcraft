@@ -19,16 +19,16 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("review.accessibility", "Accessibility", Icon::Accessibility.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "accessibility"})))
             .icon(Icon::Accessibility.id())
-            .label("Check Accessibility")
+            .label(crate::i18n::t_flat("Check Accessibility"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.language", tl!("Language"), Icon::Language.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.language", "Language", Icon::Language.id().into()), |ui| {
         Button::new(tl!("Translate"))
             .icon(Icon::Translate.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
-            .tooltip(TooltipSpec::new("Translate").disabled_text("Translation needs a language model (not bundled)"))
+            .tooltip(TooltipSpec::new(tl!("Translate")).disabled_text(tl!("Translation needs a language model (not bundled)")))
             .show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "language"})))
             .icon(Icon::Language.id())
@@ -36,12 +36,12 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.compare", tl!("Compare"), Icon::Compare.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.compare", "Compare", Icon::Compare.id().into()), |ui| {
         Button::command("app.compareDialog").icon(Icon::Compare.id()).label(tl!("Compare")).arrangement(Arrangement::Stacked).show(ui);
         let comparing = commands::resolve(ui.ctx(), "review.endCompare").enabled;
         Button::command(CommandRef::with_params("review.accept", json!({"all": true})))
             .icon(Icon::Check.id())
-            .label("Accept All")
+            .label(crate::i18n::t_flat("Accept All"))
             .enabled(comparing)
             .arrangement(Arrangement::Stacked)
             .show(ui);
@@ -69,7 +69,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Button::command("comment.delete").icon(Icon::DeleteComment.id()).label(tl!("Delete")).arrangement(Arrangement::Stacked).show(ui);
         ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})))
             .icon(Icon::ShowComments.id())
-            .label("Show Comments")
+            .label(crate::i18n::t_flat("Show Comments"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

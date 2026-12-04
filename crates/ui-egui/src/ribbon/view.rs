@@ -43,16 +43,20 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             Checkbox::new(Bind::given(app.ui.gridlines)).command("view.gridlines").label(tl!("Gridlines")).show(ui);
             Checkbox::new(Bind::given(app.ui.guides)).command("view.guides").label(tl!("Guides")).show(ui);
         });
-        Button::command("view.gridOptions").label(tl!("Grid Options")).icon(Icon::Gridlines.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("view.gridOptions")
+            .label(crate::i18n::t_flat("Grid Options"))
+            .icon(Icon::Gridlines.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
         ToggleButton::command("view.notes").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui);
     });
     row.group(RibbonGroup::new("zoom", tl!("Zoom"), Icon::ZoomGlass.id().into()), |ui| {
         let mut entries: Vec<Entry<Option<u16>>> =
             [400, 200, 150, 100, 75, 66, 50, 33].into_iter().map(|pct| Entry::new(Some(pct), format!("{pct}%"))).collect();
-        entries.push(Entry::new(None, "Fit"));
+        entries.push(Entry::new(None, tl!("Fit")));
         let picked = SplitButton::command("view.zoomDialog", SplitMenu::Entries(&entries))
             .label(tl!("Zoom"))
-            .arrow_label("Zoom options")
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Zoom"))]))
             .icon(Icon::ZoomGlass.id())
             .arrangement(Arrangement::Stacked)
             .show(ui);
@@ -66,20 +70,28 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         }
-        Button::command("view.fit").label(tl!("Fit to Window")).icon(Icon::FitToWindow.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("view.fit")
+            .label(crate::i18n::t_flat("Fit to Window"))
+            .icon(Icon::FitToWindow.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
     row.group(RibbonGroup::new("window", "Window", Icon::NewWindow.id().into()), |ui| {
         ToggleButton::command("view.newWindow")
             .icon(Icon::NewWindow.id())
             .arrangement(Arrangement::Stacked)
             .enabled(app.session.active().is_some())
-            .tooltip(TooltipSpec::new("Open another window on this presentation"))
+            .tooltip(TooltipSpec::new(tl!("Open another window on this presentation")))
             .show(ui);
     });
     row.group(RibbonGroup::new("appearance", tl!("Appearance"), Icon::Palette.id().into()), |ui| {
         ToggleButton::command("view.grayscale").icon(Icon::Grayscale.id()).arrangement(Arrangement::Stacked).show(ui);
         let dark = app.ui.brightness == state::Brightness::Dark;
-        ToggleButton::new("Dark Mode", Bind::given(dark)).command("view.dark").icon(Icon::Palette.id()).arrangement(Arrangement::Stacked).show(ui);
+        ToggleButton::new(crate::i18n::t_flat("Dark Mode"), Bind::given(dark))
+            .command("view.dark")
+            .icon(Icon::Palette.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
 

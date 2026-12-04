@@ -69,19 +69,19 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             .opens_with("datetime1"),
             Param::new(
                 "language",
-                "Language",
+                tl!("Language"),
                 ParamKind::choice(DATE_LANGS.iter().map(|(tag, name)| ((*tag).into(), (*name).into())).collect(), Some("en-US".into())),
             ),
             // PLAN: plan error: no secondary-text note row in ParamKind
             Param::read_only_text(
                 "language_note",
                 "",
-                "Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time.",
+                tl!("Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time."),
             )
             .full_width(),
-            Param::new("update", "Update automatically", ParamKind::bool(true)),
+            Param::new("update", tl!("Update automatically"), ParamKind::bool(true)),
         ];
-        ParamDialog::new("dateTime", "Date and Time", params).layout(ParamLayout::Document).values(Bind::bound(fields))
+        ParamDialog::new("dateTime", tl!("Date and Time"), params).layout(ParamLayout::Document).values(Bind::bound(fields))
     })
 }
 

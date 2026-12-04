@@ -216,7 +216,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 ("Move Down", "animation.move", json!({"index": i, "to": i + 1})),
                 ("Remove", "animation.remove", json!({"index": i})),
             ] {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(tl!(label)).show(ui).ran {
                     app.anim_pane.picked = None;
                     run(app, command, params);
                 }

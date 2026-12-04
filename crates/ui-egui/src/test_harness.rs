@@ -44,7 +44,7 @@ pub(crate) fn harness_framed(
     builder: egui_kittest::HarnessBuilder<Framed>,
     frame: impl FnMut(&mut SlideApp, &mut egui::Ui) + 'static,
 ) -> egui_kittest::Harness<'static, Framed> {
-    builder.allow_missing_glyphs().build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
+    builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
 }
 
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
@@ -54,7 +54,7 @@ pub(crate) fn harness_with(
     builder: egui_kittest::HarnessBuilder<SlideApp>,
     adjust: impl FnOnce(&mut Platform),
 ) -> egui_kittest::Harness<'static, SlideApp> {
-    builder.allow_missing_glyphs().build_eframe(move |cc| window(cc, session, services, adjust))
+    builder.build_eframe(move |cc| window(cc, session, services, adjust))
 }
 
 fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
