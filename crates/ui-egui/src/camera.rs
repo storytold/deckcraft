@@ -137,6 +137,7 @@ impl Preview {
 
 impl SlideApp {
     /// Act on `cameo.preview`: start, stop or toggle the source the host injected.
+    #[allow(dead_code)]
     pub(crate) fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
         self.camera_preview.ensure_devices();
         let status = self.camera_preview.request(on, device);

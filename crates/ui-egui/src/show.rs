@@ -521,6 +521,7 @@ impl Show {
         doc.show.without_narration && !self.recording_preview
     }
     /// Whether hidden logic still has time-driven work and should keep requesting wake-ups.
+    #[allow(dead_code)]
     pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
         self.started
             && !self.ended
