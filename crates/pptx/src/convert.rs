@@ -1915,6 +1915,8 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         tags: s.tags,
         raw_ext: s.raw_ext,
         diagram: s.diagram.map(diagram_from),
+        // The shared crate models no Cameo; the slide-XML pass after import restores the marker.
+        cameo: None,
     }
 }
 

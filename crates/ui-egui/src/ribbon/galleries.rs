@@ -168,24 +168,31 @@ static PRESET_GLYPHS: LazyLock<Vec<PresetGlyph>> =
 static FREEFORM_GLYPHS: LazyLock<Vec<FreeformGlyph>> =
     LazyLock::new(|| deckcraft_engine::tools::FREEFORM_TOOLS.iter().map(|(name, _)| FreeformGlyph { name }).collect());
 
-/// Shows preset categories and freeform tools as glyph tiles, returning the chosen tool.
-pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+/// Shows preset categories as glyph tiles (freeform tools added when `freeform`), returning the
+/// chosen tool. `mask` keeps only the presets that enclose an area: an open preset (a line, a
+/// connector) has nothing to clip a picture to, so a picture masked to it would vanish.
+fn preset_grid(ui: &mut Ui, cx: &mut BodyCx<'_>, id: &'static str, freeform: bool, mask: bool) -> Option<&'static str> {
     let mut tiles = Vec::new();
     let mut groups = Vec::new();
     for cat in deckcraft_geom::preset::Category::ALL {
         let start = tiles.len();
         for (preset, glyph) in deckcraft_geom::preset::CATALOG.iter().zip(PRESET_GLYPHS.iter()).filter(|(preset, _)| preset.category == cat) {
+            if mask && !deckcraft_geom::fills_area(preset.name) {
+                continue;
+            }
             tiles.push((preset.name, preset.label, IconSpec::glyph(glyph)));
         }
-        if cat == deckcraft_geom::preset::Category::Lines {
+        if freeform && cat == deckcraft_geom::preset::Category::Lines {
             for ((name, label), glyph) in deckcraft_engine::tools::FREEFORM_TOOLS.iter().zip(FREEFORM_GLYPHS.iter()) {
                 tiles.push((*name, *label, IconSpec::glyph(glyph)));
             }
         }
-        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
+        if tiles.len() > start {
+            groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
+        }
     }
     let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| (*label).into());
-    let out = TileGrid::new(tl!("Shapes"))
+    let out = TileGrid::new(id)
         .card_columns(12)
         .content_cells()
         .caption(CaptionPlace::None)
@@ -203,6 +210,25 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
         cx.request_close();
     }
     picked
+}
+
+/// Shapes gallery popup body: every preset by category, the line and freeform tools included.
+/// Returns the chosen preset. Insert and draw tools accept the freeform entries; commands that
+/// only know presets (`shape.change`) use [`preset_gallery`], picture masks [`mask_gallery`].
+pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+    preset_grid(ui, cx, "Shapes", true, false)
+}
+
+/// Preset-only shapes gallery (Edit Shape ▸ Change Shape): the freeform entries are not presets,
+/// so the menus behind `shape.change` must not offer them.
+pub fn preset_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+    preset_grid(ui, cx, "Preset shapes", false, false)
+}
+
+/// Picture-mask gallery (Crop to Shape, Camera Shape): only presets that enclose an area. An open
+/// preset (a line, an arc) has nothing to clip a picture to, so the picture would vanish.
+pub fn mask_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+    preset_grid(ui, cx, "Mask shapes", false, true)
 }
 
 struct FlatPath {
@@ -544,4 +570,28 @@ fn activated<K: Clone, E>(events: &[CollectionEvent<K, E>]) -> Option<K> {
         CollectionEvent::Activate(key) => Some(key.clone()),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_mask_gallery_offers_no_open_preset() {
+        // `mask_gallery` filters with the same predicate `preset_grid` uses; every open preset
+        // (a line, a connector) must be excluded — a picture clipped to it would vanish.
+        let open: Vec<&str> = deckcraft_geom::preset::CATALOG.iter().map(|p| p.name).filter(|name| !deckcraft_geom::fills_area(name)).collect();
+        assert!(!open.is_empty(), "the catalog has open presets to exclude");
+        for name in ["line", "lineInv", "straightConnector1"] {
+            assert!(open.contains(&name), "open preset `{name}` is not excluded");
+        }
+    }
+
+    #[test]
+    fn the_preset_gallery_offers_no_freeform_tool() {
+        // `preset_gallery` (and `mask_gallery`) iterate the catalog only; the freeform tools are
+        // a separate list and must not be in the catalog under a preset name.
+        let presets: Vec<&str> = deckcraft_geom::preset::CATALOG.iter().map(|p| p.name).collect();
+        for (name, _) in deckcraft_engine::tools::FREEFORM_TOOLS {
+            assert!(!presets.contains(&name), "freeform tool `{name}` is in the preset catalog");
+        }
+    }
 }

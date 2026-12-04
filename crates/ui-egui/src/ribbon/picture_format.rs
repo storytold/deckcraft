@@ -1,5 +1,5 @@
 use super::arrange::{arrange_group, size_group};
-use super::galleries::{apply_line_answer, line_menu, shapes_gallery};
+use super::galleries::{apply_line_answer, line_menu, mask_gallery};
 use crate::{SlideApp, icons::Icon};
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, RibbonGroup, RibbonRow};
@@ -210,7 +210,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Menu::new(tl!("Crop")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             MenuItem::heading(tl!("Crop to Shape")).show(ui);
-            if let Some(preset) = shapes_gallery(ui, cx) {
+            if let Some(preset) = mask_gallery(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset}));
                 cx.request_close();
             }

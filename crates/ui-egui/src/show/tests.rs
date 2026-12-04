@@ -648,6 +648,43 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     assert_eq!(tr.start, 10.0);
 }
 
+/// A recorded Cameo that waits for a click takes it only where it is the topmost shown shape: a
+/// picture drawn over it keeps the click, and removing that picture gives the click back.
+#[test]
+fn a_cameo_under_another_shape_does_not_take_the_click() {
+    use super::media::{media_hit, shapes_under_pointer};
+    use craft::behavior::kurbo::Point;
+
+    let mut doc = Presentation::default();
+    let poster = doc.add_media("poster.png", "image/png", vec![0u8; 8]).expect("poster");
+    let clip = doc.add_media("cameo.mp4", "video/mp4", vec![0u8; 16]).expect("clip");
+    let picture = |id: u32, at: f64, cameo: Option<deckcraft_model::Cameo>| deckcraft_model::Shape {
+        id: ShapeId(id),
+        xfrm: Some(deckcraft_geom::Xfrm::new(at, at, 200.0, 200.0)),
+        kind: deckcraft_model::ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: poster, ..Default::default() } },
+        geom: deckcraft_model::Geom::Preset { name: "rect".into(), adj: vec![] },
+        cameo,
+        ..Default::default()
+    };
+    let waiting = deckcraft_model::Cameo { live: false, recorded: Some(clip), autoplay: false, ..Default::default() };
+    // Slide point (150, 150) is inside both boxes: the Cameo and the picture over it.
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    slide.shapes.push(picture(1, 100.0, Some(waiting)));
+    slide.shapes.push(picture(2, 110.0, None));
+    /// Click at slide point (150, 150) of `doc` and report the clip the click would play. The
+    /// click position arrives with the pass (`at`), so a release whose pointer is already gone
+    /// hits exactly where the touch pressed.
+    fn click(doc: &Presentation) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
+        let mut show = Show::new(doc, 0, false, false);
+        let at = Point::new(150.0, 150.0);
+        let under = shapes_under_pointer(&mut show, doc, at, 0.0);
+        media_hit(&mut show, doc, at, under.as_ref())
+    }
+    assert_eq!(click(&doc).map(|(id, _)| id), None, "the picture over the Cameo keeps the click");
+    std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.pop();
+    assert_eq!(click(&doc).map(|(id, _)| id), Some(ShapeId(1)), "with the cover gone the Cameo is topmost and takes the click");
+}
+
 #[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
