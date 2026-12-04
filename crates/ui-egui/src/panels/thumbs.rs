@@ -272,6 +272,7 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
         return;
     };
     let name = section.name.clone();
+    let count = app.session.active().map_or(0, |state| state.doc.sections.len());
     let words = Env::of(ui).view().words::<ThumbWords>();
     let mut menu = Menu::context(words.section_menu.clone(), opener).open(Bind::given(true));
     if let Some(anchor) = anchor {
@@ -282,13 +283,13 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
             app.open_dialog("renameSection", json!({"index": at, "name": name}));
             cx.request_close();
         }
-        for (label, id, params) in [
-            (words.remove_section.clone(), "section.remove", json!({"index": at})),
-            (words.remove_section_slides.clone(), "section.remove", json!({"index": at, "slides": true})),
-            (words.move_section_up.clone(), "section.move", json!({"index": at, "to": at.saturating_sub(1)})),
-            (words.move_section_down.clone(), "section.move", json!({"index": at, "to": at + 1})),
+        for (label, id, params, enabled) in [
+            (words.remove_section.clone(), "section.remove", json!({"index": at}), true),
+            (words.remove_section_slides.clone(), "section.remove", json!({"index": at, "slides": true}), true),
+            (words.move_section_up.clone(), "section.move", json!({"index": at, "to": at.saturating_sub(1)}), true),
+            (words.move_section_down.clone(), "section.move", json!({"index": at, "to": at + 1}), at + 1 < count),
         ] {
-            let _ = MenuItem::command(CommandRef::with_params(id, params)).label(label).show(ui);
+            let _ = MenuItem::command(CommandRef::with_params(id, params)).label(label).enabled(enabled).show(ui);
         }
     });
     if out.closed.is_some() {

@@ -211,12 +211,13 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 }
             }
             Divider::horizontal().show(ui);
-            for (label, command, params) in [
-                ("Move Up", "animation.move", json!({"index": i, "to": i.saturating_sub(1)})),
-                ("Move Down", "animation.move", json!({"index": i, "to": i + 1})),
-                ("Remove", "animation.remove", json!({"index": i})),
+            // The last one cannot move down: animation.move refuses a `to` past the end.
+            for (label, command, params, enabled) in [
+                ("Move Up", "animation.move", json!({"index": i, "to": i.saturating_sub(1)}), true),
+                ("Move Down", "animation.move", json!({"index": i, "to": i + 1}), i + 1 < anims.len()),
+                ("Remove", "animation.remove", json!({"index": i}), true),
             ] {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(label).enabled(enabled).show(ui).ran {
                     app.anim_pane.picked = None;
                     run(app, command, params);
                 }
