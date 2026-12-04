@@ -38,6 +38,12 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
+# The user name a first start takes (#2209): the account's first and last name, else its display
+# name, read through the Windows Runtime's `Windows.System.User` — a safe API, where the Win32
+# `GetUserNameExW` needs unsafe, which our workspace forbids. Already in the build through wgpu,
+# gpu-allocator and AccessKit, at this version; this adds only the `System` bindings, the namespace
+# `User`, `KnownUserProperties` and their properties live in.
+windows = { version = "0.62", features = ["System"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 craft = { workspace = true, features = ["platform-apple-events"] }
