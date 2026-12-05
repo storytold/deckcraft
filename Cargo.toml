@@ -15,6 +15,8 @@ repository = "https://github.com/storytold/deckcraft"
 craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "0.1.0" }
 # Compound File Binary directory reads (password-protected deck detection).
 craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "0.1.0" }
+# Single-byte code page tables for legacy 8-bit property strings ([MS-OLEPS]).
+craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "0.1.0" }
 # Bounded XML reader and writer primitives.
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "0.1.0" }
 # DrawingML colours, themes, charts, tables and text (craft-libs#778, #792).
