@@ -525,6 +525,14 @@ fn is_device_name(component: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The link tests need Windows' right to make symbolic links. Without it they fail, so that a run which could not
+    /// build the link never counts as a pass; `DECKCRAFT_SKIP_LINK_TESTS=1` skips them knowingly.
+    #[cfg(windows)]
+    fn no_link_fixture(why: &str) {
+        assert!(std::env::var_os("DECKCRAFT_SKIP_LINK_TESTS").is_some(), "not tested, {why} (turn on Developer Mode, or set DECKCRAFT_SKIP_LINK_TESTS=1)");
+        eprintln!("skipped: {why}");
+    }
+
     /// A fresh folder holding `in` (read root), `out` (write root) and `outside`.
     fn folders(name: &str) -> (PathBuf, Arc<AutomationRoots>) {
         let base = std::env::temp_dir().join(format!("dc-file-access-{name}-{}", std::process::id()));
@@ -638,7 +646,7 @@ mod tests {
         let made = |_: &Path, _: &Path| false;
         // Windows needs Developer Mode or elevation to make links: nothing to test without them.
         if !made(&base.join("outside/secret.deckcraft"), &base.join("in/leak.deckcraft")) {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -683,7 +691,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let set = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&base).arg("enable").output();
         if !set.as_ref().is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a case-sensitive folder can't be made here: {set:?}");
+            no_link_fixture("a case-sensitive folder can't be made here: {set:?}");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -791,7 +799,7 @@ mod tests {
         let (base, roots) = folders("unc-link-bare");
         let link = base.join("in").join("bare");
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -812,7 +820,7 @@ mod tests {
         for n in 1..=9 {
             let target = if n == 9 { "sub".to_string() } else { format!(r"sub\..\l{}", n + 1) };
             if std::os::windows::fs::symlink_dir(&target, folder.join(format!("l{n}"))).is_err() {
-                eprintln!("skipped: symbolic links can't be made here");
+                no_link_fixture("symbolic links can't be made here");
                 let _ = std::fs::remove_dir_all(base);
                 return;
             }
@@ -846,7 +854,7 @@ mod tests {
         if std::os::windows::fs::symlink_dir(r"\Device\Mup\203.0.113.5\s", &link).is_err()
             || std::fs::read_link(&link).ok().as_deref() != Some(std::path::Path::new(r"\Device\Mup\203.0.113.5\s"))
         {
-            eprintln!("skipped: this system can't make that link, or stores its text differently");
+            no_link_fixture("this system can't make that link, or stores its text differently");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -864,7 +872,7 @@ mod tests {
         let (base, roots) = folders("trimmed-link");
         let link = base.join("in").join("trimmed");
         if std::os::windows::fs::symlink_dir(r"remote.", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -882,7 +890,7 @@ mod tests {
         let (base, roots) = folders("device-link");
         let link = base.join("in").join("device");
         if std::os::windows::fs::symlink_dir(r"nul", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -927,7 +935,7 @@ mod tests {
         let (base, roots) = folders("slashed-link");
         let link = base.join("in").join("slashed");
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5\s", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -957,7 +965,7 @@ mod tests {
         let (base, roots) = folders("unc-link-dotdot");
         let (remote, alias) = (base.join("in").join("remote"), base.join("in").join("alias"));
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5\s", &remote).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -976,7 +984,7 @@ mod tests {
         let (base, roots) = folders("unc-link");
         let file_link = base.join("in/leak.deckcraft");
         if std::os::windows::fs::symlink_file(r"\\203.0.113.5\s\x.deckcraft", &file_link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
