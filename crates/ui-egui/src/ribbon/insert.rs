@@ -147,9 +147,23 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Action"))])).opened_by(&action.response, Trigger::Click).show(
             ui,
             |ui, cx| {
-                for kind in ["back", "forward", "beginning", "end", "home", "information", "return", "movie", "document", "sound", "help", "custom"] {
+                // Named as the buttons' pictures read, not by their command ids.
+                for (kind, name) in [
+                    ("back", "Back or Previous"),
+                    ("forward", "Forward or Next"),
+                    ("beginning", "Beginning"),
+                    ("end", "End"),
+                    ("home", "Home"),
+                    ("information", "Information"),
+                    ("return", "Return"),
+                    ("movie", "Video"),
+                    ("document", "Document"),
+                    ("sound", "Sound"),
+                    ("help", "Help"),
+                    ("custom", "Custom"),
+                ] {
                     MenuItem::command(CommandRef::with_params("insert.actionButton", json!({"kind": kind})))
-                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", kind)]))
+                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", tl!(name))]))
                         .show(ui);
                 }
                 Divider::horizontal().show(ui);

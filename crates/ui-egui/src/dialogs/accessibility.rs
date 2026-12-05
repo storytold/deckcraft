@@ -38,7 +38,7 @@ impl StackDialog for AccessibilityDialog {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let shown = FormDialog::<bool>::own(tl!("Accessibility Checker")).buttons(FormButtons::Close).show(ui, |ui, _, _| {
             let source = Findings::new(&self.findings);
-            let events = FindingsList::new("Accessibility issues")
+            let events = FindingsList::new(tl!("Accessibility issues"))
                 .empty(tl!("No accessibility issues found. People with disabilities should not have difficulty reading this document."))
                 .max_rows(12)
                 .show_items(ui, &source, &mut |key, icx| self.findings[*key as usize].row(&icx.words::<FindingsWords>()))
@@ -60,10 +60,17 @@ fn findings(app: &mut SlideApp) -> (Vec<Finding>, Vec<(u64, Option<u64>)>) {
     let mut targets = Vec::new();
     for item in result.as_array().into_iter().flatten() {
         let slide = item.get("slide").and_then(Value::as_u64).unwrap_or(0);
-        let issue = item.get("issue").and_then(Value::as_str).unwrap_or("");
-        let name = item.get("name").and_then(Value::as_str).map(|name| format!(" — {name}")).unwrap_or_default();
+        // The issue text comes from the engine in English (`review.check` returns it as is). The
+        // fixed ones are looked up here; one with a value filled in (the contrast ratio) has no row
+        // and stays English until craft-libs#1213.
+        let issue = tl!(item.get("issue").and_then(Value::as_str).unwrap_or(""));
+        let n = (slide + 1).to_string();
+        let line = match item.get("name").and_then(Value::as_str) {
+            Some(name) => crate::i18n::fmt(tl!("Slide {n}: {issue} — {name}"), &[("n", &n), ("issue", issue), ("name", name)]),
+            None => crate::i18n::fmt(tl!("Slide {n}: {issue}"), &[("n", &n), ("issue", issue)]),
+        };
         // The row id and its target share one ordering; only the displayed slide is one-based.
-        findings.push(Finding::new(targets.len() as u64, Severity::Warning, format!("Slide {}: {issue}{name}", slide + 1)));
+        findings.push(Finding::new(targets.len() as u64, Severity::Warning, line));
         targets.push((slide, item.get("shape").and_then(Value::as_u64)));
     }
     (findings, targets)
