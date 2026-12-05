@@ -73,6 +73,10 @@ pub fn ui_shortcut(app: &mut SlideApp, key: egui::Key, m: Mods) -> bool {
             return true;
         }
         (F, true, false, false) => "app.find",
+        (F7, _, false, false) => {
+            app.dialog = Some(crate::dialogs::Dialog::new("spelling"));
+            return true;
+        }
         // Ctrl+H is PowerPoint's (Cmd+H is macOS's Hide, see `keys.rs`); Option+Cmd+F is the Mac's.
         (H, true, false, false) | (F, true, false, true) => "app.replace",
         (Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9, false, false, true) => {
@@ -479,12 +483,12 @@ pub fn menu_tree() -> Vec<(&'static str, Vec<Entry>)> {
         (
             "Tools",
             vec![
-                key("Spelling…", "review.spelling", "F7"),
+                key("Spelling…", r#"app.dialog {"id":"spelling"}"#, "F7"),
                 key("Thesaurus…", "review.thesaurusPane", "Shift+F7"),
                 it("Set Proofing Language…", r#"app.dialog {"id":"language"}"#),
                 it("AutoCorrect Options…", r#"app.dialog {"id":"autocorrect"}"#),
                 Sep,
-                it("Check Accessibility", "review.accessibility"),
+                it("Check Accessibility", r#"app.dialog {"id":"accessibility"}"#),
                 Sep,
                 it("Add-ins…", ""),
             ],
@@ -555,8 +559,18 @@ const DOCLESS: &[&str] = &["app.openDialog", "app.about", "app.checkUpdates", "a
 
 /// Whether a menu entry can run now; the menu bar dims it otherwise. `text_field`: a text field
 /// has the keyboard, so the clipboard and undo entries go to it.
-pub fn menu_enabled(app: &SlideApp, action: &str, text_field: bool) -> bool {
-    let (id, p) = split_action(action);
+pub fn menu_enabled(app: &SlideApp, action: &'static str, text_field: bool) -> bool {
+    // The action is one of the menus' literals: its params are parsed once, not on every pass.
+    static PARAMS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<&'static str, &'static serde_json::Value>>> =
+        std::sync::LazyLock::new(Default::default);
+    let p = action.split_once(' ').map(|(_, params)| {
+        let mut cache = PARAMS.lock().unwrap_or_else(|e| e.into_inner());
+        *cache.entry(action).or_insert_with(|| {
+            let value = serde_json::from_str(params).unwrap_or_default();
+            Box::leak(Box::new(value))
+        })
+    });
+    let id = action.split_once(' ').map_or(action, |(id, _)| id);
     // Also a dialog's or the palette's field.
     if text_field && matches!(id, "edit.undo" | "edit.redo" | "edit.cut" | "edit.copy" | "edit.paste" | "edit.selectAll") {
         return true;
@@ -564,10 +578,11 @@ pub fn menu_enabled(app: &SlideApp, action: &str, text_field: bool) -> bool {
     if action.is_empty() || app.dialog.is_some() || app.palette.is_some() || app.show.is_some() {
         return false;
     }
-    let gate = p.get("id").or_else(|| p.get("pane")).and_then(|v| v.as_str()).and_then(|g| GATES.iter().find(|x| x.0 == g)).map(|x| x.1);
+    let gate =
+        p.and_then(|p| p.get("id").or_else(|| p.get("pane"))).and_then(|v| v.as_str()).and_then(|g| GATES.iter().find(|x| x.0 == g)).map(|x| x.1);
     let id = if action.starts_with("tool:") { "shape.insert" } else { gate.unwrap_or(id) };
     if id == "app.backstage" {
-        let page = p.get("page").and_then(|v| v.as_str()).unwrap_or("home");
+        let page = p.and_then(|p| p.get("page")).and_then(|v| v.as_str()).unwrap_or("home");
         return crate::backstage::Page::parse(page).is_some_and(|pg| !pg.needs_doc() || app.session.active().is_some());
     }
     match deckcraft_engine::find_command(id) {
@@ -686,6 +701,15 @@ mod tests {
             // Bound in `ui_shortcut` rather than the registry.
             let (k, m) = parsed.unwrap_or((egui::Key::Escape, Default::default()));
             assert!(super::ui_shortcut(&mut app(deckcraft_engine::Session::with_new()), k, m), "{label}: {keys} isn't DeckCraft's shortcut for {id}");
+        }
+    }
+
+    #[test]
+    fn proofing_entries_open_their_dialogs_instead_of_running_a_query() {
+        let mut a = app(deckcraft_engine::Session::with_new());
+        for (action, id) in [(r#"app.dialog {"id":"accessibility"}"#, "accessibility"), (r#"app.dialog {"id":"spelling"}"#, "spelling")] {
+            super::run_menu_entry(&mut a, action, None);
+            assert_eq!(a.dialog.as_ref().map(|d| d.id.as_str()), Some(id), "{action}");
         }
     }
 
