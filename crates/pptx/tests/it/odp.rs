@@ -104,11 +104,11 @@ fn imports_tables() {
 fn imports_masters_and_backgrounds() {
     let p = imported();
     let s = &p.slides[0];
-    // The master page becomes a layout with its background and decoration, not its placeholders.
-    let (_, lay) = p.layout(s.layout).expect("layout");
-    assert_eq!(lay.name, "Dark Blue");
-    assert!(lay.background.is_some());
-    assert_eq!(lay.shapes.len(), 1);
+    // The master page becomes a master with its background and decoration, and one layout.
+    let (m, lay) = p.layout(s.layout).expect("layout");
+    assert_eq!((m.name.as_str(), lay.name.as_str()), ("Dark Blue", "Dark Blue"));
+    assert!(m.background.is_some());
+    assert_eq!(m.shapes.iter().filter(|s| s.ph.is_none()).count(), 1);
     assert!(s.background.is_none());
     // A page's own background: a top-to-bottom gradient, and a stretched picture.
     use deckcraft_model::Background;
@@ -388,4 +388,34 @@ fn paragraph_builds_animate_each_paragraph() {
     assert_eq!(a.len(), 2, "{a:?}");
     assert_eq!((a[0].text_build, a[0].paragraph, a[0].effect.as_str()), (TextBuild::ByParagraph, None, "fly"));
     assert_eq!((a[1].paragraph, a[1].start, a[1].effect.as_str()), (Some(0), AnimStart::AfterPrevious, "fade"));
+}
+
+#[test]
+fn masters_stay_separate() {
+    use deckcraft_model::{Background, ColorRef, LayoutId, MasterId, defaults};
+    use std::sync::Arc;
+    let mut p = defaults::new_presentation(None);
+    let mut second = (*p.masters[0]).clone();
+    second.id = MasterId(p.alloc_id().unwrap());
+    second.name = "Second".into();
+    second.background = Some(Background::Fill { fill: Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::from_hex("0A141E").unwrap())) });
+    second.layouts.truncate(1);
+    second.layouts[0].id = LayoutId(p.alloc_id().unwrap());
+    second.layouts[0].name = "Second title".into();
+    let lay2 = second.layouts[0].id;
+    let other = p.masters[0].layouts[1].id;
+    p.masters.push(Arc::new(second));
+    for lay in [other, lay2] {
+        let s = defaults::new_slide(&mut p, lay).unwrap();
+        p.slides.push(Arc::new(s));
+    }
+    let names = |p: &deckcraft_model::Presentation| p.slides.iter().map(|s| p.layout(s.layout).unwrap().0.name.clone()).collect::<Vec<_>>();
+    let back = deckcraft_pptx::import_odp(&deckcraft_pptx::odp_write::export_odp(&p).unwrap()).unwrap();
+    assert_eq!(back.masters.len(), 3, "one master page per master and layout used");
+    let first = names(&back);
+    assert_eq!(first[2], "Second title");
+    assert!(matches!(&back.masters[2].background, Some(Background::Fill { fill: Fill::Solid { .. } })));
+    assert!(back.slides[0].background.is_none(), "slides show their master's background");
+    let again = deckcraft_pptx::import_odp(&deckcraft_pptx::odp_write::export_odp(&back).unwrap()).unwrap();
+    assert_eq!((again.masters.len(), names(&again)), (3, first));
 }

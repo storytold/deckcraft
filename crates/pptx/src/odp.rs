@@ -253,32 +253,61 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     }
     // Master pages use styles.xml's automatic styles, whose names content.xml may reuse: read
     // them before content's styles are added.
+    // Each master page becomes a master with one layout of its name.
     let mut master_layouts: HashMap<String, deckcraft_model::LayoutId> = HashMap::new();
+    let mut masters = Vec::new();
     if let Some(ms) = styles_doc.as_ref().and_then(|d| d.root.child("master-styles")) {
         for mp in ms.children_named("master-page").take(MAX_MASTERS) {
             let Some(name) = mp.attr("name") else { continue };
-            let Some(base) = p.layout(layout).map(|(_, l)| l.clone()) else { break };
+            let (Some(base_master), Some(base)) = (p.masters.first().cloned(), p.layout(layout).map(|(_, l)| l.clone())) else { break };
             let mut shapes = Vec::new();
+            let mut areas = Vec::new();
             for el in mp.elements() {
-                // Placeholders only describe where slide text goes; slides carry their own.
-                if el.attr("class").is_none() && !el.is("notes") {
-                    shapes_of(&mut cx, &mut p, el, &mut shapes, 0);
+                match el.attr("class") {
+                    None if !el.is("notes") => shapes_of(&mut cx, &mut p, el, &mut shapes, 0),
+                    Some("title" | "outline" | "subtitle") => shapes_of(&mut cx, &mut p, el, &mut areas, 0),
+                    _ => {}
                 }
             }
-            let Some(id) = p.alloc_id().map(deckcraft_model::LayoutId) else { break };
-            let lay = deckcraft_model::Layout {
-                id,
-                name: mp.attr("display-name").unwrap_or(name).to_string(),
+            // The layout's placeholders are copies of the master's title and text areas.
+            let mut copies = Vec::new();
+            for a in &areas {
+                let Some(id) = p.alloc_id().map(ShapeId) else { break };
+                copies.push(Shape { id, ..a.clone() });
+            }
+            let kinds: Vec<_> = areas.iter().filter_map(|a| a.ph.as_ref().map(|ph| ph.kind)).collect();
+            let has = |k: deckcraft_model::PhType| kinds.contains(&k);
+            let kind = match (has(deckcraft_model::PhType::Title), has(deckcraft_model::PhType::Body), has(deckcraft_model::PhType::SubTitle)) {
+                (true, true, _) => LayoutType::TitleAndContent,
+                (true, false, true) => LayoutType::Title,
+                (true, false, false) => LayoutType::TitleOnly,
+                (false, true, _) => LayoutType::Custom,
+                _ => LayoutType::Blank,
+            };
+            let (Some(mid), Some(id)) = (p.alloc_id().map(deckcraft_model::MasterId), p.alloc_id().map(deckcraft_model::LayoutId)) else { break };
+            let display = mp.attr("display-name").unwrap_or(name).to_string();
+            let lay = deckcraft_model::Layout { id, name: display.clone(), kind, shapes: copies, background: None, show_master_shapes: true, ..base };
+            shapes.extend(areas);
+            let master = deckcraft_model::Master {
+                id: mid,
+                name: display,
                 shapes,
                 background: page_background(&cx, mp.attr("style-name")),
-                ..base
+                layouts: vec![lay],
+                ..(*base_master).clone()
             };
-            if let Some(m) = p.masters.first_mut() {
-                Arc::make_mut(m).layouts.push(lay);
-                master_layouts.insert(name.to_string(), id);
-            }
+            masters.push(Arc::new(master));
+            master_layouts.insert(name.to_string(), id);
         }
     }
+    let layout = match masters.first().and_then(|m| m.layouts.first()) {
+        Some(l) => {
+            let id = l.id;
+            p.masters = masters;
+            id
+        }
+        None => layout,
+    };
     if let Some(a) = content.root.child("automatic-styles") {
         cx.styles.add_from(a);
     }
@@ -291,6 +320,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         slide.transition = page_transition(&cx, page.attr("style-name"));
         slide.name = page.attr("name").unwrap_or("").to_string();
         slide.hidden = cx.styles.get("drawing-page", page.attr("style-name"), "visibility").as_deref() == Some("hidden");
+        slide.show_master_shapes = cx.styles.get("drawing-page", page.attr("style-name"), "background-objects-visible").as_deref() != Some("false");
         cx.ids.clear();
         cx.paras.clear();
         for el in page.elements() {

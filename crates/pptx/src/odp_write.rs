@@ -116,6 +116,8 @@ struct Styles {
     xml: String,
     seen: HashMap<String, String>,
     n: usize,
+    /// Put before every name (styles.xml's master page styles stay apart from content.xml's).
+    tag: &'static str,
 }
 
 impl Styles {
@@ -126,7 +128,7 @@ impl Styles {
             return n.clone();
         }
         self.n += 1;
-        let name = format!("{prefix}{}", self.n);
+        let name = format!("{}{prefix}{}", self.tag, self.n);
         if family == "list" {
             let _ = write!(self.xml, "<text:list-style style:name=\"{name}\">{props}</text:list-style>");
         } else {
@@ -192,6 +194,8 @@ struct Out<'a> {
     depth: usize,
     /// What the file could not keep, one English phrase each.
     lost: Vec<String>,
+    /// styles.xml's automatic styles for the master pages.
+    master_styles: String,
 }
 
 const MAX_GROUP_DEPTH: usize = 64;
@@ -1408,6 +1412,104 @@ fn animations(ctx: &Ctx, all: &[deckcraft_model::anim::Animation], written: &[de
     w.push_str("</anim:seq></anim:par>");
 }
 
+/// A style name (an XML NCName) for `name`, other characters written `_hex_` as LibreOffice does.
+fn style_name(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let ok = c.is_ascii_alphanumeric() || c == '_' || (i > 0 && matches!(c, '-' | '.'));
+        if ok && !(i == 0 && c.is_ascii_digit()) {
+            out.push(c);
+        } else {
+            let _ = write!(out, "_{:x}_", c as u32);
+        }
+    }
+    if out.is_empty() { "Default".into() } else { out }
+}
+
+/// One master page per master and layout pair the slides use: its background, the master's and
+/// layout's graphics and title and outline areas. Returns the pages' XML and each slide's page.
+fn master_pages(o: &mut Out) -> (String, Vec<Option<String>>) {
+    let p = o.pres;
+    let mut keys: Vec<(deckcraft_model::MasterId, Option<deckcraft_model::LayoutId>, String, usize)> = Vec::new();
+    let mut of = Vec::with_capacity(p.slides.len());
+    for (i, sl) in p.slides.iter().enumerate() {
+        let Some(ctx) = Ctx::for_slide(p, sl) else {
+            of.push(None);
+            continue;
+        };
+        let key = (ctx.master.id, ctx.layout.map(|l| l.id));
+        let at = match keys.iter().position(|k| (k.0, k.1) == key) {
+            Some(at) => at,
+            None => {
+                let own = ctx.layout.map(|l| l.name.trim()).filter(|n| !n.is_empty()).unwrap_or(ctx.master.name.trim());
+                let own = if own.is_empty() { "Default" } else { own };
+                let mut name = own.to_string();
+                let mut n = 1;
+                while keys.iter().any(|k| style_name(&k.2) == style_name(&name)) {
+                    n += 1;
+                    name = format!("{own} {n}");
+                }
+                keys.push((key.0, key.1, name, i));
+                keys.len() - 1
+            }
+        };
+        of.push(keys.get(at).map(|k| style_name(&k.2)));
+    }
+    let content_styles = std::mem::replace(&mut o.styles, Styles { tag: "M", ..Default::default() });
+    let mut xml = String::new();
+    for (_, _, name, first) in &keys {
+        let Some(sl) = p.slides.get(*first) else { continue };
+        let Some(ctx) = Ctx::for_slide(p, sl) else { continue };
+        o.slide = Some(sl);
+        o.written.clear();
+        o.animated.clear();
+        o.para_targets.clear();
+        let (bg, ph) = resolve::background(&ctx, None);
+        let mut a = fill_props(o, &ctx, Some(&bg), ph);
+        a.push(("presentation:background-visible", "true".into()));
+        a.push(("presentation:background-objects-visible", "true".into()));
+        let dp = o.styles.get("dp", "drawing-page", format!("<style:drawing-page-properties{}/>", attrs(&a)));
+        let _ = write!(
+            xml,
+            "<style:master-page style:name=\"{}\" style:display-name=\"{}\" style:page-layout-name=\"PM1\" draw:style-name=\"{dp}\">",
+            style_name(name),
+            esc_attr(name)
+        );
+        let show_master = ctx.layout.is_none_or(|l| l.show_master_shapes);
+        let graphics = show_master.then_some(ctx.master.shapes.as_slice()).into_iter().chain(ctx.layout.map(|l| l.shapes.as_slice()));
+        for list in graphics {
+            for sh in list.iter().filter(|x| x.ph.is_none()) {
+                let xf = sh.xfrm.unwrap_or_default();
+                shape(o, &ctx, sh, xf, &mut xml);
+            }
+        }
+        // Where slide titles and text go, from the layout, else the master.
+        for class in ["title", "outline"] {
+            let is = |sh: &&Shape| {
+                let k = sh.ph.as_ref().map(|ph| ph.kind);
+                match class {
+                    "title" => matches!(k, Some(deckcraft_model::PhType::Title | deckcraft_model::PhType::CtrTitle)),
+                    _ => matches!(k, Some(deckcraft_model::PhType::Body | deckcraft_model::PhType::Obj)),
+                }
+            };
+            let found = ctx.layout.and_then(|l| l.shapes.iter().find(is)).or_else(|| ctx.master.shapes.iter().find(is));
+            if let Some(sh) = found {
+                let xf = resolve::xfrm(&ctx, sh);
+                let _ = write!(
+                    xml,
+                    "<draw:frame presentation:class=\"{class}\" presentation:placeholder=\"true\"{}><draw:text-box/></draw:frame>",
+                    attrs(&place(&xf))
+                );
+            }
+        }
+        xml.push_str("</style:master-page>");
+    }
+    let master = std::mem::replace(&mut o.styles, content_styles);
+    o.master_styles = master.xml;
+    o.slide = None;
+    (xml, of)
+}
+
 /// How the presentation is packaged: `.odp`, a template (`.otp`) or one flat XML file (`.fodp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OdpKind {
@@ -1465,7 +1567,9 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         written: vec![],
         depth: 0,
         lost: vec![],
+        master_styles: String::new(),
     };
+    let (masters, master_of) = master_pages(&mut o);
     let mut body = String::new();
     for (i, sl) in p.slides.iter().enumerate() {
         let Some(ctx) = Ctx::for_slide(p, sl) else { continue };
@@ -1474,8 +1578,14 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         let anims = expanded(sl);
         o.animated = anims.iter().filter(|a| a.paragraph.is_none()).map(|a| a.shape).collect();
         o.para_targets = anims.iter().filter_map(|a| Some((a.shape, a.paragraph? as usize))).collect();
-        let (bg, ph) = resolve::background(&ctx, Some(sl));
-        let mut a = fill_props(&mut o, &ctx, Some(&bg), ph);
+        // A slide without its own background shows its master page's.
+        let mut a = match &sl.background {
+            Some(_) => {
+                let (bg, ph) = resolve::background(&ctx, Some(sl));
+                fill_props(&mut o, &ctx, Some(&bg), ph)
+            }
+            None => vec![],
+        };
         lost_on_slide(&mut o, sl);
         if let Some(t) = &sl.transition {
             if let Some((ty, sub, rev, color)) = crate::odp_fx::transition_smil(&t.kind, &t.option) {
@@ -1511,7 +1621,7 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
             a.push(("presentation:visibility", "hidden".into()));
         }
         a.push(("presentation:background-visible", "true".into()));
-        a.push(("presentation:background-objects-visible", "true".into()));
+        a.push(("presentation:background-objects-visible", sl.show_master_shapes.to_string()));
         let dp = o.styles.get("dp", "drawing-page", format!("<style:drawing-page-properties{}/>", attrs(&a)));
         // Page names must be unique: a slide's own name when it has one no other slide uses.
         let own = sl.name.trim();
@@ -1520,17 +1630,13 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         } else {
             format!("page{}", i + 1)
         };
-        let _ = write!(body, "<draw:page draw:name=\"{}\" draw:style-name=\"{dp}\" draw:master-page-name=\"Default\">", esc_attr(&page_name));
-        // The master's and layout's own graphics (not their placeholders), behind the slide's.
-        let (show_layout, show_master) = resolve::show_master_shapes(sl, ctx.layout);
-        let behind =
-            show_master.then_some(ctx.master.shapes.as_slice()).into_iter().chain(ctx.layout.filter(|_| show_layout).map(|l| l.shapes.as_slice()));
-        for list in behind {
-            for sh in list.iter().filter(|x| x.ph.is_none()) {
-                let xf = sh.xfrm.unwrap_or_default();
-                shape(&mut o, &ctx, sh, xf, &mut body);
-            }
-        }
+        let master = master_of.get(i).and_then(|m| m.as_deref()).unwrap_or("Default");
+        let _ = write!(
+            body,
+            "<draw:page draw:name=\"{}\" draw:style-name=\"{dp}\" draw:master-page-name=\"{}\">",
+            esc_attr(&page_name),
+            esc_attr(master)
+        );
         for sh in &sl.shapes {
             let xf = resolve::xfrm(&ctx, sh);
             shape(&mut o, &ctx, sh, xf, &mut body);
@@ -1585,7 +1691,8 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
     let mut styles = W::new();
     styles.open("office:document-styles", root("styles"));
     styles.raw(&format!(
-        "<office:automatic-styles><style:page-layout style:name=\"PM1\"><style:page-layout-properties fo:margin-top=\"0cm\" fo:margin-bottom=\"0cm\" fo:margin-left=\"0cm\" fo:margin-right=\"0cm\" fo:page-width=\"{}\" fo:page-height=\"{}\" style:print-orientation=\"{}\"/></style:page-layout></office:automatic-styles>",
+        "<office:automatic-styles>{}<style:page-layout style:name=\"PM1\"><style:page-layout-properties fo:margin-top=\"0cm\" fo:margin-bottom=\"0cm\" fo:margin-left=\"0cm\" fo:margin-right=\"0cm\" fo:page-width=\"{}\" fo:page-height=\"{}\" style:print-orientation=\"{}\"/></style:page-layout></office:automatic-styles>",
+        o.master_styles,
         cm(size.width),
         cm(size.height),
         if size.width >= size.height { "landscape" } else { "portrait" }
@@ -1595,7 +1702,9 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         styles.raw(&o.named);
         styles.raw("</office:styles>");
     }
-    styles.raw("<office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"PM1\"/></office:master-styles>");
+    styles.raw("<office:master-styles>");
+    styles.raw(if masters.is_empty() { "<style:master-page style:name=\"Default\" style:page-layout-name=\"PM1\"/>" } else { &masters });
+    styles.raw("</office:master-styles>");
     styles.close("office:document-styles");
 
     let mut meta = W::new();
@@ -1748,13 +1857,15 @@ mod tests {
         });
         let bytes = export_odp(&p).unwrap();
         let content = read(&bytes, "content.xml");
-        assert!(content.contains("draw:name=\"Logo bar\""), "the master's graphic is drawn on the slide");
+        let styles = read(&bytes, "styles.xml");
+        assert!(styles.contains("draw:name=\"Logo bar\""), "the master's graphic is on its master page");
+        assert!(!content.contains("Logo bar"), "and not copied onto the slide");
         assert!(content.contains("smil:type=\"barWipe\" smil:subtype=\"topToBottom\""), "{content}");
         assert!(content.contains("presentation:transition-speed=\"slow\"") && content.contains("presentation:duration=\"PT3.500S\""));
         assert!(content.contains("fo:clip=\"rect(0.000cm, 0.000cm, 0.000cm, 0.013cm)\""), "half of a 0.75 pt picture");
         let sl = std::sync::Arc::make_mut(&mut p.slides[0]);
         sl.show_master_shapes = false;
-        assert!(!read(&export_odp(&p).unwrap(), "content.xml").contains("Logo bar"));
+        assert!(read(&export_odp(&p).unwrap(), "content.xml").contains("presentation:background-objects-visible=\"false\""));
     }
 
     #[test]
