@@ -169,9 +169,20 @@ impl PaneContent<Pane> for Content<'_, '_> {
     }
 }
 
-/// Shows the editor panes around the canvas, with notes inside the side panes.
+/// Shows the editor panes around the canvas, with notes inside the side panes,
+/// automatically switching between Format Shape and Format Background based on
+/// whether a shape is selected.
 pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
     let words = Env::of(ui).view().words::<TaskPaneWords>();
+    if let Some(pane) = app.ui.pane.as_deref()
+        && (pane == "format" || pane == "background")
+    {
+        let has_shape = app.session.active().is_some_and(|d| !d.selected_shapes().is_empty());
+        let sync_pane = if has_shape { "format" } else { "background" };
+        if pane != sync_pane {
+            app.ui.pane = Some(sync_pane.to_string());
+        }
+    }
     let mut outer = Vec::new();
     if app.ui.view == ViewMode::Outline {
         outer.push(Pane::Outline);
