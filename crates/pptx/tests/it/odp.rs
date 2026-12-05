@@ -476,3 +476,47 @@ fn charts_are_odf_charts() {
         }
     }
 }
+
+#[test]
+fn click_actions_triggers_and_sounds_round_trip() {
+    use deckcraft_model::anim::{Animation, TextBuild, Transition};
+    use deckcraft_model::text::{Action, Hyperlink};
+    use std::sync::Arc;
+    let mut p = deckcraft_pptx::import_odp(&odp()).expect("import");
+    let link = |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+    let chime = p.add_media("chime.wav", "audio/wav", b"RIFF0000WAVEfmt ".to_vec());
+    let third = p.slides[2].id;
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let (title, pic) = (s.shapes[1].id, s.shapes[3].id);
+    s.shapes[1].click = Some(link(Action::Slide { slide: third }));
+    s.shapes[2].click = Some(Hyperlink { sound: chime, ..link(Action::NextSlide) });
+    s.shapes[2].hover = Some(link(Action::Url { url: "https://example.com/".into() }));
+    s.shapes[3].click = Some(link(Action::LastViewed));
+    s.animations = vec![Animation {
+        shape: title,
+        effect: "fade".into(),
+        duration_ms: 500,
+        text_build: TextBuild::ByWord,
+        trigger: Some(pic),
+        ..Default::default()
+    }];
+    s.transition = Some(Transition { kind: "fade".into(), sound: chime, sound_loop: true, ..Default::default() });
+    p.custom_shows = vec![deckcraft_model::CustomShow { name: "Short".into(), slides: vec![third] }];
+    let (bytes, lost) =
+        deckcraft_pptx::odp_write::export_odp_report(&p, Default::default(), deckcraft_pptx::odp_write::OdpKind::Presentation).expect("export");
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = deckcraft_pptx::import_odp(&bytes).expect("reimport");
+    let s = &back.slides[0];
+    let action = |i: usize| s.shapes[i].click.as_ref().map(|l| l.action.clone());
+    assert_eq!(action(1), Some(Action::Slide { slide: back.slides[2].id }));
+    assert_eq!(action(2), Some(Action::NextSlide));
+    assert!(s.shapes[2].click.as_ref().is_some_and(|l| l.sound.is_some()), "click sound");
+    assert!(s.shapes[2].hover.is_some(), "mouse-over action");
+    assert_eq!(action(3), Some(Action::LastViewed));
+    let a = &s.animations;
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!((a[0].text_build, a[0].trigger), (TextBuild::ByWord, Some(s.shapes[3].id)));
+    let t = s.transition.as_ref().expect("transition");
+    assert!(t.sound.is_some() && t.sound_loop, "{t:?}");
+    assert_eq!(back.custom_shows.first().map(|c| c.slides.clone()), Some(vec![back.slides[2].id]));
+}

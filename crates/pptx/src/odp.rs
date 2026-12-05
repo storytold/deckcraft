@@ -153,6 +153,9 @@ impl Styles {
                     let local = k.rsplit_once(':').map_or(k.as_str(), |x| x.1);
                     s.props.insert(local.to_string(), v.clone());
                 }
+                if let Some(h) = p.child("sound").and_then(|c| c.attr("href")) {
+                    s.props.insert("sound-href".into(), h.to_string());
+                }
                 if let (Some(n), Some(l)) = (st.attr("name"), p.child("list-style")) {
                     let key = format!("{family}/{n}");
                     s.props.insert("list-style-name".into(), key.clone());
@@ -194,6 +197,8 @@ struct Ctx<'a> {
     ids: HashMap<String, ShapeId>,
     /// The current page's paragraphs by `xml:id` / `text:id`: (shape, index).
     paras: HashMap<String, (ShapeId, u32)>,
+    /// The current page's click sounds: (shape, mouse-over, package path).
+    sounds: Vec<(ShapeId, bool, String)>,
 }
 
 /// Read an `.odp` package.
@@ -239,7 +244,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     let mut p = defaults::blank_presentation(size, Default::default(), false);
     let layout = defaults::layout_of_kind(&p, LayoutType::Blank).or_else(|| p.masters.first().and_then(|m| m.layouts.first().map(|l| l.id)));
     let Some(layout) = layout else { return Err(PptxError::Unsupported("no layout".into())) };
-    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new(), paras: HashMap::new() };
+    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new(), paras: HashMap::new(), sounds: Vec::new() };
     let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, path) in named.into_iter().take(MAX_MASTERS) {
         if !path.contains("://")
@@ -323,6 +328,12 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         slide.show_master_shapes = cx.styles.get("drawing-page", page.attr("style-name"), "background-objects-visible").as_deref() != Some("false");
         cx.ids.clear();
         cx.paras.clear();
+        cx.sounds.clear();
+        if let Some(t) = slide.transition.as_mut()
+            && let Some(h) = cx.styles.get("drawing-page", page.attr("style-name"), "sound-href")
+        {
+            t.sound = load_media(&mut cx, &mut p, &h);
+        }
         for el in page.elements() {
             if el.is("notes") {
                 for f in el.children_named("frame") {
@@ -339,8 +350,21 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         if let Some(root) = page.children_named("par").find(|e| e.attr("node-type") == Some("timing-root")) {
             slide.animations = animations(&cx, root);
             crate::fold_paragraph_builds(&mut slide);
+            intro_sound(&mut cx, &mut p, root, &mut slide);
+        }
+        for (id, hover, href) in std::mem::take(&mut cx.sounds) {
+            let media = load_media(&mut cx, &mut p, &href);
+            if let Some(sh) = deckcraft_model::find_shape_mut(&mut slide.shapes, id)
+                && let Some(l) = if hover { sh.hover.as_mut() } else { sh.click.as_mut() }
+            {
+                l.sound = media;
+            }
         }
         p.slides.push(Arc::new(slide));
+    }
+    resolve_jumps(&mut p);
+    if let Some(settings) = pres.child("settings") {
+        show_settings(&mut p, settings);
     }
     if p.slides.is_empty()
         && let Some(s) = defaults::new_slide(&mut p, layout)
@@ -412,8 +436,22 @@ fn clock_ms(v: &str) -> Option<u32> {
 /// start from the node type, its delay from its begin and its look from the preset or its nodes.
 fn animations(cx: &Ctx, root: &El) -> Vec<deckcraft_model::anim::Animation> {
     let mut out = Vec::new();
-    let Some(main) = root.children_named("seq").find(|s| s.attr("node-type") == Some("main-sequence")) else { return out };
-    effects_in(cx, main, &mut out, 0);
+    if let Some(main) = root.children_named("seq").find(|s| s.attr("node-type") == Some("main-sequence")) {
+        effects_in(cx, main, &mut out, 0);
+    }
+    // Interactive sequences: effects started by a click on a shape (`shape.click`).
+    for seq in root.children_named("seq").filter(|s| s.attr("node-type") == Some("interactive-sequence")) {
+        for par in seq.children_named("par") {
+            let Some(trigger) = par.attr("begin").and_then(|b| b.split_once(".click")).and_then(|(id, _)| cx.ids.get(id.trim())).copied() else {
+                continue;
+            };
+            let from = out.len();
+            effects_in(cx, par, &mut out, 1);
+            for a in out.iter_mut().skip(from) {
+                a.trigger = Some(trigger);
+            }
+        }
+    }
     out
 }
 
@@ -436,7 +474,7 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
     use deckcraft_model::anim::{AnimClass, AnimStart, Animation};
     let mut nodes = Vec::new();
     collect_nodes(par, &mut nodes, 0);
-    let target = nodes.iter().find_map(|n| n.attr("targetElement"))?;
+    let target = par.attr("targetElement").or_else(|| nodes.iter().find_map(|n| n.attr("targetElement")))?;
     let (shape, paragraph) = match cx.ids.get(target) {
         Some(id) => (*id, None),
         None => cx.paras.get(target).map(|(s, i)| (*s, Some(*i)))?,
@@ -455,6 +493,11 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
         duration_ms: dur,
         delay_ms: par.attr("begin").and_then(clock_ms).unwrap_or(0),
         paragraph,
+        text_build: match (par.is("iterate"), par.attr("iterate-type")) {
+            (true, Some("by-word")) => deckcraft_model::anim::TextBuild::ByWord,
+            (true, Some("by-letter")) => deckcraft_model::anim::TextBuild::ByLetter,
+            _ => deckcraft_model::anim::TextBuild::AsOne,
+        },
         ..Default::default()
     };
     a.repeat = match par.attr("repeatCount") {
@@ -797,7 +840,134 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
         let mut n = 0u32;
         para_ids(cx, el, sh.id, &mut n, 0);
     }
+    for l in el.child("event-listeners").map(|e| e.elements().take(16).collect::<Vec<_>>()).unwrap_or_default() {
+        let hover = match l.attr("event-name") {
+            Some("dom:click") => false,
+            Some("dom:mouseover") => true,
+            _ => continue,
+        };
+        let Some(action) = event_action(l) else { continue };
+        if let Some(h) = l.child("sound").and_then(|c| c.attr("href")) {
+            cx.sounds.push((sh.id, hover, h.to_string()));
+        }
+        let link = Some(link(action));
+        if hover {
+            sh.hover = link;
+        } else {
+            sh.click = link;
+        }
+    }
     out.push(sh);
+}
+
+/// A plain hyperlink for `action`.
+fn link(action: deckcraft_model::text::Action) -> deckcraft_model::text::Hyperlink {
+    deckcraft_model::text::Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
+}
+
+/// The action of a `presentation:event-listener`; slide jumps stay `#name` links until
+/// [`resolve_jumps`] maps them.
+fn event_action(l: &El) -> Option<deckcraft_model::text::Action> {
+    use deckcraft_model::text::Action;
+    let href = l.attr("href").map(str::trim).filter(|h| !h.is_empty()).map(|h| h.chars().take(4096).collect::<String>());
+    Some(match l.attr("action")? {
+        "next-page" => Action::NextSlide,
+        "previous-page" => Action::PreviousSlide,
+        "first-page" => Action::FirstSlide,
+        "last-page" => Action::LastSlide,
+        "stop" => Action::EndShow,
+        "last-visited-page" => Action::LastViewed,
+        "execute" => Action::Program { path: href? },
+        "show" => {
+            let h = href?;
+            // LibreOffice writes some PowerPoint jumps as `#page#action?jump=...`.
+            match h.split_once("action?jump=").map(|x| x.1) {
+                Some("nextslide") => Action::NextSlide,
+                Some("previousslide") => Action::PreviousSlide,
+                Some("firstslide") => Action::FirstSlide,
+                Some("lastslide") => Action::LastSlide,
+                Some("lastslideviewed") => Action::LastViewed,
+                Some("endshow") => Action::EndShow,
+                Some(_) => return None,
+                None => Action::Url { url: h },
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Maps `#name` links on shapes and text to the slides with those page names; drops the rest.
+fn resolve_jumps(p: &mut Presentation) {
+    use deckcraft_model::text::Action;
+    let names: HashMap<String, deckcraft_model::SlideId> = p.slides.iter().rev().map(|s| (s.name.clone(), s.id)).collect();
+    let fix = |l: &mut Option<deckcraft_model::text::Hyperlink>| {
+        let Some(Action::Url { url }) = l.as_ref().map(|l| &l.action) else { return };
+        let Some(name) = url.strip_prefix('#') else { return };
+        match names.get(name) {
+            Some(id) => {
+                if let Some(l) = l.as_mut() {
+                    l.action = Action::Slide { slide: *id };
+                }
+            }
+            None => *l = None,
+        }
+    };
+    fn walk(shapes: &mut [Shape], fix: &dyn Fn(&mut Option<deckcraft_model::text::Hyperlink>), depth: usize) {
+        for sh in shapes {
+            fix(&mut sh.click);
+            fix(&mut sh.hover);
+            for r in sh.text.iter_mut().flat_map(|t| t.paragraphs.iter_mut()).flat_map(|q| q.runs.iter_mut()) {
+                fix(&mut r.props.link);
+            }
+            if let ShapeKind::Group { children, .. } = &mut sh.kind
+                && depth < 64
+            {
+                walk(children, fix, depth + 1);
+            }
+        }
+    }
+    for sl in &mut p.slides {
+        walk(&mut Arc::make_mut(sl).shapes, &fix, 0);
+    }
+}
+
+/// A package file as presentation media (`vnd.sun.star.Package:` and `./` prefixes allowed).
+fn load_media(cx: &mut Ctx, p: &mut Presentation, href: &str) -> Option<deckcraft_model::MediaId> {
+    let path = href.trim().trim_start_matches("vnd.sun.star.Package:").trim_start_matches("./");
+    let data = entry(&mut cx.zip, path, MAX_MEDIA)?;
+    let file = path.rsplit('/').next().unwrap_or(path);
+    p.add_media(file, mime_for(file), data)
+}
+
+/// The timing root's opening `par` on the page's begin: the transition sound, looping, or a stop.
+fn intro_sound(cx: &mut Ctx, p: &mut Presentation, root: &El, slide: &mut deckcraft_model::Slide) {
+    let Some(par) = root.children_named("par").find(|e| e.attr("begin").is_some_and(|b| b.trim_end().ends_with(".begin"))) else { return };
+    let t = slide.transition.get_or_insert_with(|| deckcraft_model::anim::Transition { kind: "none".into(), ..Default::default() });
+    if let Some(a) = par.child("audio") {
+        if t.sound.is_none()
+            && let Some(h) = a.attr("href")
+        {
+            t.sound = load_media(cx, p, h);
+        }
+        t.sound_loop = a.attr("repeatCount") == Some("indefinite");
+    } else if par.children_named("command").any(|c| c.attr("command") == Some("stop-audio")) {
+        t.stop_sound = true;
+    }
+}
+
+/// `presentation:settings`: looping, manual advance, the show to run and the custom shows.
+fn show_settings(p: &mut Presentation, s: &El) {
+    let names: HashMap<&str, deckcraft_model::SlideId> = p.slides.iter().rev().map(|sl| (sl.name.as_str(), sl.id)).collect();
+    let mut shows = Vec::new();
+    for c in s.children_named("show").take(1000) {
+        let Some(name) = c.attr("name").filter(|n| !n.trim().is_empty()) else { continue };
+        let slides = c.attr("pages").unwrap_or("").split(',').filter_map(|n| names.get(n.trim()).copied()).take(MAX_PAGES).collect();
+        shows.push(deckcraft_model::CustomShow { name: name.to_string(), slides });
+    }
+    p.custom_shows = shows;
+    p.show.loop_until_esc = s.attr("endless") == Some("true");
+    p.show.use_timings = s.attr("force-manual") != Some("true");
+    p.show.custom_show = s.attr("show").filter(|n| p.custom_shows.iter().any(|c| c.name == *n)).map(str::to_string);
 }
 
 /// Records the `xml:id`s of a shape's paragraphs, counted in the order [`collect_paras`] reads them.
@@ -1620,15 +1790,8 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
                 }
                 "a" => {
                     let mut p2 = run_props(cx, "text", c.attr("style-name"), props);
-                    if let Some(h) = c.attr("href").filter(|h| !h.trim().is_empty() && !h.starts_with('#')) {
-                        p2.link = Some(deckcraft_model::text::Hyperlink {
-                            action: deckcraft_model::text::Action::Url { url: h.trim().to_string() },
-                            tooltip: String::new(),
-                            highlight_click: false,
-                            sound: None,
-                            stop_sound: false,
-                            zoom_return: None,
-                        });
+                    if let Some(h) = c.attr("href").filter(|h| !h.trim().is_empty()) {
+                        p2.link = Some(link(deckcraft_model::text::Action::Url { url: h.trim().to_string() }));
                     }
                     spans(cx, c, &p2, runs, depth + 1);
                 }
