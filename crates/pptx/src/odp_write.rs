@@ -1817,7 +1817,11 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         };
         lost_on_slide(&mut o, sl);
         if let Some(t) = &sl.transition {
-            if let Some((ty, sub, rev, color)) = crate::odp_fx::transition_smil(&t.kind, &t.option) {
+            let smil = match &t.odf {
+                Some(f) => Some((f.kind.as_str(), f.subtype.as_str(), f.reverse, f.fade_color.as_deref())),
+                None => crate::odp_fx::transition_smil(&t.kind, &t.option),
+            };
+            if let Some((ty, sub, rev, color)) = smil {
                 a.push(("smil:type", ty.into()));
                 if !sub.is_empty() {
                     a.push(("smil:subtype", sub.into()));
@@ -1974,7 +1978,7 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
 /// Notes what a slide's transition and animations lose in ODF.
 fn lost_on_slide(o: &mut Out, sl: &Slide) {
     use crate::odp_fx;
-    if let Some(t) = &sl.transition {
+    if let Some(t) = sl.transition.as_ref().filter(|t| t.odf.is_none()) {
         if !odp_fx::transition_supported(&t.kind) {
             o.lose("slide transitions this format has no form for");
         } else if !t.option.is_empty()

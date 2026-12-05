@@ -418,10 +418,26 @@ fn page_transition(cx: &Ctx, style: Option<&str>) -> Option<deckcraft_model::ani
     let mut t = deckcraft_model::anim::Transition::default();
     let sub = g("subtype").unwrap_or_default();
     let reverse = g("direction").as_deref() == Some("reverse");
+    let fade = g("fadeColor");
     let (kind, option) = match g("type").as_deref() {
-        Some(ty) => crate::odp_fx::transition_of(ty, &sub, reverse, g("fadeColor").as_deref()).unwrap_or(("fade", "smoothly")),
+        Some(ty) => crate::odp_fx::transition_of(ty, &sub, reverse, fade.as_deref()).unwrap_or(("fade", "smoothly")),
         None => ("none", ""),
     };
+    // A transition the nearest preset doesn't write back as it was keeps its own SMIL form.
+    if let Some(ty) = g("type") {
+        let black = |c: Option<&str>| c.unwrap_or("#000000").to_ascii_lowercase();
+        let same = crate::odp_fx::transition_smil(kind, option).is_some_and(|(t2, s2, r2, c2)| {
+            t2 == ty && s2 == sub && r2 == reverse && (sub != "fadeOverColor" || black(c2) == black(fade.as_deref()))
+        });
+        if !same {
+            t.odf = Some(deckcraft_model::anim::OdfTransition {
+                kind: ty.chars().take(64).collect(),
+                subtype: sub.chars().take(64).collect(),
+                reverse,
+                fade_color: fade.filter(|c| c.len() <= 16),
+            });
+        }
+    }
     let auto = g("transition-type").as_deref() == Some("automatic");
     let after = g("duration").and_then(|d| iso_ms(&d));
     if kind == "none" && !auto {

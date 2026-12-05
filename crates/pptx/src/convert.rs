@@ -1531,6 +1531,7 @@ fn transition_from(t: cp_anim::Transition) -> dm_anim::Transition {
         sound_loop: t.sound_loop,
         stop_sound: t.stop_sound,
         raw: t.raw,
+        odf: None,
     }
 }
 

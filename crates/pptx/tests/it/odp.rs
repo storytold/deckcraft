@@ -533,3 +533,75 @@ fn slides_show_their_master_page_number_and_footer() {
     let xml = content_of(&deckcraft_pptx::odp_write::export_odp(&p).expect("export"));
     assert!(xml.contains("<text:page-number>"), "slide number field kept");
 }
+
+/// A package of these styles and content.
+fn package(styles: &str, content: &str) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in [("mimetype", "application/vnd.oasis.opendocument.presentation"), ("styles.xml", styles), ("content.xml", content)] {
+        z.start_file(name, stored).expect("start");
+        z.write_all(data.as_bytes()).expect("write");
+    }
+    z.finish().expect("finish").into_inner()
+}
+
+#[test]
+fn tables_read_template_styles_and_borders() {
+    let styles = format!(
+        r##"<?xml version="1.0"?><office:document-styles {NS}><office:styles>
+<style:style style:name="head" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#336699"/></style:style>
+<style:style style:name="band" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#dddddd"/></style:style>
+<style:style style:name="plain" style:family="table-cell"><style:graphic-properties draw:fill="none"/></style:style>
+<table:table-template table:name="Blue"><table:first-row table:style-name="head"/><table:odd-rows table:style-name="band"/><table:body table:style-name="plain"/></table:table-template>
+</office:styles></office:document-styles>"##
+    );
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:automatic-styles>
+<style:style style:name="ce1" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#ff0000"/><style:paragraph-properties fo:border-left="0.05cm solid #00ff00" fo:border-right="none" fo:border-top="0.05cm solid #00ff00" fo:border-bottom="0.05cm solid #00ff00"/></style:style>
+<style:style style:name="dp1" style:family="drawing-page"><style:drawing-page-properties smil:type="snakeWipe" smil:subtype="topLeftHorizontal" smil:direction="reverse"/></style:style>
+</office:automatic-styles><office:body><office:presentation><draw:page draw:name="T" draw:style-name="dp1">
+<draw:frame svg:x="1cm" svg:y="1cm" svg:width="8cm" svg:height="4cm"><table:table table:template-name="Blue" table:use-first-row-styles="true" table:use-banding-rows-styles="true"><table:table-column table:number-columns-repeated="2"/>
+<table:table-row><table:table-cell><text:p>h</text:p></table:table-cell><table:table-cell table:style-name="ce1"><text:p>own</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell><text:p>1</text:p></table:table-cell><table:table-cell/></table:table-row>
+<table:table-row><table:table-cell><text:p>2</text:p></table:table-cell><table:table-cell/></table:table-row>
+</table:table></draw:frame></draw:page></office:presentation></office:body></office:document-content>"##
+    );
+    let p = deckcraft_pptx::import_odp(&package(&styles, &content)).expect("import");
+    let s = &p.slides[0];
+    let t = s
+        .shapes
+        .iter()
+        .find_map(|sh| match &sh.kind {
+            ShapeKind::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table");
+    let solid = |c: &deckcraft_model::table::Cell| match &c.fill {
+        Some(Fill::Solid { color, .. }) => Some(format!("{color:?}")),
+        _ => None,
+    };
+    let head = solid(&t.rows[0].cells[0]).expect("first-row fill");
+    let own = solid(&t.rows[0].cells[1]).expect("own fill");
+    assert_ne!(head, own, "the cell's own style wins over the template");
+    assert!(solid(&t.rows[1].cells[0]).is_some(), "odd band after the header");
+    assert!(solid(&t.rows[2].cells[0]).is_none(), "even band takes the body style");
+    let b = &t.rows[0].cells[1].borders;
+    assert!(b[0].as_ref().is_some_and(|l| matches!(l.fill, Some(Fill::Solid { .. })) && l.width.is_some()), "{b:?}");
+    assert!(b[1].as_ref().is_some_and(|l| matches!(l.fill, Some(Fill::None))), "{b:?}");
+    // An ODF transition with no PowerPoint twin keeps its own form on save.
+    let odf = s.transition.as_ref().and_then(|t| t.odf.clone()).expect("odf transition");
+    assert_eq!((odf.kind.as_str(), odf.subtype.as_str(), odf.reverse), ("snakeWipe", "topLeftHorizontal", true));
+    let xml = content_of(&deckcraft_pptx::odp_write::export_odp(&p).expect("export"));
+    assert!(xml.contains(r#"smil:type="snakeWipe""#) && xml.contains(r#"smil:subtype="topLeftHorizontal""#), "transition kept");
+    let back = deckcraft_pptx::import_odp(&deckcraft_pptx::odp_write::export_odp(&p).expect("export")).expect("reimport");
+    let t2 = back.slides[0]
+        .shapes
+        .iter()
+        .find_map(|sh| match &sh.kind {
+            ShapeKind::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table back");
+    assert_eq!(solid(&t2.rows[0].cells[0]), Some(head));
+    assert!(t2.rows[0].cells[1].borders[0].is_some(), "border kept");
+}
