@@ -528,7 +528,10 @@ mod tests {
     /// The link tests need Windows' right to make symbolic links. Without it they fail, so that a run which could not
     /// build the link never counts as a pass; `DECKCRAFT_SKIP_LINK_TESTS=1` skips them knowingly.
     fn no_link_fixture(why: &str) {
-        assert!(std::env::var("DECKCRAFT_SKIP_LINK_TESTS").as_deref() == Ok("1"), "not tested, {why} (turn on Developer Mode, or set DECKCRAFT_SKIP_LINK_TESTS=1)");
+        assert!(
+            std::env::var("DECKCRAFT_SKIP_LINK_TESTS").as_deref() == Ok("1"),
+            "not tested, {why} (turn on Developer Mode, or set DECKCRAFT_SKIP_LINK_TESTS=1)"
+        );
         eprintln!("skipped: {why}");
     }
 
