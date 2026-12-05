@@ -188,11 +188,19 @@ struct Out<'a> {
     written: Vec<deckcraft_model::ShapeId>,
     /// Group nesting depth, capped at [`MAX_GROUP_DEPTH`].
     depth: usize,
+    /// What the file could not keep, one English phrase each.
+    lost: Vec<String>,
 }
 
 const MAX_GROUP_DEPTH: usize = 64;
 
 impl Out<'_> {
+    fn lose(&mut self, what: &str) {
+        if !self.lost.iter().any(|l| l == what) {
+            self.lost.push(what.to_string());
+        }
+    }
+
     /// A named `office:styles` element built by `f(name)`, de-duplicated by `key`.
     fn named(&mut self, prefix: &str, key: String, f: impl FnOnce(&str) -> String) -> String {
         if let Some(n) = self.named_seen.get(&key) {
@@ -530,8 +538,12 @@ fn graphic_style(o: &mut Out, ctx: &Ctx, shape: &Shape, with_text: bool) -> Stri
         if b.anchor_ctr == Some(true) {
             a.push(("draw:textarea-horizontal-align", "center".into()));
         }
-        a.push(("draw:auto-grow-height", "false".into()));
+        use deckcraft_model::text::AutoFit;
+        a.push(("draw:auto-grow-height", if b.autofit == Some(AutoFit::Shape) { "true" } else { "false" }.into()));
         a.push(("draw:auto-grow-width", "false".into()));
+        if matches!(b.autofit, Some(AutoFit::Shrink { .. })) {
+            a.push(("style:shrink-to-fit", "true".into()));
+        }
         a.push(("fo:wrap-option", if b.wrap == Some(false) { "no-wrap" } else { "wrap" }.into()));
         a.push(("fo:padding-left", cm(b.inset_l.unwrap_or(7.2))));
         a.push(("fo:padding-right", cm(b.inset_r.unwrap_or(7.2))));
@@ -929,6 +941,7 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             w.push_str("</draw:g>");
         }
         ShapeKind::Chart(_) | ShapeKind::Opaque { .. } | ShapeKind::Model3d { .. } => {
+            o.lose("charts, 3D models and embedded objects (saved as pictures)");
             let png = match (o.picture_hook, o.slide) {
                 (Some(f), Some(sl)) => f(o.pres, sl, sh),
                 _ => None,
@@ -1092,39 +1105,206 @@ fn table(o: &mut Out, ctx: &Ctx, sh: &Shape, t: &Table, xf: Xfrm, name: &str, w:
     w.push_str("</table:table></draw:frame>");
 }
 
-/// What an animation becomes in ODF: (preset class, preset id, smil transition type/subtype).
-fn anim_kind(a: &deckcraft_model::anim::Animation) -> Option<(&'static str, String, Option<(&'static str, &'static str)>)> {
-    use deckcraft_model::anim::AnimClass;
-    let filter = match a.effect.as_str() {
-        "appear" | "disappear" => None,
-        "wipe" => Some(("barWipe", if matches!(a.option.as_str(), "u" | "d" | "fromTop" | "fromBottom") { "topToBottom" } else { "leftToRight" })),
-        "split" => Some(("barnDoorWipe", "vertical")),
-        "wheel" => Some(("pinWheelWipe", "oneBlade")),
-        "circle" | "shape" => Some(("ellipseWipe", "circle")),
-        "dissolve" | "dissolveIn" | "dissolveOut" => Some(("dissolve", "defaultSubtype")),
-        "checkerboard" => Some(("checkerBoardWipe", "across")),
-        "blinds" => Some(("blindsWipe", "vertical")),
-        "randomBars" => Some(("randomBarWipe", "vertical")),
-        _ => Some(("fade", "crossfade")),
-    };
-    match a.class {
-        AnimClass::Entrance => Some(("entrance", format!("ooo-entrance-{}", if filter.is_none() { "appear" } else { "fade-in" }), filter)),
-        AnimClass::Exit => Some(("exit", format!("ooo-exit-{}", if filter.is_none() { "disappear" } else { "fade-out" }), filter)),
-        AnimClass::Path => a.path.as_ref().map(|_| ("motion-path", "ooo-motionpath-custom".to_string(), None)),
-        _ => None,
-    }
+/// Can this animation be written: a class ODF names, an effect it keeps, no trigger shape.
+fn writable(a: &deckcraft_model::anim::Animation) -> bool {
+    a.trigger.is_none() && crate::odp_fx::class_name(a.class).is_some() && crate::odp_fx::effect_supported(&a.effect)
 }
 
 fn secs(ms: u32) -> String {
     format!("{}.{:03}s", ms / 1000, ms % 1000)
 }
 
-/// The slide's entrance, exit and motion-path effects as an ODF main sequence: one `par` per
-/// click, then the effects starting with it (with previous) or after it.
-fn animations(sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) {
+/// One effect's SMIL nodes: visibility sets, transition filters, property animations, colour
+/// changes and motion, as the engine plays the effect.
+fn behaviors(ctx: &Ctx, a: &deckcraft_model::anim::Animation, w: &mut String) {
+    use deckcraft_model::anim::AnimClass;
+    let t = format!("shape{}", a.shape.0);
+    let dur = secs(a.duration_ms.clamp(1, 3_600_000));
+    let vis = |w: &mut String, begin: &str, to: &str| {
+        let _ = write!(
+            w,
+            "<anim:set smil:begin=\"{begin}\" smil:dur=\"0.001s\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"visibility\" smil:to=\"{to}\"/>"
+        );
+    };
+    let filt = |w: &mut String, out: bool| {
+        let (ty, sub, rev) = crate::odp_fx::filter(&a.effect, &a.option);
+        let _ = write!(w, "<anim:transitionFilter smil:dur=\"{dur}\" smil:targetElement=\"{t}\" smil:type=\"{ty}\" smil:subtype=\"{sub}\"");
+        if out {
+            w.push_str(" smil:mode=\"out\"");
+        }
+        if rev {
+            w.push_str(" smil:direction=\"reverse\"");
+        }
+        w.push_str("/>");
+    };
+    let prop = |w: &mut String, attr: &str, from: &str, to: &str| {
+        let _ = write!(
+            w,
+            "<anim:animate smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"{attr}\" smil:values=\"{from};{to}\" smil:keyTimes=\"0;1\" presentation:additive=\"base\"/>"
+        );
+    };
+    let color = |w: &mut String, attr: &str, to: &str, extra: &str| {
+        let _ = write!(
+            w,
+            "<anim:animateColor smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"{attr}\" {to} anim:color-interpolation=\"{}\" anim:color-interpolation-direction=\"clockwise\"{extra}/>",
+            if to.starts_with("smil:by") { "hsl" } else { "rgb" }
+        );
+    };
+    let fly_from = |o: &str| {
+        let x = if o.contains('l') {
+            "0-width/2"
+        } else if o.contains('r') {
+            "1+width/2"
+        } else {
+            "x"
+        };
+        let y = if o.contains('t') {
+            "0-height/2"
+        } else if o.contains('b') || o.is_empty() {
+            "1+height/2"
+        } else {
+            "y"
+        };
+        (x, y)
+    };
+    match a.class {
+        AnimClass::Entrance => {
+            vis(w, "0s", "visible");
+            match a.effect.as_str() {
+                "appear" => {}
+                "fly" => {
+                    let (x, y) = fly_from(&a.option);
+                    prop(w, "x", x, "x");
+                    prop(w, "y", y, "y");
+                }
+                "zoom" | "grow" | "expand" | "spinner" => {
+                    prop(w, "width", "0", "width");
+                    prop(w, "height", "0", "height");
+                    filt(w, false);
+                }
+                "float" | "rise" => {
+                    prop(w, "y", if a.option == "d" { "y-.1" } else { "y+.1" }, "y");
+                    filt(w, false);
+                }
+                _ => filt(w, false),
+            }
+        }
+        AnimClass::Exit => {
+            match a.effect.as_str() {
+                "disappear" => {}
+                "flyOut" => {
+                    let (x, y) = fly_from(&a.option);
+                    prop(w, "x", "x", x);
+                    prop(w, "y", "y", y);
+                }
+                "floatOut" | "sinkDown" => {
+                    prop(w, "y", "y", if a.effect == "sinkDown" || a.option == "d" { "y+.1" } else { "y-.1" });
+                    filt(w, true);
+                }
+                "zoomOut" | "shrinkTurn" | "spinnerOut" | "contract" => {
+                    prop(w, "width", "width", "0");
+                    prop(w, "height", "height", "0");
+                    filt(w, true);
+                }
+                _ => filt(w, true),
+            }
+            vis(w, if a.effect == "disappear" { "0s" } else { &dur }, "hidden");
+        }
+        AnimClass::Emphasis => {
+            let rgb = |d: deckcraft_model::ColorRef| format!("smil:to=\"{}\"", hex(ctx.color(&a.color.clone().unwrap_or(d), None)));
+            let accent = || deckcraft_model::ColorRef::scheme(deckcraft_model::SchemeSlot::Accent2);
+            match a.effect.as_str() {
+                "spin" | "teeter" => {
+                    let deg = a.amount.filter(|v| v.is_finite()).unwrap_or(if a.effect == "teeter" { 4.0 } else { 360.0 });
+                    let deg = if a.option == "counterClockwise" { -deg.abs() } else { deg };
+                    let _ = write!(
+                        w,
+                        "<anim:animateTransform smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"transform\" smil:by=\"{}\" svg:type=\"rotate\"/>",
+                        deg.clamp(-36_000.0, 36_000.0)
+                    );
+                }
+                "transparency" => {
+                    let _ = write!(
+                        w,
+                        "<anim:set smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"opacity\" smil:to=\"{:.2}\"/>",
+                        (1.0 - a.amount.unwrap_or(0.5)).clamp(0.0, 1.0)
+                    );
+                }
+                "colorPulse" => {
+                    let to = rgb(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xC0, 0, 0)));
+                    color(w, "color", &to, " smil:autoReverse=\"true\"");
+                    color(w, "fill-color", &to, " smil:autoReverse=\"true\"");
+                }
+                "darken" | "desaturate" => {
+                    let by = if a.effect == "darken" { "smil:by=\"hsl(0,0%,-25.098%)\"" } else { "smil:by=\"hsl(0,-70.588%,0%)\"" };
+                    for attr in ["color", "fill-color", "stroke-color"] {
+                        color(w, attr, by, "");
+                    }
+                }
+                "fillColor" | "objectColor" | "fontColor" | "lineColor" | "complementaryColor" | "lighten" => {
+                    let attr = match a.effect.as_str() {
+                        "fontColor" => "color",
+                        "lineColor" => "stroke-color",
+                        _ => "fill-color",
+                    };
+                    color(w, attr, &rgb(accent()), "");
+                }
+                _ => {
+                    let s =
+                        a.amount.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(if a.effect == "growShrink" { 1.5 } else { 1.1 }).clamp(0.01, 100.0);
+                    let (sx, sy) = match a.option.as_str() {
+                        "horz" => (s, 1.0),
+                        "vert" => (1.0, s),
+                        _ => (s, s),
+                    };
+                    let _ = write!(
+                        w,
+                        "<anim:animateTransform smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" smil:attributeName=\"transform\" smil:by=\"{},{}\" svg:type=\"scale\"/>",
+                        sx - 1.0,
+                        sy - 1.0
+                    );
+                }
+            }
+        }
+        AnimClass::Path => {
+            let path = a.path.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(match a.option.as_str() {
+                "up" => "M 0 0 L 0 -0.25",
+                "right" => "M 0 0 L 0.25 0",
+                "left" => "M 0 0 L -0.25 0",
+                _ => "M 0 0 L 0 0.25",
+            });
+            let path: String = path.split_whitespace().filter(|t| *t != "E").collect::<Vec<_>>().join(" ");
+            let _ =
+                write!(w, "<anim:animateMotion smil:dur=\"{dur}\" smil:fill=\"hold\" smil:targetElement=\"{t}\" svg:path=\"{}\"/>", esc_attr(&path));
+        }
+        AnimClass::Media => {
+            if let Some(cmd) = crate::odp_fx::media_command(&a.effect) {
+                let _ = write!(w, "<anim:command smil:begin=\"0s\" smil:targetElement=\"{t}\" anim:command=\"{cmd}\"/>");
+            }
+        }
+    }
+}
+
+/// The slide's effects as an ODF main sequence: one `par` per click, then the effects starting
+/// with it (with previous) or after it.
+fn animations(ctx: &Ctx, sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) {
     use deckcraft_model::anim::AnimStart;
-    let list: Vec<_> =
-        sl.animations.iter().filter(|a| a.trigger.is_none() && written.contains(&a.shape)).filter_map(|a| anim_kind(a).map(|k| (a, k))).collect();
+    // Paragraph builds animate the whole shape once: ODF targets here are shapes.
+    let mut built: Vec<(deckcraft_model::ShapeId, &str)> = Vec::new();
+    let list: Vec<_> = sl
+        .animations
+        .iter()
+        .filter(|a| writable(a) && written.contains(&a.shape))
+        .filter(|a| {
+            if a.paragraph.is_none() {
+                return true;
+            }
+            let key = (a.shape, a.effect.as_str());
+            let first = !built.contains(&key);
+            built.push(key);
+            first
+        })
+        .collect();
     if list.is_empty() {
         return;
     }
@@ -1133,7 +1313,7 @@ fn animations(sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) 
     let mut open_group = false;
     let mut group_start = 0u32;
     let mut group_end = 0u32;
-    for (i, (a, (class, preset, filter))) in list.iter().enumerate() {
+    for (i, a) in list.iter().enumerate() {
         let new_click = i == 0 || a.start == AnimStart::OnClick;
         if new_click {
             if open_group {
@@ -1162,52 +1342,31 @@ fn animations(sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) 
             AnimStart::AfterPrevious => "after-previous",
         };
         let dur = a.duration_ms.max(1);
-        group_end = group_end.max(group_start.saturating_add(a.delay_ms).saturating_add(dur));
-        let target = format!("shape{}", a.shape.0);
+        let reps = if a.repeat == u32::MAX { 1 } else { a.repeat.clamp(1, 1000) };
+        group_end = group_end.max(group_start.saturating_add(a.delay_ms).saturating_add(dur.saturating_mul(reps)));
+        let class = crate::odp_fx::class_name(a.class).unwrap_or("entrance");
+        let (preset, sub) = crate::odp_fx::preset(&a.effect, a.class, &a.option).unwrap_or_default();
         let _ = write!(
             w,
-            "<anim:par smil:begin=\"{}\" smil:fill=\"hold\" presentation:node-type=\"{node}\" presentation:preset-class=\"{class}\" presentation:preset-id=\"{preset}\">",
+            "<anim:par smil:begin=\"{}\" smil:fill=\"hold\" presentation:node-type=\"{node}\" presentation:preset-class=\"{class}\"",
             secs(a.delay_ms)
         );
-        match *class {
-            "entrance" => {
-                let _ = write!(
-                    w,
-                    "<anim:set smil:begin=\"0s\" smil:dur=\"0.001s\" smil:fill=\"hold\" smil:targetElement=\"{target}\" smil:attributeName=\"visibility\" smil:to=\"visible\"/>"
-                );
-                if let Some((ty, sub)) = filter {
-                    let _ = write!(
-                        w,
-                        "<anim:transitionFilter smil:dur=\"{}\" smil:targetElement=\"{target}\" smil:type=\"{ty}\" smil:subtype=\"{sub}\"/>",
-                        secs(dur)
-                    );
-                }
-            }
-            "exit" => {
-                if let Some((ty, sub)) = filter {
-                    let _ = write!(
-                        w,
-                        "<anim:transitionFilter smil:dur=\"{}\" smil:targetElement=\"{target}\" smil:type=\"{ty}\" smil:subtype=\"{sub}\" smil:mode=\"out\"/>",
-                        secs(dur)
-                    );
-                }
-                let end = if filter.is_some() { dur } else { 0 };
-                let _ = write!(
-                    w,
-                    "<anim:set smil:begin=\"{}\" smil:dur=\"0.001s\" smil:fill=\"hold\" smil:targetElement=\"{target}\" smil:attributeName=\"visibility\" smil:to=\"hidden\"/>",
-                    secs(end)
-                );
-            }
-            _ => {
-                let path: String = a.path.as_deref().unwrap_or("").split_whitespace().filter(|t| *t != "E").collect::<Vec<_>>().join(" ");
-                let _ = write!(
-                    w,
-                    "<anim:animateMotion smil:dur=\"{}\" smil:fill=\"hold\" smil:targetElement=\"{target}\" svg:path=\"{}\"/>",
-                    secs(dur),
-                    esc_attr(&path)
-                );
-            }
+        if !preset.is_empty() {
+            let _ = write!(w, " presentation:preset-id=\"{preset}\"");
         }
+        if let Some(sub) = sub {
+            let _ = write!(w, " presentation:preset-sub-type=\"{sub}\"");
+        }
+        if a.repeat == u32::MAX {
+            w.push_str(" smil:repeatCount=\"indefinite\"");
+        } else if a.repeat > 1 {
+            let _ = write!(w, " smil:repeatCount=\"{reps}\"");
+        }
+        if a.auto_reverse {
+            w.push_str(" smil:autoReverse=\"true\"");
+        }
+        w.push('>');
+        behaviors(ctx, a, w);
         w.push_str("</anim:par>");
     }
     if open_group {
@@ -1246,43 +1405,6 @@ pub fn export_odp(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     export_odp_with(p, Hooks::default())
 }
 
-/// ODF `smil:type`, `smil:subtype` and whether it runs in reverse, for a transition.
-fn smil(t: &deckcraft_model::anim::Transition) -> Option<(&'static str, &'static str, bool)> {
-    let o = t.option.as_str();
-    // DrawingML directions say where the slide moves to; ODF names where it comes from.
-    let from = match o {
-        "l" => "fromRight",
-        "u" => "fromBottom",
-        "d" => "fromTop",
-        "lu" => "fromBottomRight",
-        "ru" => "fromBottomLeft",
-        "ld" => "fromTopRight",
-        "rd" => "fromTopLeft",
-        _ => "fromLeft",
-    };
-    let vert = matches!(o, "vert" | "u" | "d");
-    Some(match t.kind.as_str() {
-        "none" | "" | "cut" => return None,
-        "fade" if o == "black" || o == "thruBlk" => ("fade", "fadeOverColor", false),
-        "push" => ("pushWipe", from, false),
-        "cover" => ("slideWipe", from, false),
-        "uncover" | "pull" => ("slideWipe", from, true),
-        "wipe" => ("barWipe", if vert { "topToBottom" } else { "leftToRight" }, matches!(o, "l" | "u")),
-        "split" => ("barnDoorWipe", if o.starts_with("horz") || o == "horz" { "horizontal" } else { "vertical" }, o.ends_with("in") || o == "in"),
-        "randomBar" => ("randomBarWipe", if vert { "horizontal" } else { "vertical" }, false),
-        "dissolve" => ("dissolve", "defaultSubtype", false),
-        "checker" => ("checkerBoardWipe", if vert { "down" } else { "across" }, false),
-        "blinds" => ("blindsWipe", if vert { "horizontal" } else { "vertical" }, false),
-        "clock" => ("clockWipe", "clockwiseTwelve", false),
-        "wheel" => ("pinWheelWipe", "oneBlade", false),
-        "circle" => ("ellipseWipe", "circle", o == "in"),
-        "diamond" => ("irisWipe", "diamond", o == "in"),
-        "zoom" | "shape" => ("irisWipe", "rectangle", o == "in"),
-        "strips" => ("waterfallWipe", "horizontalLeft", false),
-        _ => ("fade", "crossfade", false),
-    })
-}
-
 /// Write `p` as an OpenDocument presentation. `hooks.cell_look` gives table cells their table
 /// style's look and `hooks.picture` draws charts (the engine passes the renderer's); without
 /// them only explicit cell formatting is written and charts are left out.
@@ -1292,6 +1414,11 @@ pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxEr
 
 /// [`export_odp_with`] packaged as `kind`.
 pub fn export_odp_as(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<Vec<u8>, PptxError> {
+    export_odp_report(p, hooks, kind).map(|r| r.0)
+}
+
+/// [`export_odp_as`], with what the file could not keep (one English phrase each).
+pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<(Vec<u8>, Vec<String>), PptxError> {
     let mut o = Out {
         pres: p,
         styles: Styles::default(),
@@ -1306,25 +1433,30 @@ pub fn export_odp_as(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<Ve
         skipped: 0,
         written: vec![],
         depth: 0,
+        lost: vec![],
     };
     let mut body = String::new();
     for (i, sl) in p.slides.iter().enumerate() {
         let Some(ctx) = Ctx::for_slide(p, sl) else { continue };
         o.slide = Some(sl);
         o.written.clear();
-        o.animated = sl.animations.iter().filter(|a| anim_kind(a).is_some()).map(|a| a.shape).collect();
+        o.animated = sl.animations.iter().filter(|a| writable(a)).map(|a| a.shape).collect();
         let (bg, ph) = resolve::background(&ctx, Some(sl));
         let mut a = fill_props(&mut o, &ctx, Some(&bg), ph);
+        lost_on_slide(&mut o, sl);
         if let Some(t) = &sl.transition {
-            if let Some((ty, sub, rev)) = smil(t) {
+            if let Some((ty, sub, rev, color)) = crate::odp_fx::transition_smil(&t.kind, &t.option) {
                 a.push(("smil:type", ty.into()));
-                a.push(("smil:subtype", sub.into()));
+                if !sub.is_empty() {
+                    a.push(("smil:subtype", sub.into()));
+                }
                 if rev {
                     a.push(("smil:direction", "reverse".into()));
                 }
-                if sub == "fadeOverColor" {
-                    a.push(("smil:fadeColor", "#000000".into()));
+                if let Some(c) = color {
+                    a.push(("smil:fadeColor", c.into()));
                 }
+                a.push(("smil:dur", secs(t.duration_ms.min(60_000))));
                 a.push((
                     "presentation:transition-speed",
                     if t.duration_ms <= 500 {
@@ -1403,7 +1535,7 @@ pub fn export_odp_as(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<Ve
             }
             body.push_str("</draw:text-box></draw:frame></presentation:notes>");
         }
-        animations(sl, &o.written, &mut body);
+        animations(&ctx, sl, &o.written, &mut body);
         body.push_str("</draw:page>");
     }
 
@@ -1454,12 +1586,43 @@ pub fn export_odp_as(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<Ve
     for (name, data) in &o.generated {
         files.push((name.clone(), "image/png".into(), data.clone(), false));
     }
+    if o.skipped > 0 {
+        o.lose("shapes with missing pictures or media");
+    }
+    let lost = std::mem::take(&mut o.lost);
     let pkg = package(files, kind)?;
     if kind == OdpKind::Flat {
         let limits = craft_odf::Limits { max_entries: 1 << 20, max_entry: u64::MAX, max_total: u64::MAX };
-        return craft_odf::flat::from_package(&pkg, &limits).map_err(|e| PptxError::Write(e.to_string()));
+        return craft_odf::flat::from_package(&pkg, &limits).map(|b| (b, lost)).map_err(|e| PptxError::Write(e.to_string()));
     }
-    Ok(pkg)
+    Ok((pkg, lost))
+}
+
+/// Notes what a slide's transition and animations lose in ODF.
+fn lost_on_slide(o: &mut Out, sl: &Slide) {
+    use crate::odp_fx;
+    if let Some(t) = &sl.transition {
+        if !odp_fx::transition_supported(&t.kind) {
+            o.lose("slide transitions this format has no form for");
+        } else if !t.option.is_empty()
+            && !odp_fx::transition_options(&t.kind).is_empty()
+            && !odp_fx::transition_options(&t.kind).contains(&t.option.as_str())
+        {
+            o.lose("some transition directions and variants");
+        }
+        if t.sound.is_some() {
+            o.lose("transition sounds");
+        }
+    }
+    for a in &sl.animations {
+        if a.trigger.is_some() {
+            o.lose("animations started by clicking a shape");
+        } else if !writable(a) {
+            o.lose("animation effects this format has no form for");
+        } else if a.paragraph.is_some() {
+            o.lose("paragraph-by-paragraph animation (the whole shape animates)");
+        }
+    }
 }
 
 #[cfg(test)]

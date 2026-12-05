@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, format?: deckcraft|pptx|potx|ppsx}", has_doc, save),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?: deckcraft|pptx|potx|ppsx}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
-        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|odp|otp|fodp|outline|txt|rtf|pdf|gif} → {data: base64}", has_doc, save_bytes_cmd),
+        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|odp|otp|fodp|outline|txt|rtf|pdf|gif} → {data: base64, lost?: what an OpenDocument file couldn't keep}", has_doc, save_bytes_cmd),
         cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|odp|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide", has_doc, export),
         cmd!(
             query "file.info",
@@ -459,6 +459,33 @@ fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     Ok(())
 }
 
+/// An OpenDocument presentation (`odp`), template (`otp`) or flat file (`fodp`) of `doc`, and
+/// what it couldn't keep.
+pub fn odp_report(doc: &Presentation, f: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    // Table cells get their table style's look from the renderer.
+    let look = |p: &Presentation, sl: &deckcraft_model::Slide, t: &deckcraft_model::Table, r: usize, c: usize| {
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(p, sl)?;
+        let l = deckcraft_render::table_cell_look(&ctx, t, r, c);
+        let side = |k: usize| l.sides[k].or(l.border);
+        Some(deckcraft_pptx::odp_write::CellLook { fill: l.fill, text: l.text, bold: l.bold, borders: [side(0), side(1), side(2), side(3)] })
+    };
+    // Charts (and objects we only keep) are drawn as pictures.
+    let picture = |p: &Presentation, sl: &deckcraft_model::Slide, sh: &deckcraft_model::Shape| {
+        let mut one = sl.clone();
+        let mut s = sh.clone();
+        s.xfrm = Some(deckcraft_model::resolve::Ctx::for_slide(p, sl).map(|c| deckcraft_model::resolve::xfrm(&c, sh)).unwrap_or_default());
+        one.shapes = vec![s];
+        deckcraft_render::render_shape_tight(p, &one, sh.id, 2.0).map(|img| img.to_png())
+    };
+    let hooks = deckcraft_pptx::odp_write::Hooks { cell_look: Some(&look), picture: Some(&picture) };
+    let kind = match f {
+        "otp" => deckcraft_pptx::odp_write::OdpKind::Template,
+        "fodp" => deckcraft_pptx::odp_write::OdpKind::Flat,
+        _ => deckcraft_pptx::odp_write::OdpKind::Presentation,
+    };
+    deckcraft_pptx::odp_write::export_odp_report(doc, hooks, kind).map_err(|e| EngineError::Other(e.to_string()))
+}
+
 /// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
 pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
     match format {
@@ -466,30 +493,7 @@ pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
         "outline" => Ok(deckcraft_format::slides_to_outline(doc).into_bytes()),
         "txt" => Ok(outline_txt_bytes(&deckcraft_format::slides_to_outline(doc))),
         "rtf" => Ok(deckcraft_format::rtf::slides_to_rtf(doc).into_bytes()),
-        f @ ("odp" | "otp" | "fodp") => {
-            // Table cells get their table style's look from the renderer.
-            let look = |p: &Presentation, sl: &deckcraft_model::Slide, t: &deckcraft_model::Table, r: usize, c: usize| {
-                let ctx = deckcraft_model::resolve::Ctx::for_slide(p, sl)?;
-                let l = deckcraft_render::table_cell_look(&ctx, t, r, c);
-                let side = |k: usize| l.sides[k].or(l.border);
-                Some(deckcraft_pptx::odp_write::CellLook { fill: l.fill, text: l.text, bold: l.bold, borders: [side(0), side(1), side(2), side(3)] })
-            };
-            // Charts (and objects we only keep) are drawn as pictures.
-            let picture = |p: &Presentation, sl: &deckcraft_model::Slide, sh: &deckcraft_model::Shape| {
-                let mut one = sl.clone();
-                let mut s = sh.clone();
-                s.xfrm = Some(deckcraft_model::resolve::Ctx::for_slide(p, sl).map(|c| deckcraft_model::resolve::xfrm(&c, sh)).unwrap_or_default());
-                one.shapes = vec![s];
-                deckcraft_render::render_shape_tight(p, &one, sh.id, 2.0).map(|img| img.to_png())
-            };
-            let hooks = deckcraft_pptx::odp_write::Hooks { cell_look: Some(&look), picture: Some(&picture) };
-            let kind = match f {
-                "otp" => deckcraft_pptx::odp_write::OdpKind::Template,
-                "fodp" => deckcraft_pptx::odp_write::OdpKind::Flat,
-                _ => deckcraft_pptx::odp_write::OdpKind::Presentation,
-            };
-            deckcraft_pptx::odp_write::export_odp_as(doc, hooks, kind).map_err(|e| EngineError::Other(e.to_string()))
-        }
+        f @ ("odp" | "otp" | "fodp") => odp_report(doc, f).map(|r| r.0),
         "pdf" => deckcraft_pdf::export(doc, &Default::default()).map_err(|e| EngineError::Other(e.to_string())),
         "gif" => gif_bytes(doc, &Value::Null),
         "png" | "jpeg" | "jpg" => Err(EngineError::Other("saving a presentation as a single image isn't supported; use file.export".into())),
@@ -753,6 +757,10 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn save_bytes_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let format = str_param(p, "format").unwrap_or("deckcraft");
+    if matches!(format, "odp" | "otp" | "fodp") {
+        let (bytes, lost) = odp_report(&s.doc()?.doc, format)?;
+        return Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len(), "lost": lost}));
+    }
     let bytes = save_bytes(&s.doc()?.doc, format)?;
     Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len()}))
 }

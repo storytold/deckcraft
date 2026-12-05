@@ -9990,6 +9990,20 @@ fn insert_smartart_answers_the_generated_shape_ids() {
 }
 
 #[test]
+fn odp_save_names_what_it_cannot_keep() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 80]})).unwrap();
+    s.execute("animation.set", &json!({"effect": "fly", "class": "entrance"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+    let lost = |s: &mut Session| s.execute("file.saveBytes", &json!({"format": "odp"})).unwrap()["lost"].as_array().cloned().unwrap();
+    assert_eq!(lost(&mut s), Vec::<Value>::new());
+    s.execute("transition.set", &json!({"kind": "vortex", "option": "r"})).unwrap();
+    assert_eq!(lost(&mut s).len(), 1, "an option the format drops");
+    s.execute("transition.set", &json!({"kind": "morph"})).unwrap();
+    assert_eq!(lost(&mut s).len(), 1, "a transition the format lacks");
+}
+
+#[test]
 fn exports_odp_with_text_shapes_pictures_and_notes() {
     let mut s = session();
     s.execute("slide.fromOutline", &json!({"text": "Quarterly review\n\tRevenue up 12%\n\t\tEurope led\n\tHiring on track\n"})).unwrap();
@@ -10027,7 +10041,8 @@ fn exports_odp_with_text_shapes_pictures_and_notes() {
     let content = read("content.xml");
     let styles = read("styles.xml");
     assert!(content.contains("<table:table>") && content.matches("<table:table-cell ").count() == 9, "a 3×3 table");
-    assert!(content.contains("smil:type=\"pushWipe\"") && content.contains("smil:subtype=\"fromRight\""));
+    // Named as LibreOffice names a push to the left.
+    assert!(content.contains("smil:type=\"pushWipe\"") && content.contains("smil:subtype=\"fromLeft\""));
     assert!(content.contains("fo:clip=\"rect(") && content.contains("draw:fill=\"gradient\"") && content.contains("draw:stroke=\"dash\""));
     assert!(styles.contains("<draw:gradient ") && styles.contains("draw:start-color=\"#ff0000\"") && styles.contains("<draw:stroke-dash "));
     assert!(content.contains("Pictures/object"), "the chart is drawn as a picture");

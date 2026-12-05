@@ -266,3 +266,81 @@ fn without_mimetype(manifest: &str) -> Vec<u8> {
     }
     z.finish().expect("finish").into_inner()
 }
+
+#[test]
+fn effects_and_transitions_survive_a_save() {
+    use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TRANSITIONS, Transition};
+    use deckcraft_pptx::odp_fx;
+    use std::sync::Arc;
+    let mut p = deckcraft_pptx::import_odp(&rich_odp()).expect("import");
+    let shape = p.slides[0].shapes[0].id;
+    let keep: Vec<_> = ANIMATIONS.iter().filter(|a| odp_fx::effect_supported(a.0)).collect();
+    assert!(keep.len() > 90, "most effects have an ODF form: {}", keep.len());
+    let first = Arc::make_mut(&mut p.slides[0]);
+    for (i, a) in keep.iter().enumerate() {
+        first.animations.push(Animation {
+            shape,
+            class: a.2,
+            effect: a.0.into(),
+            option: a.5.last().map(|o| o.to_string()).unwrap_or_default(),
+            start: if i % 3 == 0 { AnimStart::OnClick } else { AnimStart::AfterPrevious },
+            duration_ms: 700,
+            delay_ms: (i as u32 % 4) * 100,
+            path: (a.2 == AnimClass::Path).then(|| "M 0 0 L 0.25 0.1 E".to_string()),
+            ..Default::default()
+        });
+    }
+    let kinds: Vec<_> = TRANSITIONS.iter().filter(|t| odp_fx::transition_supported(t.0) && !matches!(t.0, "none" | "cut")).collect();
+    for t in &kinds {
+        let mut s = (*p.slides[0]).clone();
+        s.animations.clear();
+        s.transition = Some(Transition {
+            kind: t.0.into(),
+            option: t.4.first().map(|o| o.to_string()).unwrap_or_default(),
+            duration_ms: 1500,
+            ..Default::default()
+        });
+        p.slides.push(Arc::new(s));
+    }
+    let bytes = deckcraft_pptx::odp_write::export_odp(&p).expect("export");
+    let back = deckcraft_pptx::import_odp(&bytes).expect("reimport");
+    let (want, got) = (&p.slides[0].animations, &back.slides[0].animations);
+    assert_eq!(got.len(), want.len());
+    for (w, g) in want.iter().zip(got) {
+        // Effects that only show, hide or start media have no length to keep.
+        let timed = !matches!(w.effect.as_str(), "appear" | "disappear" | "play" | "pause" | "stop");
+        assert_eq!((g.class, g.start, g.delay_ms), (w.class, w.start, w.delay_ms), "{}", w.effect);
+        assert!(!timed || g.duration_ms == w.duration_ms, "{} lasts {}", w.effect, g.duration_ms);
+        // `shape` options come back as the circle, box or diamond effect they draw.
+        assert!(g.effect == w.effect || w.effect == "shape", "{} came back as {}", w.effect, g.effect);
+    }
+    for (i, t) in kinds.iter().enumerate() {
+        let got = back.slides[i + 1].transition.as_ref().expect("transition kept");
+        assert_eq!(got.kind, t.0);
+        assert_eq!(got.duration_ms, 1500);
+    }
+}
+
+#[test]
+fn reads_an_unknown_preset_from_its_nodes() {
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS} xmlns:anim="urn:oasis:names:tc:opendocument:xmlns:animation:1.0"><office:body><office:presentation><draw:page draw:name="A">
+<draw:custom-shape draw:id="s1" svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="2cm"><draw:enhanced-geometry draw:type="rectangle"/></draw:custom-shape>
+<anim:par presentation:node-type="timing-root"><anim:seq presentation:node-type="main-sequence"><anim:par smil:begin="indefinite"><anim:par smil:begin="0s">
+<anim:par smil:begin="0.5s" presentation:node-type="on-click" presentation:preset-class="emphasis" presentation:preset-id="Whirl"><anim:animateTransform smil:dur="1.5s" smil:targetElement="s1" smil:by="-180" svg:type="rotate"/></anim:par>
+<anim:par smil:begin="0s" presentation:node-type="with-previous" presentation:preset-class="entrance" presentation:preset-id="ooo-entrance-fly-in" presentation:preset-sub-type="from-left"><anim:set smil:dur="0.001s" smil:targetElement="s1" smil:attributeName="visibility" smil:to="visible"/><anim:animate smil:dur="0.75s" smil:targetElement="s1" smil:attributeName="x" smil:values="0-width/2;x"/></anim:par>
+</anim:par></anim:par></anim:seq></anim:par></draw:page></office:presentation></office:body></office:document-content>"##
+    );
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in [("mimetype", b"application/vnd.oasis.opendocument.presentation".as_slice()), ("content.xml", content.as_bytes())] {
+        z.start_file(name, stored).expect("start");
+        z.write_all(data).expect("write");
+    }
+    let p = deckcraft_pptx::import_odp(&z.finish().expect("finish").into_inner()).expect("import");
+    let a = &p.slides[0].animations;
+    assert_eq!(a.len(), 2);
+    assert_eq!((a[0].effect.as_str(), a[0].amount, a[0].delay_ms, a[0].duration_ms), ("spin", Some(180.0), 500, 1500));
+    assert_eq!(a[0].shape, p.slides[0].shapes[0].id);
+    assert_eq!((a[1].effect.as_str(), a[1].option.as_str(), a[1].start), ("fly", "l", deckcraft_model::anim::AnimStart::WithPrevious));
+}

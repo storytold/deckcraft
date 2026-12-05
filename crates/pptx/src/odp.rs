@@ -26,6 +26,7 @@ const MAX_SHAPES: usize = 20_000;
 const MAX_GROUP_DEPTH: usize = 16;
 const MAX_MASTERS: usize = 200;
 const MAX_TABLE: usize = 1_000;
+const MAX_ANIMATIONS: usize = 2_000;
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -189,6 +190,8 @@ struct Ctx<'a> {
     shapes: usize,
     /// Fill images by name, added to the presentation's media.
     images: HashMap<String, deckcraft_model::MediaId>,
+    /// The current page's shapes by `draw:id` / `xml:id`, for animation targets.
+    ids: HashMap<String, ShapeId>,
 }
 
 /// Read an `.odp` package.
@@ -234,7 +237,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     let mut p = defaults::blank_presentation(size, Default::default(), false);
     let layout = defaults::layout_of_kind(&p, LayoutType::Blank).or_else(|| p.masters.first().and_then(|m| m.layouts.first().map(|l| l.id)));
     let Some(layout) = layout else { return Err(PptxError::Unsupported("no layout".into())) };
-    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new() };
+    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new() };
     let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, path) in named.into_iter().take(MAX_MASTERS) {
         if !path.contains("://")
@@ -286,6 +289,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         slide.transition = page_transition(&cx, page.attr("style-name"));
         slide.name = page.attr("name").unwrap_or("").to_string();
         slide.hidden = cx.styles.get("drawing-page", page.attr("style-name"), "visibility").as_deref() == Some("hidden");
+        cx.ids.clear();
         for el in page.elements() {
             if el.is("notes") {
                 for f in el.children_named("frame") {
@@ -295,9 +299,12 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
                         slide.notes = text_body(&cx, tb, false);
                     }
                 }
-            } else {
+            } else if !el.is("par") {
                 shapes_of(&mut cx, &mut p, el, &mut slide.shapes, 0);
             }
+        }
+        if let Some(root) = page.children_named("par").find(|e| e.attr("node-type") == Some("timing-root")) {
+            slide.animations = animations(&cx, root);
         }
         p.slides.push(Arc::new(slide));
     }
@@ -325,30 +332,9 @@ fn page_transition(cx: &Ctx, style: Option<&str>) -> Option<deckcraft_model::ani
     let mut t = deckcraft_model::anim::Transition::default();
     let sub = g("subtype").unwrap_or_default();
     let reverse = g("direction").as_deref() == Some("reverse");
-    let dir = |fwd: &str, rev: &str| if reverse { rev.to_string() } else { fwd.to_string() };
-    let side = || match sub.as_str() {
-        "fromRight" | "rightToLeft" => "r",
-        "fromTop" | "topToBottom" => "u",
-        "fromBottom" | "bottomToTop" => "d",
-        _ => "l",
-    };
     let (kind, option) = match g("type").as_deref() {
-        Some("fade") => ("fade", if sub == "fadeOverColor" { "throughBlack".into() } else { "smoothly".into() }),
-        Some("barWipe") => ("wipe", side().into()),
-        Some("pushWipe") => ("push", side().into()),
-        Some("slideWipe") => (if reverse { "uncover" } else { "cover" }, side().into()),
-        Some("barnDoorWipe") => ("split", if sub == "horizontal" { dir("horzOut", "horzIn") } else { dir("vertOut", "vertIn") }),
-        Some("irisWipe") => ("shape", if sub == "diamond" { "diamond".into() } else { dir("out", "in") }),
-        Some("ellipseWipe") => ("shape", "circle".into()),
-        Some("clockWipe") => ("clock", dir("clockwise", "counterClockwise")),
-        Some("fanWipe") | Some("pinWheelWipe") => ("clock", "wedge".into()),
-        Some("randomBarWipe") => ("randomBar", if sub == "horizontal" { "horz".into() } else { "vert".into() }),
-        Some("checkerBoardWipe") => ("checker", if sub == "down" { "vert".into() } else { "horz".into() }),
-        Some("blindsWipe") => ("blinds", if sub == "horizontal" { "horz".into() } else { "vert".into() }),
-        Some("dissolve") => ("dissolve", String::new()),
-        Some("zoom") => ("zoom", String::new()),
-        Some(_) => ("fade", "smoothly".into()),
-        None => ("none", String::new()),
+        Some(ty) => crate::odp_fx::transition_of(ty, &sub, reverse, g("fadeColor").as_deref()).unwrap_or(("fade", "smoothly")),
+        None => ("none", ""),
     };
     let auto = g("transition-type").as_deref() == Some("automatic");
     let after = g("duration").and_then(|d| iso_ms(&d));
@@ -356,19 +342,178 @@ fn page_transition(cx: &Ctx, style: Option<&str>) -> Option<deckcraft_model::ani
         return None;
     }
     t.kind = kind.into();
-    t.option = option;
-    t.duration_ms = match g("transition-speed").as_deref() {
-        Some("slow") => 1000,
-        Some("fast") => 500,
-        _ => g("dur")
-            .and_then(|d| d.trim_end_matches('s').parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map_or(750, |v| (v * 1000.0).min(60_000.0) as u32),
+    t.option = option.into();
+    t.duration_ms = match (g("dur").and_then(|d| clock_ms(&d)), g("transition-speed").as_deref()) {
+        (Some(ms), _) => ms.min(60_000),
+        (None, Some("slow")) => 1000,
+        (None, Some("fast")) => 500,
+        _ => 750,
     };
     if auto {
         t.advance_after_ms = Some(after.unwrap_or(0));
     }
     Some(t)
+}
+
+/// Milliseconds of a SMIL clock value: `1.5s`, `500ms`, `0:00:02`, a bare number of seconds.
+fn clock_ms(v: &str) -> Option<u32> {
+    let v = v.trim();
+    let secs = if let Some(ms) = v.strip_suffix("ms") {
+        ms.trim().parse::<f64>().ok()? / 1000.0
+    } else if let Some(m) = v.strip_suffix("min") {
+        m.trim().parse::<f64>().ok()? * 60.0
+    } else if let Some(h) = v.strip_suffix('h') {
+        h.trim().parse::<f64>().ok()? * 3600.0
+    } else if let Some(s) = v.strip_suffix('s') {
+        s.trim().parse::<f64>().ok()?
+    } else if v.contains(':') {
+        v.split(':').try_fold(0.0, |acc, part| part.trim().parse::<f64>().ok().map(|n| acc * 60.0 + n))?
+    } else {
+        v.parse::<f64>().ok()?
+    };
+    (secs.is_finite() && secs >= 0.0).then(|| (secs * 1000.0).min(3_600_000.0).round() as u32)
+}
+
+/// The main sequence's effects: each `par` with a preset class becomes one animation, its
+/// start from the node type, its delay from its begin and its look from the preset or its nodes.
+fn animations(cx: &Ctx, root: &El) -> Vec<deckcraft_model::anim::Animation> {
+    let mut out = Vec::new();
+    let Some(main) = root.children_named("seq").find(|s| s.attr("node-type") == Some("main-sequence")) else { return out };
+    effects_in(cx, main, &mut out, 0);
+    out
+}
+
+fn effects_in(cx: &Ctx, el: &El, out: &mut Vec<deckcraft_model::anim::Animation>, depth: usize) {
+    if depth > 8 || out.len() >= MAX_ANIMATIONS {
+        return;
+    }
+    for c in el.elements() {
+        if c.attr("preset-class").is_some() {
+            if let Some(a) = effect(cx, c) {
+                out.push(a);
+            }
+        } else if c.is("par") || c.is("seq") {
+            effects_in(cx, c, out, depth + 1);
+        }
+    }
+}
+
+fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
+    use deckcraft_model::anim::{AnimClass, AnimStart, Animation};
+    let mut nodes = Vec::new();
+    collect_nodes(par, &mut nodes, 0);
+    let shape = nodes.iter().find_map(|n| n.attr("targetElement")).and_then(|t| cx.ids.get(t)).copied()?;
+    let class = crate::odp_fx::class_of(par.attr("preset-class")?)?;
+    let real = |n: &&&El| !(n.is("set") && n.attr("attributeName") == Some("visibility"));
+    let dur = nodes.iter().filter(real).filter_map(|n| n.attr("dur").and_then(clock_ms)).max().unwrap_or(0);
+    let mut a = Animation {
+        shape,
+        class,
+        start: match par.attr("node-type") {
+            Some("with-previous") => AnimStart::WithPrevious,
+            Some("after-previous") => AnimStart::AfterPrevious,
+            _ => AnimStart::OnClick,
+        },
+        duration_ms: dur,
+        delay_ms: par.attr("begin").and_then(clock_ms).unwrap_or(0),
+        ..Default::default()
+    };
+    a.repeat = match par.attr("repeatCount") {
+        Some("indefinite") => u32::MAX,
+        Some(n) => n.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 1.0).map_or(1, |v| v.min(1000.0) as u32),
+        None => 1,
+    };
+    a.auto_reverse = par.attr("autoReverse") == Some("true");
+    let media = nodes.iter().find(|n| n.is("command")).and_then(|n| n.attr("command")).and_then(crate::odp_fx::media_effect);
+    let known = par.attr("preset-id").and_then(|id| crate::odp_fx::effect_of(class, id, par.attr("preset-sub-type")));
+    let known = known.or(media.map(|m| (m, String::new())));
+    let (effect, option) = known.map(|(e, o)| (e.to_string(), o)).unwrap_or_else(|| guess_effect(class, &nodes));
+    a.effect = effect;
+    a.option = option;
+    for n in &nodes {
+        if n.is("animateMotion") {
+            a.path = n.attr("path").map(|p| p.chars().take(100_000).collect());
+        } else if n.is("animateTransform") {
+            let by: Vec<f64> =
+                n.attr("by").unwrap_or("").split([',', ' ']).filter_map(|v| v.trim().parse().ok()).filter(|v: &f64| v.is_finite()).collect();
+            match n.attr("type") {
+                Some("rotate") => {
+                    if let Some(&d) = by.first() {
+                        a.amount = Some(d.abs().min(36_000.0));
+                        if d < 0.0 && a.effect == "spin" {
+                            a.option = "counterClockwise".into();
+                        }
+                    }
+                }
+                Some("scale") => {
+                    let (sx, sy) = (by.first().copied().unwrap_or(0.0), by.get(1).copied().unwrap_or(0.0));
+                    a.amount = Some((1.0 + sx.abs().max(sy.abs())).clamp(0.01, 100.0));
+                    if a.effect == "growShrink" {
+                        a.option = if sy == 0.0 && sx != 0.0 {
+                            "horz"
+                        } else if sx == 0.0 && sy != 0.0 {
+                            "vert"
+                        } else {
+                            ""
+                        }
+                        .into();
+                    }
+                }
+                _ => {}
+            }
+        } else if n.is("set") && n.attr("attributeName") == Some("opacity") {
+            a.amount = n.attr("to").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| (1.0 - v).clamp(0.0, 1.0));
+        } else if n.is("animateColor") && a.color.is_none() {
+            a.color = n.attr("to").and_then(color);
+        }
+    }
+    if class == AnimClass::Path && a.path.is_none() {
+        return None;
+    }
+    Some(a)
+}
+
+/// The animation nodes under an effect, depth first.
+fn collect_nodes<'a>(el: &'a El, out: &mut Vec<&'a El>, depth: usize) {
+    if depth > 8 || out.len() > 64 {
+        return;
+    }
+    for c in el.elements() {
+        if c.is("par") || c.is("seq") || c.is("iterate") {
+            collect_nodes(c, out, depth + 1);
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+/// An effect for a preset name we don't know, from what its nodes do.
+fn guess_effect(class: deckcraft_model::anim::AnimClass, nodes: &[&El]) -> (String, String) {
+    use deckcraft_model::anim::AnimClass;
+    let has = |tag: &str, attr: Option<&str>| nodes.iter().any(|n| n.is(tag) && (attr.is_none() || n.attr("attributeName") == attr));
+    let e = match class {
+        AnimClass::Path => "customPath",
+        AnimClass::Media => "play",
+        AnimClass::Emphasis if has("animateTransform", None) => {
+            if nodes.iter().any(|n| n.attr("type") == Some("rotate")) {
+                "spin"
+            } else {
+                "growShrink"
+            }
+        }
+        AnimClass::Emphasis if has("set", Some("opacity")) => "transparency",
+        AnimClass::Emphasis if has("animateColor", Some("color")) => "fontColor",
+        AnimClass::Emphasis if has("animateColor", Some("stroke-color")) => "lineColor",
+        AnimClass::Emphasis if has("animateColor", None) => "fillColor",
+        AnimClass::Emphasis => "pulse",
+        AnimClass::Entrance if has("animate", Some("x")) || has("animate", Some("y")) => "fly",
+        AnimClass::Entrance if has("transitionFilter", None) => "fade",
+        AnimClass::Entrance => "appear",
+        AnimClass::Exit if has("animate", Some("x")) || has("animate", Some("y")) => "flyOut",
+        AnimClass::Exit if has("transitionFilter", None) => "fadeOut",
+        _ => "disappear",
+    };
+    (e.to_string(), String::new())
 }
 
 /// Milliseconds of an ISO 8601 duration such as `PT5S` or `PT00H01M02.5S`.
@@ -604,6 +749,11 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
         sh.title = el.child("title").map(|d| d.text()).unwrap_or_default();
     }
     cx.shapes += 1;
+    if let Some(id) = el.attr("id")
+        && cx.ids.len() < MAX_SHAPES
+    {
+        cx.ids.insert(id.to_string(), sh.id);
+    }
     out.push(sh);
 }
 
@@ -1082,6 +1232,12 @@ fn body_props(cx: &Ctx, style: Option<&str>, body: &mut TextBody) {
     body.body.inset_r = pad("padding-right").or(body.body.inset_r);
     body.body.inset_t = pad("padding-top").or(body.body.inset_t);
     body.body.inset_b = pad("padding-bottom").or(body.body.inset_b);
+    use deckcraft_model::text::AutoFit;
+    if g("shrink-to-fit").as_deref() == Some("true") || g("fit-to-size").as_deref() == Some("shrink-to-fit") {
+        body.body.autofit = Some(AutoFit::Shrink { font_scale: None, line_reduction: 0.0 });
+    } else if let Some(v) = g("auto-grow-height") {
+        body.body.autofit = Some(if v == "true" { AutoFit::Shape } else { AutoFit::None });
+    }
     match g("textarea-vertical-align").as_deref() {
         Some("middle") => body.body.anchor = Some(Anchor::Middle),
         Some("bottom") => body.body.anchor = Some(Anchor::Bottom),
