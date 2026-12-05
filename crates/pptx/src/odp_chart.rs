@@ -432,8 +432,8 @@ fn solid(f: &Fill, color_of: &dyn Fn(&ColorRef) -> Rgba) -> Option<Rgba> {
     }
 }
 
-/// A `local-table` range `.$B$2:.$B$4` as (column, first row, last row), 0-based.
-fn parse_range(r: &str) -> Option<(usize, usize, usize)> {
+/// The cells (column, row), 0-based, of a `local-table` range such as `.$B$2:.$B$4` or `.$B$2:.$D$2`.
+fn parse_range(r: &str) -> Option<Vec<(usize, usize)>> {
     let r = r.split_whitespace().next()?;
     let mut parts = r.split(':').map(|p| p.rsplit('.').next().unwrap_or(p).replace('$', ""));
     let a = parts.next()?;
@@ -448,8 +448,11 @@ fn parse_range(r: &str) -> Option<(usize, usize, usize)> {
         Some((c.checked_sub(1)?, row.checked_sub(1)?))
     };
     let (c0, r0) = cell(&a)?;
-    let (_, r1) = cell(&b)?;
-    Some((c0, r0, r1.max(r0)))
+    let (c1, r1) = cell(&b)?;
+    // A range along one row (series in rows) runs across columns, else down a column.
+    let along_row = r1 == r0 && c1 > c0;
+    let n = if along_row { c1 - c0 } else { r1.saturating_sub(r0) }.min(10_000);
+    Some((0..=n).map(|i| if along_row { (c0 + i, r0) } else { (c0, r0 + i) }).collect())
 }
 
 /// A cell's number and text.
@@ -523,7 +526,7 @@ pub fn read(doc: &El) -> Option<Chart> {
     let grid = chart.child("table").map(table_grid).unwrap_or_default();
     let cell = |c: usize, r: usize| grid.get(r).and_then(|row| row.get(c));
     let values = |r: &str| -> Vec<Option<f64>> {
-        parse_range(r).map(|(c, r0, r1)| (r0..=r1.min(r0 + 10_000)).map(|r| cell(c, r).and_then(|v| v.0)).collect()).unwrap_or_default()
+        parse_range(r).map(|cells| cells.into_iter().map(|(c, r)| cell(c, r).and_then(|v| v.0)).collect()).unwrap_or_default()
     };
     let class = chart.attr("class").unwrap_or("chart:bar");
     let class = class.rsplit(':').next().unwrap_or(class);
@@ -611,7 +614,12 @@ pub fn read(doc: &El) -> Option<Chart> {
             // An empty column: the points are numbered.
             .map(|v| if v.iter().all(Option::is_none) { vec![] } else { v })
             .collect();
-        let name = s.attr("label-cell-address").and_then(parse_range).and_then(|(c, r, _)| cell(c, r)).map(|v| v.1.clone()).unwrap_or_default();
+        let name = s
+            .attr("label-cell-address")
+            .and_then(parse_range)
+            .and_then(|v| v.first().and_then(|&(c, r)| cell(c, r)))
+            .map(|v| v.1.clone())
+            .unwrap_or_default();
         let mut se = Series { name, ..Default::default() };
         match own.as_str() {
             "bubble" => {
@@ -673,7 +681,7 @@ pub fn read(doc: &El) -> Option<Chart> {
     }
     let rows = series.iter().map(|s| s.values.len().max(s.sizes.len())).max().unwrap_or(0);
     c.categories = match cat_range.as_deref().and_then(parse_range) {
-        Some((col, r0, r1)) => (r0..=r1.min(r0 + 10_000)).map(|r| cell(col, r).map(|v| v.1.clone()).unwrap_or_default()).collect(),
+        Some(cells) => cells.into_iter().map(|(c, r)| cell(c, r).map(|v| v.1.clone()).unwrap_or_default()).collect(),
         // The table's first column, else numbers.
         None if !matches!(kind, ChartType::Scatter | ChartType::Bubble) => {
             (1..=rows).map(|i| cell(0, i).map(|v| v.1.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| i.to_string())).collect()
@@ -687,4 +695,19 @@ pub fn read(doc: &El) -> Option<Chart> {
 /// Chart types that share one ODF class.
 fn class_family(k: ChartType) -> Option<&'static str> {
     class(k)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    #[test]
+    fn reads_series_laid_out_in_rows() {
+        let xml = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:chart><chart:chart chart:class="chart:bar"><chart:plot-area><chart:axis chart:dimension="x"><chart:categories table:cell-range-address="local-table.$B$1:.$D$1"/></chart:axis><chart:series chart:values-cell-range-address="local-table.$B$2:.$D$2" chart:label-cell-address="local-table.$A$2"/></chart:plot-area><table:table table:name="local-table"><table:table-rows><table:table-row><table:table-cell/><table:table-cell><text:p>Oct</text:p></table:table-cell><table:table-cell><text:p>Nov</text:p></table:table-cell><table:table-cell><text:p>Dec</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Size</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="12"/><table:table-cell office:value-type="float" office:value="14"/><table:table-cell office:value-type="float" office:value="13"/></table:table-row></table:table-rows></table:table></chart:chart></office:chart></office:body></office:document-content>"#;
+        let doc = crate::xml::parse(xml.as_bytes()).unwrap();
+        let c = super::read(&doc.root).unwrap();
+        assert_eq!(c.categories, ["Oct", "Nov", "Dec"]);
+        assert_eq!(c.series[0].values.len(), 3);
+        assert_eq!(c.series[0].name, "Size");
+    }
 }
