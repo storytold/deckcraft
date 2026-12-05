@@ -878,6 +878,18 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 push_shape(cx, out, sh, el);
                 return;
             }
+            // A chart object, read from its own content.xml.
+            if let Some(href) = el.child("object").and_then(|o| o.attr("href"))
+                && !href.contains("://")
+                && let Some(xml) = entry(&mut cx.zip, &format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/')), MAX_XML)
+                && let Ok(doc) = crate::xml::parse(&xml)
+                && let Some(chart) = crate::odp_chart::read(&doc.root)
+            {
+                let Some(mut sh) = new_shape(p, name, x) else { return };
+                sh.kind = ShapeKind::Chart(Box::new(chart));
+                push_shape(cx, out, sh, el);
+                return;
+            }
             // A picture, or the fallback picture of an embedded object (chart, OLE).
             let images: Vec<&El> = el.children_named("image").collect();
             let pick =

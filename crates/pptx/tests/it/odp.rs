@@ -419,3 +419,60 @@ fn masters_stay_separate() {
     let again = deckcraft_pptx::import_odp(&deckcraft_pptx::odp_write::export_odp(&back).unwrap()).unwrap();
     assert_eq!((again.masters.len(), names(&again)), (3, first));
 }
+
+#[test]
+fn charts_are_odf_charts() {
+    use deckcraft_model::chart::{Chart, ChartType};
+    use deckcraft_model::{Shape, Xfrm, defaults};
+    use std::sync::Arc;
+    let mut p = defaults::new_presentation(None);
+    let kinds = [
+        ChartType::Column,
+        ChartType::PercentBar,
+        ChartType::StackedLine,
+        ChartType::LineMarkers,
+        ChartType::StackedArea,
+        ChartType::Pie,
+        ChartType::Doughnut,
+        ChartType::Scatter,
+        ChartType::Bubble,
+        ChartType::Radar,
+        ChartType::FilledRadar,
+        ChartType::Stock,
+        ChartType::Combo,
+    ];
+    let charts: Vec<Chart> = kinds.iter().map(|k| Chart::sample(*k)).collect();
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    for (i, c) in charts.iter().enumerate() {
+        let id = deckcraft_model::ShapeId(5000 + i as u32);
+        let xfrm = Some(Xfrm::new(10.0 + i as f64, 10.0, 300.0, 200.0));
+        slide.shapes.push(Shape { id, xfrm, kind: ShapeKind::Chart(Box::new(c.clone())), ..Default::default() });
+    }
+    let bytes = deckcraft_pptx::odp_write::export_odp(&p).unwrap();
+    let back = deckcraft_pptx::import_odp(&bytes).unwrap();
+    let got: Vec<&Chart> = back.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.kind {
+            ShapeKind::Chart(c) => Some(c.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got.len(), charts.len());
+    for (w, g) in charts.iter().zip(&got) {
+        assert_eq!(g.kind, w.kind);
+        assert_eq!(g.series.len(), w.series.len(), "{:?}", w.kind);
+        for (ws, gs) in w.series.iter().zip(&g.series) {
+            assert_eq!((&gs.name, &gs.values), (&ws.name, &ws.values), "{:?}", w.kind);
+            if matches!(w.kind, ChartType::Scatter | ChartType::Bubble) {
+                assert_eq!(gs.x_values, ws.x_values, "{:?}", w.kind);
+            }
+            if w.kind == ChartType::Bubble {
+                assert_eq!(gs.sizes, ws.sizes);
+            }
+        }
+        if !matches!(w.kind, ChartType::Scatter | ChartType::Bubble) {
+            assert_eq!(g.categories, w.categories, "{:?}", w.kind);
+        }
+    }
+}

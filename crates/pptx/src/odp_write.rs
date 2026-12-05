@@ -196,6 +196,8 @@ struct Out<'a> {
     lost: Vec<String>,
     /// styles.xml's automatic styles for the master pages.
     master_styles: String,
+    /// Chart objects: folder (`Object 1`) and its content.xml.
+    objects: Vec<(String, String)>,
 }
 
 const MAX_GROUP_DEPTH: usize = 64;
@@ -950,8 +952,27 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             }
             w.push_str("</draw:g>");
         }
+        ShapeKind::Chart(c) if crate::odp_chart::writable(c) => {
+            let colors = |i: usize| chart_color(ctx, c, i);
+            let color_of = |r: &deckcraft_model::style::ColorRef| ctx.color(r, None);
+            let Some(xml) = crate::odp_chart::write(c, &colors, &color_of, xf.w, xf.h) else { return };
+            let dir = format!("Object {}", o.objects.len() + 1);
+            o.objects.push((dir.clone(), xml));
+            let _ = write!(w, "<draw:frame{name}{}>", attrs(&place(&xf)));
+            let _ = write!(w, "<draw:object xlink:href=\"./{dir}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>");
+            // A picture of it for readers without charts.
+            if let (Some(f), Some(sl)) = (o.picture_hook, o.slide)
+                && let Some(png) = f(o.pres, sl, sh)
+            {
+                let href = format!("ObjectReplacements/{dir}");
+                o.generated.push((href.clone(), png));
+                let _ = write!(w, "<draw:image xlink:href=\"./{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>");
+            }
+            title(w);
+            w.push_str("</draw:frame>");
+        }
         ShapeKind::Chart(_) | ShapeKind::Opaque { .. } | ShapeKind::Model3d { .. } => {
-            o.lose("charts, 3D models and embedded objects (saved as pictures)");
+            o.lose("chart types this format has no form for, 3D models and embedded objects (saved as pictures)");
             let png = match (o.picture_hook, o.slide) {
                 (Some(f), Some(sl)) => f(o.pres, sl, sh),
                 _ => None,
@@ -981,6 +1002,23 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             title(w);
             w.push_str("</draw:frame>");
         }
+    }
+}
+
+/// Series (or pie slice) `i`'s colour: the theme's accents, then darker and lighter rounds, as
+/// the renderer paints charts.
+fn chart_color(ctx: &Ctx, c: &deckcraft_model::chart::Chart, i: usize) -> Rgba {
+    use deckcraft_color::{ColorTransform, SchemeSlot};
+    const SLOTS: [SchemeSlot; 6] =
+        [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6];
+    let mono = c.palette.starts_with("monochrome");
+    let slot = if mono { SchemeSlot::Accent1 } else { SLOTS[i % 6] };
+    let base = ctx.color(&deckcraft_model::style::ColorRef::scheme(slot), None);
+    match if mono { i } else { i / 6 } {
+        0 => base,
+        1 => deckcraft_color::apply(base, &[ColorTransform::Shade(60000)]),
+        2 => deckcraft_color::apply(base, &[ColorTransform::Tint(60000)]),
+        n => deckcraft_color::apply(base, &[ColorTransform::LumMod(100000 - (n as i32 % 5) * 12000)]),
     }
 }
 
@@ -1519,9 +1557,12 @@ pub enum OdpKind {
     Flat,
 }
 
-fn package(files: Vec<(String, String, Vec<u8>, bool)>, kind: OdpKind) -> Result<Vec<u8>, PptxError> {
+fn package(files: Vec<(String, String, Vec<u8>, bool)>, folders: &[String], kind: OdpKind) -> Result<Vec<u8>, PptxError> {
     let mime = if kind == OdpKind::Template { craft_odf::mime::PRESENTATION_TEMPLATE } else { MIMETYPE };
     let mut w = craft_odf::PackageWriter::new(mime);
+    for f in folders {
+        w.folder(&format!("{f}/"), "application/vnd.oasis.opendocument.chart");
+    }
     for (name, mime, data, compress) in &files {
         if *compress {
             w.file(name, mime, data);
@@ -1568,6 +1609,7 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         depth: 0,
         lost: vec![],
         master_styles: String::new(),
+        objects: vec![],
     };
     let (masters, master_of) = master_pages(&mut o);
     let mut body = String::new();
@@ -1728,11 +1770,17 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
     for (name, data) in &o.generated {
         files.push((name.clone(), "image/png".into(), data.clone(), false));
     }
+    let mut folders = Vec::new();
+    for (dir, xml) in std::mem::take(&mut o.objects) {
+        files.push((format!("{dir}/content.xml"), "text/xml".into(), xml.into_bytes(), true));
+        files.push((format!("{dir}/styles.xml"), "text/xml".into(), crate::odp_chart::styles().into_bytes(), true));
+        folders.push(dir);
+    }
     if o.skipped > 0 {
         o.lose("shapes with missing pictures or media");
     }
     let lost = std::mem::take(&mut o.lost);
-    let pkg = package(files, kind)?;
+    let pkg = package(files, &folders, kind)?;
     if kind == OdpKind::Flat {
         let limits = craft_odf::Limits { max_entries: 1 << 20, max_entry: u64::MAX, max_total: u64::MAX };
         return craft_odf::flat::from_package(&pkg, &limits).map(|b| (b, lost)).map_err(|e| PptxError::Write(e.to_string()));
