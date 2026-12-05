@@ -181,3 +181,61 @@ fn odp_with_mime(mime: &str) -> Vec<u8> {
     }
     z.finish().expect("finish").into_inner()
 }
+
+/// One page with a placeholder, a bulleted list, a group and a path, in a package of `mime`.
+fn rich_odp() -> Vec<u8> {
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:automatic-styles>
+<text:list-style style:name="L1"><text:list-level-style-bullet text:level="1" text:bullet-char="*"><style:list-level-properties text:space-before="0.5cm" text:min-label-width="0.6cm"/></text:list-level-style-bullet><text:list-level-style-number text:level="2" style:num-format="i" style:num-suffix=")"/></text:list-style>
+</office:automatic-styles><office:body><office:presentation>
+<draw:page draw:name="Rich">
+<draw:frame presentation:class="title" svg:x="1cm" svg:y="1cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p>Heading</text:p></draw:text-box></draw:frame>
+<draw:frame svg:x="1cm" svg:y="5cm" svg:width="20cm" svg:height="8cm"><draw:text-box><text:list text:style-name="L1"><text:list-item><text:p>First</text:p><text:list><text:list-item><text:p>Inner</text:p></text:list-item></text:list></text:list-item></text:list><text:p>Plain<text:line-break/>next</text:p></draw:text-box></draw:frame>
+<draw:g><draw:rect svg:x="2cm" svg:y="14cm" svg:width="2cm" svg:height="1cm"/><draw:rect svg:x="5cm" svg:y="14cm" svg:width="2cm" svg:height="1cm"/></draw:g>
+<draw:path svg:x="10cm" svg:y="14cm" svg:width="4cm" svg:height="2cm" svg:viewBox="0 0 400 200" svg:d="M0 200 L200 0 L400 200 Z"/>
+</draw:page>
+</office:presentation></office:body></office:document-content>"##
+    );
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in [("mimetype", b"application/vnd.oasis.opendocument.presentation".as_slice()), ("content.xml", content.as_bytes())] {
+        z.start_file(name, stored).expect("start");
+        z.write_all(data).expect("write");
+    }
+    z.finish().expect("finish").into_inner()
+}
+
+fn check_rich(p: &deckcraft_model::Presentation) {
+    use deckcraft_model::{Geom, PhType, text::Bullet};
+    let shapes = &p.slides[0].shapes;
+    assert!(shapes.iter().any(|sh| sh.ph.as_ref().is_some_and(|ph| ph.kind == PhType::Title)), "title placeholder");
+    let body = shapes.iter().find_map(|sh| sh.text.as_ref().filter(|t| t.text().contains("First"))).expect("list body");
+    let first = &body.paragraphs[0];
+    let inner = body.paragraphs.iter().find(|pa| pa.runs.iter().any(|r| r.content().contains("Inner"))).expect("inner");
+    assert!(inner.level > first.level, "nested item is deeper");
+    assert!(matches!(first.props.bullet, Some(Bullet::Char { .. })), "bullet: {:?}", first.props.bullet);
+    assert!(matches!(inner.props.bullet, Some(Bullet::AutoNum { .. })), "numbering: {:?}", inner.props.bullet);
+    let plain = body.paragraphs.iter().find(|pa| pa.runs.iter().any(|r| r.content().contains("Plain"))).expect("plain");
+    assert!(!matches!(plain.props.bullet, Some(Bullet::Char { .. } | Bullet::AutoNum { .. })), "no bullet outside the list");
+    assert!(shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Group { children, .. } if children.len() == 2)), "group");
+    assert!(shapes.iter().any(|sh| matches!(sh.geom, Geom::Custom { .. })), "path");
+}
+
+#[test]
+fn imports_placeholders_lists_groups_and_paths() {
+    check_rich(&deckcraft_pptx::import_odp(&rich_odp()).expect("import"));
+}
+
+#[test]
+fn saves_templates_and_flat_documents() {
+    use deckcraft_pptx::odp_write::{Hooks, OdpKind, export_odp_as};
+    let p = deckcraft_pptx::import_odp(&rich_odp()).expect("import");
+    for kind in [OdpKind::Presentation, OdpKind::Template, OdpKind::Flat] {
+        let bytes = export_odp_as(&p, Hooks::default(), kind).expect("export");
+        assert_eq!(bytes.starts_with(b"PK"), kind != OdpKind::Flat, "{kind:?} packaging");
+        let tail = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
+        assert_eq!(tail.contains("presentation-template"), kind == OdpKind::Template, "{kind:?} mimetype");
+        assert!(deckcraft_pptx::sniff_odp(&bytes), "{kind:?} sniffs");
+        check_rich(&deckcraft_pptx::import_odp(&bytes).expect("reimport"));
+    }
+}
