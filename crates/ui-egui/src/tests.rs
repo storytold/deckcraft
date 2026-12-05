@@ -1435,6 +1435,8 @@ fn input_target_changes_retract_a_queued_click() {
         "scroll",
         "document",
         "document return",
+        // Translated labels have other widths, so the same point can be another ribbon button (#2236 review).
+        "language",
     ] {
         let mut h = crate::test_harness::harness_with(
             Session::with_new(),
@@ -1506,6 +1508,10 @@ fn input_target_changes_retract_a_queued_click() {
                     }
                 }
                 assert_ne!(crate::ribbon::scroll_position(h.state(), &ctx), before, "the real ribbon arrow scrolls its row");
+            }
+            "language" => {
+                crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tInsert\tEinfügen\n");
+                h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
             }
             "document" | "document return" => {
                 h.state_mut().run("file.new", json!({})).unwrap();
