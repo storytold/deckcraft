@@ -11,9 +11,11 @@ default-run = "deckcraft"
 workspace = true
 
 [dependencies]
+craft-nightly = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
+craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
 # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
 # the app; the egui 0.37 migration (#1350) dropped it from this list.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
@@ -30,7 +32,6 @@ winresource = "0.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
 rfd = { workspace = true }
-arboard = { workspace = true, features = ["image-data"] }
 image = { workspace = true }
 cpal = "0.16"
 
@@ -39,21 +40,17 @@ cpal = "0.16"
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Finder double-click, Open With, Dock drops and `open -a DeckCraft deck.pptx` arrive as a
-# kAEOpenDocuments Apple event, which winit 0.30 doesn't handle. This audited crate (also used by
-# GridCraft, PdfCraft and PhotoCraft) registers the handler (Objective-C interop needs unsafe, which
-# our workspace forbids) behind a safe API. Pinned exactly: review the diff before bumping.
-fmv-macos-events = "=0.1.0"
+craft = { workspace = true, features = ["platform-apple-events"] }
 # font_panel.rs receives the system font panel's and colour panel's picks. Already in Cargo.lock
 # (winit, rfd); pinned exactly to the same versions.
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSButton", "NSColor", "NSColorPanel", "NSColorSpace", "NSControl", "NSFont", "NSFontManager", "NSFontPanel", "NSPanel", "NSResponder", "NSView", "NSWindow", "NSWindowRestoration"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue"] }
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-winit = { version = "0.30", default-features = false, features = ["x11"] }
-
 # tests/mac_font_panel.rs: the font panel's picks through AppKit, on the main thread.
 [[test]]
 name = "mac_font_panel"
 harness = false
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }
