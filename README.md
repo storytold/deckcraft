@@ -160,7 +160,7 @@ same verbs:
 deckcraft-cli commands format.          # list commands
 deckcraft-cli run --sample --cmd 'slide.new={"layout":"titleOnly","title":"Hello"}' --save hello.deckcraft
 deckcraft-cli mcp                       # MCP server over stdio (headless)
-deckcraft-cli mcp --connect 7990        # drive the running app (deckcraft --control 7990)
+deckcraft-cli mcp --connect 7990 --control-token-file PATH   # drive the running app with its token file
 deckcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # confine the headless agent to folders
 ```
 
@@ -288,9 +288,13 @@ ALSA headers).
 
 ### FreeBSD
 
+Prebuilt FreeBSD archives require FreeBSD 15.1 or later. They are built against
+FreeBSD 15.1-STABLE; older FreeBSD releases are not supported by these binaries.
+
 | Build | File |
 |---|---|
 | x86_64 | `deckcraft-<ver>-freebsd-x86_64.tar.gz` |
+| aarch64 (ARM64) | `deckcraft-<ver>-freebsd-aarch64.tar.gz` |
 
 ### Web (WebAssembly)
 

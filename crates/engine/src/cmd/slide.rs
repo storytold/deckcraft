@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "slide.first", "First Slide", [], Some("Home"), "{}", has_slide, first),
         cmd!(noundo "slide.last", "Last Slide", [], Some("End"), "{}", has_slide, last),
         cmd!(noundo "slide.selectRange", "Select Slide Range", [], None, "{to: index, from?: index (default the current slide), add?: bool (keep the slides already selected)}", has_slide, select_range),
-        cmd!(noundo "slide.selectSlides", "Select Slides", [], None, "{ids?: [slide id], indices?: [index], add?: bool}", has_slide, select_slides),
+        cmd!(noundo "slide.selectSlides", "Select Slides", [], None, "{ids?: [slide id], indices?: [index], add?: bool, anchor?: slide id (the range anchor of a grid selection)}", has_slide, select_slides),
         cmd!("slide.hide", "Hide Slide", ["Slide Show", "Set Up"], None, "{index?, hidden?: bool}", has_slide, hide),
         cmd!("slide.layout", "Layout", ["Home", "Slides"], None, "{layout: name or kind, index?}", has_slide, set_layout),
         cmd!("slide.reset", "Reset", ["Home", "Slides"], None, "{index?}", has_slide, reset),
@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Notes",
             ["View"],
             None,
-            "{text | body: formatted notes (as in slide.inspect's notesBody), index?} (text as typed: untouched notes keep their formatting)",
+            "{text | body: formatted notes (as in slide.inspect's notesBody), index?, coalesce?: bool (default false)} (text keeps untouched formatting; coalesce joins consecutive editor changes on one slide)",
             has_slide,
             notes
         ),
@@ -262,6 +262,13 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("slide.delete", "no such slide"));
     }
     s.edit(|doc, sel| {
+        // Count only slides that are in the deck, each once: an id that names no slide, or a
+        // repeat, deletes nothing and must not be reported as deleted.
+        let mut seen = HashSet::new();
+        let ids: Vec<SlideId> = ids.iter().copied().filter(|id| doc.slide_index(*id).is_some() && seen.insert(*id)).collect();
+        if ids.is_empty() {
+            return Err(bad("slide.delete", "no such slide"));
+        }
         let first = ids.iter().filter_map(|id| doc.slide_index(*id)).min().unwrap_or(0);
         doc.slides.retain(|x| !ids.contains(&x.id));
         for sec in &mut doc.sections {
@@ -330,7 +337,7 @@ fn slide_ids_param(v: &Value, doc: &Presentation, cmd: &str) -> Result<HashSet<S
 
 /// Keeps sections in step after `moved` landed as a run at `at`: the run joins the section of
 /// the slide just before it (the first section when it opens the deck), in document order.
-fn reassign_sections(doc: &mut Presentation, moved: &[SlideId], at: usize) {
+pub(crate) fn reassign_sections(doc: &mut Presentation, moved: &[SlideId], at: usize) {
     if doc.sections.is_empty() {
         return;
     }
@@ -394,6 +401,7 @@ fn last(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn select_slides(s: &mut Session, p: &Value) -> Result<Value> {
     let add = bool_or(p, "add", false);
+    let anchor = p.get("anchor").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok()).map(SlideId);
     let ids: Vec<SlideId> = {
         let st = s.doc()?;
         let mut v: Vec<SlideId> = p
@@ -422,7 +430,8 @@ fn select_slides(s: &mut Session, p: &Value) -> Result<Value> {
         }
         sel.shapes.clear();
         sel.text = None;
-        sel.range_anchor = None;
+        let current = doc.slides.get(sel.slide).map(|x| x.id);
+        sel.range_anchor = anchor.filter(|a| doc.slide_index(*a).is_some()).zip(current);
     })?;
     Ok(json!({"selected": s.doc()?.selection.slides}))
 }
@@ -593,6 +602,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn notes(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index_of(s, p)?;
+    let coalesce = bool_or(p, "coalesce", false);
     // Formatted notes as a whole (the notes editors), or text: then only what was retyped
     // changes, so bold, levels and bullets around it survive.
     let body = match p.get("body") {
@@ -600,14 +610,26 @@ fn notes(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let text = str_param(p, "text").unwrap_or("").to_string();
+    let st = s.doc_mut()?;
+    let slide = st.doc.slides.get(i).ok_or_else(|| bad("slide.notes", "no such slide"))?;
+    let id = slide.id;
+    let mut replacement = body.unwrap_or_else(|| {
+        let mut notes = slide.notes.clone();
+        deckcraft_model::edit::replace_text(&mut notes, &text);
+        notes
+    });
+    if !coalesce || st.notes_run != Some(id) {
+        st.notes_before = None;
+    }
+    st.notes_run = coalesce.then_some(id);
+    if coalesce && slide.notes == replacement {
+        return ok();
+    }
     s.edit(|doc, _| {
         if let Some(sl) = doc.slides.get_mut(i) {
             let sl = Arc::make_mut(sl);
             let notes = &mut sl.notes;
-            match body {
-                Some(b) => *notes = b,
-                None => deckcraft_model::edit::replace_text(notes, &text),
-            }
+            std::mem::swap(notes, &mut replacement);
             if !notes.is_empty() {
                 sl.has_notes_slide = true;
             }
@@ -675,6 +697,11 @@ fn section_remove(s: &mut Session, p: &Value) -> Result<Value> {
         let sec = doc.sections.remove(i);
         if with_slides {
             doc.slides.retain(|x| !sec.slides.contains(&x.id));
+            // As in slide.delete: the deleted slides leave every custom show and the selection.
+            for show in &mut doc.custom_shows {
+                show.slides.retain(|x| !sec.slides.contains(x));
+            }
+            sel.slides.retain(|x| !sec.slides.contains(x));
             sel.slide = sel.slide.min(doc.slides.len().saturating_sub(1));
         } else if let Some(prev) = i.checked_sub(1).and_then(|k| doc.sections.get_mut(k)) {
             prev.slides.extend(sec.slides);
@@ -746,6 +773,63 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[test]
+    fn consecutive_notes_edits_are_one_undo_step() {
+        let (mut s, _) = deck(2);
+        let read = |s: &Session, i: usize| s.doc().expect("doc").doc.slides[i].notes.text();
+        let write = |s: &mut Session, i, text| {
+            s.execute("slide.notes", &json!({"index": i, "text": text, "coalesce": true})).expect("edit notes");
+        };
+        let initial = read(&s, 0);
+        for text in ["one", "one two", "one two three"] {
+            write(&mut s, 0, text);
+        }
+        let first_run = read(&s, 0);
+        s.execute("edit.undo", &json!({})).expect("undo run");
+        assert_eq!(read(&s, 0), initial);
+        s.execute("edit.redo", &json!({})).expect("redo run");
+        assert_eq!(read(&s, 0), first_run);
+
+        write(&mut s, 0, "after redo");
+        let before_command = read(&s, 0);
+        s.execute("slide.rename", &json!({"index": 0, "name": "named"})).expect("intervening edit");
+        write(&mut s, 0, "after command");
+        s.execute("edit.undo", &json!({})).expect("undo later notes");
+        assert_eq!(read(&s, 0), before_command);
+        s.execute("edit.undo", &json!({})).expect("undo rename");
+        assert_eq!(read(&s, 0), before_command);
+        s.execute("edit.undo", &json!({})).expect("undo post-redo run");
+        assert_eq!(read(&s, 0), first_run);
+
+        write(&mut s, 0, "slide zero");
+        let zero = read(&s, 0);
+        let other = read(&s, 1);
+        write(&mut s, 1, "slide one");
+        write(&mut s, 1, "slide one continued");
+        s.execute("edit.undo", &json!({})).expect("undo other slide's run");
+        assert_eq!(read(&s, 1), other);
+        assert_eq!(read(&s, 0), zero);
+        write(&mut s, 0, "after undo");
+        s.execute("edit.undo", &json!({})).expect("undo starts a separate run");
+        assert_eq!(read(&s, 0), zero);
+        assert!(s.doc().expect("doc").history.redo.len() < 2, "typing clears the prior redo branch");
+
+        write(&mut s, 0, "before navigating");
+        let before_navigation = read(&s, 0);
+        s.execute("slide.go", &json!({"index": 0})).expect("select first");
+        s.execute("slide.go", &json!({"index": 1})).expect("leave slide");
+        s.execute("slide.go", &json!({"index": 0})).expect("return to slide");
+        write(&mut s, 0, "after navigating");
+        s.execute("edit.undo", &json!({})).expect("undo post-navigation edit");
+        assert_eq!(read(&s, 0), before_navigation);
+
+        s.execute("slide.notes", &json!({"index": 0, "text": "automation first"})).expect("default separate edit");
+        let automation_first = read(&s, 0);
+        s.execute("slide.notes", &json!({"index": 0, "text": "automation second"})).expect("default separate edit");
+        s.execute("edit.undo", &json!({})).expect("undo one automation edit");
+        assert_eq!(read(&s, 0), automation_first);
+    }
 
     #[test]
     fn invalid_index_params_are_rejected_not_defaulted_to_selection() {
@@ -908,6 +992,40 @@ mod tests {
         s.execute("slide.move", &json!({"ids": repeated, "to": 0})).expect("repeats");
         assert_eq!(order(&s), [ids[2], ids[0], ids[1]]);
         assert_eq!(selected(&s), (0, vec![ids[2]]));
+    }
+
+    #[test]
+    fn delete_reports_only_slides_it_deleted() {
+        let (mut s, ids) = deck(3);
+        assert!(s.execute("slide.delete", &json!({"ids": [999_999]})).is_err(), "an id that names no slide deletes nothing");
+        assert_eq!(order(&s), ids);
+        let r = s.execute("slide.delete", &json!({"ids": [ids[1], ids[1], 999_999]})).expect("delete");
+        assert_eq!(order(&s), [ids[0], ids[2]]);
+        assert_eq!(r["deleted"], 1, "{r}");
+        assert_eq!(r["remaining"], 2, "{r}");
+    }
+
+    #[test]
+    fn removing_a_section_with_its_slides_prunes_them_from_custom_shows() {
+        let (mut s, ids) = deck(4);
+        s.execute("section.add", &json!({"name": "A", "at": 0})).expect("A");
+        s.execute("section.add", &json!({"name": "B", "at": 2})).expect("B");
+        let show = vec![deckcraft_model::SlideId(ids[0]), deckcraft_model::SlideId(ids[2]), deckcraft_model::SlideId(ids[3])];
+        s.edit(|doc, _| {
+            doc.custom_shows = vec![deckcraft_model::CustomShow { name: "Short".into(), slides: show.clone() }];
+            Ok(())
+        })
+        .expect("set custom show");
+        s.execute("slide.selectSlides", &json!({"ids": [ids[1], ids[3]]})).expect("select");
+
+        s.execute("section.remove", &json!({"index": 1, "slides": true})).expect("remove B and its slides");
+        assert_eq!(order(&s), [ids[0], ids[1]]);
+        let st = s.doc().expect("doc");
+        assert_eq!(st.doc.custom_shows[0].slides, [deckcraft_model::SlideId(ids[0])], "the deleted slides leave the custom show");
+        assert!(st.selection.slides.iter().all(|x| st.doc.slide_index(*x).is_some()), "the selection names only slides of the deck");
+
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.custom_shows[0].slides, show);
     }
 
     #[test]
