@@ -507,6 +507,10 @@ fn lexical(path: &Path) -> PathBuf {
                 out.pop();
             }
             Component::CurDir => {}
+            // `a:notes` is a stream on the file `a`, but pushed alone Windows reads `a:` as a drive and drops what came before.
+            Component::Normal(name) if !out.as_os_str().is_empty() && name.as_encoded_bytes().contains(&b':') => {
+                out = join_as_written(&out, Path::new(name));
+            }
             other => out.push(other),
         }
     }
@@ -900,6 +904,14 @@ mod tests {
         assert!(e.contains("reserved device name"), "{e}");
         assert!(!e.contains("cannot resolve") && !e.to_ascii_lowercase().contains("os error"), "{e}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A name with a colon stays a name under the folders before it, when the path is taken by name.
+    #[test]
+    fn a_name_with_a_colon_keeps_the_folders_before_it() {
+        assert_eq!(lexical(Path::new("/a/b/../c:notes")), Path::new("/a/c:notes"));
+        #[cfg(windows)]
+        assert_eq!(lexical(Path::new(r"C:\work\a:notes")).as_os_str(), r"C:\work\a:notes");
     }
 
     /// Two paths are joined with every component as written, `..` included, even onto a verbatim path.
