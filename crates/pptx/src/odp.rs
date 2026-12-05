@@ -932,6 +932,20 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 None => text_body(cx, el, false),
             };
             body_props(cx, pstyle, &mut body);
+            // A text frame grows to its text unless its style says otherwise (ODF's default).
+            if body.body.autofit.is_none() {
+                body.body.autofit = Some(deckcraft_model::text::AutoFit::Shape);
+            }
+            // Paragraphs without their own alignment take the presentation style's.
+            let align = match cx.styles.get("presentation", pstyle, "text-align").as_deref() {
+                Some("center") => Some(Align::Center),
+                Some("end" | "right") => Some(Align::Right),
+                Some("justify") => Some(Align::Justify),
+                _ => None,
+            };
+            for para in body.paragraphs.iter_mut().filter(|p| p.props.align.is_none()) {
+                para.props.align = align;
+            }
             default_sizes(&mut body, class);
             sh.text = Some(body);
             push_shape(cx, out, sh, el);

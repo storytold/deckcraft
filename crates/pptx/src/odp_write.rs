@@ -1732,6 +1732,10 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
     let size = p.slide_size;
     let mut styles = W::new();
     styles.open("office:document-styles", root("styles"));
+    // ODF's order: named styles, then automatic ones (LibreOffice drops the page size otherwise).
+    styles.raw("<office:styles>");
+    styles.raw(&o.named);
+    styles.raw("</office:styles>");
     styles.raw(&format!(
         "<office:automatic-styles>{}<style:page-layout style:name=\"PM1\"><style:page-layout-properties fo:margin-top=\"0cm\" fo:margin-bottom=\"0cm\" fo:margin-left=\"0cm\" fo:margin-right=\"0cm\" fo:page-width=\"{}\" fo:page-height=\"{}\" style:print-orientation=\"{}\"/></style:page-layout></office:automatic-styles>",
         o.master_styles,
@@ -1739,11 +1743,6 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         cm(size.height),
         if size.width >= size.height { "landscape" } else { "portrait" }
     ));
-    if !o.named.is_empty() {
-        styles.raw("<office:styles>");
-        styles.raw(&o.named);
-        styles.raw("</office:styles>");
-    }
     styles.raw("<office:master-styles>");
     styles.raw(if masters.is_empty() { "<style:master-page style:name=\"Default\" style:page-layout-name=\"PM1\"/>" } else { &masters });
     styles.raw("</office:master-styles>");
@@ -1840,6 +1839,14 @@ mod tests {
         let t = place(&x).into_iter().find(|a| a.0 == "draw:transform").unwrap().1;
         // 90° clockwise about the centre (200, 100): the origin corner lands at (250, 0).
         assert!(t.starts_with("rotate (-1.570796) translate (8.819cm 0.000cm)"), "{t}");
+    }
+
+    #[test]
+    fn named_styles_come_before_automatic_ones() {
+        // LibreOffice falls back to its default slide size when they don't.
+        let styles = read(&export_odp(&deckcraft_model::defaults::new_presentation(None)).unwrap(), "styles.xml");
+        let (named, auto) = (styles.find("<office:styles"), styles.find("<office:automatic-styles"));
+        assert!(named.is_some() && named < auto, "{styles}");
     }
 
     #[test]
