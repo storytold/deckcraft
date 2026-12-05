@@ -38,9 +38,20 @@ cpal = "0.16"
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
+# The user name a first start takes (#2209): the account's first and last name, else its display
+# name, read through the Windows Runtime's `Windows.System.User` — a safe API, where the Win32
+# `GetUserNameExW` needs unsafe, which our workspace forbids. Already in the build through wgpu,
+# gpu-allocator and AccessKit, at this version; this adds only the `System` bindings, the namespace
+# `User`, `KnownUserProperties` and their properties live in.
+windows = { version = "0.62", features = ["System"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 craft = { workspace = true, features = ["platform-apple-events"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
+# The account's uid, for the `user_name` passwd lookup: the environment's logon name can say
+# anything, and a non-dumpable process's `/proc/self` belongs to root (proc(5)), so neither says
+# which account this process runs as. `getuid` through `libc` needs unsafe, which the workspace
+# forbids; rustix is already in the build at this version, and this adds only its `process` module.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
