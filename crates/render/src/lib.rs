@@ -58,6 +58,7 @@ pub use placed::{Placed, PlacedLink, PlacedShape, PlacedText, place_master_texts
 pub use table::cell_body as table_cell_body;
 pub use table::cell_rects as table_cell_rects;
 pub use table::row_heights as table_row_heights;
+pub use table::{CellLook as TableCellLook, look as table_cell_look};
 pub use transition::{SlideParts, composite_transition, render_transition};
 
 mod geometry;
@@ -78,8 +79,8 @@ pub use raster::{Image, MAX_SIDE, dpi_for_scale, image_dpi};
 use renderer::RENDERER;
 pub use renderer::Renderer;
 pub use slide::{
-    SlidePart, needs_filters, panics_caught, render_blend, render_layout, render_shape, render_shapes, render_slide, render_slide_drawn,
-    render_slide_part,
+    SlidePart, needs_filters, panics_caught, render_blend, render_layout, render_shape, render_shape_tight, render_shapes, render_slide,
+    render_slide_drawn, render_slide_part,
 };
 pub(crate) use stroke::stroke;
 #[cfg(test)]

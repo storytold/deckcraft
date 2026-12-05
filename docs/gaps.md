@@ -131,13 +131,13 @@ Detail in [file-format-parity.md](file-format-parity.md).
   such. PICT pictures are missing, and embossed text comes in plain.
 - **Estimate:** 10–18 h (transitions and build effects, interactive info, tables, a corpus).
 
-### OpenDocument `.odp` is import-only
+### OpenDocument `.odp` round trip is partial
 - **Evidence:** PowerPoint opens and saves `.odp`. `crates/pptx/src/odp.rs` imports pages, text
   frames (fonts, bold/italic/underline, colour, lists), rectangles, ellipses, preset custom shapes,
   lines, pictures, tables (widths, fills, merges), groups (flattened), rotation and notes; master
   pages become layouts with their background and decorative shapes. Solid, gradient and picture
   fills and backgrounds and slide transitions are read. Charts, hatches and animations are
-  dropped, and there is no `.odp` save.
+  dropped on import. `crates/pptx/src/odp_write.rs` saves the common subset.
 - **Impact:** LibreOffice users and public-sector exchange.
 - **Estimate:** 5–10 h (charts and animations on import, then writing the common subset).
 
