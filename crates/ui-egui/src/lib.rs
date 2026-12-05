@@ -226,8 +226,11 @@ pub struct SlideApp {
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
-    /// A transient status message and its monotonic timestamp in milliseconds.
+    /// A transient status message in English (what the control channel reports) and its monotonic
+    /// timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// The status message as a template, when it was set as one ([`SlideApp::set_status_message`]).
+    pub status_message: Option<i18n::Message>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,

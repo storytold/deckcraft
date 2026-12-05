@@ -328,8 +328,8 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {
-        if let Some(message) = app.fresh_status() {
-            let _ = Text::new(message.to_owned()).tone(craft::theme::variant::Tone::Accent).show(ui);
+        if let Some(message) = app.shown_status() {
+            let _ = Text::new(message).tone(craft::theme::variant::Tone::Accent).show(ui);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         match bs.page {
