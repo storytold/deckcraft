@@ -1,6 +1,6 @@
 //! Slide and master thumbnails, their selection, section actions and context menu.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use craft::behavior::{IconId, Selection, SelectionModel as _, keyed};
 use craft::ui::contract::overlay::Anchor;
@@ -71,25 +71,20 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
     let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
     let index: HashMap<_, _> = doc.slides.iter().enumerate().map(|(at, slide)| (u64::from(slide.id.0), at)).collect();
-    let mut starts = BTreeMap::new();
-    for (si, section) in doc.sections.iter().enumerate() {
-        if let Some(at) = section.slides.first().and_then(|id| index.get(&u64::from(id.0))) {
-            starts.entry(*at).or_insert(si);
-        }
-    }
-    let sections: Vec<_> = starts.into_iter().collect();
+    let sections = section_bars(&doc, &index);
     // A section folds here as it does in the Slide Sorter: one fold state, kept by its first slide.
-    let fold = |si: usize| doc.sections[si].slides.first().map(|id| (uid, id.0));
+    let fold = |si: usize| doc.sections.get(si).and_then(|section| section.slides.first()).map(|id| (uid, id.0));
     let groups: Vec<_> = sections
         .iter()
         .enumerate()
-        .map(|(gi, &(at, si))| {
+        .filter_map(|(gi, &(at, si))| {
             let end = sections.get(gi + 1).map_or(doc.slides.len(), |(at, _)| *at);
-            let section = &doc.sections[si];
+            let section = doc.sections.get(si)?;
             let count = cx.format().integer(section.slides.len() as u64);
-            let title = words.section.fill(&[("name", section.name.as_str()), ("count", count.as_str())]);
+            // The editable title is only the name; the translated count stays outside the draft.
+            let detail = words.section.fill(&[("name", ""), ("count", count.as_str())]);
             let open = fold(si).is_none_or(|key| !app.sorter.collapsed.contains(&key));
-            TileGroup::new(SECTION_KEYS + si as u64, at, end - at, title).open(open)
+            Some(TileGroup::new(SECTION_KEYS + si as u64, at, end.saturating_sub(at), section.name.clone()).detail(detail.trim()).open(open))
         })
         .collect();
     let tail = [TailRow::new(NEW_SLIDE, words.new_slide.clone())];
@@ -105,6 +100,7 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .picture_edge(PictureEdge::Framed)
         .groups(&groups)
         .collapsible()
+        .can_rename_groups()
         .header_scroll(HeaderScroll::WithTiles)
         .tail(&tail)
         .selection(Bind::given(selection.clone()))
@@ -153,8 +149,10 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 if let Some(movement) = edit.value() {
                     // The outline includes headers; slide.move counts only the slides left after removing every moved key.
                     let grid = TileGrid::new(words.slides.clone()).groups(&groups).collapsible().tail(&tail);
+                    let moving: Vec<_> = movement.keys.iter().filter_map(|key| index.get(key).copied()).collect();
+                    let section = section_at_drop(&sections, &moving, movement.to);
                     if let Some(movement) = grid.tile_reorder(&source, movement) {
-                        let _ = app.run("slide.move", json!({"ids": movement.keys, "to": movement.to}));
+                        let _ = app.run("slide.move", json!({"ids": movement.keys, "to": movement.to, "section": section}));
                     }
                 }
             }
@@ -172,6 +170,11 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     for event in out.events {
         match event {
+            GridEvent::GroupRenamed { group, title, .. } => {
+                if let Some((_, si)) = sections.get(group) {
+                    let _ = app.run("section.rename", json!({"index": si, "name": title}));
+                }
+            }
             GridEvent::GroupMenu { group, .. } => {
                 if let Some((_, si)) = sections.get(group) {
                     app.pane_menu = Some(("thumbs-section".into(), *si as u64));
@@ -208,6 +211,41 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     } else if let Some(key) = out.response.menu.as_ref().map(|request| request.key).filter(|key| *key < SECTION_KEYS) {
         slide_menu(ui, app, key, &out.response.response, None);
     }
+}
+
+/// Empty sections share the next section's start, or the end of the deck. Duplicate slide
+/// claims keep their first header, as before, while every empty section keeps its own bar.
+fn section_bars(doc: &deckcraft_model::Presentation, index: &HashMap<u64, usize>) -> Vec<(usize, usize)> {
+    let mut sections = Vec::new();
+    let mut empty = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (si, section) in doc.sections.iter().enumerate() {
+        match section.slides.first().and_then(|id| index.get(&u64::from(id.0))) {
+            Some(&at) if seen.insert(at) => {
+                sections.extend(empty.drain(..).map(|si| (at, si)));
+                sections.push((at, si));
+            }
+            Some(_) => {}
+            None => empty.push(si),
+        }
+    }
+    sections.extend(empty.into_iter().map(|si| (doc.slides.len(), si)));
+    sections.sort_by_key(|(at, _)| *at);
+    sections
+}
+
+/// Resolves an outline gap before projecting it to slide indices: crossing a header joins
+/// that section, even when removing the dragged slides leaves the slide order unchanged.
+pub(crate) fn section_at_drop(sections: &[(usize, usize)], moving: &[usize], to: usize) -> Option<usize> {
+    sections
+        .iter()
+        .enumerate()
+        .take_while(|(header, (at, _))| {
+            let removed = moving.iter().filter(|index| **index < *at).count();
+            at.saturating_sub(removed) + header < to
+        })
+        .last()
+        .map(|(_, (_, section))| *section)
 }
 
 /// Shows the menu for a slide id, preserving a selection that already contains it. `anchor` places a menu the control
@@ -407,6 +445,115 @@ mod tests {
 
     fn view(h: &Harness<'_, Framed>) -> Rect {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
+    }
+
+    #[test]
+    fn section_bars_give_every_section_a_bar() {
+        let session = slides(4).unwrap();
+        let mut doc = (*session.active().unwrap().doc).clone();
+        let ids: Vec<_> = doc.slides.iter().map(|slide| slide.id).collect();
+        doc.sections = vec![
+            deckcraft_model::Section { name: "a".into(), slides: ids[..2].to_vec() },
+            deckcraft_model::Section { name: "duplicate".into(), slides: vec![ids[0]] },
+            deckcraft_model::Section { name: "emptied".into(), slides: vec![] },
+            deckcraft_model::Section { name: "c".into(), slides: ids[2..].to_vec() },
+            deckcraft_model::Section { name: "empty".into(), slides: vec![] },
+        ];
+        let index = doc.slides.iter().enumerate().map(|(at, slide)| (u64::from(slide.id.0), at)).collect();
+        let bars = section_bars(&doc, &index);
+        assert_eq!(bars, [(0, 0), (2, 2), (2, 3), (doc.slides.len(), 4)], "empty headers precede the next run or follow the last slide");
+    }
+
+    fn section_header(h: &Harness<'_, Framed>, name: &str) -> Rect {
+        h.query_all_by_role(Role::Heading)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .expect("section header")
+            .rect()
+    }
+
+    fn sections(h: &Harness<'_, Framed>) -> Vec<Vec<deckcraft_model::SlideId>> {
+        h.state().session.active().unwrap().doc.sections.iter().map(|section| section.slides.clone()).collect()
+    }
+
+    /// #2187: empty sections before and between slides keep their accessible header.
+    #[test]
+    fn an_emptied_section_keeps_its_bar() -> Result<(), String> {
+        let mut session = slides(4)?;
+        for (at, name) in [(0, "Intro"), (0, "Body"), (3, "Tail"), (3, "End")] {
+            session.execute("section.add", &json!({"at": at, "name": name})).map_err(|error| error.to_string())?;
+        }
+        let h = editor(session, 1600.0);
+        assert!(sections(&h).first().unwrap().is_empty());
+        for name in ["Intro", "Body", "Tail", "End"] {
+            assert!(section_header(&h, name).is_positive());
+        }
+        Ok(())
+    }
+
+    /// #2185: both sides of the header and a membership-only move retain their meaning.
+    ///
+    /// The grid lays tiles out row-wise, so a drop on a tile lands before it on its leading side and after it on its
+    /// trailing side, and a drop on a header lands first in that section. "Just under the header" is the top of the
+    /// section's first tile on its leading side; "just above the header" is the bottom of the previous section's last
+    /// tile on its trailing side. Both read the same if a one-column pane ever splits tiles by height instead.
+    #[test]
+    fn dropping_under_a_section_header_moves_the_slide_to_its_start() -> Result<(), String> {
+        let mut session = slides(5)?;
+        for (at, name) in [(0, "A"), (3, "B")] {
+            session.execute("section.add", &json!({"at": at, "name": name})).map_err(|error| error.to_string())?;
+        }
+        let mut h = editor(session, 1600.0);
+        let ids: Vec<_> = deck(&h)?.doc.slides.iter().map(|slide| slide.id).collect();
+        let under = |h: &Harness<'_, Framed>| {
+            let first_b = tile(h, 4);
+            Pos2::new(first_b.left() + first_b.width() / 4.0, first_b.top() + 3.0)
+        };
+        let above = |h: &Harness<'_, Framed>| {
+            let last_a = tile(h, 3);
+            Pos2::new(last_a.right() - last_a.width() / 4.0, last_a.bottom() - 3.0)
+        };
+        let to = under(&h);
+        let from = tile(&h, 5).center();
+        crate::sorter::ui_tests::drag(&mut h, from, to);
+        assert_eq!(sections(&h), [ids[..3].to_vec(), vec![ids[4], ids[3]]], "a drop under B's header starts B");
+        let to = above(&h);
+        let from = tile(&h, 5).center();
+        crate::sorter::ui_tests::drag(&mut h, from, to);
+        assert_eq!(sections(&h), [vec![ids[0], ids[1], ids[2], ids[3]], vec![ids[4]]], "a drop above B's header ends A");
+        // Membership only: the slide order stays and only the section changes.
+        let to = section_header(&h, "B").center();
+        let from = tile(&h, 4).center();
+        crate::sorter::ui_tests::drag(&mut h, from, to);
+        assert_eq!(sections(&h), [ids[..3].to_vec(), vec![ids[3], ids[4]]], "A's last slide dropped on B's header joins B");
+        let to = above(&h);
+        let from = tile(&h, 4).center();
+        crate::sorter::ui_tests::drag(&mut h, from, to);
+        assert_eq!(sections(&h), [vec![ids[0], ids[1], ids[2], ids[3]], vec![ids[4]]], "B's first slide dropped above B's header joins A");
+        assert_eq!(deck(&h)?.doc.slides.iter().map(|slide| slide.id).collect::<Vec<_>>(), ids, "membership moves keep the order");
+        Ok(())
+    }
+
+    /// #2188: the grid's inline editor commits the header name through the engine command.
+    #[test]
+    fn double_clicking_a_section_header_renames_it() -> Result<(), String> {
+        let mut session = slides(3)?;
+        session.execute("section.add", &json!({"at": 1, "name": "Alpha"})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 1600.0);
+        let alpha = section_header(&h, "Alpha").center();
+        crate::sorter::ui_tests::double_click(&mut h, alpha);
+        assert!(h.query_all_by_role(Role::TextInput).any(|node| node.is_focused()));
+        h.event(Event::Text("Chapter".into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.doc.sections.get(1).unwrap().name, "Chapter");
+        h.run_steps(40);
+        let chapter = section_header(&h, "Chapter").center();
+        crate::sorter::ui_tests::double_click(&mut h, chapter);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.doc.sections.get(1).unwrap().name, "Chapter", "the count never enters the name");
+        Ok(())
     }
 
     /// A command jump reveals once; another pass or an unchanged current slide never fights a user's wheel.
