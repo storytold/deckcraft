@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::SlideApp;
 
 fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, Label)> {
-    values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
+    values.into_iter().map(|(key, label)| (key.into(), crate::i18n::t(label).into())).collect()
 }
 
 /// Opens export format and format-specific options on the document form.
@@ -37,10 +37,10 @@ fn rows(n: i64) -> Vec<Param> {
                 "extraLarge" => "Extra Large (1920 px wide)",
                 _ => "Medium (960 px wide)",
             };
-            (key.to_owned(), Label::from(label))
+            (key.to_owned(), Label::from(crate::i18n::t(label)))
         })
         .collect();
-    sizes.push(("custom".into(), "Custom width".into()));
+    sizes.push(("custom".into(), tl!("Custom width").into()));
     vec![
         Param::new(
             "fmt",
@@ -125,7 +125,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
             let n = app.session.active().map_or(0, |state| state.doc.slides.len()) as i64;
             let (from, to) = (fields.int("gifFrom").unwrap_or(1), fields.int("gifTo").unwrap_or(n));
             if !(1 <= from && from <= to && to <= n) {
-                return Err(format!("Slides: choose a range from 1 to {n}"));
+                return Err(crate::i18n::fmt(tl!("Slides: choose a range from 1 to {n}"), &[("n", &n.to_string())]));
             }
             let size = fields.text("gifSize").unwrap_or("medium");
             let width = if size == "custom" { json!(fields.int("gifWidth").unwrap_or(i64::from(DEFAULT_WIDTH))) } else { json!(size) };

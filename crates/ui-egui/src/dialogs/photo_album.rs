@@ -92,8 +92,8 @@ impl DisplayOrder<usize> for AlbumRows<'_> {
 impl ItemSource<usize> for AlbumRows<'_> {}
 
 fn choice(key: &str, label: &str, default: &str, options: &[(&str, &str)]) -> Param {
-    let options = options.iter().map(|(id, name)| ((*id).into(), Label::from((*name).to_string()))).collect();
-    Param::new(key, Label::from(label.to_string()), ParamKind::choice(options, Some(default.into())))
+    let options = options.iter().map(|(id, name)| ((*id).into(), Label::from(crate::i18n::t(name).to_string()))).collect();
+    Param::new(key, Label::from(crate::i18n::t(label).to_string()), ParamKind::choice(options, Some(default.into())))
 }
 
 /// Opens an album draft with caller data carried by hidden form rows.
