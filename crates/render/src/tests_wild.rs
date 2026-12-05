@@ -406,9 +406,36 @@ fn a_corner_radial_centres_on_the_corner_through_its_tile() {
 }
 
 #[test]
-fn a_linear_gradient_spans_its_tile_rect() {
+fn a_circle_gradient_repeats_its_tile_rect() {
+    // Tile rect the left half of the box, focus in the middle of it: the right half shows the same
+    // circle again, light in its middle and dark at the seam.
+    let mut sh = radial([0.25, 0.5, 0.75, 0.5]);
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.tile = [0.0, 0.0, 0.5, 0.0];
+    }
+    let img = render(vec![sh]);
+    let (first, second, seam) = (img.pixel(200, 200)[0], img.pixel(400, 200)[0], img.pixel(298, 200)[0]);
+    assert!(second > 230 && i32::from(first) - i32::from(second) < 12, "first {first}, second {second}");
+    assert!(i32::from(second) > i32::from(seam) + 80, "second {second}, seam {seam}");
+}
+
+#[test]
+fn a_tiled_circle_gradient_with_a_focus_that_is_not_a_number_centers_in_its_tile() {
+    // As the untiled gradient does: the circle is centered in the tile, light there and dark at the seam.
+    let mut sh = radial([f64::NAN, 0.5, 0.75, 0.5]);
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.tile = [0.0, 0.0, 0.5, 0.0];
+    }
+    let img = render(vec![sh]);
+    let (middle, seam) = (img.pixel(200, 200)[0], img.pixel(298, 200)[0]);
+    assert!(middle > 230 && i32::from(middle) > i32::from(seam) + 80, "middle {middle}, seam {seam}");
+}
+
+#[test]
+fn a_tile_wider_than_its_raster_keeps_a_hard_seam() {
     use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
-    // Tile rect the left half of the box: the ramp ends half way and stays black after.
+    // A 1000 pt tile at 2.5x spans 2500 output pixels, more than the tile raster holds: the seam at
+    // x = 500 pt (1250 px) stays one pixel wide.
     let stops = vec![GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) }, GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) }];
     let g = Gradient {
         stops,
@@ -417,16 +444,210 @@ fn a_linear_gradient_spans_its_tile_rect() {
         tile: [0.0, 0.0, 0.5, 0.0],
         flip: None,
     };
-    let sh = Shape {
+    let mut sh = Shape {
+        id: ShapeId(22),
+        xfrm: Some(Xfrm::new(-500.0, 100.0, 2000.0, 100.0)),
+        fill: Some(Fill::Gradient(g)),
+        line: no_line(),
+        ..Default::default()
+    };
+    let img = render_slide(&deck_with(vec![sh.clone()]), 0, &RenderOpts { scale: 2.5, ..Default::default() });
+    let (before, after) = (img.pixel(1249, 375), img.pixel(1250, 375));
+    assert!(before[0] < 25 && after[0] > 240, "a hard seam {before:?} {after:?}");
+
+    // Half-transparent stops: the redrawn seam keeps the opacity of the rest of the fill.
+    let half = |c: Rgba| ColorRef::rgb(c).with(deckcraft_color::ColorTransform::Alpha(50_000));
+    let stops = vec![GradientStop { pos: 0.0, color: half(Rgba::BLACK) }, GradientStop { pos: 1.0, color: half(Rgba::rgb(0, 0, 40)) }];
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.stops = stops;
+    }
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 2.5, ..Default::default() });
+    let (inside, seam) = (img.pixel(1000, 375)[0], img.pixel(1250, 375)[0]);
+    assert!((110..=145).contains(&inside) && inside.abs_diff(seam) <= 3, "inside {inside}, seam {seam}");
+}
+
+#[test]
+fn a_linear_gradient_spans_its_tile_rect() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // Tile rect the left half of the box: the ramp ends half way, and the tile repeats over the
+    // right half (ECMA-376 `a:tileRect`), mirrored there with `flip="x"`.
+    let stops = vec![GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) }, GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) }];
+    let g = Gradient {
+        stops,
+        shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        rotate_with_shape: true,
+        tile: [0.0, 0.0, 0.5, 0.0],
+        flip: None,
+    };
+    let mut sh = Shape {
         id: ShapeId(20),
         xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 100.0)),
         fill: Some(Fill::Gradient(g)),
         line: no_line(),
         ..Default::default()
     };
-    let img = render(vec![sh]);
+    let img = render(vec![sh.clone()]);
     assert!(img.pixel(102, 150)[0] > 240);
-    assert!(img.pixel(305, 150)[0] < 15 && img.pixel(495, 150)[0] < 15, "{:?}", img.pixel(305, 150));
+    assert!(img.pixel(295, 150)[0] < 25, "end of the first tile {:?}", img.pixel(295, 150));
+    assert!(img.pixel(305, 150)[0] > 230, "the second tile starts over {:?}", img.pixel(305, 150));
+    assert!(img.pixel(299, 150)[0] < 25 && img.pixel(300, 150)[0] > 240, "a hard seam {:?} {:?}", img.pixel(299, 150), img.pixel(300, 150));
+    assert!(img.pixel(495, 150)[0] < 25, "end of the second tile {:?}", img.pixel(495, 150));
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.flip = Some(deckcraft_model::style::GradientFlip::X);
+    }
+    let img = render(vec![sh]);
+    assert!(img.pixel(305, 150)[0] < 25, "mirrored: dark next to the seam {:?}", img.pixel(305, 150));
+    assert!(img.pixel(495, 150)[0] > 230, "mirrored: light at the far end {:?}", img.pixel(495, 150));
+}
+
+#[test]
+fn an_axis_aligned_tile_is_rasterized_one_texel_across() {
+    let tile = Rect::new(0.0, 0.0, 800.0, 500.0);
+    let m = kurbo::Affine::scale(2.0);
+    let size = |angle: f64, tile: Rect| paint::tile_raster(tile, m, paint::linear_uniform(angle));
+    assert_eq!(size(0.0, tile), ((1024, true), (1, false)));
+    assert_eq!(size(180.0, tile), ((1024, true), (1, false)));
+    assert_eq!(size(90.0, tile), ((1, false), (1000, false)));
+    assert_eq!(size(-90.0, tile), ((1, false), (1000, false)));
+    // Off the axis, and a small tile, keep the full raster.
+    assert_eq!(size(1e-7, tile), ((1024, true), (1000, false)));
+    assert_eq!(size(0.0, Rect::new(0.0, 0.0, 8.0, 8.0)), ((16, false), (16, false)));
+    assert_eq!(paint::tile_raster(tile, kurbo::Affine::IDENTITY, paint::linear_uniform(0.0)), ((800, false), (1, false)));
+}
+
+#[test]
+fn a_vertical_tiled_ramp_keeps_a_hard_stop_level() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // Black to white at the 50% stop, which falls on the middle texel row of a 325-row tile (162.5 pt
+    // at 2x). Each row is one color, black down to the stop and white after it.
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::BLACK) },
+        GradientStop { pos: 0.5, color: ColorRef::rgb(Rgba::BLACK) },
+        GradientStop { pos: 0.5, color: ColorRef::rgb(WHITE) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(WHITE) },
+    ];
+    let sh = Shape {
+        id: ShapeId(24),
+        xfrm: Some(Xfrm::new(100.0, 0.0, 300.0, 162.5)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops,
+            shape: GradientShape::Linear { angle: 90.0, scaled: false },
+            rotate_with_shape: true,
+            tile: [0.0, 0.0, 0.5, 0.0],
+            flip: None,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 2.0, ..Default::default() });
+    for y in 2..323 {
+        let first = img.pixel(202, y);
+        assert!((203..798).all(|x| img.pixel(x, y) == first), "row {y} is not one color");
+    }
+    // The texel row at the stop (output row 162) takes the color at exactly 50%, black.
+    assert!(img.pixel(400, 162)[0] < 10 && img.pixel(400, 163)[0] > 245, "{:?} {:?}", img.pixel(400, 162), img.pixel(400, 163));
+}
+
+#[test]
+fn a_pixel_aligned_one_row_tile_keeps_its_seams_in_place() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // A 160 x 540 tile at 1x, drawn from one texel row: each repeat starts white on its first pixel.
+    let stops = vec![GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) }, GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) }];
+    let sh = Shape {
+        id: ShapeId(25),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 800.0, 540.0)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops,
+            shape: GradientShape::Linear { angle: 0.0, scaled: false },
+            rotate_with_shape: true,
+            tile: [0.0, 0.0, 0.8, 0.0],
+            flip: None,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let img = render(vec![sh]);
+    for seam in [160, 320, 480, 640] {
+        let (before, after) = (img.pixel(seam - 1, 270), img.pixel(seam, 270));
+        assert!(before[0] < 10 && after[0] > 245, "seam {seam}: {before:?} {after:?}");
+    }
+}
+
+#[test]
+fn an_axis_aligned_tiled_gradient_draws_as_the_full_raster_does() {
+    use deckcraft_model::style::{Gradient, GradientFlip, GradientShape, GradientStop};
+    // An angle a hair off the axis keeps the full raster; its pixels match the one-texel raster's.
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(WHITE) },
+        GradientStop { pos: 0.4, color: ColorRef::rgb(RED) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::BLACK) },
+    ];
+    let shape = |angle: f64, tile: [f64; 4], flip: Option<GradientFlip>| Shape {
+        id: ShapeId(23),
+        xfrm: Some(Xfrm::new(-500.0, 100.0, 2000.0, 300.0)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops: stops.clone(),
+            shape: GradientShape::Linear { angle, scaled: false },
+            rotate_with_shape: true,
+            tile,
+            flip,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let cases = [
+        (0.0, [0.0, 0.0, 0.5, 0.0], None),
+        (0.0, [0.0, 0.0, 0.5, 0.0], Some(GradientFlip::X)),
+        (180.0, [0.0, 0.0, 0.75, 0.0], None),
+        (90.0, [0.0, 0.0, 0.0, 0.5], None),
+        (270.0, [0.0, 0.0, 0.0, 0.5], Some(GradientFlip::Y)),
+        (0.0, [0.0, 0.0, 0.5, 0.5], Some(GradientFlip::Xy)),
+    ];
+    for (angle, tile, flip) in cases {
+        for scale in [1.0, 2.5] {
+            let opts = RenderOpts { scale, ..Default::default() };
+            let one = render_slide(&deck_with(vec![shape(angle, tile, flip)]), 0, &opts);
+            let full = render_slide(&deck_with(vec![shape(angle + 1e-7, tile, flip)]), 0, &opts);
+            for y in (0..one.height).step_by(3) {
+                for x in (0..one.width).step_by(3) {
+                    let (a, b) = (one.pixel(x, y), full.pixel(x, y));
+                    assert!((0..4).all(|i| a[i].abs_diff(b[i]) <= 1), "angle {angle} scale {scale} at ({x}, {y}): {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tiled_gradient_mixes_transparent_stops_as_the_untiled_one_does() {
+    use deckcraft_color::ColorTransform;
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    // Transparent red to opaque blue (three stops, so the ramp is not expanded). The tile is the
+    // left half, so its pixel at x = 190 has the color position of the full-width ramp's x = 280.
+    let blue = Rgba::rgb(0, 0, 255);
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(RED).with(ColorTransform::Alpha(0)) },
+        GradientStop { pos: 0.9, color: ColorRef::rgb(blue) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(blue) },
+    ];
+    let shape = |tile: [f64; 4]| Shape {
+        id: ShapeId(21),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 100.0)),
+        fill: Some(Fill::Gradient(Gradient {
+            stops: stops.clone(),
+            shape: GradientShape::Linear { angle: 0.0, scaled: false },
+            rotate_with_shape: true,
+            tile,
+            flip: None,
+        })),
+        line: no_line(),
+        ..Default::default()
+    };
+    let untiled = render(vec![shape([0.0; 4])]).pixel(280, 150);
+    let tiled = render(vec![shape([0.0, 0.0, 0.5, 0.0])]).pixel(190, 150);
+    // No red from the transparent stop: half-transparent blue over white.
+    assert!(untiled[0] < 150, "untiled {untiled:?}");
+    assert!((0..3).all(|i| (i32::from(tiled[i]) - i32::from(untiled[i])).abs() <= 10), "tiled {tiled:?}, untiled {untiled:?}");
 }
 
 #[test]
