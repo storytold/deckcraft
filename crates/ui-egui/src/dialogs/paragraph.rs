@@ -1,4 +1,4 @@
-use craft::text::ui::character::{LineSpacing, ParagraphAlign, ParagraphDialog, ParagraphFormat, SpacingKind, SpecialIndent};
+use craft::text::ui::character::{AsianTypography, LineSpacing, ParagraphAlign, ParagraphDialog, ParagraphFormat, SpacingKind, SpecialIndent};
 use craft::ui::dialog::{DialogHost, DialogId};
 use egui::Context;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, par
 
 /// Restores an unapplied paragraph draft after the Tabs dialog finishes.
 pub(crate) fn reopen(_app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, draft: ParagraphFormat) -> DialogId {
-    host.open(ParagraphDialog::new(draft).key("paragraph".to_owned()).held_ok())
+    host.open(ParagraphDialog::new(draft).key("paragraph".to_owned()).word(true).held_ok())
 }
 
 /// Applies paragraph formatting or opens Tabs with the unapplied draft.
@@ -56,6 +56,15 @@ fn format_of(params: &Value) -> ParagraphFormat {
         LineSpacing::Exactly(number("lineValue", 18.0))
     } else {
         LineSpacing::Multiple(number("lineValue", 1.0))
+    });
+    // The Asian Typography page shows only in Word's paged form, which also needs the
+    // Line and Page Breaks page; the three options below are that page's DeckCraft fields.
+    format.breaks = Some(format.breaks.unwrap_or_default());
+    format.asian = Some(AsianTypography {
+        kinsoku: Some(params["eastAsianLineBreak"].as_bool().unwrap_or(true)),
+        word_wrap: Some(params["latinLineBreak"].as_bool().unwrap_or(false)),
+        overflow_punct: Some(params["hangingPunctuation"].as_bool().unwrap_or(false)),
+        ..AsianTypography::default()
     });
     format
 }
@@ -102,6 +111,17 @@ fn params_of(format: &ParagraphFormat) -> Result<Value, String> {
         Some(LineSpacing::Multiple(value)) => params["lineSpacing"] = json!(value),
         Some(_) => return Err("Only multiple or exact line spacing is supported".to_owned()),
         None => {}
+    }
+    if let Some(asian) = &format.asian {
+        if let Some(on) = asian.kinsoku {
+            params["eastAsianLineBreak"] = json!(on);
+        }
+        if let Some(on) = asian.overflow_punct {
+            params["hangingPunctuation"] = json!(on);
+        }
+        if let Some(on) = asian.word_wrap {
+            params["latinLineBreak"] = json!(on);
+        }
     }
     Ok(params)
 }
