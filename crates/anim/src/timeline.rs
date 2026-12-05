@@ -279,8 +279,8 @@ impl Timeline {
                 };
                 let xf = xfrm_of(a.shape).or_else(|| shape.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(sw / 4.0, sh / 4.0, sw / 2.0, sh / 2.0));
                 let xf = sanitize_xfrm(xf, sw, sh);
-                let has_solid_fill = shape.is_some_and(|s| matches!(s.fill, Some(Fill::Solid { .. })));
-                let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), has_solid_fill, &resolve));
+                let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
+                let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
                 let delay = secs(a.delay_ms);
                 let until_next_click = a.repeat == u32::MAX;
@@ -615,8 +615,8 @@ fn shape_index(shapes: &[Shape]) -> HashMap<ShapeId, &Shape> {
 
 /// Does the shape show text? A text box, or any shape whose text body has content (a title or body
 /// placeholder, a field's saved value in a run, an autoshape holding text): Desaturate grays that
-/// text, and tints the fill only if the shape has a solid fill of its own (#2740). A placeholder
-/// with no text always has its fill tinted (there is no text to gray).
+/// text, and tints the fill only if a shape other than a text box has a solid fill of its own
+/// (#2740). A placeholder with no text has its fill tinted (there is no text to gray).
 fn carries_text(shape: Option<&Shape>) -> bool {
     shape.is_some_and(|s| s.text_box || s.text.as_ref().is_some_and(|t| !t.is_empty()))
 }
@@ -627,7 +627,7 @@ fn build_spec(
     sw: f64,
     sh: f64,
     has_text: bool,
-    has_solid_fill: bool,
+    grays_own_fill: bool,
     resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba,
 ) -> EffectSpec {
     let effect = if a.class == AnimClass::Exit { exit_base(&a.effect).to_string() } else { a.effect.clone() };
@@ -644,7 +644,7 @@ fn build_spec(
         color: a.color.as_ref().map(resolve),
         path,
         has_text,
-        has_solid_fill,
+        grays_own_fill,
         xf,
         slide_w: sw,
         slide_h: sh,

@@ -24,8 +24,9 @@ pub(crate) struct EffectSpec {
     /// The shape shows text (a text box, or a text body with content as in a title or body
     /// placeholder or an autoshape), so Desaturate grays the text.
     pub has_text: bool,
-    /// The shape has a solid fill of its own, which Desaturate grays even when it shows text.
-    pub has_solid_fill: bool,
+    /// A shape other than a text box with a solid fill of its own, which Desaturate grays even
+    /// when it shows text. A text box keeps its fill.
+    pub grays_own_fill: bool,
     /// Shape box in points (sanitized).
     pub xf: Xfrm,
     pub slide_w: f64,
@@ -288,8 +289,8 @@ impl EffectSpec {
                 if self.has_text {
                     st.text_desaturation = e;
                 }
-                // Text without a fill of its own gets no tint: it would paint a box behind the words.
-                if !self.has_text || self.has_solid_fill {
+                // Otherwise text gets no tint: without a fill it would paint a box behind the words.
+                if !self.has_text || self.grays_own_fill {
                     st.tint = Some(desaturate_color(cur, e));
                 }
             }
