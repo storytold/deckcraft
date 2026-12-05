@@ -3,6 +3,7 @@ name = "deckcraft-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft renderer: slides, layouts and masters to pixels (vello_cpu): fills, outlines, effects, pictures, text, tables, charts"
 
 [lints]

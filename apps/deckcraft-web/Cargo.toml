@@ -4,6 +4,7 @@ description = "DeckCraft in the browser (eframe web runner, WebGPU with WebGL2 f
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 publish = false
 
 [lints]
