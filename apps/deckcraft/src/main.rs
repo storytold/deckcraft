@@ -53,7 +53,6 @@ use craft::ui::shell::app::{AppSpec, native_options};
 use craft::ui::shell::embed;
 use craft::window::Prefix;
 use craft::window::policy::{Frame, TitleBarPref, decide_for};
-use deckcraft_engine::DEFAULT_AUTHOR;
 use deckcraft_ui_egui::{Platform, SlideApp};
 
 const NAMES: LogNames = LogNames::new("deckcraft");
@@ -64,10 +63,30 @@ struct App {
     app: SlideApp,
     panels: FilePanels,
     _control: Option<Listening>,
+    /// The system account's name, still being looked up on its worker thread after the first frame;
+    /// `None` once the answer is in (applied, or not applicable) so the deadline work is not polled
+    /// again. `author_prefs_on` is the `DECKCRAFT_NO_PREFS` decision made at start-up.
+    system_user_name: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    author_prefs_on: bool,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.system_user_name {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    use_system_user_name(&mut self.app, self.author_prefs_on, answer);
+                    self.system_user_name = None;
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // A repaint keeps `logic` running until the worker answers; a bounded wait
+                    // rather than a spin, since the lookup has its own two-second deadline.
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.system_user_name = None,
+            }
+        }
         self.app.logic(ctx);
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
@@ -146,23 +165,41 @@ fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
     Some(ClipboardImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
-/// The system account's name ([`user_name`], #2209, the same change as in WordCraft) while the
-/// name in the preferences is still unfilled: on the first start, or in a `prefs.json` saved before
-/// there was a name to keep. A name set in Preferences ▸ "Your name (comments)" always wins - even
-/// one typed as exactly the placeholder - because [`Prefs::author_chosen`] records that it was a
-/// choice, and the system is asked only until one is saved: the preferences keep it from then on.
+/// Applies the system account's name ([`user_name`], #2209, the same change as in WordCraft) while
+/// the name in the preferences is still unfilled: on the first start, or in a `prefs.json` saved
+/// before there was a name to keep. A name set in Preferences ▸ "Your name (comments)" always wins -
+/// even one typed as exactly the placeholder - because [`Prefs::author_chosen`] records that it was
+/// a choice, and the system is asked only until one is saved: the preferences keep it from then on.
 /// A name cleared in the dialog is a choice, not a missing name, so the empty name stays. The
 /// system's name is cleaned as a saved one is ([`user_name::usable`]). A run without preferences
 /// never asks the system, so what it saves or shows stays the same on every machine; that decision
 /// arrives as `prefs_on` (the caller's check of `DECKCRAFT_NO_PREFS`) rather than being read from
 /// the environment here, so the tests cover both kinds of run.
-fn use_system_user_name(app: &mut SlideApp, prefs_on: bool, system: impl FnOnce() -> Option<String>) {
+///
+/// `system` is the already-asked answer ([`spawn_system_user_name`]), not asked here: the lookup
+/// can take up to its two-second deadline on a machine whose directory service does not answer, and
+/// it must not hold up the window, so it runs on its own thread and this only applies what that
+/// thread found. The recheck of `author_chosen` here is what keeps a name the person picks in the
+/// dialog before the answer arrives from being overwritten by it.
+fn use_system_user_name(app: &mut SlideApp, prefs_on: bool, system: Option<String>) {
     if !prefs_on || app.session.prefs.author_chosen {
         return;
     }
-    if let Some(name) = system().and_then(|name| user_name::usable(&name)) {
+    if let Some(name) = system.and_then(|name| user_name::usable(&name)) {
         app.session.prefs.set_author(name);
     }
+}
+
+/// Asks [`user_name::system`] on a worker thread and returns the receiver the name arrives on. The
+/// window is shown without waiting for it; [`App::logic`] takes the answer when it is there and
+/// asks for a repaint meanwhile. A worker that outlives the app's first frames is joined by the
+/// channel's drop: nothing is left running once the answer is applied.
+fn spawn_system_user_name() -> std::sync::mpsc::Receiver<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(user_name::system());
+    });
+    rx
 }
 
 const USAGE: &str = "\
@@ -512,9 +549,12 @@ fn main() -> eframe::Result {
             }
 
             // A first start names the next comment after the system account (#2209), unless a name
-            // is already chosen in Preferences or this run keeps no preferences at all.
+            // is already chosen in Preferences or this run keeps no preferences at all. The lookup
+            // can take up to its two-second deadline on a machine whose directory service does not
+            // answer, so it runs on a worker thread and `App::logic` applies the answer once the
+            // window is up, rather than holding up its creation.
             let prefs_on = std::env::var_os("DECKCRAFT_NO_PREFS").is_none();
-            use_system_user_name(&mut app, prefs_on, user_name::system);
+            let system_user_name = prefs_on.then(spawn_system_user_name);
             // AutoRecover: reopen what a previous run left unsaved, then keep it current.
             if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
                 app.session.recovery_dir = app_dirs::recovery_dir();
@@ -543,7 +583,7 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App { app, panels, _control: listening, system_user_name, author_prefs_on: prefs_on }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -590,7 +630,7 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None, system_user_name: None, author_prefs_on: true };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);
@@ -727,74 +767,68 @@ mod refusal_dialog_tests {
 #[cfg(test)]
 mod user_name_tests {
     use super::*;
-    use deckcraft_engine::Session;
-    use deckcraft_ui_egui::Services;
+    use deckcraft_engine::DEFAULT_AUTHOR;
 
+    /// A real `SlideApp` over an in-memory settings store, built the way the desktop app builds
+    /// one, so the tests exercise the same type the start-up path hands the answer to.
     fn app() -> SlideApp {
-        SlideApp::new(Session::new(), Services::default())
+        let ctx = egui::Context::default();
+        let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
+        let (platform, _panels) = desktop_platform(install, Location::Memory, Wake::none(), None);
+        SlideApp::new(&ctx, platform).unwrap()
     }
 
     #[test]
     fn the_system_name_replaces_only_the_placeholder() {
+        // The answer arrives after the first frame; an unfilled name takes it, cleaned as a name
+        // typed in the dialog is, and it is recorded as a choice so the next start leaves it alone.
         let mut a = app();
-        use_system_user_name(&mut a, true, || Some(" Ada\u{7} Lovelace\n".into()));
+        use_system_user_name(&mut a, true, Some(" Ada\u{7} Lovelace\n".into()));
         assert_eq!(a.session.prefs.author, "Ada Lovelace", "cleaned as a name typed in the dialog is");
         assert!(a.session.prefs.author_chosen, "the filled name is a choice the next start leaves alone");
-
-        // The system is asked once per run: a name filled in now is kept for the rest of it.
-        let mut asked = false;
-        use_system_user_name(&mut a, true, || {
-            asked = true;
-            Some("Grace Hopper".into())
-        });
-        assert!(!asked, "never asked again once there is a name");
-        assert_eq!(a.session.prefs.author, "Ada Lovelace");
     }
 
     #[test]
-    fn a_name_set_in_the_options_always_wins() {
-        // A name chosen in the dialog - this run or a saved one - beats the system's, and the
-        // system is not even asked. Provenance, not the string, decides: the exact placeholder
-        // typed deliberately is a choice too.
+    fn a_late_answer_never_replaces_a_name_chosen_mean_time() {
+        // The dialog can be used before the answer arrives; the recheck of `author_chosen` keeps
+        // the name chosen there, including the exact placeholder typed deliberately.
+        for name in ["Ada Lovelace", "", DEFAULT_AUTHOR] {
+            let mut a = app();
+            a.session.prefs.set_author(name);
+            use_system_user_name(&mut a, true, Some("Grace Hopper".into()));
+            assert_eq!(a.session.prefs.author, name, "{name:?}: the late answer is not applied");
+        }
+    }
+
+    #[test]
+    fn a_name_set_before_start_beats_the_answer() {
+        // A name loaded from `prefs.json` beats the system's whatever its string: provenance, not
+        // the string, decides. The exact placeholder typed deliberately is a choice too.
         for name in ["Grace Hopper", "The Presenter", " presenter ", "Presenter Smith", "Lead Presenter", "", " ", DEFAULT_AUTHOR] {
             let mut a = app();
             a.session.prefs.set_author(name);
-            let mut asked = false;
-            use_system_user_name(&mut a, true, || {
-                asked = true;
-                Some("Ada Lovelace".into())
-            });
-            assert!(!asked, "{name:?}: the system is never asked");
+            use_system_user_name(&mut a, true, Some("Ada Lovelace".into()));
             assert_eq!(a.session.prefs.author, name, "{name:?}");
         }
     }
 
     #[test]
     fn a_name_cleared_in_the_options_stays_cleared() {
-        // Clearing the field saves an empty name; that is a choice, not a missing name.
+        // Clearing the field saves an empty name; that is a choice, not a missing name, so a later
+        // answer does not fill it.
         let mut a = app();
         a.session.prefs.set_author("");
-        let mut asked = false;
-        use_system_user_name(&mut a, true, || {
-            asked = true;
-            Some("Ada Lovelace".into())
-        });
-        assert!(!asked, "an empty chosen name still asks nothing");
+        use_system_user_name(&mut a, true, Some("Ada Lovelace".into()));
         assert_eq!(a.session.prefs.author, "");
         assert!(a.session.prefs.author_chosen);
     }
 
     #[test]
-    fn a_run_without_preferences_never_asks_the_system() {
+    fn a_run_without_preferences_never_takes_the_name() {
         // Agents' and screenshot runs (`DECKCRAFT_NO_PREFS`) keep the placeholder, so what they
-        // save or show stays the same on every machine.
-        let mut asked = false;
+        // save or show stays the same on every machine, even if a worker had asked.
         let mut a = app();
-        use_system_user_name(&mut a, false, || {
-            asked = true;
-            Some("Ada Lovelace".into())
-        });
-        assert!(!asked, "no lookup at all");
+        use_system_user_name(&mut a, false, Some("Ada Lovelace".into()));
         assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR);
         assert!(!a.session.prefs.author_chosen, "and the name stays unfilled");
     }
@@ -803,9 +837,9 @@ mod user_name_tests {
     fn no_usable_system_name_keeps_the_placeholder() {
         for system in [None, Some(String::new()), Some(" \t\n".into()), Some("\u{0}\u{1b}".into())] {
             let mut a = app();
-            use_system_user_name(&mut a, true, || system.clone());
-            assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR, "{system:?}");
-            assert!(!a.session.prefs.author_chosen, "{system:?}: still unfilled, so a later start may try again");
+            use_system_user_name(&mut a, true, system.clone());
+            assert_eq!(a.session.prefs.author, DEFAULT_AUTHOR, "unusable: {system:?}");
+            assert!(!a.session.prefs.author_chosen, "still unfilled, so a later start may try again");
         }
     }
 }
