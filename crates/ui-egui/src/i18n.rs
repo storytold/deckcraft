@@ -36,7 +36,7 @@
 //! - [`fmt`]: fill `{name}` placeholders after a lookup; translators may reorder them.
 
 use std::cell::Cell;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use craft_i18n::I18n;
 
@@ -46,11 +46,22 @@ include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
 /// a locale is parsed on its first lookup.
-static I18N: LazyLock<I18n> = LazyLock::new(|| {
+static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
-    i18n
+    Arc::new(i18n)
 });
+
+/// The embedded catalogs for the app's `Host` (`HostBuilder::i18n`): craft-ui shows its own words and the app's
+/// `Word` labels through them, in the language [`host_lang`] gives the host.
+pub fn host_i18n() -> Arc<I18n> {
+    Arc::clone(&I18N)
+}
+
+/// `lang` as the host's catalogs know it (`Host::with_lang`); English for a test fixture's language.
+pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
+    I18N.from_code(lang.code()).unwrap_or(craft_i18n::Lang::EN)
+}
 
 /// The `language` setting that follows the system.
 pub const AUTO: &str = "auto";
@@ -87,7 +98,7 @@ impl Lang {
     pub const EN: Lang = Lang { lang: craft_i18n::Lang::EN, catalogs: None };
 
     fn i18n(self) -> &'static I18n {
-        self.catalogs.unwrap_or_else(|| LazyLock::force(&I18N))
+        self.catalogs.unwrap_or_else(|| LazyLock::force(&I18N).as_ref())
     }
 
     pub fn code(self) -> &'static str {
@@ -97,26 +108,6 @@ impl Lang {
     /// The language's name in itself (its `@id language.name` row), shown in the Preferences list.
     pub fn name(self) -> &'static str {
         self.i18n().name(self.lang)
-    }
-
-    /// Check whether this language prefers Simplified Chinese fonts.
-    pub fn prefers_hans(self) -> bool {
-        self.code() == "zh-hans"
-    }
-
-    /// Check whether this language prefers Traditional Chinese fonts.
-    pub fn prefers_hant(self) -> bool {
-        self.code() == "zh-hant"
-    }
-
-    /// Check whether this language prefers Korean fonts.
-    pub fn prefers_korean(self) -> bool {
-        self.code() == "ko"
-    }
-
-    /// Is the interface written in CJK script, so it needs a CJK face?
-    pub fn uses_cjk(self) -> bool {
-        self.name().chars().any(|c| ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{AC00}'..='\u{D7AF}').contains(&c))
     }
 
     /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
@@ -139,17 +130,6 @@ impl Lang {
     /// catalogs (English only in a build without craft-i18n).
     pub fn all() -> impl Iterator<Item = Lang> {
         LANGUAGES.iter().filter_map(|l| Lang::from_code(l))
-    }
-
-    /// The embedded catalog texts for this language (shared and DeckCraft's own).
-    pub fn catalog_text(self) -> Vec<&'static str> {
-        let code = self.code();
-        CRAFT_I18N
-            .iter()
-            .filter(|(c, ..)| c.eq_ignore_ascii_case(code))
-            .flat_map(|(_, shared, app)| [*shared, *app])
-            .filter(|s| !s.is_empty())
-            .collect()
     }
 }
 
