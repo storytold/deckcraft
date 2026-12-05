@@ -28,6 +28,7 @@ mod nightly_session;
 mod process_identity;
 mod profile_root;
 
+use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
 use craft::automation::args::{ControlOptions, EnvNames, FlagNames, OptionsError, Source, USAGE_EXIT_CODE, control_port};
@@ -80,6 +81,12 @@ impl eframe::App for App {
         self.app.ui(ui);
         self.panels.pump(Some(frame));
     }
+    // eframe's `glow` feature, on for macOS (`Cargo.toml`), adds the OpenGL context to `on_exit`.
+    #[cfg(target_os = "macos")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.leave();
+    }
+    #[cfg(not(target_os = "macos"))]
     fn on_exit(&mut self) {
         self.app.leave();
     }
@@ -268,6 +275,26 @@ fn report_launch_profile_error(error: &str) {
 /// The log folder's name in the profile (and the config folder), which the profile check expects.
 pub(crate) const LOG_DIR: &str = "logs";
 
+/// The app creator for one `run_native`: it runs the creator held in `slot` and empties the slot.
+/// A renderer that fails before eframe creates the app leaves the creator in the slot.
+fn take_creator<'s, 'app: 's>(slot: &'s RefCell<Option<eframe::AppCreator<'app>>>) -> eframe::AppCreator<'s> {
+    Box::new(move |cc| {
+        let create = slot.borrow_mut().take();
+        match create {
+            Some(create) => create(cc).map(|app| -> Box<dyn eframe::App + 's> { app }),
+            None => Err("DeckCraft's window was already created".into()),
+        }
+    })
+}
+
+/// Whether a start that ended with `error` tries again with OpenGL: only when the GPU renderer
+/// couldn't start, before the app was created. A window or display that failed fails the same way
+/// with OpenGL, and an app that ran has already ended normally or for its own reasons.
+#[cfg(any(target_os = "macos", test))]
+fn retry_with_opengl(error: &eframe::Error, app_created: bool) -> bool {
+    !app_created && matches!(error, eframe::Error::Wgpu(_))
+}
+
 fn main() -> eframe::Result {
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
@@ -367,6 +394,12 @@ fn main() -> eframe::Result {
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     craft::gpu::configure(&mut setup);
     options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+    // Metal is wgpu's only backend on macOS (its OpenGL backend needs libEGL, which macOS doesn't
+    // ship), so a Mac where Metal finds no GPU — one without Metal support, a virtual machine
+    // without Metal passthrough, some remote sessions — had nothing to draw with. eframe's own
+    // OpenGL renderer draws through CGL instead, so it is the second try there.
+    #[cfg(target_os = "macos")]
+    let opengl_options = eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..options.clone() };
     let context = Arc::new(OnceLock::<egui::Context>::new());
     let wake_context = context.clone();
     let wake = Wake::new(move || {
@@ -388,87 +421,96 @@ fn main() -> eframe::Result {
     let at_exit: Option<Box<dyn FnOnce()>> = Some(Box::new(move || {
         nightly_session::finish_once(&exit_session, exit_notice.load(std::sync::atomic::Ordering::Relaxed));
     }));
-    let result = eframe::run_native(
-        deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
-        options,
-        Box::new(move |cc| {
-            let ctx = &cc.egui_ctx;
-            let _ = context.set(ctx.clone());
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-            let window_system = embed::listed_monitors(cc);
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
-            // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
-            let window_system = spec.window_system;
-            let appearance_wake = wake.clone();
-            let install = InstallSpec::new(spec.shell_info, window_system)
-                .placement(spec.placement)
-                .system(SystemReader::start(move || appearance_wake.wake()))
-                .app_id(spec.app_id)
-                .frame(decision)
-                .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)));
-            let settings = if std::env::var_os("DECKCRAFT_NO_PREFS").is_some() {
-                Location::Memory
-            } else {
-                app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
-            };
-            let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
-            platform.intake = Some(intake);
-            // The output device clocks media; disabling audio leaves playback silent.
-            platform.audio_out =
-                std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
-            let mut listening = None;
-            if let Some(port) = control.port {
-                let token = control.server_token().unwrap_or_else(|error| {
-                    eprintln!("error: {error}\nFor more information, try '--help'.");
-                    std::process::exit(USAGE_EXIT_CODE);
-                });
-                eprintln!("deckcraft: {}", control.token_notice(&token));
-                let limits = ServerLimits::default().max_request(256 << 20).max_response(256 << 20);
-                match listen_with(port, token, WindowHost::of(ctx), limits) {
-                    Ok((rx, server)) => {
-                        log::info!("control server listening on {}", server.addr);
-                        platform.control = Some(ControlChannel::new(rx));
-                        listening = Some(server);
-                    }
-                    Err(error) => log::error!("control server: {error}"),
+    let create: eframe::AppCreator<'_> = Box::new(move |cc| {
+        let ctx = &cc.egui_ctx;
+        let _ = context.set(ctx.clone());
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+        let window_system = embed::listed_monitors(cc);
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+        // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
+        let window_system = spec.window_system;
+        let appearance_wake = wake.clone();
+        let install = InstallSpec::new(spec.shell_info, window_system)
+            .placement(spec.placement)
+            .system(SystemReader::start(move || appearance_wake.wake()))
+            .app_id(spec.app_id)
+            .frame(decision)
+            .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)));
+        let settings = if std::env::var_os("DECKCRAFT_NO_PREFS").is_some() {
+            Location::Memory
+        } else {
+            app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
+        };
+        let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
+        platform.intake = Some(intake);
+        // The output device clocks media; disabling audio leaves playback silent.
+        platform.audio_out =
+            std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalOut::default()) as Box<dyn deckcraft_media::AudioOut>);
+        let mut listening = None;
+        if let Some(port) = control.port {
+            let token = control.server_token().unwrap_or_else(|error| {
+                eprintln!("error: {error}\nFor more information, try '--help'.");
+                std::process::exit(USAGE_EXIT_CODE);
+            });
+            eprintln!("deckcraft: {}", control.token_notice(&token));
+            let limits = ServerLimits::default().max_request(256 << 20).max_response(256 << 20);
+            match listen_with(port, token, WindowHost::of(ctx), limits) {
+                Ok((rx, server)) => {
+                    log::info!("control server listening on {}", server.addr);
+                    platform.control = Some(ControlChannel::new(rx));
+                    listening = Some(server);
                 }
+                Err(error) => log::error!("control server: {error}"),
             }
-            let mut app = SlideApp::new(ctx, platform)?;
-            if !nightly {
-                // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
-                app.enable_update_checks();
+        }
+        let mut app = SlideApp::new(ctx, platform)?;
+        if !nightly {
+            // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
+            app.enable_update_checks();
+        }
+        // AutoRecover: reopen what a previous run left unsaved, then keep it current.
+        if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
+            app.session.recovery_dir = app_dirs::recovery_dir();
+            if let Ok(v) = app.session.execute("file.recovery.open", &serde_json::json!({}))
+                && let Some(n) = v.get("opened").and_then(|o| o.as_array()).map(Vec::len).filter(|n| *n > 0)
+            {
+                app.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
             }
-            // AutoRecover: reopen what a previous run left unsaved, then keep it current.
-            if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
-                app.session.recovery_dir = app_dirs::recovery_dir();
-                if let Ok(v) = app.session.execute("file.recovery.open", &serde_json::json!({}))
-                    && let Some(n) = v.get("opened").and_then(|o| o.as_array()).map(Vec::len).filter(|n| *n > 0)
-                {
-                    app.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
-                }
-            }
-            if let Some(dictionary) = app_dirs::user_dictionary() {
-                deckcraft_engine::spell::set_user_dictionary_path(dictionary);
-            }
-            if session_unavailable {
-                app.set_status("Another DeckCraft Nightly window owns this profile: its session health is unavailable here.");
-            } else if previous_unclean {
-                app.set_status("DeckCraft Nightly closed unexpectedly last time.");
-                creator_notice.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
-                log::error!("sample: {e}");
-            }
-            // A .ppsx opened last starts its slide show (#862).
-            for (f, e) in app.open_from_system(&files) {
-                log::error!("{f}: {e}");
-            }
-            if show {
-                app.start_show(0, false);
-            }
-            Ok(Box::new(App { app, panels, _control: listening }))
-        }),
-    );
+        }
+        if let Some(dictionary) = app_dirs::user_dictionary() {
+            deckcraft_engine::spell::set_user_dictionary_path(dictionary);
+        }
+        if session_unavailable {
+            app.set_status("Another DeckCraft Nightly window owns this profile: its session health is unavailable here.");
+        } else if previous_unclean {
+            app.set_status("DeckCraft Nightly closed unexpectedly last time.");
+            creator_notice.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
+            log::error!("sample: {e}");
+        }
+        // A .ppsx opened last starts its slide show (#862).
+        for (f, e) in app.open_from_system(&files) {
+            log::error!("{f}: {e}");
+        }
+        if show {
+            app.start_show(0, false);
+        }
+        Ok(Box::new(App { app, panels, _control: listening }))
+    });
+    // The creator stays here until the app is created, so a renderer that fails first can hand it
+    // to the next try.
+    let creator = RefCell::new(Some(create));
+    let title = deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity());
+    let result = eframe::run_native(title, options, take_creator(&creator));
+    #[cfg(target_os = "macos")]
+    let result = match result {
+        Err(e) if retry_with_opengl(&e, creator.borrow().is_none()) => {
+            log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead.");
+            eframe::run_native(title, opengl_options, take_creator(&creator))
+        }
+        other => other,
+    };
     // The exit hook normally finished it already; this covers a start that never created a window.
     nightly_session::finish_once(&session, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
     result
@@ -486,6 +528,17 @@ mod tests {
         let manifest = include_str!("../Cargo.toml");
         let eframe = manifest.lines().find(|l| l.starts_with("eframe = ")).unwrap_or_default();
         assert!(eframe.contains("\"clipboard\""), "eframe must enable the OS clipboard: {eframe}");
+    }
+
+    /// Only a GPU renderer that couldn't start, before the app existed, earns the OpenGL try: a
+    /// failed window fails the same way there, and an app that already ran must not start twice.
+    #[test]
+    fn only_a_renderer_that_could_not_start_retries_with_opengl() {
+        let renderer = || eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable);
+        assert!(retry_with_opengl(&renderer(), false));
+        assert!(!retry_with_opengl(&renderer(), true), "the app was already created");
+        let app = eframe::Error::AppCreation(Box::new(std::io::Error::other("no window")));
+        assert!(!retry_with_opengl(&app, false));
     }
 
     /// The delimiter is the Nightly Launcher's file list, never a file name of its own.
@@ -518,6 +571,9 @@ mod tests {
         app.app.leave();
         assert_eq!(runs.get(), 1);
         app.app.leave();
+        #[cfg(target_os = "macos")]
+        eframe::App::on_exit(&mut app, None);
+        #[cfg(not(target_os = "macos"))]
         eframe::App::on_exit(&mut app);
         assert_eq!(runs.get(), 1, "repeating the exit path must not repeat its hook");
     }
