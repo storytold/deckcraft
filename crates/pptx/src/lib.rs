@@ -580,6 +580,7 @@ fn apply_slide_hlink_clr(e: &craft_xml::El, shapes: &mut [Shape], depth: usize) 
         "sp" => Some("nvSpPr"),
         "cxnSp" => Some("nvCxnSpPr"),
         "pic" => Some("nvPicPr"),
+        "grpSp" => Some("nvGrpSpPr"),
         "graphicFrame" => Some("nvGraphicFramePr"),
         _ => None,
     };
@@ -1256,6 +1257,26 @@ fn patch_shape_hlinks_in_span(xml: &mut String, start_pos: usize, mut shape_end:
     }
 }
 
+/// For a group or graphic frame, patch only its own nonvisual properties. Searching
+/// the whole group would consume hyperlinks belonging to its child shapes.
+/// The second result tells the caller to look for a ChartEx fallback with the same id.
+fn shape_hlink_span(xml: &str, start: usize, after: usize) -> Option<(usize, bool)> {
+    let before = &xml[..start];
+    if before.ends_with("<p:nvGrpSpPr>") || before.ends_with("<p:nvGraphicFramePr>") {
+        let (attrs, children) = xml[after..].split_once('>')?;
+        if attrs.ends_with('/') {
+            return None;
+        }
+        let end = after + attrs.len() + 1 + children.find("</p:cNvPr>")?;
+        let has_fallback = before
+            .strip_suffix("<p:graphicFrame><p:nvGraphicFramePr>")
+            .and_then(|prefix| prefix.rsplit_once('<'))
+            .is_some_and(|(_, tag)| tag.starts_with("mc:Choice "));
+        return Some((end, has_fallback));
+    }
+    owning_shape_end(xml, start, after).map(|(_, end)| (end, false))
+}
+
 fn patch_slide_hlink_clr(xml_bytes: &[u8], hlinks: &[(u32, Vec<bool>)]) -> Vec<u8> {
     let Ok(mut xml) = String::from_utf8(xml_bytes.to_vec()) else {
         return xml_bytes.to_vec();
@@ -1267,10 +1288,12 @@ fn patch_slide_hlink_clr(xml_bytes: &[u8], hlinks: &[(u32, Vec<bool>)]) -> Vec<u
             let start = search_from + rel;
             let after = start + needle.len();
             if xml.as_bytes().get(after).is_some_and(|b| matches!(b, b' ' | b'/' | b'>'))
-                && let Some((_, shape_end)) = owning_shape_end(&xml, start, after)
+                && let Some((shape_end, has_fallback)) = shape_hlink_span(&xml, start, after)
             {
                 patch_shape_hlinks_in_span(&mut xml, after, shape_end, flags);
-                break;
+                if !has_fallback {
+                    break;
+                }
             }
             search_from = after;
         }

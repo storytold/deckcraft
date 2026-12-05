@@ -462,6 +462,69 @@ fn linked_svg_companion_and_hyperlink_use_text_color_round_trip() {
 }
 
 #[test]
+fn group_and_graphic_frame_hyperlink_colors_round_trip() {
+    use std::io::{Cursor, Read};
+
+    use craft_xml::Local;
+    use deckcraft_model::chart::{Chart, ChartType};
+    use deckcraft_model::text::{Action, Hyperlink};
+
+    let link = |target, use_text_color| Hyperlink {
+        action: Action::Url { url: format!("https://example.com/{target}") },
+        tooltip: String::new(),
+        highlight_click: false,
+        use_text_color,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    };
+    let mut pres = defaults::new_presentation(None);
+    let mut child = shape(&mut pres, "Group member", 0.0, 0.0, 100.0, 60.0);
+    child.click = Some(link("child", false));
+    let mut group = shape(&mut pres, "Linked group", 20.0, 20.0, 100.0, 60.0);
+    group.kind = ShapeKind::Group { children: vec![child], child: Xfrm::new(0.0, 0.0, 100.0, 60.0) };
+    group.click = Some(link("group", true));
+    group.hover = Some(link("group-hover", false));
+    let charts = [(ChartType::Pie, "Linked chart"), (ChartType::Waterfall, "Linked ChartEx")];
+    Arc::make_mut(&mut pres.slides[0]).shapes.push(group);
+    for (kind, name) in charts {
+        let mut chart = shape(&mut pres, name, 150.0, 100.0, 400.0, 300.0);
+        chart.kind = ShapeKind::Chart(Box::new(Chart::sample(kind)));
+        chart.click = Some(link("chart", true));
+        chart.hover = Some(link("chart-hover", true));
+        Arc::make_mut(&mut pres.slides[0]).shapes.push(chart);
+    }
+
+    // A model round trip alone would not detect a missing extension in the fallback.
+    let pptx = deckcraft_pptx::export(&pres).expect("export");
+    let mut zip = zip::ZipArchive::new(Cursor::new(&pptx)).expect("pptx zip");
+    let mut xml = Vec::new();
+    zip.by_name("ppt/slides/slide1.xml").expect("slide").read_to_end(&mut xml).expect("slide XML");
+    let slide = craft_drawingml::xmlx::parse(&xml).expect("parse slide");
+    let alternate = slide.path(&[Local("cSld"), Local("spTree"), Local("AlternateContent")]).expect("ChartEx alternate content");
+    for branch in ["Choice", "Fallback"] {
+        let props = alternate.path(&[Local(branch), Local("graphicFrame"), Local("nvGraphicFramePr"), Local("cNvPr")]).expect(branch);
+        for tag in ["hlinkClick", "hlinkHover"] {
+            let color = props.path(&[Local(tag), Local("extLst"), Local("ext"), Local("hlinkClr")]);
+            assert_eq!(color.and_then(|el| el.attr_local("val")), Some("tx"), "{branch} {tag}");
+        }
+    }
+
+    let back = deckcraft_pptx::import(&pptx).expect("import");
+    let group = by_name(&back, "Linked group");
+    assert_eq!(group.click, Some(link("group", true)));
+    assert_eq!(group.hover, Some(link("group-hover", false)));
+    let ShapeKind::Group { children, .. } = &group.kind else { panic!("expected group") };
+    assert_eq!(children[0].click, Some(link("child", false)));
+    for (kind, name) in charts {
+        let chart = by_name(&back, name);
+        assert!(matches!(&chart.kind, ShapeKind::Chart(c) if c.kind == kind));
+        assert_eq!(chart.click, Some(link("chart", true)));
+        assert_eq!(chart.hover, Some(link("chart-hover", true)));
+    }
+}
+
+#[test]
 fn paragraph_build_without_bld_lst_still_folds_into_by_paragraph() {
     use deckcraft_model::anim::{AnimClass, AnimStart, Animation, TextBuild};
     let mut pres = defaults::new_presentation(None);
