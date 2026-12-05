@@ -693,7 +693,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let set = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&base).arg("enable").output();
         if !set.as_ref().is_ok_and(|o| o.status.success()) {
-            no_link_fixture("a case-sensitive folder can't be made here: {set:?}");
+            eprintln!("skipped: a case-sensitive folder can't be made here: {set:?}");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
