@@ -125,6 +125,8 @@ struct Styles {
     images: HashMap<String, String>,
     /// `text:list-style` definitions by name.
     lists: HashMap<String, El>,
+    /// `table:table-template` definitions by name.
+    templates: HashMap<String, El>,
 }
 
 impl Styles {
@@ -137,6 +139,10 @@ impl Styles {
                 }
                 if st.is("list-style") {
                     self.lists.insert(n.to_string(), st.clone());
+                    continue;
+                }
+                if st.is("table-template") {
+                    self.templates.insert(n.to_string(), st.clone());
                     continue;
                 }
                 if st.is("fill-image") {
@@ -173,6 +179,20 @@ impl Styles {
     }
 
     /// Property `key` of style `name` (family `family`), following parents, then the default.
+    /// A style's own value or its parents', without the family default.
+    fn get_named(&self, family: &str, name: Option<&str>, key: &str) -> Option<String> {
+        let mut cur = name.map(str::to_string);
+        for _ in 0..32 {
+            let Some(n) = cur else { break };
+            let s = self.named.get(&(family.to_string(), n))?;
+            if let Some(v) = s.props.get(key) {
+                return Some(v.clone());
+            }
+            cur = s.parent.clone();
+        }
+        None
+    }
+
     fn get(&self, family: &str, name: Option<&str>, key: &str) -> Option<String> {
         let mut cur = name.map(str::to_string);
         for _ in 0..32 {
@@ -1100,6 +1120,13 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 push_shape(cx, out, sh, el);
                 return;
             }
+            // A table, before its preview picture.
+            if let Some(t) = el.child("table") {
+                let Some(mut sh) = new_shape(p, name, x) else { return };
+                sh.kind = ShapeKind::Table(table(cx, t));
+                push_shape(cx, out, sh, el);
+                return;
+            }
             // A picture, or the fallback picture of an embedded object (chart, OLE).
             let images: Vec<&El> = el.children_named("image").collect();
             let pick =
@@ -1116,12 +1143,6 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 sh.ph = ph.filter(|p| {
                     !matches!(p.kind, deckcraft_model::PhType::Title | deckcraft_model::PhType::SubTitle | deckcraft_model::PhType::Body)
                 });
-                push_shape(cx, out, sh, el);
-                return;
-            }
-            if let Some(t) = el.child("table") {
-                let Some(mut sh) = new_shape(p, name, x) else { return };
-                sh.kind = ShapeKind::Table(table(cx, t));
                 push_shape(cx, out, sh, el);
                 return;
             }
@@ -1473,24 +1494,42 @@ fn table(cx: &Ctx, t: &El) -> Table {
             vec![]
         }
     });
-    for r in row_els.take(MAX_TABLE) {
+    let row_els: Vec<&El> = row_els.take(MAX_TABLE).collect();
+    let template = t.attr("template-name").and_then(|n| cx.styles.templates.get(n));
+    let n_rows = row_els.len();
+    for (ri, r) in row_els.into_iter().enumerate() {
         let height = cx
             .styles
             .get("table-row", r.attr("style-name"), "row-height")
             .or_else(|| cx.styles.get("table-row", r.attr("style-name"), "min-row-height"));
         let mut row = Row { height: height.and_then(|v| length(&v)).unwrap_or(0.0).clamp(0.0, 4000.0), cells: vec![] };
-        for c in r.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")).take(MAX_TABLE) {
+        let n_cols = r.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")).count();
+        for (ci, c) in r.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")).take(MAX_TABLE).enumerate() {
             let mut cell = Cell::new("");
             if c.is("covered-table-cell") {
                 cell.h_merge = true;
             } else {
                 cell.text = text_body(cx, c, false);
                 let st = c.attr("style-name");
-                let g = |k: &str| cx.styles.get("table-cell", st, k).or_else(|| cx.styles.get("graphic", st, k));
-                cell.fill = match g("fill").as_deref() {
-                    Some("none") => Some(Fill::None),
-                    _ => g("fill-color").and_then(|v| color(&v)).map(Fill::solid),
+                let tmpl = template.and_then(|tp| template_style(t, tp, (ri, n_rows), (ci, n_cols)));
+                // The cell's own style, then the template's style for its place, then defaults.
+                let g = |k: &str| {
+                    cx.styles
+                        .get_named("table-cell", st, k)
+                        .or_else(|| cx.styles.get_named("graphic", st, k))
+                        .or_else(|| tmpl.and_then(|n| cx.styles.get("table-cell", Some(n), k)))
+                        .or_else(|| cx.styles.get("table-cell", None, k))
                 };
+                cell.fill = fill_from(cx, &g, false);
+                let sides = [g("border-left"), g("border-right"), g("border-top"), g("border-bottom")];
+                let all = g("border");
+                for (k, side) in sides.into_iter().enumerate() {
+                    cell.borders[k] = side.or_else(|| all.clone()).and_then(|v| border_line(&v));
+                }
+                let pad = |k: &str| g(k).or_else(|| g("padding")).and_then(|v| length(&v)).filter(|v| (0.0..500.0).contains(v));
+                if let (Some(l), Some(r), Some(t), Some(b)) = (pad("padding-left"), pad("padding-right"), pad("padding-top"), pad("padding-bottom")) {
+                    cell.margins = Some([l, r, t, b]);
+                }
                 cell.grid_span = c.attr("number-columns-spanned").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, MAX_TABLE as u32);
                 cell.row_span = c.attr("number-rows-spanned").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, MAX_TABLE as u32);
                 match g("textarea-vertical-align").or_else(|| g("vertical-align")).as_deref() {
@@ -1522,6 +1561,49 @@ fn table(cx: &Ctx, t: &El) -> Table {
     let mut table = Table { cols, rows, style: "grid".into(), first_row: false, band_row: false, ..Default::default() };
     table.normalize();
     table
+}
+
+/// The template cell style for a cell at (row, rows) and (column, columns), as the table's
+/// `table:use-*-styles` flags ask.
+fn template_style<'a>(t: &El, tp: &'a El, (r, rows): (usize, usize), (c, cols): (usize, usize)) -> Option<&'a str> {
+    let on = |k: &str| t.attr(k) == Some("true");
+    let part = |k: &str| tp.child(k).and_then(|e| e.attr("style-name"));
+    let first_row = on("use-first-row-styles");
+    let first_col = on("use-first-column-styles");
+    let pick = if first_row && r == 0 {
+        part("first-row")
+    } else if on("use-last-row-styles") && r + 1 == rows {
+        part("last-row")
+    } else if first_col && c == 0 {
+        part("first-column")
+    } else if on("use-last-column-styles") && c + 1 == cols {
+        part("last-column")
+    } else if on("use-banding-rows-styles") && (r - usize::from(first_row)) % 2 == 0 {
+        part("odd-rows")
+    } else if on("use-banding-columns-styles") && (c - usize::from(first_col)) % 2 == 0 {
+        part("odd-columns")
+    } else {
+        None
+    };
+    pick.or_else(|| part("body"))
+}
+
+/// A cell border such as `0.03cm solid #000000`; `none` is an explicit no-border.
+fn border_line(v: &str) -> Option<Line> {
+    let v = v.trim();
+    if v == "none" || v == "hidden" {
+        return Some(Line { fill: Some(Fill::None), ..Default::default() });
+    }
+    let mut width = None;
+    let mut fill = None;
+    for part in v.split_whitespace() {
+        if let Some(w) = length(part) {
+            width = Some(w.clamp(0.0, 100.0));
+        } else if let Some(c) = color(part) {
+            fill = Some(Fill::solid(c));
+        }
+    }
+    Some(Line { fill: Some(fill?), width, ..Default::default() })
 }
 
 /// Insets and vertical alignment from a frame's style.
