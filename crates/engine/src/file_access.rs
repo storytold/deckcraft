@@ -486,7 +486,9 @@ fn join_as_written(base: &Path, rest: &Path) -> PathBuf {
 fn without_trailing_separator(path: &Path) -> PathBuf {
     let ends_in_separator = matches!(path.as_os_str().as_encoded_bytes().last(), Some(b'\\' | b'/'));
     match (ends_in_separator, path.parent(), path.file_name()) {
-        (true, Some(parent), Some(name)) => parent.join(name),
+        // `Path::join` onto a `\\?\` path normalizes it, which would drop a `..` and the link named before it.
+        (true, Some(parent), Some(name)) if !parent.as_os_str().is_empty() => join_as_written(parent, Path::new(name)),
+        (true, Some(_), Some(name)) => PathBuf::from(name),
         _ => path.to_path_buf(),
     }
 }
@@ -912,6 +914,8 @@ mod tests {
             assert_eq!(without_trailing_separator(Path::new(r"C:\")), Path::new(r"C:\"));
             assert_eq!(without_trailing_separator(Path::new(r"\\?\C:\work\remote\..\a")), Path::new(r"\\?\C:\work\remote\..\a"));
             assert_eq!(without_trailing_separator(Path::new(r"\\?\C:\work\remote\")), Path::new(r"\\?\C:\work\remote"));
+            let kept = without_trailing_separator(Path::new(r"\\?\C:\work\remote\..\safe\"));
+            assert_eq!(kept.as_os_str(), r"\\?\C:\work\remote\..\safe", "the parent's `..` stays");
         }
     }
 
