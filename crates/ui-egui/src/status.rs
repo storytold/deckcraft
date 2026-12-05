@@ -22,6 +22,7 @@ craft::ui::words! {
     /// Status readouts and the names of the view and zoom controls.
     struct StatusWords {
         status_bar: plain = "Status Bar";
+        window_status_bar: plain = "Window status bar";
         slide_count: template "status.slideCount" = "Slide {slide} of {count}";
         slide_master: plain = "Slide Master";
         language_unchecked: template "status.languageUnchecked" = "{language} (not checked)";
@@ -91,9 +92,9 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     // the bar so it is over the background, and takes drags only: a press on a control keeps its drag
     // (a slider), and a click still reaches the control.
     if app.integrated_titlebar {
-        let drag = ui.interact(ui.max_rect(), ui.scope_id().with("statusdrag"), egui::Sense::drag());
+        let drag = ui.interact(ui.max_rect(), ui.scope_id().with("statusdrag"), egui::Sense::DRAG);
         // The drag surface is not a button: a full-width Button would be announced as one.
-        drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, "Window status bar"));
+        drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, words.window_status_bar.as_str()));
         if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed()) {
             let on_control = ui.ctx().viewport(|v| v.hits.click.is_some_and(|w| w.id != drag.id));
             ui.ctx().data_mut(|d| d.insert_temp(drag.id, on_control));

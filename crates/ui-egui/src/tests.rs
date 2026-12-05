@@ -1825,7 +1825,11 @@ fn interface_text_in_every_shipped_script_has_ink() {
 /// On macOS a press on the empty status bar and a drag moves the window, as the title bar does.
 #[test]
 fn a_drag_on_the_macos_status_bar_moves_the_window() {
-    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    // A native window can take window commands; the default test shell cannot, so it would refuse the move.
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
     h.state_mut().integrated_titlebar = true;
     h.run_steps(4);
     let from = h.get_by_label("Window status bar").rect().center();
