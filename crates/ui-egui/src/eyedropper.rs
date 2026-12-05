@@ -36,7 +36,7 @@ pub enum Target {
 pub fn arm(app: &mut SlideApp, target: Target) {
     let Some(d) = app.session.active() else { return };
     if d.selection.target != deckcraft_engine::Target::Slides {
-        app.set_status("The Eyedropper takes colours from a slide");
+        app.set_status(tl!("The Eyedropper takes colours from a slide"));
         return;
     }
     let (doc, slide) = (d.uid, d.selection.slide);
