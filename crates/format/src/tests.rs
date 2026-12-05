@@ -590,3 +590,27 @@ fn outline_includes_table_text() {
     assert!(out.contains("Cell A1\tCell B1"), "{out}");
     assert!(out.contains("Cell A2\tCell B2"), "{out}");
 }
+
+/// The spatial canvas (#2352): placements and settings survive a native save, older files read without
+/// them, and numbers a hand-edited file could not mean are repaired on load.
+#[test]
+fn spatial_placements_survive_a_native_save_and_hostile_ones_are_repaired() {
+    use deckcraft_model::spatial::{Placement, SpatialSettings};
+    let mut p = defaults::new_presentation(None);
+    assert!(p.spatial.is_none() && p.slides[0].placement.is_none(), "a new deck has no spatial show");
+    let placed = Placement { x: 100.0, y: 50.0, z: 10.0, scale: 2.0, rot_x: 5.0, rot_y: 10.0, rot_z: 15.0 };
+    Arc::make_mut(&mut p.slides[0]).placement = Some(placed);
+    p.spatial = Some(SpatialSettings::default());
+    let back = load(&save(&p).expect("save")).expect("load");
+    assert_eq!(back.slides[0].placement, Some(placed));
+    assert_eq!(back.spatial, Some(SpatialSettings::default()));
+
+    // Numbers a hand-edited file could carry: huge, zero and negative scale, a huge angle.
+    Arc::make_mut(&mut p.slides[0]).placement = Some(Placement { x: 1.0e30, scale: -4.0, rot_y: 1.0e9, ..Placement::default() });
+    p.spatial = Some(SpatialSettings { perspective: -1.0, move_seconds: 1.0e9, easing: String::new() });
+    sane_numbers(&mut p);
+    let fixed = p.slides[0].placement.expect("placement");
+    assert!(fixed.x.abs() <= deckcraft_model::spatial::MAX_DISTANCE && fixed.scale > 0.0 && fixed.rot_y.abs() <= 360.0, "{fixed:?}");
+    let settings = p.spatial.clone().expect("settings");
+    assert!(settings.perspective >= 0.0 && settings.move_seconds <= 60.0 && !settings.easing.is_empty(), "{settings:?}");
+}

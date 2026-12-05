@@ -27,6 +27,7 @@ mod roundtrip;
 mod sample;
 mod smartart;
 mod sniff;
+mod spatial;
 mod table_styles;
 mod tags;
 mod transition_xml;
