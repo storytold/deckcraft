@@ -158,6 +158,14 @@ fn recent_files(app: &mut SlideApp, query: &str) -> Vec<RecentFile> {
         .collect()
 }
 
+fn provider_recents(app: &mut SlideApp, ui: &mut Ui, query: &str, limit: usize) {
+    if let Some(host) = app.services.file_providers.clone()
+        && let Some(error) = host.recent_ui(ui, query, limit)
+    {
+        app.notify(error);
+    }
+}
+
 fn recent_empty(query: &str) -> String {
     if query.trim().is_empty() {
         tl!("Presentations you open show up here. Use Open to browse for one.").into()
@@ -209,6 +217,7 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
             }
         })
         .show(ui, |ui, _| show_tiles(app, ui, "Starter templates", &template_tiles("", 3), THEME_ZOOM));
+    provider_recents(app, ui, &bs.query, 8);
     let files = recent_files(app, &bs.query);
     let empty = recent_empty(&bs.query);
     let shown = RecentList::new(&files)
@@ -307,6 +316,7 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                         .show(ui);
                 });
             });
+            provider_recents(app, ui, &bs.query, usize::MAX);
             let files = recent_files(app, &bs.query);
             let shown = RecentList::new(&files)
                 .remove(RecentRemove::Always)
@@ -317,4 +327,32 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             recent_actions(app, shown.actions);
         });
     });
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    use crate::file_providers::{Host, Resource};
+    use crate::test_harness::harness;
+    use crate::{Services, Session};
+
+    #[test]
+    fn refused_provider_recent_stays_visible_over_backstage_after_the_click_frame() {
+        let host = Host::default();
+        host.set_session("0123456789abcdef0123456789abcdef".into()).unwrap();
+        let connection = host.connect("test".into(), "Test storage".into(), "account".into()).unwrap();
+        host.set_resources(&connection, vec![Resource { id: "one".into(), name: "Blocked.deckcraft".into(), updated_at: String::new() }]).unwrap();
+        for _ in 0..16 {
+            host.request_open("one").unwrap();
+        }
+        let mut harness = harness(Session::new(), Services { file_providers: Some(host), ..Default::default() });
+        harness.run_steps(3);
+        harness.get_by_role_and_label(Role::Button, "Blocked.deckcraft").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("too many pending provider reads").is_some());
+        harness.run_steps(2);
+        assert!(harness.query_by_label("too many pending provider reads").is_some());
+    }
 }

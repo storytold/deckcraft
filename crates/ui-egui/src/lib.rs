@@ -30,6 +30,7 @@ pub mod control;
 pub mod dialogs;
 pub mod doc_window;
 pub mod eyedropper;
+pub mod file_providers;
 pub mod flavor;
 pub mod i18n;
 pub mod icons;
@@ -173,6 +174,8 @@ pub struct SlideApp {
     opening_jobs: opening::OpeningJobs,
     /// Dialog requests and their active operations.
     pub(crate) dialogs: dialogs::DialogState,
+    provider_close: Option<app::ProviderClose>,
+    provider_save_view: Option<app::ProviderSaveView>,
     /// Format pane's transient expansion and focus state.
     pub format_pane: panels::format_shape::FormatPaneState,
     /// Animation pane's transient selection and focus state.

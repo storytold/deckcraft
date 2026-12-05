@@ -449,6 +449,9 @@ impl SlideApp {
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
+        if let Some(outcome) = self.save_to_provider(uid, true, format, instance.clone()) {
+            return outcome;
+        }
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
         let name = self.suggested_name(ext);
         let bytes = match save_bytes(&snapshot, ext) {
@@ -822,6 +825,9 @@ impl SlideApp {
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
+        }
+        if let Some(outcome) = self.save_to_provider(uid, false, "deckcraft", None) {
+            return outcome;
         }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());

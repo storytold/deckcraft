@@ -301,18 +301,16 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.save" => wrap(app.run("file.save", p.clone())),
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
-            if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
-                return err("not every presentation could be saved");
+            if p.get("save").and_then(Value::as_bool) == Some(true) {
+                match app.save_providers_before_quit() {
+                    Some(crate::app::SaveAllOutcome::Saved) => {}
+                    Some(crate::app::SaveAllOutcome::Pending) => return ok(json!({"pending": true})),
+                    Some(crate::app::SaveAllOutcome::Incomplete) => return err("not every presentation could be saved"),
+                    None if !app.save_all() => return err("not every presentation could be saved"),
+                    None => {}
+                }
             }
-            // An empty Quit guard records automation's decision to discard without a prompt.
-            app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
-            if !app.quit_allowed() {
-                return err("the closing guard has not finished");
-            }
-            if !host.act(egui::ViewportId::ROOT, WindowAction::Close) {
-                return err("this platform cannot close the window");
-            }
-            ok(Value::Null)
+            wrap(app.request_automation_quit(ctx).map(|()| Value::Null).map_err(str::to_string))
         }
         other => err(format!("unknown method `{other}`")),
     }
