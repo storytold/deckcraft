@@ -47,9 +47,9 @@ pub fn default_gradient(base: ColorRef, angle: f64) -> Gradient {
 pub fn gradient_json(g: &Gradient) -> Value {
     let stops: Vec<Value> = g.stops.iter().map(|s| json!([s.pos, cref_param(&s.color)])).collect();
     let flip = g.flip.map(GradientFlip::xml);
-    match &g.shape {
-        GradientShape::Linear { angle, .. } => {
-            json!({"stops": stops, "kind": "linear", "angle": angle, "rotateWithShape": g.rotate_with_shape, "flip": flip})
+    let mut v = match &g.shape {
+        GradientShape::Linear { angle, scaled } => {
+            json!({"stops": stops, "kind": "linear", "angle": angle, "scaled": scaled, "rotateWithShape": g.rotate_with_shape, "flip": flip})
         }
         GradientShape::Path { path, focus } => {
             let kind = match path.as_str() {
@@ -59,7 +59,11 @@ pub fn gradient_json(g: &Gradient) -> Value {
             };
             json!({"stops": stops, "kind": kind, "focus": focus, "rotateWithShape": g.rotate_with_shape, "flip": flip})
         }
+    };
+    if g.tile != [0.0; 4] {
+        v["tile"] = json!(g.tile);
     }
+    v
 }
 
 fn alpha_of(c: &ColorRef) -> f64 {
@@ -245,7 +249,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
             "Path" => GradientShape::Path { path: "shape".into(), focus },
             _ => GradientShape::Path { path: "circle".into(), focus },
         };
-        out = Some(Gradient { shape, ..g.clone() });
+        out = Some(Gradient { shape, tile: [0.0; 4], ..g.clone() });
     }
     match &g.shape {
         GradientShape::Linear { angle, scaled } => {
@@ -272,8 +276,10 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
         GradientShape::Path { path, focus } => {
             let names: Vec<_> = DIRECTIONS_PATH.iter().map(|(name, _)| Label::from(Word::plain(name))).collect();
             let selected = DIRECTIONS_PATH.iter().position(|(_, f)| focus.iter().zip(f).all(|(a, b)| (a - b).abs() < 1e-3));
+            // A path gradient's tile rectangle places its center along with `focus`, so a new
+            // direction starts from the shape's own box.
             if let Some(i) = directions(ui, &PATH_ICONS, &names, selected) {
-                out = Some(Gradient { shape: GradientShape::Path { path: path.clone(), focus: DIRECTIONS_PATH[i].1 }, ..g.clone() });
+                out = Some(Gradient { shape: GradientShape::Path { path: path.clone(), focus: DIRECTIONS_PATH[i].1 }, tile: [0.0; 4], ..g.clone() });
             }
         }
     }
@@ -292,7 +298,7 @@ pub(crate) fn gradient_editor(app: &mut crate::SlideApp, ui: &mut Ui, label: &st
     if let Some(request) = editor.color_requested
         && let Some(rect) = request.rect
     {
-        app.fill_editor.stop = Some((request.index, rect));
+        app.fill_editor.stop = Some((label.to_owned(), request.index, rect));
     }
     stop_menu(app, ui, label, g, &mut out);
     out.filter(|edited| edited != g)
@@ -476,7 +482,8 @@ pub(crate) fn pattern_editor(app: &mut crate::SlideApp, ui: &mut Ui, p: &Pattern
 /// their target in their answer key.
 #[derive(Default)]
 pub struct FillEditorState {
-    stop: Option<(usize, Rect)>,
+    /// The open stop color menu: the label of the editor that opened it, the stop and its marker.
+    stop: Option<(String, usize, Rect)>,
 }
 
 /// Converts a gradient to framework stops.
@@ -536,7 +543,8 @@ fn stop_menu(app: &mut crate::SlideApp, ui: &mut Ui, label: &str, g: &Gradient, 
             app.fill_editor.stop = None;
         }
     }
-    let open = app.fill_editor.stop;
+    // Only the editor that opened the menu shows it, so a fill and a line gradient do not share one.
+    let open = app.fill_editor.stop.as_ref().filter(|(owner, ..)| owner == label).map(|(_, i, marker)| (*i, *marker));
     if let Some((i, marker)) = open {
         let Some(key) = keys.get(i) else {
             app.fill_editor.stop = None;

@@ -16,7 +16,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{UnitKind, Word};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, StepArrows};
-use deckcraft_model::{Fill, Shape, ShapeKind};
+use deckcraft_color::ColorTransform;
+use deckcraft_model::{ColorBase, Fill, Shape, ShapeKind};
 use egui::Ui;
 use serde_json::json;
 
@@ -43,6 +44,70 @@ pub(super) fn solid_fill_transparency_percent(fill: Option<&Fill>) -> f32 {
         return 0.0;
     };
     ((1.0 - color.alpha()) * 100.0) as f32
+}
+
+/// Percent transparency (0 = opaque) of the line a shape draws: its own fill when it has one,
+/// otherwise `effective` (the line resolved to RGBA, inherited or not). `None` when that line is
+/// not solid, so Format Shape ▸ Line shows no Transparency row.
+fn line_transparency_percent(own: Option<&Fill>, effective: Option<&Fill>) -> Option<f32> {
+    let Some(Fill::Solid { color }) = own.or(effective) else {
+        return None;
+    };
+    let rgba_alpha = |c: &deckcraft_model::ColorRef| match &c.base {
+        ColorBase::Rgb { rgb } => f64::from(rgb.a) / 255.0,
+        _ => 1.0,
+    };
+    let set = color.mods.iter().any(|m| matches!(m, ColorTransform::Alpha(_)));
+    let relative = color.mods.iter().any(|m| matches!(m, ColorTransform::AlphaMod(_) | ColorTransform::AlphaOff(_)));
+    let alpha = if set && !relative {
+        color.alpha()
+    } else {
+        // `alphaMod`, `alphaOff` and the alpha of the style color `phClr` takes apply only in
+        // the resolved color.
+        let resolved = match effective {
+            Some(Fill::Solid { color: c }) => c,
+            _ => color,
+        };
+        rgba_alpha(resolved)
+    };
+    Some(((1.0 - alpha) * 100.0) as f32)
+}
+
+/// The note Format Shape ▸ Line shows next to a disabled Transparency row.
+const LINE_TRANSPARENCY_SOLID_ONLY: &str = "Transparency applies to solid lines";
+
+/// Format Shape ▸ Line's Transparency row. `shape.line {transparency}` changes a solid line (an
+/// automatic one through its effective color); a gradient, pattern or picture line shows the row
+/// disabled.
+fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape, effective_line: Option<&Fill>) {
+    let line_fill = sh.line.as_ref().and_then(|l| l.fill.as_ref());
+    let Some(seed) = line_transparency_percent(line_fill, effective_line) else {
+        if matches!(line_fill.or(effective_line), Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_))) {
+            Field::new(Word::plain("Transparency")).layout(FieldLayout::Beside).id_salt("line-transparency").show(ui, |ui, _| {
+                SliderField::new(Word::plain("Transparency"), Bind::given(0.0), 0.0..=100.0)
+                    .layout(SliderFieldLayout::Inline)
+                    .unit_kind(UnitKind::Percent)
+                    .field_decimals(TRANSPARENCY_DECIMALS)
+                    .enabled(false)
+                    .tooltip(Word::plain(LINE_TRANSPARENCY_SOLID_ONLY))
+                    .show(ui)
+            });
+            Text::new(Word::plain(LINE_TRANSPARENCY_SOLID_ONLY)).shade(Shade::Muted).show(ui);
+        }
+        return;
+    };
+    let mut field = Field::new(Word::plain("Transparency")).layout(FieldLayout::Beside).id_salt("line-transparency").show(ui, |ui, _| {
+        SliderField::new(Word::plain("Transparency"), Bind::given(f64::from(seed)), 0.0..=100.0)
+            .layout(SliderFieldLayout::Inline)
+            .unit_kind(UnitKind::Percent)
+            .field_decimals(TRANSPARENCY_DECIMALS)
+            .show(ui)
+    });
+    if let Some(shown) = field.settle(|_, output| output.events.committed().copied()).flatten()
+        && let Some(t) = fill_transparency_to_apply(shown as f32, seed)
+    {
+        run(app, "shape.line", json!({"transparency": t}));
+    }
 }
 
 /// Fraction to pass to `shape.fill` when the slider moved. An unchanged value (a focus
@@ -333,27 +398,51 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     }
 }
 
+/// Format Shape ▸ Line: No line, Solid line, Gradient line and Automatic, then the line's Color
+/// row or gradient editor and its Transparency.
 fn line_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
-    let none = matches!(sh.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None));
+    // The line the shape draws with, inherited or not.
+    let effective = app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_line_fill(&st.doc, &st.selection, sh));
+    let line_fill = sh.line.as_ref().and_then(|line| line.fill.as_ref());
+    let none = matches!(line_fill, Some(Fill::None));
+    // A line of its own without a fill of its own draws with the fill it inherits.
+    let line_gradient = match line_fill.or(effective.as_ref()) {
+        Some(Fill::Gradient(g)) if sh.line.is_some() => Some(g.clone()),
+        _ => None,
+    };
     let kind = if none {
         "none"
+    } else if line_gradient.is_some() {
+        "gradient"
     } else if sh.line.is_some() {
         "solid"
     } else {
         "auto"
     };
-    if let Some(picked) = radios(ui, "Line type", kind, &[("No line", "none"), ("Solid line", "solid"), ("Automatic", "auto")]) {
+    if let Some(picked) =
+        radios(ui, "Line type", kind, &[("No line", "none"), ("Solid line", "solid"), ("Gradient line", "gradient"), ("Automatic", "auto")])
+    {
         let params = match picked.as_str() {
             "none" => json!({"none": true}),
             "solid" => json!({"color": "tx1", "width": 1}),
+            "gradient" => json!({"gradient": {"stops": [[0, "accent1"], [1, {"scheme": "accent1", "lumMod": 50000}]], "angle": 90}}),
             _ => json!({"reset": true}),
         };
         run(app, "shape.line", params);
     }
-    color_row(app, ui, &format!("shape:{}:line", sh.id.0), "Color", Some("No Outline"), |app, pick| {
-        let params = pick.map_or_else(|| json!({"none": true}), |color| json!({"color": cref_param(&color)}));
-        run(app, "shape.line", params);
-    });
+    // The Color row sets a solid line; a gradient line takes its colors from its stops.
+    match &line_gradient {
+        Some(g) => {
+            if let Some(changed) = crate::fillui::gradient_editor(app, ui, "Line gradient", g) {
+                run(app, "shape.line", json!({"gradient": crate::fillui::gradient_json(&changed)}));
+            }
+        }
+        None => color_row(app, ui, &format!("shape:{}:line", sh.id.0), "Color", Some("No Outline"), |app, pick| {
+            let params = pick.map_or_else(|| json!({"none": true}), |color| json!({"color": cref_param(&color)}));
+            run(app, "shape.line", params);
+        }),
+    }
+    line_transparency_row(app, ui, sh, effective.as_ref());
     let width = sh.line.as_ref().and_then(|line| line.width).unwrap_or(0.75);
     if let Some(value) = number(ui, "Width", width, 0.25, UnitKind::Points) {
         run(app, "shape.line", json!({"width": value.max(0.0)}));
