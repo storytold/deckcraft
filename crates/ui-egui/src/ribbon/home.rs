@@ -230,6 +230,9 @@ impl TextColor {
             Self::Highlight => "format.highlight",
             Self::Font => "format.color",
         };
+        if let (Self::Font, Some(color)) = (self, &pick) {
+            app.last_font_color = Some(color.clone());
+        }
         let _ = app.run(command, json!({"color": pick.as_ref().map(cref_param)}));
     }
 }
@@ -239,9 +242,16 @@ fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
         TextColor::Highlight => (HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some(tl!("No Color"))),
         TextColor::Font => (FONT_COLOR_KEY, "Font Color", "format.color", Icon::FontColor, Color32::from_rgb(0xC0, 0, 0), None),
     };
-    let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+    // Font Color's button applies the colour last picked from its menu, and its bar shows that colour.
+    let last = match target {
+        TextColor::Font => app.last_font_color.clone(),
+        TextColor::Highlight => None,
+    };
+    let scheme = app.color_scheme();
+    let color = last.as_ref().map_or(color, |c| crate::theme::to_color32(c.resolve(&scheme, None)));
+    let param = last.as_ref().map_or_else(|| json!(format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())), cref_param);
     SplitButton::<()>::command(
-        CommandRef::with_params(command, json!({"color": hex})),
+        CommandRef::with_params(command, json!({"color": param})),
         SplitMenu::Body(Box::new(|ui, cx| {
             if let Some(pick) = color_menu(app, ui, cx, key, none) {
                 target.apply(app, pick);
