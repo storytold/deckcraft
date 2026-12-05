@@ -2624,6 +2624,7 @@ name = "deckcraft-render"
 version = "0.20.0"
 dependencies = [
  "craft-metafile",
+ "craft-xml",
  "deckcraft-anim",
  "deckcraft-color",
  "deckcraft-fonts",
