@@ -26,6 +26,15 @@ pub struct Pcm {
 
 const MAX_PCM_SAMPLES: usize = 64 * 1024 * 1024;
 
+/// The longest duration the capped PCM decoders can produce at `rate` and `channels`, in ms.
+pub(crate) fn max_duration_ms(rate: u32, channels: u16) -> u64 {
+    if rate == 0 {
+        return 0;
+    }
+    let frames = MAX_PCM_SAMPLES / channels.max(1) as usize;
+    (frames as u64).saturating_mul(1000) / u64::from(rate)
+}
+
 impl Pcm {
     /// Sample frames (samples per channel).
     pub fn frames(&self) -> usize {
@@ -386,6 +395,16 @@ mod tests {
         assert!(!capped.samples.is_empty() && capped.samples.len() <= 1001, "{}", capped.samples.len());
         assert_eq!(capped.samples.len() % capped.channels as usize, 0, "whole frames only");
         assert_eq!(capped.samples[..], full.samples[..capped.samples.len()], "the start is kept as decoded");
+    }
+
+    #[test]
+    fn max_duration_never_exceeds_the_sample_cap() {
+        assert_eq!(max_duration_ms(44_100, 2), 760_871);
+        for (rate, channels) in [(44_100, 2), (48_000, 1), (8_000, 6)] {
+            let ms = max_duration_ms(rate, channels);
+            let frames = ms as usize * rate as usize / 1000;
+            assert!(frames <= MAX_PCM_SAMPLES / channels.max(1) as usize, "{rate} Hz {channels} ch: {ms} ms");
+        }
     }
 
     /// The duration is measured on the track playback decodes: the first one a decoder can be made
