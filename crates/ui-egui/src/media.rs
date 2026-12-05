@@ -445,22 +445,52 @@ fn crop_uv(crop: [f64; 4]) -> Rect {
 
 /// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
 /// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+/// `opacity` (0..=1) fades the frame and its black box together.
+// @rcmola 2026-12-03 (#2455): the frame is drawn over the slide picture, so the canvas passes
+// Isolate's fade here too; without it an unselected playing video stayed opaque.
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4], opacity: f32) -> bool {
     let Some(tex) = host.texture(id) else { return false };
-    shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, Color32::BLACK));
+    paint_texture(shapes, &tex, rect, crop, opacity);
+    true
+}
+
+// @rcmola 2026-12-03 (#2455): split from `paint_frame` so a test can paint a frame without a
+// decoding video; the tint and the box carry the opacity.
+fn paint_texture(shapes: &mut Vec<egui::Shape>, tex: &CachedTexture, rect: Rect, crop: [f64; 4], opacity: f32) {
+    let alpha = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+    let tint = Color32::WHITE.gamma_multiply(alpha);
+    let black = Color32::BLACK.gamma_multiply(alpha);
+    // @rcmola 2026-12-03 (#2455): opaque, the black box goes under the whole frame as before.
+    // Faded, a box under the image would add its own alpha (about 19% instead of 10% at Isolate's
+    // opacity, and a white frame turning gray), so only the letterbox bars the image leaves get it.
+    let faded = alpha < 1.0;
+    if !faded {
+        shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, black));
+    }
     if crop.iter().any(|v| *v > 0.0) {
         let uv = tex.uv();
         let crop = crop_uv(crop);
         let uv = Rect::from_min_max(uv.min + crop.min.to_vec2() * uv.size(), uv.min + crop.max.to_vec2() * uv.size());
-        shapes.push(egui::Shape::image(tex.id, rect, uv, Color32::WHITE));
-        return true;
+        shapes.push(egui::Shape::image(tex.id, rect, uv, tint));
+        return;
     }
     let (w, h) = (tex.size.width, tex.size.height);
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let k = (rect.width() / w).min(rect.height() / h);
     let r = Rect::from_center_size(rect.center(), vec2(w * k, h * k));
-    shapes.push(egui::Shape::image(tex.id, r, tex.uv(), Color32::WHITE));
-    true
+    if faded {
+        // @rcmola 2026-12-03 (#2455): the bars around the letterboxed image, none under it.
+        let bars = [
+            Rect::from_min_max(rect.min, pos2(rect.max.x, r.min.y)),
+            Rect::from_min_max(pos2(rect.min.x, r.max.y), rect.max),
+            Rect::from_min_max(pos2(rect.min.x, r.min.y), pos2(r.min.x, r.max.y)),
+            Rect::from_min_max(pos2(r.max.x, r.min.y), pos2(rect.max.x, r.max.y)),
+        ];
+        for bar in bars.into_iter().filter(|b| b.width() > 0.0 && b.height() > 0.0) {
+            shapes.push(egui::Shape::rect_filled(bar, CornerRadius::ZERO, black));
+        }
+    }
+    shapes.push(egui::Shape::image(tex.id, r, tex.uv(), tint));
 }
 
 /// Changes whenever a GIF shows another frame (part of the slide texture's cache key).
@@ -491,6 +521,51 @@ mod tests {
     use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 
     use super::*;
+
+    // @rcmola 2026-12-03 (#2455): source-over of the painted shapes at `p` on a grey backdrop
+    // (one channel; the test frame is white, so an image's colour is its tint).
+    fn composite(shapes: &[egui::Shape], p: egui::Pos2, backdrop: f32) -> f32 {
+        shapes.iter().fold(backdrop, |dst, s| {
+            let src = match s {
+                egui::Shape::Rect(r) if r.rect.contains(p) => Some(r.fill),
+                egui::Shape::Mesh(m) if Rect::from_points(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>()).contains(p) => {
+                    m.vertices.first().map(|v| v.color)
+                }
+                _ => None,
+            };
+            src.map_or(dst, |c| f32::from(c.r()) + dst * (1.0 - f32::from(c.a()) / 255.0))
+        })
+    }
+
+    // @rcmola 2026-12-03 (#2455): a faded white frame over white stays white (no black box under
+    // it showing through), over black it is far lighter than the opaque frame, and the opaque
+    // frame still has its black letterbox; cropped (image over the whole box) and letterboxed.
+    #[test]
+    fn a_faded_video_frame_fades_as_one_layer() {
+        let ctx = egui::Context::default();
+        let store = TextureStore::<u64>::in_context(&ctx, "test.media-frames", TextureStoreOptions::frames());
+        let img = egui::ColorImage::from_rgba_unmultiplied([2, 2], &[255; 16]);
+        let tex = store.put(&ctx, 1, Revision::new(Serials::default().mint()), img);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 20.0));
+        let paint = |crop: [f64; 4], opacity: f32| {
+            let mut shapes = Vec::new();
+            paint_texture(&mut shapes, &tex, rect, crop, opacity);
+            shapes
+        };
+        let centre = rect.center();
+        for crop in [[0.0; 4], [0.1, 0.0, 0.1, 0.0]] {
+            let (opaque, faded) = (paint(crop, 1.0), paint(crop, 0.1));
+            assert!(composite(&faded, centre, 255.0) > 250.0, "nothing dark shows through a faded white frame");
+            assert!(composite(&faded, centre, 0.0) * 5.0 < composite(&opaque, centre, 0.0), "the faded frame is far lighter");
+        }
+        // The square frame letterboxes in the wide box: its side bar is black when opaque, and
+        // only faded black when faded.
+        let bar = pos2(1.0, 10.0);
+        let (opaque, faded) = (paint([0.0; 4], 1.0), paint([0.0; 4], 0.1));
+        assert!(composite(&opaque, bar, 255.0) < 1.0, "the opaque letterbox stays black");
+        let faded_bar = composite(&faded, bar, 255.0);
+        assert!(faded_bar < 255.0 && faded_bar > 200.0, "the faded letterbox fades too");
+    }
 
     /// 16-bit mono WAV of a constant level, `secs` long at 8 kHz.
     fn wav_level(secs: f64, amp: f32) -> Vec<u8> {

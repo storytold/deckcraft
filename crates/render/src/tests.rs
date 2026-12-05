@@ -3479,3 +3479,27 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+// @rcmola 2026-11-29 (#2455): a per-shape state meant for a layout's shapes (the editor's Isolate
+// fade) must not reach the master's graphics drawn under the layout, even when an id clashes.
+#[test]
+fn a_layout_shape_state_does_not_reach_master_graphics_with_the_same_id() {
+    let filled = |x: f64| Shape {
+        id: ShapeId(700),
+        xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)),
+        style: Some(ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent1)),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let m = std::sync::Arc::make_mut(&mut p.masters[0]);
+    m.shapes.push(filled(100.0));
+    m.layouts[0].show_master_shapes = true;
+    m.layouts[0].shapes = vec![filled(500.0)];
+    let fade = |id: ShapeId| ShapeState { opacity: if id == ShapeId(700) { 0.1 } else { 1.0 }, ..Default::default() };
+    let plain = super::render_layout(&p, 0, Some(0), &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
+    let faded = super::render_layout(&p, 0, Some(0), &RenderOpts { scale: 1.0, edit: true, state: Some(&fade), ..Default::default() });
+    let ink = |img: &Image, x, y| img.pixel(x, y)[..3].iter().map(|v| 255 - *v as u32).sum::<u32>();
+    assert!(ink(&plain, 200, 150) > 0 && ink(&plain, 600, 150) > 0, "both shapes are drawn");
+    assert!(ink(&faded, 600, 150) < ink(&plain, 600, 150), "the layout's shape takes the state");
+    assert_eq!(faded.pixel(200, 150), plain.pixel(200, 150), "the master's graphic does not");
+}

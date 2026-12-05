@@ -60,6 +60,8 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         ("view.guides", app.ui.guides),
         ("view.notes", app.ui.notes),
         ("view.grayscale", app.ui.grayscale),
+        // @rcmola 2026-12-02 (#2455): the Isolate toggle shows pressed while Isolate is on.
+        ("view.isolate", app.ui.isolate),
         ("view.dark", app.ui.brightness == Brightness::Dark),
         ("view.newWindow", app.doc_window.is_some()),
     ] {

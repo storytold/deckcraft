@@ -33,6 +33,19 @@ impl SlideApp {
                 }
             });
         }
+        // @rcmola 2026-12-02 (#2455): an Esc nothing else took (no slide tool claimed it) turns Isolate
+        // off, but only in the slide editor: the slide show and the File page read their Esc later in
+        // the pass, and a text being edited leaves editing with it first.
+        if self.ui.isolate && self.show.is_none() && !self.backstage_open() && self.session.active().is_some_and(|d| d.selection.text.is_none()) {
+            with_window_intents(ctx, false, |intents| {
+                if intents.take(Intent::Cancel) {
+                    self.set_isolate(false);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         if self.session.active().is_none() || self.backstage_open() {
             return;
         }

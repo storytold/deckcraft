@@ -324,6 +324,15 @@ impl CanvasTool for EngineTool<'_> {
             _ => return false,
         };
         self.end_twist();
+        // @rcmola 2026-12-02 (#2455): a bare Esc turns Isolate off before it clears the selection. The
+        // engine's own Esc uses come first: ending a freeform, cancelling a drag and leaving Edit
+        // Points (text editing claims no keys here, so it never reaches this).
+        let tool = &self.app.session.tool;
+        let editing_points = self.app.session.active().and_then(|st| tool.editing_points(st)).is_some();
+        if name == "Escape" && self.app.ui.isolate && !mods.cmd && !mods.ctrl && !mods.alt && !tool.dragging() && !editing_points {
+            self.app.set_isolate(false);
+            return true;
+        }
         match self.app.session.key(name, engine_mods(mods)) {
             Ok(result) => result.get("handled").and_then(Value::as_bool).unwrap_or(false),
             Err(error) => {

@@ -82,6 +82,18 @@ impl SlideApp {
         params.get("on").and_then(Value::as_bool).unwrap_or(!cur)
     }
 
+    /// Turn Isolate on or off and say so in the status bar, whose message screen readers hear
+    /// through its live region.
+    // @rcmola 2026-12-02 (#2455): one path for the toggle, `view.isolate` and Esc, so each one
+    // announces the change.
+    pub(crate) fn set_isolate(&mut self, on: bool) {
+        if self.ui.isolate == on {
+            return;
+        }
+        self.ui.isolate = on;
+        self.set_status(if on { "Isolate on: objects that are not selected are faded" } else { "Isolate off" });
+    }
+
     fn run_ui(&mut self, id: &str, p: &Value) -> Result<Value, String> {
         match id {
             "tool.set" => {
@@ -105,6 +117,14 @@ impl SlideApp {
             "view.reading" => self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true),
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),
+            // @rcmola 2026-12-02 (#2455): toggle, set or (with `query`) read Isolate.
+            "view.isolate" => {
+                if p.get("query").and_then(Value::as_bool) != Some(true) {
+                    let on = self.flag(p, self.ui.isolate);
+                    self.set_isolate(on);
+                }
+                return Ok(json!({"on": self.ui.isolate}));
+            }
             "view.gridlines" => self.ui.gridlines = self.flag(p, self.ui.gridlines),
             "view.guides" => {
                 self.ui.guides = self.flag(p, self.ui.guides);

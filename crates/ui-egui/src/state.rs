@@ -81,6 +81,11 @@ pub struct UiState {
     /// The Text Pane's current SmartArt line (Add Shape, Promote and Demote act on it).
     pub smartart_row: usize,
     pub grayscale: bool,
+    /// Isolate (Selection Pane): the editing canvas fades every object that is not selected.
+    // @rcmola 2026-12-02 (#2455): view only and never saved, so a restart never opens with the slide
+    // faded.
+    #[serde(skip)]
+    pub isolate: bool,
     /// Comment the Review Previous/Next buttons last landed on: `(slide, index)`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_focus: Option<(usize, usize)>,
@@ -117,6 +122,8 @@ impl Default for UiState {
             format_tab: "fill".into(),
             smartart_row: 0,
             grayscale: false,
+            // @rcmola 2026-12-02 (#2455): Isolate starts off.
+            isolate: false,
             comment_focus: None,
             qat: qat::defaults(),
             language: crate::i18n::AUTO.into(),
