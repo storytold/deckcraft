@@ -184,7 +184,13 @@ struct Out<'a> {
     generated: Vec<(String, Vec<u8>)>,
     media: Vec<(MediaId, String)>,
     skipped: usize,
+    /// Shapes written on the current slide, so animations never target a missing one.
+    written: Vec<deckcraft_model::ShapeId>,
+    /// Group nesting depth, capped at [`MAX_GROUP_DEPTH`].
+    depth: usize,
 }
+
+const MAX_GROUP_DEPTH: usize = 64;
 
 impl Out<'_> {
     /// A named `office:styles` element built by `f(name)`, de-duplicated by `key`.
@@ -752,10 +758,25 @@ fn text_body(o: &mut Out, ctx: &Ctx, shape: &Shape, t: &TextBody, w: &mut String
     }
 }
 
+/// The `presentation:class` of a rectangular title, subtitle or body placeholder.
+fn placeholder_class(sh: &Shape) -> Option<&'static str> {
+    use deckcraft_model::PhType;
+    if sh.geom.preset_name() != Some("rect") {
+        return None;
+    }
+    Some(match sh.ph.as_ref()?.kind {
+        PhType::Title | PhType::CtrTitle => "title",
+        PhType::SubTitle => "subtitle",
+        PhType::Body | PhType::Obj => "outline",
+        _ => return None,
+    })
+}
+
 fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
     if sh.hidden {
         return;
     }
+    o.written.push(sh.id);
     let mut name = if sh.name.is_empty() { String::new() } else { format!(" draw:name=\"{}\"", esc_attr(&sh.name)) };
     if o.animated.contains(&sh.id) {
         let _ = write!(name, " draw:id=\"shape{0}\" xml:id=\"shape{0}\"", sh.id.0);
@@ -769,6 +790,20 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         }
     };
     match &sh.kind {
+        ShapeKind::Shape if placeholder_class(sh).is_some() => {
+            // A title, subtitle or body placeholder: a presentation frame, so it stays one.
+            let class = placeholder_class(sh).unwrap_or("outline");
+            let st = graphic_style(o, ctx, sh, true);
+            let _ = write!(w, "<draw:frame presentation:class=\"{class}\" draw:style-name=\"{st}\"{name}{}>", attrs(&place(&xf)));
+            w.push_str("<draw:text-box>");
+            match &sh.text {
+                Some(t) => text_body(o, ctx, sh, t, w),
+                None => w.push_str("<text:p/>"),
+            }
+            w.push_str("</draw:text-box>");
+            title(w);
+            w.push_str("</draw:frame>");
+        }
         ShapeKind::Shape => {
             let st = graphic_style(o, ctx, sh, true);
             let _ = write!(w, "<draw:custom-shape draw:style-name=\"{st}\"{name}{}>", attrs(&place(&xf)));
@@ -782,6 +817,7 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         ShapeKind::Picture { fill } => {
             let Some(href) = o.picture(fill.media) else {
                 o.skipped += 1;
+                o.written.retain(|x| *x != sh.id);
                 return;
             };
             let mut a = vec![("draw:fill", "none".to_string())];
@@ -820,17 +856,25 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             w.push_str("<text:p/></draw:line>");
         }
         ShapeKind::Group { children, child } => {
+            if o.depth >= MAX_GROUP_DEPTH {
+                o.skipped += 1;
+                o.written.retain(|x| *x != sh.id);
+                return;
+            }
             let _ = write!(w, "<draw:g{name}>");
+            o.depth += 1;
             for c in children {
                 let cx = c.xfrm.unwrap_or_else(|| resolve::xfrm(ctx, c));
                 shape(o, ctx, c, child_box(&xf, child, &cx), w);
             }
+            o.depth -= 1;
             w.push_str("</draw:g>");
         }
         ShapeKind::Table(t) => table(o, ctx, sh, t, xf, &name, w),
         ShapeKind::Media(m) => {
             let Some(href) = o.picture(m.media) else {
                 o.skipped += 1;
+                o.written.retain(|x| *x != sh.id);
                 return;
             };
             let mime = o.pres.media(m.media).map(|x| x.content_type.clone()).unwrap_or_default();
@@ -889,18 +933,23 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
                 (Some(f), Some(sl)) => f(o.pres, sl, sh),
                 _ => None,
             };
-            let png = png.or_else(|| match &sh.kind {
-                ShapeKind::Opaque { preview: Some(id), .. } | ShapeKind::Model3d { poster: Some(id), .. } => {
-                    o.pres.media(*id).map(|m| m.data.as_ref().clone())
+            let href = match png {
+                Some(png) => {
+                    let href = format!("Pictures/object{}-{}.png", sh.id.0, o.generated.len() + 1);
+                    o.generated.push((href.clone(), png));
+                    Some(href)
                 }
-                _ => None,
-            });
-            let Some(png) = png else {
+                // The stored preview keeps its own type (EMF, JPEG...).
+                None => match &sh.kind {
+                    ShapeKind::Opaque { preview: Some(id), .. } | ShapeKind::Model3d { poster: Some(id), .. } => o.picture(*id),
+                    _ => None,
+                },
+            };
+            let Some(href) = href else {
                 o.skipped += 1;
+                o.written.retain(|x| *x != sh.id);
                 return;
             };
-            let href = format!("Pictures/object{}-{}.png", sh.id.0, o.generated.len() + 1);
-            o.generated.push((href.clone(), png));
             let _ = write!(w, "<draw:frame{name}{}>", attrs(&place(&xf)));
             let _ = write!(
                 w,
@@ -1072,9 +1121,10 @@ fn secs(ms: u32) -> String {
 
 /// The slide's entrance, exit and motion-path effects as an ODF main sequence: one `par` per
 /// click, then the effects starting with it (with previous) or after it.
-fn animations(sl: &Slide, w: &mut String) {
+fn animations(sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) {
     use deckcraft_model::anim::AnimStart;
-    let list: Vec<_> = sl.animations.iter().filter(|a| a.trigger.is_none()).filter_map(|a| anim_kind(a).map(|k| (a, k))).collect();
+    let list: Vec<_> =
+        sl.animations.iter().filter(|a| a.trigger.is_none() && written.contains(&a.shape)).filter_map(|a| anim_kind(a).map(|k| (a, k))).collect();
     if list.is_empty() {
         return;
     }
@@ -1112,7 +1162,7 @@ fn animations(sl: &Slide, w: &mut String) {
             AnimStart::AfterPrevious => "after-previous",
         };
         let dur = a.duration_ms.max(1);
-        group_end = group_end.max(group_start + a.delay_ms + dur);
+        group_end = group_end.max(group_start.saturating_add(a.delay_ms).saturating_add(dur));
         let target = format!("shape{}", a.shape.0);
         let _ = write!(
             w,
@@ -1169,8 +1219,18 @@ fn animations(sl: &Slide, w: &mut String) {
     w.push_str("</anim:seq></anim:par>");
 }
 
-fn package(files: Vec<(String, String, Vec<u8>, bool)>) -> Result<Vec<u8>, PptxError> {
-    let mut w = craft_odf::PackageWriter::new(MIMETYPE);
+/// How the presentation is packaged: `.odp`, a template (`.otp`) or one flat XML file (`.fodp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OdpKind {
+    #[default]
+    Presentation,
+    Template,
+    Flat,
+}
+
+fn package(files: Vec<(String, String, Vec<u8>, bool)>, kind: OdpKind) -> Result<Vec<u8>, PptxError> {
+    let mime = if kind == OdpKind::Template { craft_odf::mime::PRESENTATION_TEMPLATE } else { MIMETYPE };
+    let mut w = craft_odf::PackageWriter::new(mime);
     for (name, mime, data, compress) in &files {
         if *compress {
             w.file(name, mime, data);
@@ -1227,6 +1287,11 @@ fn smil(t: &deckcraft_model::anim::Transition) -> Option<(&'static str, &'static
 /// style's look and `hooks.picture` draws charts (the engine passes the renderer's); without
 /// them only explicit cell formatting is written and charts are left out.
 pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxError> {
+    export_odp_as(p, hooks, OdpKind::Presentation)
+}
+
+/// [`export_odp_with`] packaged as `kind`.
+pub fn export_odp_as(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Result<Vec<u8>, PptxError> {
     let mut o = Out {
         pres: p,
         styles: Styles::default(),
@@ -1239,11 +1304,14 @@ pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxEr
         generated: vec![],
         media: vec![],
         skipped: 0,
+        written: vec![],
+        depth: 0,
     };
     let mut body = String::new();
     for (i, sl) in p.slides.iter().enumerate() {
         let Some(ctx) = Ctx::for_slide(p, sl) else { continue };
         o.slide = Some(sl);
+        o.written.clear();
         o.animated = sl.animations.iter().filter(|a| anim_kind(a).is_some()).map(|a| a.shape).collect();
         let (bg, ph) = resolve::background(&ctx, Some(sl));
         let mut a = fill_props(&mut o, &ctx, Some(&bg), ph);
@@ -1280,7 +1348,14 @@ pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxEr
         a.push(("presentation:background-visible", "true".into()));
         a.push(("presentation:background-objects-visible", "true".into()));
         let dp = o.styles.get("dp", "drawing-page", format!("<style:drawing-page-properties{}/>", attrs(&a)));
-        let _ = write!(body, "<draw:page draw:name=\"page{}\" draw:style-name=\"{dp}\" draw:master-page-name=\"Default\">", i + 1);
+        // Page names must be unique: a slide's own name when it has one no other slide uses.
+        let own = sl.name.trim();
+        let page_name = if !own.is_empty() && p.slides.iter().filter(|s| s.name.trim() == own).count() == 1 && !own.starts_with("page") {
+            own.to_string()
+        } else {
+            format!("page{}", i + 1)
+        };
+        let _ = write!(body, "<draw:page draw:name=\"{}\" draw:style-name=\"{dp}\" draw:master-page-name=\"Default\">", esc_attr(&page_name));
         // The master's and layout's own graphics (not their placeholders), behind the slide's.
         let (show_layout, show_master) = resolve::show_master_shapes(sl, ctx.layout);
         let behind =
@@ -1328,7 +1403,7 @@ pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxEr
             }
             body.push_str("</draw:text-box></draw:frame></presentation:notes>");
         }
-        animations(sl, &mut body);
+        animations(sl, &o.written, &mut body);
         body.push_str("</draw:page>");
     }
 
@@ -1379,7 +1454,12 @@ pub fn export_odp_with(p: &Presentation, hooks: Hooks) -> Result<Vec<u8>, PptxEr
     for (name, data) in &o.generated {
         files.push((name.clone(), "image/png".into(), data.clone(), false));
     }
-    package(files)
+    let pkg = package(files, kind)?;
+    if kind == OdpKind::Flat {
+        let limits = craft_odf::Limits { max_entries: 1 << 20, max_entry: u64::MAX, max_total: u64::MAX };
+        return craft_odf::flat::from_package(&pkg, &limits).map_err(|e| PptxError::Write(e.to_string()));
+    }
+    Ok(pkg)
 }
 
 #[cfg(test)]
