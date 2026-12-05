@@ -202,3 +202,20 @@ fn embedded_catalogs_parse_cleanly() {
         }
     }
 }
+
+/// Switching the UI language reinstalls the `UiFonts` stack for the new language.
+#[test]
+fn language_change_updates_installed_ui_fonts_language() {
+    use_fixture("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("en"));
+
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("de"));
+
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("en"));
+}
