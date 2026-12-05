@@ -4,6 +4,8 @@
 
 Enable **Show Wingman pane** in Preferences, then select the labeled Wingman tile at the right of the ribbon with a presentation open. The tile stays available on the collapsed ribbon.
 
+In Preferences → General, **Interface size** adjusts the whole editor, including Wingman, from 75% to 175% (100% is the default). Release the slider to preview the size. OK keeps it for the next launch; Cancel restores the opening size. This is separate from slide zoom.
+
 Use `@presentation`, `@slide`, or `@selection` to include the live deck, slide, or selection in a request. Wingman can find text across slides, build slides, edit speaker notes, insert and style shapes, create charts with real data, add comments, and set transitions. Slide indices are zero-based. Edits use the same history as the ribbon.
 
 For example: “On @slide, turn the quarterly figures into a column chart and put the source in the speaker notes.”

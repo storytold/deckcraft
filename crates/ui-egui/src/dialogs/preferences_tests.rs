@@ -109,7 +109,7 @@ fn options_cancel_puts_the_appearance_and_scale_back() {
         set(&mut h, "uiScale", json!(scale_edited));
         assert!((h.state().ui.ui_scale - scale_edited).abs() < f32::EPSILON, "scale applies with the dialog open");
         assert_ne!(h.state().ui.ui_scale, scale_before);
-        interface_size(&h).set_value_accesskit(f64::from(scale_committed));
+        interface_size(&h).set_value_accesskit((f64::from(scale_committed) * 100.0).round());
         h.run_steps(1);
         assert!((h.state().ui.ui_scale - scale_committed).abs() < f32::EPSILON, "the slider's Set commits across a second pass");
 
