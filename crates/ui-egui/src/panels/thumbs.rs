@@ -218,8 +218,6 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         app.pane_menu = None;
         return;
     };
-    let slide = &state.doc.slides[at];
-    let hidden = slide.hidden;
     let layouts: Vec<_> =
         state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
@@ -258,8 +256,18 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         let _ = MenuItem::command(CommandRef::new("slide.reset")).label(tl!("Reset Slide")).show(ui);
         let pane = CommandRef::with_params("view.pane", json!({"pane": "background"}));
         let _ = MenuItem::command(pane).label(tl!("Format Background…")).show(ui);
-        let label = if hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
-        let _ = MenuItem::command(CommandRef::with_params("slide.hide", json!({"index": at}))).label(label).show(ui);
+        // The row toggles every selected slide, as the ribbon's toggle does, so it reads "Show Slide" only when every
+        // slide it targets is already hidden; a mixed selection hides. The targets are the engine's `slide.hide` ones.
+        let all_hidden = app.session.active().is_some_and(|state| {
+            let sel = &state.selection;
+            let mut targets: Vec<usize> = sel.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
+            if targets.is_empty() {
+                targets.push(sel.slide);
+            }
+            targets.iter().all(|at| state.doc.slides.get(*at).is_some_and(|slide| slide.hidden))
+        });
+        let label = if all_hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
+        let _ = MenuItem::command(CommandRef::new("slide.hide")).label(label).show(ui);
     });
     if out.closed.is_some() && requested {
         app.pane_menu = None;
@@ -523,6 +531,34 @@ mod tests {
         h.state_mut().pane_menu = Some(("thumbs-section".into(), 0));
         h.run_steps(4);
         assert!(item(&h, &|label| label.contains(" & ")), "the section menu shows its ampersand");
+        Ok(())
+    }
+
+    /// The slide menu's Hide/Show row acts on every selected slide, as the ribbon's toggle does: a mixed selection
+    /// hides, and one click covers the whole selection in a single undo step (deckcraft#2553).
+    #[test]
+    fn the_slide_menu_hides_and_shows_every_selected_slide() -> Result<(), String> {
+        let words = ThumbWords::english();
+        let mut h = editor(slides(4)?, 900.0);
+        h.state_mut().run("slide.hide", json!({"index": 0, "hidden": true}))?;
+        h.state_mut().run("slide.selectRange", json!({"from": 0, "to": 2}))?;
+        h.run_steps(3);
+        // A half-hidden selection offers to hide, as the engine's all-hidden toggle does.
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, words.show_slide.as_str()).is_none(), "a mixed selection reads Hide Slide");
+        let undo = deck(&h)?.history.undo.len();
+        h.get_by_role_and_label(Role::MenuItemCheckBox, words.hide_slide.as_str()).click();
+        h.run_steps(3);
+        let flags: Vec<bool> = deck(&h)?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(flags, [true, true, true, false], "the click hides every selected slide, not only the one it opened on");
+        assert_eq!(deck(&h)?.history.undo.len(), undo + 1, "hiding a whole selection is one undo step");
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::MenuItemCheckBox, words.show_slide.as_str()).click();
+        h.run_steps(3);
+        let flags: Vec<bool> = deck(&h)?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(flags, [false, false, false, false], "a second click shows the whole selection again");
         Ok(())
     }
 
