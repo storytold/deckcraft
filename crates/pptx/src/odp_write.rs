@@ -180,6 +180,8 @@ struct Out<'a> {
     /// The slide being written, and its animated shapes (they get `draw:id`s).
     slide: Option<&'a Slide>,
     animated: Vec<deckcraft_model::ShapeId>,
+    /// Paragraphs animated on their own (shape, index): they get `xml:id`s.
+    para_targets: Vec<(deckcraft_model::ShapeId, usize)>,
     /// Generated pictures: (package path, PNG bytes).
     generated: Vec<(String, Vec<u8>)>,
     media: Vec<(MediaId, String)>,
@@ -625,7 +627,7 @@ fn push_text(w: &mut String, t: &str) {
     flush(w, &mut spaces);
 }
 
-fn paragraph(o: &mut Out, ctx: &Ctx, shape: &Shape, p: &Paragraph, w: &mut String) {
+fn paragraph(o: &mut Out, ctx: &Ctx, shape: &Shape, p: &Paragraph, index: usize, w: &mut String) {
     let pp = resolve::para(ctx, shape, p);
     let mut pa: Vec<(&str, String)> = vec![];
     pa.push((
@@ -699,7 +701,11 @@ fn paragraph(o: &mut Out, ctx: &Ctx, shape: &Shape, p: &Paragraph, w: &mut Strin
             w.push_str("<text:list-item>");
         }
     }
-    let _ = write!(w, "<text:p text:style-name=\"{pstyle}\">");
+    let _ = write!(w, "<text:p text:style-name=\"{pstyle}\"");
+    if o.para_targets.contains(&(shape.id, index)) {
+        let _ = write!(w, " xml:id=\"{0}\" text:id=\"{0}\"", para_id(shape.id, index));
+    }
+    w.push('>');
     for r in &p.runs {
         if matches!(r.kind, RunKind::Break) {
             w.push_str("<text:line-break/>");
@@ -765,8 +771,8 @@ fn paragraph(o: &mut Out, ctx: &Ctx, shape: &Shape, p: &Paragraph, w: &mut Strin
 }
 
 fn text_body(o: &mut Out, ctx: &Ctx, shape: &Shape, t: &TextBody, w: &mut String) {
-    for p in &t.paragraphs {
-        paragraph(o, ctx, shape, p, w);
+    for (i, p) in t.paragraphs.iter().enumerate() {
+        paragraph(o, ctx, shape, p, i, w);
     }
 }
 
@@ -1110,6 +1116,42 @@ fn writable(a: &deckcraft_model::anim::Animation) -> bool {
     a.trigger.is_none() && crate::odp_fx::class_name(a.class).is_some() && crate::odp_fx::effect_supported(&a.effect)
 }
 
+/// The `xml:id` of an animated paragraph.
+fn para_id(shape: deckcraft_model::ShapeId, index: usize) -> String {
+    format!("p{}-{index}", shape.0)
+}
+
+/// The slide's writable animations, a by-paragraph build split into one effect per paragraph
+/// (the PPTX writer's split: top paragraphs click or follow, deeper ones go with them).
+fn expanded(sl: &Slide) -> Vec<deckcraft_model::anim::Animation> {
+    use deckcraft_model::anim::{AnimStart, Animation, BuildRole, TextBuild, build_filled, paragraph_build_roles};
+    let mut out = Vec::new();
+    for a in sl.animations.iter().filter(|a| writable(a)) {
+        let text = deckcraft_model::find_shape(&sl.shapes, a.shape).and_then(|s| s.text.as_ref());
+        let (Some(text), TextBuild::ByParagraph, None) = (text, a.text_build, a.paragraph) else {
+            out.push(a.clone());
+            continue;
+        };
+        let start = out.len();
+        for (i, role) in paragraph_build_roles(text).into_iter().enumerate() {
+            let first = out.len() == start;
+            let s = match role {
+                BuildRole::Top if first => a.start,
+                BuildRole::Top if a.start == AnimStart::OnClick => AnimStart::OnClick,
+                BuildRole::Top => AnimStart::AfterPrevious,
+                BuildRole::Member(_) if !first && text.paragraphs.get(i).is_some_and(build_filled) => AnimStart::WithPrevious,
+                _ => continue,
+            };
+            let delay = if first { a.delay_ms } else { 0 };
+            out.push(Animation { start: s, delay_ms: delay, paragraph: u32::try_from(i).ok(), text_build: TextBuild::AsOne, ..a.clone() });
+        }
+        if out.len() == start {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
 fn secs(ms: u32) -> String {
     format!("{}.{:03}s", ms / 1000, ms % 1000)
 }
@@ -1118,7 +1160,10 @@ fn secs(ms: u32) -> String {
 /// changes and motion, as the engine plays the effect.
 fn behaviors(ctx: &Ctx, a: &deckcraft_model::anim::Animation, w: &mut String) {
     use deckcraft_model::anim::AnimClass;
-    let t = format!("shape{}", a.shape.0);
+    let t = match a.paragraph {
+        Some(i) => para_id(a.shape, i as usize),
+        None => format!("shape{}", a.shape.0),
+    };
     let dur = secs(a.duration_ms.clamp(1, 3_600_000));
     let vis = |w: &mut String, begin: &str, to: &str| {
         let _ = write!(
@@ -1287,24 +1332,9 @@ fn behaviors(ctx: &Ctx, a: &deckcraft_model::anim::Animation, w: &mut String) {
 
 /// The slide's effects as an ODF main sequence: one `par` per click, then the effects starting
 /// with it (with previous) or after it.
-fn animations(ctx: &Ctx, sl: &Slide, written: &[deckcraft_model::ShapeId], w: &mut String) {
+fn animations(ctx: &Ctx, all: &[deckcraft_model::anim::Animation], written: &[deckcraft_model::ShapeId], w: &mut String) {
     use deckcraft_model::anim::AnimStart;
-    // Paragraph builds animate the whole shape once: ODF targets here are shapes.
-    let mut built: Vec<(deckcraft_model::ShapeId, &str)> = Vec::new();
-    let list: Vec<_> = sl
-        .animations
-        .iter()
-        .filter(|a| writable(a) && written.contains(&a.shape))
-        .filter(|a| {
-            if a.paragraph.is_none() {
-                return true;
-            }
-            let key = (a.shape, a.effect.as_str());
-            let first = !built.contains(&key);
-            built.push(key);
-            first
-        })
-        .collect();
+    let list: Vec<_> = all.iter().filter(|a| written.contains(&a.shape)).collect();
     if list.is_empty() {
         return;
     }
@@ -1428,6 +1458,7 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         picture_hook: hooks.picture,
         slide: None,
         animated: vec![],
+        para_targets: vec![],
         generated: vec![],
         media: vec![],
         skipped: 0,
@@ -1440,7 +1471,9 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         let Some(ctx) = Ctx::for_slide(p, sl) else { continue };
         o.slide = Some(sl);
         o.written.clear();
-        o.animated = sl.animations.iter().filter(|a| writable(a)).map(|a| a.shape).collect();
+        let anims = expanded(sl);
+        o.animated = anims.iter().filter(|a| a.paragraph.is_none()).map(|a| a.shape).collect();
+        o.para_targets = anims.iter().filter_map(|a| Some((a.shape, a.paragraph? as usize))).collect();
         let (bg, ph) = resolve::background(&ctx, Some(sl));
         let mut a = fill_props(&mut o, &ctx, Some(&bg), ph);
         lost_on_slide(&mut o, sl);
@@ -1535,7 +1568,7 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
             }
             body.push_str("</draw:text-box></draw:frame></presentation:notes>");
         }
-        animations(&ctx, sl, &o.written, &mut body);
+        animations(&ctx, &anims, &o.written, &mut body);
         body.push_str("</draw:page>");
     }
 
@@ -1619,8 +1652,8 @@ fn lost_on_slide(o: &mut Out, sl: &Slide) {
             o.lose("animations started by clicking a shape");
         } else if !writable(a) {
             o.lose("animation effects this format has no form for");
-        } else if a.paragraph.is_some() {
-            o.lose("paragraph-by-paragraph animation (the whole shape animates)");
+        } else if matches!(a.text_build, deckcraft_model::anim::TextBuild::ByWord | deckcraft_model::anim::TextBuild::ByLetter) {
+            o.lose("word-by-word and letter-by-letter animation (the whole text animates)");
         }
     }
 }

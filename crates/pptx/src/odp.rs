@@ -192,6 +192,8 @@ struct Ctx<'a> {
     images: HashMap<String, deckcraft_model::MediaId>,
     /// The current page's shapes by `draw:id` / `xml:id`, for animation targets.
     ids: HashMap<String, ShapeId>,
+    /// The current page's paragraphs by `xml:id` / `text:id`: (shape, index).
+    paras: HashMap<String, (ShapeId, u32)>,
 }
 
 /// Read an `.odp` package.
@@ -237,7 +239,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     let mut p = defaults::blank_presentation(size, Default::default(), false);
     let layout = defaults::layout_of_kind(&p, LayoutType::Blank).or_else(|| p.masters.first().and_then(|m| m.layouts.first().map(|l| l.id)));
     let Some(layout) = layout else { return Err(PptxError::Unsupported("no layout".into())) };
-    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new() };
+    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new(), paras: HashMap::new() };
     let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, path) in named.into_iter().take(MAX_MASTERS) {
         if !path.contains("://")
@@ -290,6 +292,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         slide.name = page.attr("name").unwrap_or("").to_string();
         slide.hidden = cx.styles.get("drawing-page", page.attr("style-name"), "visibility").as_deref() == Some("hidden");
         cx.ids.clear();
+        cx.paras.clear();
         for el in page.elements() {
             if el.is("notes") {
                 for f in el.children_named("frame") {
@@ -305,6 +308,7 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
         }
         if let Some(root) = page.children_named("par").find(|e| e.attr("node-type") == Some("timing-root")) {
             slide.animations = animations(&cx, root);
+            crate::fold_paragraph_builds(&mut slide);
         }
         p.slides.push(Arc::new(slide));
     }
@@ -402,7 +406,11 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
     use deckcraft_model::anim::{AnimClass, AnimStart, Animation};
     let mut nodes = Vec::new();
     collect_nodes(par, &mut nodes, 0);
-    let shape = nodes.iter().find_map(|n| n.attr("targetElement")).and_then(|t| cx.ids.get(t)).copied()?;
+    let target = nodes.iter().find_map(|n| n.attr("targetElement"))?;
+    let (shape, paragraph) = match cx.ids.get(target) {
+        Some(id) => (*id, None),
+        None => cx.paras.get(target).map(|(s, i)| (*s, Some(*i)))?,
+    };
     let class = crate::odp_fx::class_of(par.attr("preset-class")?)?;
     let real = |n: &&&El| !(n.is("set") && n.attr("attributeName") == Some("visibility"));
     let dur = nodes.iter().filter(real).filter_map(|n| n.attr("dur").and_then(clock_ms)).max().unwrap_or(0);
@@ -416,6 +424,7 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
         },
         duration_ms: dur,
         delay_ms: par.attr("begin").and_then(clock_ms).unwrap_or(0),
+        paragraph,
         ..Default::default()
     };
     a.repeat = match par.attr("repeatCount") {
@@ -754,7 +763,32 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
     {
         cx.ids.insert(id.to_string(), sh.id);
     }
+    if sh.text.is_some() {
+        let mut n = 0u32;
+        para_ids(cx, el, sh.id, &mut n, 0);
+    }
     out.push(sh);
+}
+
+/// Records the `xml:id`s of a shape's paragraphs, counted in the order [`collect_paras`] reads them.
+fn para_ids(cx: &mut Ctx, el: &El, shape: ShapeId, n: &mut u32, depth: usize) {
+    if depth > 24 {
+        return;
+    }
+    for c in el.elements() {
+        match c.local() {
+            "p" | "h" => {
+                if let Some(id) = c.attr("xml:id").or(c.attr("id"))
+                    && cx.paras.len() < MAX_SHAPES
+                {
+                    cx.paras.insert(id.to_string(), (shape, *n));
+                }
+                *n += 1;
+            }
+            "text-box" | "list" | "list-item" | "list-header" => para_ids(cx, c, shape, n, depth + 1),
+            _ => {}
+        }
+    }
 }
 
 fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, depth: usize) {

@@ -645,6 +645,11 @@ fn plays_as_build(effects: &[&deckcraft_model::anim::Animation], offsets: &[u32]
     matched == effects.len()
 }
 
+/// Folds per-paragraph effects that play as one by-paragraph build back into that build.
+pub(crate) fn fold_paragraph_builds(slide: &mut deckcraft_model::Slide) {
+    fold_slide_paragraph_builds(slide, &SlideTimingInfo::default());
+}
+
 fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideTimingInfo) {
     use deckcraft_model::anim::{Animation, TextBuild};
     let same = |x: &Animation, y: &Animation| {

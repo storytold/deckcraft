@@ -344,3 +344,48 @@ fn reads_an_unknown_preset_from_its_nodes() {
     assert_eq!(a[0].shape, p.slides[0].shapes[0].id);
     assert_eq!((a[1].effect.as_str(), a[1].option.as_str(), a[1].start), ("fly", "l", deckcraft_model::anim::AnimStart::WithPrevious));
 }
+
+fn content_of(odp: &[u8]) -> String {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(Cursor::new(odp)).expect("zip");
+    let mut s = String::new();
+    z.by_name("content.xml").expect("content").read_to_string(&mut s).expect("read");
+    s
+}
+
+#[test]
+fn paragraph_builds_animate_each_paragraph() {
+    use deckcraft_model::anim::{AnimStart, Animation, TextBuild};
+    use std::sync::Arc;
+    let mut p = deckcraft_pptx::import_odp(&rich_odp()).expect("import");
+    let body = p.slides[0].shapes.iter().find(|s| s.text.as_ref().is_some_and(|t| t.text().contains("First"))).expect("body").id;
+    let title = p.slides[0].shapes[0].id;
+    let fly = Animation {
+        shape: body,
+        effect: "fly".into(),
+        option: "b".into(),
+        duration_ms: 500,
+        text_build: TextBuild::ByParagraph,
+        ..Default::default()
+    };
+    let one = Animation {
+        shape: title,
+        effect: "fade".into(),
+        duration_ms: 500,
+        paragraph: Some(0),
+        start: AnimStart::AfterPrevious,
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).animations = vec![fly.clone(), one.clone()];
+    let bytes = deckcraft_pptx::odp_write::export_odp(&p).expect("export");
+    let xml = content_of(&bytes);
+    // First and Plain are top paragraphs; Inner goes with First.
+    for i in 0..3 {
+        assert!(xml.contains(&format!("smil:targetElement=\"p{}-{i}\"", body.0)), "paragraph {i} targeted");
+    }
+    let back = deckcraft_pptx::import_odp(&bytes).expect("reimport");
+    let a = &back.slides[0].animations;
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!((a[0].text_build, a[0].paragraph, a[0].effect.as_str()), (TextBuild::ByParagraph, None, "fly"));
+    assert_eq!((a[1].paragraph, a[1].start, a[1].effect.as_str()), (Some(0), AnimStart::AfterPrevious, "fade"));
+}
