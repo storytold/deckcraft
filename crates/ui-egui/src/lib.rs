@@ -277,6 +277,9 @@ mod eyedropper_tests;
 #[cfg(test)]
 mod field_frame_tests;
 #[cfg(test)]
+#[path = "font_panel_tests.rs"]
+mod font_panel_tests;
+#[cfg(test)]
 mod gpu_lock;
 #[cfg(test)]
 mod host_save_tests;
