@@ -12,7 +12,7 @@ use craft::ui::shell::{WindowDialogs, embed::CloseDecision};
 use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 
 use super::SaveAllOutcome;
 use crate::app::files::SaveOutcome;
@@ -682,7 +682,7 @@ fn provider_free_browser_close_keeps_the_original_download_route() {
 #[test]
 fn invalid_or_long_titles_get_a_bounded_suggestion_and_bound_names_are_preserved() {
     for save_as in [false, true] {
-        let (mut app, host, ctx) = app();
+        let (mut app, host, _ctx) = app();
         app.session.active_mut().unwrap().title = format!("/bad\\title\n{}", "界".repeat(300));
         choose_save(&mut app, save_as, "deckcraft");
         let events = host.take_events();
@@ -692,7 +692,7 @@ fn invalid_or_long_titles_get_a_bounded_suggestion_and_bound_names_are_preserved
         assert!(name.len() <= 255);
         assert!(name.ends_with(".deckcraft"));
     }
-    let (mut app, host, ctx) = app();
+    let (mut app, host, _ctx) = app();
     let (request, _) = save(&mut app, &host);
     host.result(request, "saved".into(), "resource".into()).unwrap();
     app.provider_tick();
