@@ -7,9 +7,9 @@
 //! Everything else is skipped. Sizes, counts and depths are bounded as in the PPTX reader.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::Arc;
 
+use craft_odf::{Limits, Package};
 use deckcraft_color::Rgba;
 use deckcraft_geom::{Size, Xfrm};
 use deckcraft_model::table::{Cell, Row, Table};
@@ -19,7 +19,6 @@ use deckcraft_model::{ColorRef, Fill, Geom, LayoutType, Line, Presentation, Shap
 use crate::PptxError;
 use crate::xml::{El, Node};
 
-const MIME: &str = "application/vnd.oasis.opendocument.presentation";
 const MAX_XML: u64 = 64 << 20;
 const MAX_MEDIA: u64 = 200 << 20;
 const MAX_PAGES: usize = 5_000;
@@ -27,27 +26,60 @@ const MAX_SHAPES: usize = 20_000;
 const MAX_GROUP_DEPTH: usize = 16;
 const MAX_MASTERS: usize = 200;
 const MAX_TABLE: usize = 1_000;
+/// Archive bounds: entry count, one file, and everything inflated together.
+const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
-/// Is this an OpenDocument presentation (zip whose `mimetype` says so)?
-pub fn sniff(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(b"PK") {
-        return false;
-    }
-    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return false };
-    let Ok(f) = z.by_name("mimetype") else { return false };
-    let mut s = String::new();
-    f.take(200).read_to_string(&mut s).is_ok() && s.trim() == MIME
+fn is_presentation_mime(m: &str) -> bool {
+    m == craft_odf::mime::PRESENTATION || m == craft_odf::mime::PRESENTATION_TEMPLATE
 }
 
-fn entry(z: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &str, max: u64) -> Option<Vec<u8>> {
-    let f = z.by_name(name).ok()?;
-    if f.size() > max {
-        log::warn!("odp: {name} is too large ({} bytes)", f.size());
+/// Is this an OpenDocument presentation or template, packaged (`.odp`, `.otp`) or flat (`.fodp`)?
+pub fn sniff(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"PK") {
+        return Package::open(bytes, &LIMITS).ok().and_then(|mut z| z.mimetype()).is_some_and(|m| is_presentation_mime(m.trim()));
+    }
+    flat_mime(bytes).is_some_and(is_presentation_mime)
+}
+
+/// The `office:mimetype` of a flat document, read from its first few kilobytes.
+fn flat_mime(bytes: &[u8]) -> Option<&str> {
+    let head = bytes.get(..bytes.len().min(16 << 10))?;
+    let head = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])).ok()?;
+    let doc = head.find("<office:document ")?;
+    let rest = &head[doc..];
+    let at = rest.find("office:mimetype=")? + "office:mimetype=".len();
+    let q = rest[at..].chars().next()?;
+    let v = &rest[at + 1..];
+    Some(&v[..v.find(q)?])
+}
+
+fn entry(z: &mut Package, name: &str, max: u64) -> Option<Vec<u8>> {
+    if z.declared_size(name)? > max {
+        log::warn!("odp: {name} is too large");
         return None;
     }
-    let mut v = Vec::new();
-    f.take(max).read_to_end(&mut v).ok()?;
-    Some(v)
+    z.read(name).ok().flatten()
+}
+
+/// A media type for a picture or media file, from its extension.
+fn mime_for(file: &str) -> &'static str {
+    match file.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("emf") => "image/x-emf",
+        Some("wmf") => "image/x-wmf",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg" | "oga") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
 }
 
 /// A length (`2.5cm`, `10mm`, `1in`, `12pt`, `1pc`, `16px`) in points.
@@ -139,7 +171,7 @@ impl Styles {
 
 struct Ctx<'a> {
     styles: Styles,
-    zip: zip::ZipArchive<std::io::Cursor<&'a [u8]>>,
+    zip: Package<'a>,
     shapes: usize,
     /// Fill images by name, added to the presentation's media.
     images: HashMap<String, deckcraft_model::MediaId>,
@@ -147,7 +179,18 @@ struct Ctx<'a> {
 
 /// Read an `.odp` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| PptxError::NotPptx(e.to_string()))?;
+    if !bytes.starts_with(b"PK") {
+        let pkg = craft_odf::flat::to_package(bytes, craft_odf::mime::PRESENTATION, &LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
+        return import_package(&pkg);
+    }
+    import_package(bytes)
+}
+
+fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
+    let mut zip = Package::open(bytes, &LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
+    if zip.is_encrypted() {
+        return Err(PptxError::Unsupported("the presentation is password-protected".into()));
+    }
     let content = entry(&mut zip, "content.xml", MAX_XML).ok_or_else(|| PptxError::NotPptx("no content.xml".into()))?;
     let content = crate::xml::parse(&content)?;
     let styles_doc = entry(&mut zip, "styles.xml", MAX_XML).and_then(|b| crate::xml::parse(&b).ok());
@@ -178,7 +221,7 @@ pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
             && let Some(data) = entry(&mut cx.zip, &path, MAX_MEDIA)
         {
             let file = path.rsplit('/').next().unwrap_or(&path).to_string();
-            if let Some(media) = p.add_media(&file, crate::mime_for(&file), data) {
+            if let Some(media) = p.add_media(&file, mime_for(&file), data) {
                 cx.images.insert(name, media);
             }
         }
@@ -402,7 +445,7 @@ fn gradient(cx: &Ctx, name: &str) -> Option<Fill> {
             )
         }
     };
-    Some(Fill::Gradient(Gradient { stops, shape, rotate_with_shape: true, tile: [0.0; 4] }))
+    Some(Fill::Gradient(Gradient { stops, shape, flip: None, rotate_with_shape: true, tile: [0.0; 4] }))
 }
 
 /// The box of a drawing element: `svg:x/y/width/height`, turned by `draw:transform`.
@@ -521,7 +564,7 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 && let Some(data) = entry(&mut cx.zip, href.trim_start_matches("./"), MAX_MEDIA)
             {
                 let file = href.rsplit('/').next().unwrap_or(href);
-                let Some(media) = p.add_media(file, crate::mime_for(file), data) else { return };
+                let Some(media) = p.add_media(file, mime_for(file), data) else { return };
                 let Some(mut sh) = new_shape(p, name, x) else { return };
                 sh.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
                 sh.descr = el.child("desc").map(|d| d.text()).unwrap_or_default();

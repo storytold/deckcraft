@@ -53,6 +53,10 @@ fn odp() -> Vec<u8> {
     z.finish().expect("finish").into_inner()
 }
 
+fn imported() -> deckcraft_model::Presentation {
+    deckcraft_pptx::import_odp(&odp()).expect("import")
+}
+
 #[test]
 fn imports_odp() {
     let bytes = odp();
@@ -69,7 +73,12 @@ fn imports_odp() {
     assert!((x.rot - 270.0).abs() < 0.5, "rot {}", x.rot);
     assert!(s.shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Picture { .. })));
     assert_eq!(s.notes.text(), "Speak up");
+}
 
+#[test]
+fn imports_tables() {
+    let p = imported();
+    let s = &p.slides[0];
     // Tables: widths, text, fill and merges.
     let t = s
         .shapes
@@ -89,7 +98,12 @@ fn imports_odp() {
     assert_eq!(t.rows[0].cells[2].row_span, 2);
     assert!(t.rows[1].cells[2].v_merge && !t.rows[1].cells[2].h_merge);
     assert_eq!(t.rows[1].cells[1].text.text(), "b");
+}
 
+#[test]
+fn imports_masters_and_backgrounds() {
+    let p = imported();
+    let s = &p.slides[0];
     // The master page becomes a layout with its background and decoration, not its placeholders.
     let (_, lay) = p.layout(s.layout).expect("layout");
     assert_eq!(lay.name, "Dark Blue");
@@ -112,16 +126,58 @@ fn imports_odp() {
     }
     // A radial gradient shape fill.
     assert!(p.slides[1].shapes.iter().any(|sh| matches!(&sh.fill, Some(Fill::Gradient(g)) if matches!(g.shape, GradientShape::Path { .. }))));
+}
+
+#[test]
+fn imports_transitions() {
+    let p = imported();
     // Transitions: push from the right, slow, advancing after 3 s; a crossfade.
     let t = p.slides[1].transition.as_ref().expect("transition");
     assert_eq!((t.kind.as_str(), t.option.as_str(), t.duration_ms, t.advance_after_ms), ("push", "r", 1000, Some(3000)));
     assert_eq!(p.slides[2].transition.as_ref().map(|t| t.kind.as_str()), Some("fade"));
     assert!(p.slides[0].transition.is_none());
+}
 
+#[test]
+fn saves_imported_odp_as_pptx() {
+    let p = imported();
     // Saving as .pptx keeps the master's layout and the table.
     let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).expect("export")).expect("reimport");
     let (_, lay) = back.layout(back.slides[0].layout).expect("layout");
     assert_eq!(lay.name, "Dark Blue");
     assert_eq!(lay.shapes.len(), 1);
     assert!(back.slides[0].shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Table(_))));
+}
+
+#[test]
+fn opens_flat_documents_and_templates() {
+    let flat = format!(
+        r##"<?xml version="1.0"?><office:document {NS} office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation><draw:page draw:name="P"><draw:frame svg:x="1cm" svg:y="1cm" svg:width="8cm" svg:height="2cm"><draw:text-box><text:p>Flat</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document>"##
+    );
+    assert!(deckcraft_pptx::sniff_odp(flat.as_bytes()));
+    let p = deckcraft_pptx::import_odp(flat.as_bytes()).expect("flat import");
+    assert!(p.slides[0].shapes.iter().any(|sh| sh.text.as_ref().is_some_and(|t| t.text() == "Flat")));
+    assert!(!deckcraft_pptx::sniff_odp(flat.replace("presentation\"", "text\"").as_bytes()));
+
+    let template = odp_with_mime("application/vnd.oasis.opendocument.presentation-template");
+    assert!(deckcraft_pptx::sniff_odp(&template));
+    assert_eq!(deckcraft_pptx::import_odp(&template).expect("template import").slides.len(), 3);
+    assert!(!deckcraft_pptx::sniff_odp(&odp_with_mime("application/vnd.oasis.opendocument.text")));
+}
+
+/// The test package with another `mimetype`.
+fn odp_with_mime(mime: &str) -> Vec<u8> {
+    let src = odp();
+    let mut a = zip::ZipArchive::new(Cursor::new(src)).expect("zip");
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..a.len() {
+        let mut f = a.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut data).expect("read");
+        z.start_file(name.as_str(), stored).expect("start");
+        z.write_all(if name == "mimetype" { mime.as_bytes() } else { &data }).expect("write");
+    }
+    z.finish().expect("finish").into_inner()
 }
