@@ -71,9 +71,11 @@ impl ShowTool<'_> {
         self.under = if self.on_slide() { shapes_under_pointer(self.show, self.doc, at, now) } else { None };
     }
 
-    fn next(&mut self) {
+    fn next(&mut self, now: f64) {
         if self.show.ended {
             self.out.keep = false;
+        } else if self.show.finish_transition(now) {
+            // The wheel only finishes the slide's transition while it plays (#2084).
         } else {
             self.out.actions.push(self.show.state.next(self.doc));
         }
@@ -112,6 +114,7 @@ impl CanvasTool for ShowTool<'_> {
         if !self.show.zoomed
             && !self.show.pen
             && !self.show.grid
+            && !self.show.wheel_taken
             && let Some(wheel) = space.wheel()
             && !wheel.zooms
         {
@@ -120,7 +123,8 @@ impl CanvasTool for ShowTool<'_> {
             let notch = f64::from(NavigationOptions::default().wheel_line);
             if let Some(next) = wheel_turn(&wheel, Some(forward), notch, TurnAxis::Stronger) {
                 if next {
-                    self.next();
+                    let now = self.time(cx);
+                    self.next(now);
                 } else {
                     self.previous();
                 }
@@ -235,6 +239,8 @@ impl CanvasTool for ShowTool<'_> {
             self.out.keep = false;
         } else if self.show.blank.is_some() {
             self.show.blank = None;
+        } else if self.show.finish_transition(now) {
+            // The click only finishes the slide's transition (#2084).
         } else {
             let none = Under::default();
             match self.show.click_slide(self.doc, self.under.as_ref().unwrap_or(&none), now) {

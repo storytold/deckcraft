@@ -1215,6 +1215,7 @@ dependencies = [
  "craft-behavior",
  "craft-browse",
  "craft-color-ui",
+ "craft-control",
  "craft-dialogs",
  "craft-draw",
  "craft-drawingml",
@@ -2531,6 +2532,7 @@ name = "deckcraft-engine"
 version = "0.20.0"
 dependencies = [
  "chrono",
+ "craft-metafile",
  "craft-mime",
  "deckcraft-anim",
  "deckcraft-color",
@@ -2548,6 +2550,7 @@ dependencies = [
  "image",
  "js-sys",
  "log",
+ "memory-stats",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2718,6 +2721,7 @@ version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
+ "craft-i18n",
  "craft-update",
  "craft-wingman",
  "deckcraft-anim",
@@ -2734,9 +2738,11 @@ dependencies = [
  "egui_kittest",
  "image",
  "log",
+ "memory-stats",
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "sys-locale",
  "toml",
  "ttf-parser",
  "web-time",
@@ -2756,6 +2762,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
  "web-sys",
 ]
 
@@ -5139,6 +5146,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "memory-stats"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c73f5c649995a115e1a0220b35e4df0a1294500477f97a91d0660fb5abeb574a"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
