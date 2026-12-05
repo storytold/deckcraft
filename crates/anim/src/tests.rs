@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, TRANSITIONS, TextBuild};
 use deckcraft_model::{
-    AnimClass, AnimStart, Animation, ColorRef, CustomShow, PhType, Placeholder, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody,
+    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Fill, PhType, Placeholder, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody,
     Transition, Xfrm,
 };
 
@@ -188,15 +188,21 @@ fn desaturate_grays_the_text_of_a_placeholder_or_a_shape_with_text() {
     // placeholder holding an empty body.
     let picture = Shape { ph: Some(Placeholder { kind: PhType::Picture, ..Default::default() }), ..shape(4, "Picture") };
     let empty = Shape { ph: Some(Placeholder { kind: PhType::Body, ..Default::default() }), text: Some(TextBody::from_text("")), ..shape(5, "Body") };
-    let animations = [1, 2, 3, 4, 5].map(|id| anim(id, AnimClass::Emphasis, "desaturate", AnimStart::OnClick)).to_vec();
-    let slide = Slide { shapes: vec![title, labelled, plain, picture, empty], animations, ..Default::default() };
+    let red = Rgba::rgb(255, 0, 0);
+    let filled = Shape { fill: Some(Fill::solid(ColorRef::rgb(red))), text: Some(TextBody::from_text("Hi")), ..shape(6, "Red box") };
+    let animations = [1, 2, 3, 4, 5, 6].map(|id| anim(id, AnimClass::Emphasis, "desaturate", AnimStart::OnClick)).to_vec();
+    let slide = Slide { shapes: vec![title, labelled, plain, picture, empty, filled], animations, ..Default::default() };
     let tl = Timeline::new(&slide, W, H);
-    let done = |id| tl.state(ShapeId(id), None, 5, 0.0);
+    let done = |id| tl.state(ShapeId(id), None, 6, 0.0);
     for id in [1, 2] {
         let s = done(id);
         assert!((s.text_desaturation - 1.0).abs() < 1e-9, "shape {id} grays its text: {s:?}");
         assert!(s.tint.is_none(), "shape {id} keeps its fill: {s:?}");
     }
+    // A shape with text and a solid fill of its own grays both.
+    let s = done(6);
+    assert!((s.text_desaturation - 1.0).abs() < 1e-9, "the filled shape grays its text: {s:?}");
+    assert!(s.tint.is_some_and(|c| c != red && c.r == c.g && c.g == c.b), "the filled shape grays its fill: {s:?}");
     // A shape or placeholder with no text still desaturates its fill.
     for id in [3, 4, 5] {
         let s = done(id);
