@@ -140,85 +140,104 @@ fn legend_position(l: &str) -> &'static str {
     }
 }
 
-/// `content.xml` of a chart object `w` by `h` points; `colors` gives each series (or, for pies,
-/// each point) its colour.
-pub fn write(c: &Chart, colors: &dyn Fn(usize) -> Rgba, color_of: &dyn Fn(&ColorRef) -> Rgba, w: f64, h: f64) -> Option<String> {
-    if !writable(c) {
-        return None;
+type Cols<'a> = Vec<(usize, &'a Series, (usize, Option<usize>, Option<usize>))>;
+
+/// One chart object being written.
+struct Writer<'a> {
+    c: &'a Chart,
+    colors: &'a dyn Fn(usize) -> Rgba,
+    color_of: &'a dyn Fn(&ColorRef) -> Rgba,
+    st: Styles,
+    out: String,
+    /// Rows of data (categories or points).
+    n: usize,
+    main: ChartType,
+    main_class: &'static str,
+}
+
+impl Writer<'_> {
+    fn text(size: Option<f64>) -> String {
+        size.map(|s| format!("<style:text-properties fo:font-size=\"{s}pt\"/>")).unwrap_or_default()
     }
-    let main = match c.kind {
-        ChartType::Combo => c.series.first().map(|s| c.series_kind(s)).unwrap_or(ChartType::Column),
-        k => k,
-    };
-    let main_class = class(main)?;
-    let mut st = Styles::default();
-    let text = |size: Option<f64>| size.map(|s| format!("<style:text-properties fo:font-size=\"{s}pt\"/>")).unwrap_or_default();
-    let mut plot = String::new();
-    if matches!(c.kind, ChartType::StackedColumn | ChartType::StackedBar | ChartType::StackedLine | ChartType::StackedArea) {
-        plot.push_str(" chart:stacked=\"true\"");
+
+    fn fill_style(&mut self, f: Rgba) -> String {
+        self.st.get(format!("<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\"/>", hex(f)))
     }
-    if matches!(c.kind, ChartType::PercentColumn | ChartType::PercentBar) {
-        plot.push_str(" chart:percentage=\"true\"");
+
+    fn plot_style(&mut self) -> String {
+        let c = self.c;
+        let mut plot = String::new();
+        if matches!(c.kind, ChartType::StackedColumn | ChartType::StackedBar | ChartType::StackedLine | ChartType::StackedArea) {
+            plot.push_str(" chart:stacked=\"true\"");
+        }
+        if matches!(c.kind, ChartType::PercentColumn | ChartType::PercentBar) {
+            plot.push_str(" chart:percentage=\"true\"");
+        }
+        if matches!(self.main, ChartType::Bar | ChartType::StackedBar | ChartType::PercentBar) {
+            plot.push_str(" chart:vertical=\"true\"");
+        }
+        if self.main_class == "bar" {
+            let _ = write!(plot, " chart:gap-width=\"{:.0}\" chart:overlap=\"{:.0}\"", c.gap_width, c.overlap);
+        }
+        self.st.get(format!("<style:chart-properties chart:series-source=\"columns\"{plot}/>"))
     }
-    if matches!(main, ChartType::Bar | ChartType::StackedBar | ChartType::PercentBar) {
-        plot.push_str(" chart:vertical=\"true\"");
-    }
-    if main_class == "bar" {
-        let _ = write!(plot, " chart:gap-width=\"{:.0}\" chart:overlap=\"{:.0}\"", c.gap_width, c.overlap);
-    }
-    let plot_style = st.get(format!("<style:chart-properties chart:series-source=\"columns\"{plot}/>"));
-    let mut out = String::new();
-    let chart_fill = c.chart_fill.as_ref().and_then(|f| solid(f, color_of));
-    let chart_style = st.get(format!(
-        "<style:graphic-properties draw:stroke=\"none\" draw:fill=\"{}\"{}/>",
-        if chart_fill.is_some() { "solid" } else { "none" },
-        chart_fill.map(|c| format!(" draw:fill-color=\"{}\"", hex(c))).unwrap_or_default()
-    ));
-    let _ = write!(
-        out,
-        "<chart:chart svg:width=\"{}\" svg:height=\"{}\" xlink:href=\".\" xlink:type=\"simple\" chart:class=\"chart:{main_class}\" chart:style-name=\"{chart_style}\">",
-        cm(w),
-        cm(h)
-    );
-    if let Some(t) = c.title.as_deref().filter(|t| !t.is_empty()) {
-        let ts = st.get(text(c.title_size));
-        let _ = write!(out, "<chart:title chart:style-name=\"{ts}\"><text:p>{}</text:p></chart:title>", esc(t));
-    }
-    if let Some(l) = &c.legend {
-        let ls = st.get(text(c.text_size));
-        let _ = write!(out, "<chart:legend chart:legend-position=\"{}\" chart:style-name=\"{ls}\"/>", legend_position(l));
-    }
-    let _ = write!(out, "<chart:plot-area chart:style-name=\"{plot_style}\" chart:data-source-has-labels=\"both\">");
-    let n = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
-    let pie = matches!(main_class, "circle" | "ring");
-    if pie && n > 0 {
+
+    fn head(&mut self, w: f64, h: f64) {
+        let c = self.c;
+        let chart_fill = c.chart_fill.as_ref().and_then(|f| solid(f, self.color_of));
+        let chart_style = self.st.get(format!(
+            "<style:graphic-properties draw:stroke=\"none\" draw:fill=\"{}\"{}/>",
+            if chart_fill.is_some() { "solid" } else { "none" },
+            chart_fill.map(|c| format!(" draw:fill-color=\"{}\"", hex(c))).unwrap_or_default()
+        ));
         let _ = write!(
-            out,
-            "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"><chart:categories table:cell-range-address=\"{}\"/></chart:axis>",
-            range(0, 1, n)
+            self.out,
+            "<chart:chart svg:width=\"{}\" svg:height=\"{}\" xlink:href=\".\" xlink:type=\"simple\" chart:class=\"chart:{}\" chart:style-name=\"{chart_style}\">",
+            cm(w),
+            cm(h),
+            self.main_class
         );
+        if let Some(t) = c.title.as_deref().filter(|t| !t.is_empty()) {
+            let ts = self.st.get(Self::text(c.title_size));
+            let _ = write!(self.out, "<chart:title chart:style-name=\"{ts}\"><text:p>{}</text:p></chart:title>", esc(t));
+        }
+        if let Some(l) = &c.legend {
+            let ls = self.st.get(Self::text(c.text_size));
+            let _ = write!(self.out, "<chart:legend chart:legend-position=\"{}\" chart:style-name=\"{ls}\"/>", legend_position(l));
+        }
     }
-    if !pie {
-        let axis =
-            |st: &mut Styles, extra: String| st.get(format!("<style:chart-properties chart:display-label=\"true\"{extra}/>{}", text(c.text_size)));
-        let xs = axis(&mut st, if c.cat_reversed { " chart:reverse-direction=\"true\"".into() } else { String::new() });
-        let _ = write!(out, "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\" chart:style-name=\"{xs}\">");
+
+    fn axis_style(&mut self, extra: &str) -> String {
+        self.st.get(format!("<style:chart-properties chart:display-label=\"true\"{extra}/>{}", Self::text(self.c.text_size)))
+    }
+
+    fn axes(&mut self) {
+        let (c, n) = (self.c, self.n);
+        if matches!(self.main_class, "circle" | "ring") {
+            // A pie's categories still name its slices.
+            if n > 0 {
+                let _ = write!(
+                    self.out,
+                    "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"><chart:categories table:cell-range-address=\"{}\"/></chart:axis>",
+                    range(0, 1, n)
+                );
+            }
+            return;
+        }
+        let xs = self.axis_style(if c.cat_reversed { " chart:reverse-direction=\"true\"" } else { "" });
+        let _ = write!(self.out, "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\" chart:style-name=\"{xs}\">");
         if let Some(t) = c.axis_titles.0.as_deref().filter(|t| !t.is_empty()) {
-            let _ = write!(out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
+            let _ = write!(self.out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
         }
-        if !matches!(main_class, "scatter" | "bubble") && n > 0 {
-            let _ = write!(out, "<chart:categories table:cell-range-address=\"{}\"/>", range(0, 1, n));
+        if !matches!(self.main_class, "scatter" | "bubble") && n > 0 {
+            let _ = write!(self.out, "<chart:categories table:cell-range-address=\"{}\"/>", range(0, 1, n));
         }
-        out.push_str("</chart:axis>");
+        self.out.push_str("</chart:axis>");
         let mut y = String::new();
-        if let Some(v) = c.y_min.filter(|v| v.is_finite()) {
-            let _ = write!(y, " chart:minimum=\"{v}\"");
-        }
-        if let Some(v) = c.y_max.filter(|v| v.is_finite()) {
-            let _ = write!(y, " chart:maximum=\"{v}\"");
-        }
-        if let Some(v) = c.y_major.filter(|v| v.is_finite() && *v > 0.0) {
-            let _ = write!(y, " chart:interval-major=\"{v}\"");
+        for (k, v) in [("minimum", c.y_min), ("maximum", c.y_max), ("interval-major", c.y_major.filter(|v| *v > 0.0))] {
+            if let Some(v) = v.filter(|v| v.is_finite()) {
+                let _ = write!(y, " chart:{k}=\"{v}\"");
+            }
         }
         if c.y_log_base.is_some() {
             y.push_str(" chart:logarithmic=\"true\"");
@@ -226,36 +245,24 @@ pub fn write(c: &Chart, colors: &dyn Fn(usize) -> Rgba, color_of: &dyn Fn(&Color
         if c.y_hidden {
             y.push_str(" chart:display-label=\"false\"");
         }
-        let ys = axis(&mut st, y);
-        let _ = write!(out, "<chart:axis chart:dimension=\"y\" chart:name=\"primary-y\" chart:style-name=\"{ys}\">");
+        let ys = self.axis_style(&y);
+        let _ = write!(self.out, "<chart:axis chart:dimension=\"y\" chart:name=\"primary-y\" chart:style-name=\"{ys}\">");
         if let Some(t) = c.axis_titles.1.as_deref().filter(|t| !t.is_empty()) {
-            let _ = write!(out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
+            let _ = write!(self.out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
         }
         if c.gridlines {
-            out.push_str("<chart:grid chart:class=\"major\"/>");
+            self.out.push_str("<chart:grid chart:class=\"major\"/>");
         }
         if c.minor_gridlines {
-            out.push_str("<chart:grid chart:class=\"minor\"/>");
+            self.out.push_str("<chart:grid chart:class=\"minor\"/>");
         }
-        out.push_str("</chart:axis>");
+        self.out.push_str("</chart:axis>");
     }
-    // Table columns: categories, then each series' own.
-    let order = if c.kind == ChartType::Stock { stock_order(c.series.len()) } else { (0..c.series.len()).collect() };
-    let mut next = 1;
-    let mut cols: Vec<(usize, &Series, (usize, Option<usize>, Option<usize>))> = Vec::new();
-    for &i in &order {
-        let Some(s) = c.series.get(i) else { continue };
-        let k = class(c.series_kind(s)).unwrap_or(main_class);
-        cols.push((i, s, columns(k, &mut next)));
-    }
-    for (i, s, (vcol, xcol, scol)) in &cols {
-        let kind = c.series_kind(s);
-        let k = class(kind).unwrap_or(main_class);
-        let color = match s.fill.as_ref().and_then(|f| solid(f, color_of)) {
-            Some(col) => col,
-            None => colors(*i),
-        };
-        let line = s.line.as_ref().and_then(|l| l.fill.as_ref().and_then(|f| solid(f, color_of))).unwrap_or(color);
+
+    fn series_style(&mut self, i: usize, s: &Series, kind: ChartType, k: &str) -> String {
+        let c = self.c;
+        let color = s.fill.as_ref().and_then(|f| solid(f, self.color_of)).unwrap_or_else(|| (self.colors)(i));
+        let line = s.line.as_ref().and_then(|l| l.fill.as_ref().and_then(|f| solid(f, self.color_of))).unwrap_or(color);
         let mut props = String::new();
         if matches!(k, "line" | "radar" | "scatter") {
             let symbol = if kind == ChartType::LineMarkers || (k == "scatter" && s.marker.as_deref() != Some("none")) { "automatic" } else { "none" };
@@ -267,121 +274,149 @@ pub fn write(c: &Chart, colors: &dyn Fn(usize) -> Rgba, color_of: &dyn Fn(&Color
         if c.series_data_labels(s) {
             props.push_str(" chart:data-label-number=\"value\"");
         }
-        let ss = st.get(format!(
+        self.st.get(format!(
             "<style:chart-properties{props}/><style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\" svg:stroke-color=\"{}\"/>",
             hex(color),
             hex(line)
-        ));
-        let attached = if c.on_secondary(s) { "secondary-y" } else { "primary-y" };
-        // A doughnut's rings are pie series.
-        let k = if k == "ring" { "circle" } else { k };
-        let _ = write!(
-            out,
-            "<chart:series chart:style-name=\"{ss}\" chart:values-cell-range-address=\"{}\" chart:label-cell-address=\"local-table.${}$1\" chart:class=\"chart:{k}\" chart:attached-axis=\"{attached}\">",
-            range(*vcol, 1, n.max(1)),
-            col(*vcol)
-        );
-        match k {
-            "bubble" => {
-                if let (Some(x), Some(y)) = (xcol, scol) {
-                    // The y values, then the x values.
-                    let _ = write!(
-                        out,
-                        "<chart:domain table:cell-range-address=\"{}\"/><chart:domain table:cell-range-address=\"{}\"/>",
-                        range(*y, 1, n.max(1)),
-                        range(*x, 1, n.max(1))
-                    );
-                }
-            }
-            "scatter" => {
-                if let Some(x) = xcol {
-                    let _ = write!(out, "<chart:domain table:cell-range-address=\"{}\"/>", range(*x, 1, n.max(1)));
-                }
-            }
-            _ => {}
-        }
-        if pie || c.vary_colors && cols.len() == 1 {
+        ))
+    }
+
+    fn points(&mut self, s: &Series, every: bool) {
+        let n = self.n;
+        if every {
             for p in 0..n {
-                let f = s.point_fills.iter().find(|(at, _)| *at == p).and_then(|(_, f)| solid(f, color_of)).unwrap_or_else(|| colors(p));
-                let ps = st.get(format!("<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\"/>", hex(f)));
-                let _ = write!(out, "<chart:data-point chart:style-name=\"{ps}\"/>");
+                let f = s.point_fills.iter().find(|(at, _)| *at == p).and_then(|(_, f)| solid(f, self.color_of)).unwrap_or_else(|| (self.colors)(p));
+                let ps = self.fill_style(f);
+                let _ = write!(self.out, "<chart:data-point chart:style-name=\"{ps}\"/>");
             }
-        } else {
-            let mut p = 0;
-            for (at, f) in s.point_fills.iter().filter(|(at, _)| *at < n) {
-                let Some(f) = solid(f, color_of) else { continue };
-                if *at > p {
-                    let _ = write!(out, "<chart:data-point chart:repeated=\"{}\"/>", at - p);
+            return;
+        }
+        let mut p = 0;
+        for (at, f) in s.point_fills.iter().filter(|(at, _)| *at < n) {
+            let Some(f) = solid(f, self.color_of) else { continue };
+            if *at > p {
+                let _ = write!(self.out, "<chart:data-point chart:repeated=\"{}\"/>", at - p);
+            }
+            let ps = self.fill_style(f);
+            let _ = write!(self.out, "<chart:data-point chart:style-name=\"{ps}\"/>");
+            p = at + 1;
+        }
+    }
+
+    fn series(&mut self, cols: &Cols) {
+        let (c, rows) = (self.c, self.n.max(1));
+        let pie = matches!(self.main_class, "circle" | "ring");
+        for (i, s, (vcol, xcol, scol)) in cols {
+            let kind = c.series_kind(s);
+            let k = class(kind).unwrap_or(self.main_class);
+            let ss = self.series_style(*i, s, kind, k);
+            let attached = if c.on_secondary(s) { "secondary-y" } else { "primary-y" };
+            // A doughnut's rings are pie series.
+            let k = if k == "ring" { "circle" } else { k };
+            let _ = write!(
+                self.out,
+                "<chart:series chart:style-name=\"{ss}\" chart:values-cell-range-address=\"{}\" chart:label-cell-address=\"local-table.${}$1\" chart:class=\"chart:{k}\" chart:attached-axis=\"{attached}\">",
+                range(*vcol, 1, rows),
+                col(*vcol)
+            );
+            // Bubbles: the y values, then the x values; scatter: the x values.
+            let domains: Vec<usize> = match k {
+                "bubble" => scol.iter().chain(xcol.iter()).copied().collect(),
+                "scatter" => xcol.iter().copied().collect(),
+                _ => vec![],
+            };
+            for d in domains {
+                let _ = write!(self.out, "<chart:domain table:cell-range-address=\"{}\"/>", range(d, 1, rows));
+            }
+            self.points(s, pie || c.vary_colors && cols.len() == 1);
+            self.out.push_str("</chart:series>");
+        }
+        if c.kind == ChartType::Stock {
+            self.out.push_str("<chart:stock-gain-marker/><chart:stock-loss-marker/><chart:stock-range-line/>");
+        }
+        let ws = match c.plot_fill.as_ref().and_then(|f| solid(f, self.color_of)) {
+            Some(f) => self.fill_style(f),
+            None => self.st.get("<style:graphic-properties draw:stroke=\"none\" draw:fill=\"none\"/>".into()),
+        };
+        let _ = write!(self.out, "<chart:wall chart:style-name=\"{ws}\"/>");
+    }
+
+    /// The data, one row per category: categories, then each series' columns.
+    fn table(&mut self, cols: &Cols, width: usize) {
+        let n = self.n;
+        let mut grid = vec![vec![String::from("<table:table-cell/>"); width]; n + 1];
+        for (i, cat) in self.c.categories.iter().enumerate().take(n) {
+            grid[i + 1][0] = text_cell(cat);
+        }
+        for (_, s, (vcol, xcol, scol)) in cols {
+            grid[0][*vcol] = text_cell(&s.name);
+            for (r, row) in grid.iter_mut().skip(1).enumerate() {
+                let value = s.values.get(r).copied().flatten();
+                // Bubbles without sizes are all one size.
+                let size = if s.sizes.is_empty() { Some(1.0) } else { s.sizes.get(r).copied().flatten() };
+                row[*vcol] = number(if scol.is_some() { size } else { value });
+                if let Some(x) = xcol {
+                    row[*x] = number(s.x_values.get(r).copied().flatten());
                 }
-                let ps = st.get(format!("<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\"/>", hex(f)));
-                let _ = write!(out, "<chart:data-point chart:style-name=\"{ps}\"/>");
-                p = at + 1;
+                if let Some(y) = scol {
+                    row[*y] = number(value);
+                }
             }
         }
-        out.push_str("</chart:series>");
-    }
-    if c.kind == ChartType::Stock {
-        out.push_str("<chart:stock-gain-marker/><chart:stock-loss-marker/><chart:stock-range-line/>");
-    }
-    if let Some(f) = c.plot_fill.as_ref().and_then(|f| solid(f, color_of)) {
-        let ws = st.get(format!("<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\"/>", hex(f)));
-        let _ = write!(out, "<chart:wall chart:style-name=\"{ws}\"/>");
-    } else {
-        let ws = st.get("<style:graphic-properties draw:stroke=\"none\" draw:fill=\"none\"/>".into());
-        let _ = write!(out, "<chart:wall chart:style-name=\"{ws}\"/>");
-    }
-    out.push_str("</chart:plot-area>");
-    // The data, one row per category.
-    let width = next;
-    let mut grid = vec![vec![String::from("<table:table-cell/>"); width]; n + 1];
-    for (i, cat) in c.categories.iter().enumerate().take(n) {
-        if let Some(row) = grid.get_mut(i + 1) {
-            row[0] = text_cell(cat);
+        self.out.push_str("<table:table table:name=\"local-table\"><table:table-header-columns><table:table-column/></table:table-header-columns>");
+        let _ = write!(
+            self.out,
+            "<table:table-columns><table:table-column table:number-columns-repeated=\"{}\"/></table:table-columns>",
+            width.saturating_sub(1).max(1)
+        );
+        for (r, row) in grid.iter().enumerate() {
+            self.out.push_str(match r {
+                0 => "<table:table-header-rows><table:table-row>",
+                1 => "<table:table-rows><table:table-row>",
+                _ => "<table:table-row>",
+            });
+            row.iter().for_each(|cell| self.out.push_str(cell));
+            self.out.push_str(if r == 0 { "</table:table-row></table:table-header-rows>" } else { "</table:table-row>" });
         }
-    }
-    for (_, s, (vcol, xcol, scol)) in &cols {
-        grid[0][*vcol] = text_cell(&s.name);
-        for r in 0..n {
-            let row = &mut grid[r + 1];
-            // Bubbles without sizes are all one size.
-            let size = if s.sizes.is_empty() { Some(1.0) } else { s.sizes.get(r).copied().flatten() };
-            row[*vcol] = number(if scol.is_some() { size } else { s.values.get(r).copied().flatten() });
-            if let Some(x) = xcol {
-                row[*x] = number(s.x_values.get(r).copied().flatten());
-            }
-            if let Some(y) = scol {
-                row[*y] = number(s.values.get(r).copied().flatten());
-            }
+        if grid.len() > 1 {
+            self.out.push_str("</table:table-rows>");
         }
+        self.out.push_str("</table:table>");
     }
-    out.push_str("<table:table table:name=\"local-table\"><table:table-header-columns><table:table-column/></table:table-header-columns>");
-    let _ = write!(
-        out,
-        "<table:table-columns><table:table-column table:number-columns-repeated=\"{}\"/></table:table-columns>",
-        width.saturating_sub(1).max(1)
-    );
-    for (r, row) in grid.iter().enumerate() {
-        if r == 0 {
-            out.push_str("<table:table-header-rows>");
-        } else if r == 1 {
-            out.push_str("<table:table-rows>");
-        }
-        out.push_str("<table:table-row>");
-        for cell in row {
-            out.push_str(cell);
-        }
-        out.push_str("</table:table-row>");
-        if r == 0 {
-            out.push_str("</table:table-header-rows>");
-        }
+}
+
+/// `content.xml` of a chart object `w` by `h` points; `colors` gives each series (or, for pies,
+/// each point) its colour.
+pub fn write(c: &Chart, colors: &dyn Fn(usize) -> Rgba, color_of: &dyn Fn(&ColorRef) -> Rgba, w: f64, h: f64) -> Option<String> {
+    if !writable(c) {
+        return None;
     }
-    if grid.len() > 1 {
-        out.push_str("</table:table-rows>");
+    let main = match c.kind {
+        ChartType::Combo => c.series.first().map(|s| c.series_kind(s)).unwrap_or(ChartType::Column),
+        k => k,
+    };
+    let main_class = class(main)?;
+    let n = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
+    let mut wr = Writer { c, colors, color_of, st: Styles::default(), out: String::new(), n, main, main_class };
+    let plot_style = wr.plot_style();
+    wr.head(w, h);
+    let _ = write!(wr.out, "<chart:plot-area chart:style-name=\"{plot_style}\" chart:data-source-has-labels=\"both\">");
+    wr.axes();
+    let order = if c.kind == ChartType::Stock { stock_order(c.series.len()) } else { (0..c.series.len()).collect() };
+    let mut next = 1;
+    let mut cols: Cols = Vec::new();
+    for &i in &order {
+        let Some(s) = c.series.get(i) else { continue };
+        let k = class(c.series_kind(s)).unwrap_or(main_class);
+        cols.push((i, s, columns(k, &mut next)));
     }
-    out.push_str("</table:table></chart:chart>");
+    wr.series(&cols);
+    wr.out.push_str("</chart:plot-area>");
+    wr.table(&cols, next);
+    wr.out.push_str("</chart:chart>");
     Some(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" office:version=\"1.3\"><office:automatic-styles>{}</office:automatic-styles><office:body><office:chart>{out}</office:chart></office:body></office:document-content>",
-        st.xml
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" office:version=\"1.3\"><office:automatic-styles>{}</office:automatic-styles><office:body><office:chart>{}</office:chart></office:body></office:document-content>",
+        wr.st.xml, wr.out
     ))
 }
 
