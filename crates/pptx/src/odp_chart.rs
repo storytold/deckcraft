@@ -273,6 +273,8 @@ pub fn write(c: &Chart, colors: &dyn Fn(usize) -> Rgba, color_of: &dyn Fn(&Color
             hex(line)
         ));
         let attached = if c.on_secondary(s) { "secondary-y" } else { "primary-y" };
+        // A doughnut's rings are pie series.
+        let k = if k == "ring" { "circle" } else { k };
         let _ = write!(
             out,
             "<chart:series chart:style-name=\"{ss}\" chart:values-cell-range-address=\"{}\" chart:label-cell-address=\"local-table.${}$1\" chart:class=\"chart:{k}\" chart:attached-axis=\"{attached}\">",
@@ -565,6 +567,7 @@ pub fn read(doc: &El) -> Option<Chart> {
     let mut kinds = Vec::new();
     for s in plot.iter().flat_map(|p| p.children_named("series")).take(255) {
         let own = s.attr("class").map(|k| k.rsplit(':').next().unwrap_or(k).to_string()).unwrap_or_else(|| class.to_string());
+        let own = if class == "ring" && own == "circle" { "ring".to_string() } else { own };
         let vals = s.attr("values-cell-range-address").map(values).unwrap_or_default();
         let domains: Vec<Vec<Option<f64>>> = s
             .children_named("domain")
