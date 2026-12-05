@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, TRANSITIONS, TextBuild};
 use deckcraft_model::{
-    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody, Transition, Xfrm,
+    AnimClass, AnimStart, Animation, ColorRef, CustomShow, PhType, Placeholder, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody,
+    Transition, Xfrm,
 };
 
 use crate::{
@@ -169,6 +170,39 @@ fn color_emphasis_tints() {
     a.color = Some(ColorRef::rgb(Rgba::rgb(255, 0, 0)));
     let tl = Timeline::new(&slide_with(vec![a]), W, H);
     assert_eq!(tl.state(ShapeId(1), None, 1, 0.0).tint, Some(Rgba::rgb(255, 0, 0)));
+}
+
+#[test]
+fn desaturate_grays_the_text_of_a_placeholder_or_a_shape_with_text() {
+    // #2740: text outside a `txBox` (a title placeholder, an autoshape with text) desaturates that
+    // text; the fill branch used to tint it instead, painting a gray box behind a placeholder that
+    // has no fill.
+    let title = Shape {
+        ph: Some(Placeholder { kind: PhType::Title, ..Default::default() }),
+        text: Some(TextBody::from_text("Title")),
+        ..shape(1, "Title 1")
+    };
+    let labelled = Shape { text: Some(TextBody::from_text("Hi")), ..shape(2, "Box") };
+    let plain = shape(3, "Plain");
+    // Placeholders with nothing to gray: a picture placeholder with no body at all and a body
+    // placeholder holding an empty body.
+    let picture = Shape { ph: Some(Placeholder { kind: PhType::Picture, ..Default::default() }), ..shape(4, "Picture") };
+    let empty = Shape { ph: Some(Placeholder { kind: PhType::Body, ..Default::default() }), text: Some(TextBody::from_text("")), ..shape(5, "Body") };
+    let animations = [1, 2, 3, 4, 5].map(|id| anim(id, AnimClass::Emphasis, "desaturate", AnimStart::OnClick)).to_vec();
+    let slide = Slide { shapes: vec![title, labelled, plain, picture, empty], animations, ..Default::default() };
+    let tl = Timeline::new(&slide, W, H);
+    let done = |id| tl.state(ShapeId(id), None, 5, 0.0);
+    for id in [1, 2] {
+        let s = done(id);
+        assert!((s.text_desaturation - 1.0).abs() < 1e-9, "shape {id} grays its text: {s:?}");
+        assert!(s.tint.is_none(), "shape {id} keeps its fill: {s:?}");
+    }
+    // A shape or placeholder with no text still desaturates its fill.
+    for id in [3, 4, 5] {
+        let s = done(id);
+        assert_eq!(s.text_desaturation, 0.0, "shape {id} has no text to gray: {s:?}");
+        assert!(s.tint.is_some(), "shape {id} with no text desaturates its fill: {s:?}");
+    }
 }
 
 #[test]
