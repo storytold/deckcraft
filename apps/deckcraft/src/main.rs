@@ -380,7 +380,11 @@ fn main() -> eframe::Result {
     };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let backend = Backend::from_env();
-    let decision = decide_for(PREFIX, backend, if cfg!(target_os = "macos") { TitleBarPref::Integrated } else { TitleBarPref::System });
+    // The shell's bar carries the window controls (Adwaita/Breeze/Windows families) wherever the
+    // desktop has no reliable frame, and the "Use system title bar" setting and `DECKCRAFT_TITLEBAR`
+    // can still ask for the desktop's own frame; GNOME/Wayland has none, which left the window
+    // undecorated and without usable controls (#113).
+    let decision = decide_for(PREFIX, backend, TitleBarPref::Integrated);
     let spec = AppSpec::new(
         deckcraft_ui_egui::os_window::app_id(),
         deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
