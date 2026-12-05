@@ -260,6 +260,8 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     // them before content's styles are added.
     // Each master page becomes a master with one layout of its name.
     let mut master_layouts: HashMap<String, deckcraft_model::LayoutId> = HashMap::new();
+    // Each master page's slide number, footer and date frames, shown on the slides that ask.
+    let mut master_fields: HashMap<String, Vec<Shape>> = HashMap::new();
     let mut masters = Vec::new();
     if let Some(ms) = styles_doc.as_ref().and_then(|d| d.root.child("master-styles")) {
         for mp in ms.children_named("master-page").take(MAX_MASTERS) {
@@ -267,13 +269,17 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
             let (Some(base_master), Some(base)) = (p.masters.first().cloned(), p.layout(layout).map(|(_, l)| l.clone())) else { break };
             let mut shapes = Vec::new();
             let mut areas = Vec::new();
+            let mut fields = Vec::new();
             for el in mp.elements() {
                 match el.attr("class") {
                     None if !el.is("notes") => shapes_of(&mut cx, &mut p, el, &mut shapes, 0),
                     Some("title" | "outline" | "subtitle") => shapes_of(&mut cx, &mut p, el, &mut areas, 0),
+                    Some("page-number" | "footer" | "date-time") => shapes_of(&mut cx, &mut p, el, &mut fields, 0),
                     _ => {}
                 }
             }
+            master_fields.insert(name.to_string(), fields.clone());
+            areas.extend(fields);
             // The layout's placeholders are copies of the master's title and text areas.
             let mut copies = Vec::new();
             for a in &areas {
@@ -347,6 +353,8 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
                 shapes_of(&mut cx, &mut p, el, &mut slide.shapes, 0);
             }
         }
+        let fields = page.attr("master-page-name").and_then(|m| master_fields.get(m)).map(Vec::as_slice).unwrap_or_default();
+        slide_fields(&cx, &mut p, pres, page, fields, &mut slide.shapes);
         if let Some(root) = page.children_named("par").find(|e| e.attr("node-type") == Some("timing-root")) {
             slide.animations = animations(&cx, root);
             crate::fold_paragraph_builds(&mut slide);
@@ -858,6 +866,38 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
         }
     }
     out.push(sh);
+}
+
+/// The master's slide number, footer and date frames the page shows (`presentation:display-*`,
+/// true unless set false), copied onto the slide with the page's footer and fixed date text.
+fn slide_fields(cx: &Ctx, p: &mut Presentation, pres: &El, page: &El, fields: &[Shape], out: &mut Vec<Shape>) {
+    use deckcraft_model::PhType;
+    let decl = |tag: &str, name: Option<&str>| {
+        let d = pres.children_named(tag).find(|d| name.is_some() && d.attr("name") == name)?;
+        (d.attr("source") != Some("current-date")).then(|| d.text()).filter(|t| !t.trim().is_empty())
+    };
+    for f in fields {
+        let (key, text) = match f.ph.as_ref().map(|ph| ph.kind) {
+            Some(PhType::SlideNum) => ("display-page-number", None),
+            Some(PhType::Footer) => ("display-footer", decl("footer-decl", page.attr("use-footer-name"))),
+            Some(PhType::Date) => ("display-date-time", decl("date-time-decl", page.attr("use-date-time-name"))),
+            _ => continue,
+        };
+        if cx.styles.get("drawing-page", page.attr("style-name"), key).as_deref() == Some("false") {
+            continue;
+        }
+        let Some(id) = p.alloc_id().map(ShapeId) else { return };
+        let mut sh = Shape { id, ..f.clone() };
+        if let (Some(t), Some(body)) = (text, sh.text.as_mut()) {
+            let props = body.paragraphs.first().and_then(|q| q.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
+            let mut para = body.paragraphs.first().cloned().unwrap_or_default();
+            para.runs = vec![Run { text: t, props, kind: RunKind::Text }];
+            body.paragraphs = vec![para];
+        }
+        if sh.text.as_ref().is_some_and(|t| !t.text().trim().is_empty()) {
+            out.push(sh);
+        }
+    }
 }
 
 /// A plain hyperlink for `action`.

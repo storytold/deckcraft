@@ -16,7 +16,7 @@ const NS: &str = r##"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:
 
 fn odp() -> Vec<u8> {
     let styles = format!(
-        r##"<?xml version="1.0"?><office:document-styles {NS}><office:styles><draw:gradient draw:name="G1" draw:style="linear" draw:start-color="#000000" draw:end-color="#ffffff" draw:angle="0" draw:border="0%"/><draw:gradient draw:name="G2" draw:style="radial" draw:cx="50%" draw:cy="50%" draw:start-color="#000000" draw:end-color="#ffffff" draw:border="0%"/><draw:fill-image draw:name="Img1" xlink:href="Pictures/a.png"/></office:styles><office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:page-width="28cm" fo:page-height="15.75cm"/></style:page-layout><style:style style:name="Mdp1" style:family="drawing-page"><style:drawing-page-properties draw:fill="solid" draw:fill-color="#003366"/></style:style><style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#ffcc00"/></style:style></office:automatic-styles><office:master-styles><style:master-page style:name="Dark" style:display-name="Dark Blue" draw:style-name="Mdp1"><draw:rect draw:style-name="gr1" svg:x="0cm" svg:y="15cm" svg:width="28cm" svg:height="0.75cm"/><draw:frame presentation:class="title" presentation:placeholder="true" svg:x="1cm" svg:y="1cm" svg:width="20cm" svg:height="3cm"/></style:master-page></office:master-styles></office:document-styles>"##
+        r##"<?xml version="1.0"?><office:document-styles {NS}><office:styles><draw:gradient draw:name="G1" draw:style="linear" draw:start-color="#000000" draw:end-color="#ffffff" draw:angle="0" draw:border="0%"/><draw:gradient draw:name="G2" draw:style="radial" draw:cx="50%" draw:cy="50%" draw:start-color="#000000" draw:end-color="#ffffff" draw:border="0%"/><draw:fill-image draw:name="Img1" xlink:href="Pictures/a.png"/></office:styles><office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:page-width="28cm" fo:page-height="15.75cm"/></style:page-layout><style:style style:name="Mdp1" style:family="drawing-page"><style:drawing-page-properties draw:fill="solid" draw:fill-color="#003366"/></style:style><style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#ffcc00"/></style:style></office:automatic-styles><office:master-styles><style:master-page style:name="Dark" style:display-name="Dark Blue" draw:style-name="Mdp1"><draw:rect draw:style-name="gr1" svg:x="0cm" svg:y="15cm" svg:width="28cm" svg:height="0.75cm"/><draw:frame presentation:class="title" presentation:placeholder="true" svg:x="1cm" svg:y="1cm" svg:width="20cm" svg:height="3cm"/><draw:frame presentation:class="page-number" svg:x="24cm" svg:y="14cm" svg:width="3cm" svg:height="1cm"><draw:text-box><text:p><text:page-number>&lt;number&gt;</text:page-number></text:p></draw:text-box></draw:frame><draw:frame presentation:class="footer" svg:x="10cm" svg:y="14cm" svg:width="8cm" svg:height="1cm"><draw:text-box><text:p><presentation:footer/></text:p></draw:text-box></draw:frame></style:master-page></office:master-styles></office:document-styles>"##
     );
     let content = format!(
         r##"<?xml version="1.0"?><office:document-content {NS}><office:automatic-styles>
@@ -28,7 +28,8 @@ fn odp() -> Vec<u8> {
 <style:style style:name="ce1" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#cccccc"/></style:style>
 <style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
 </office:automatic-styles><office:body><office:presentation>
-<draw:page draw:name="One" draw:master-page-name="Dark">
+<presentation:footer-decl presentation:name="ftr1">Plugfest notes</presentation:footer-decl>
+<draw:page draw:name="One" draw:master-page-name="Dark" presentation:use-footer-name="ftr1">
 <draw:frame svg:x="1cm" svg:y="10cm" svg:width="12cm" svg:height="3cm"><table:table><table:table-column table:style-name="co1" table:number-columns-repeated="3"/><table:table-row><table:table-cell table:style-name="ce1" table:number-columns-spanned="2"><text:p>Wide</text:p></table:table-cell><table:covered-table-cell/><table:table-cell table:number-rows-spanned="2"><text:p>Tall</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell><table:covered-table-cell/></table:table-row></table:table></draw:frame>
 <draw:frame presentation:class="title" svg:x="1cm" svg:y="1cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p>Hello <text:span text:style-name="T1">ODP</text:span></text:p></draw:text-box></draw:frame>
 <draw:custom-shape draw:style-name="gr1" svg:width="4cm" svg:height="2cm" draw:transform="rotate (1.5707963267949) translate (5cm 8cm)"><draw:enhanced-geometry draw:type="ellipse"/></draw:custom-shape>
@@ -145,7 +146,7 @@ fn saves_imported_odp_as_pptx() {
     let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).expect("export")).expect("reimport");
     let (_, lay) = back.layout(back.slides[0].layout).expect("layout");
     assert_eq!(lay.name, "Dark Blue");
-    assert_eq!(lay.shapes.len(), 1);
+    assert!(lay.shapes.iter().any(|s| s.ph.as_ref().is_some_and(|ph| ph.kind == deckcraft_model::PhType::Title)));
     assert!(back.slides[0].shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Table(_))));
 }
 
@@ -519,4 +520,16 @@ fn click_actions_triggers_and_sounds_round_trip() {
     let t = s.transition.as_ref().expect("transition");
     assert!(t.sound.is_some() && t.sound_loop, "{t:?}");
     assert_eq!(back.custom_shows.first().map(|c| c.slides.clone()), Some(vec![back.slides[2].id]));
+}
+
+#[test]
+fn slides_show_their_master_page_number_and_footer() {
+    use deckcraft_model::PhType;
+    let p = imported();
+    let kinds: Vec<_> = p.slides[0].shapes.iter().filter_map(|s| s.ph.as_ref().map(|ph| ph.kind)).collect();
+    assert!(kinds.contains(&PhType::SlideNum), "{kinds:?}");
+    let footer = p.slides[0].shapes.iter().find(|s| s.ph.as_ref().is_some_and(|ph| ph.kind == PhType::Footer)).expect("footer");
+    assert_eq!(footer.text.as_ref().map(|t| t.text()), Some("Plugfest notes".into()));
+    let xml = content_of(&deckcraft_pptx::odp_write::export_odp(&p).expect("export"));
+    assert!(xml.contains("<text:page-number>"), "slide number field kept");
 }

@@ -763,7 +763,14 @@ fn paragraph(o: &mut Out, ctx: &Ctx, shape: &Shape, p: &Paragraph, index: usize,
         if let Some(u) = &link {
             let _ = write!(w, "<text:a xlink:type=\"simple\" xlink:href=\"{}\">", esc_attr(u));
         }
-        push_text(w, &r.text);
+        match &r.kind {
+            RunKind::Field { field } if field == "slidenum" => {
+                w.push_str("<text:page-number>");
+                push_text(w, &r.text);
+                w.push_str("</text:page-number>");
+            }
+            _ => push_text(w, &r.text),
+        }
         if link.is_some() {
             w.push_str("</text:a>");
         }
