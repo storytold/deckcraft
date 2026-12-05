@@ -226,7 +226,11 @@ fn catalog() -> &'static [Entry] {
                 };
                 let params = parse_params(doc).ok()?;
                 let alternatives = params.iter().any(|p| p.or || p.object > 0);
-                let any_of = value_groups(&params);
+                let mut any_of = value_groups(&params);
+                if spec.id == "shape.sizePosition" {
+                    // The engine opens a modal without geometry, even when ids or lockAspect are supplied.
+                    any_of.push(vec!["x", "y", "w", "h", "rot", "scaleW", "scaleH"]);
+                }
                 let mut fields = serde_json::Map::new();
                 let mut required = Vec::new();
                 let mut keys = Vec::new();
@@ -291,14 +295,7 @@ pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> 
     if obj.is_empty()
         && matches!(
             e.spec.id,
-            "format.fontDialog"
-                | "format.paragraphDialog"
-                | "format.columns"
-                | "format.tabs"
-                | "shape.sizePosition"
-                | "design.colors"
-                | "design.fonts"
-                | "insert.dateTime"
+            "format.fontDialog" | "format.paragraphDialog" | "format.columns" | "format.tabs" | "design.colors" | "design.fonts" | "insert.dateTime"
         )
     {
         return Err(format!("Supply explicit settings: {}", e.spec.params));
@@ -311,6 +308,15 @@ pub(super) fn command(name: &str, args: &Value) -> Result<&'static str, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn size_position_requires_geometry_instead_of_opening_a_dialog() {
+        for args in [json!({}), json!({"ids":[1]}), json!({"lockAspect":true}), json!({"ids":[1],"lockAspect":true})] {
+            assert!(command("shape_sizePosition", &args).is_err(), "{args}");
+        }
+        for key in ["x", "y", "w", "h", "rot", "scaleW", "scaleH"] {
+            assert_eq!(command("shape_sizePosition", &json!({"ids":[1],(key):25})), Ok("shape.sizePosition"), "{key}");
+        }
+    }
     #[test]
     fn engine_style_controls_keep_their_native_value_types() {
         for value in [json!(null), json!(8.5)] {
