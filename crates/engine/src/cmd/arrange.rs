@@ -1,5 +1,8 @@
 //! Arrange: order, group, align, distribute, rotate and flip.
 
+// @rcmola 2026-11-29 (#2453): `arrange.reorder` keeps its `ids` in a set.
+use std::collections::BTreeSet;
+
 use deckcraft_geom::{Point, Rect, Xfrm};
 use deckcraft_model::{Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
@@ -34,7 +37,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reorder Objects",
             ["Arrange"],
             None,
-            "{id, index: position among its siblings (0 = back; a group's child stays in its group)} → {index}",
+            // @rcmola 2026-11-29 (#2453): documents `ids`, the multi-object drag of the Selection pane.
+            "{id | ids: siblings moved as one block that keeps their order (ids wins over id), index: position among the siblings (0 = back; a group's child stays in its group)} → {index}",
             has_slide,
             reorder
         ),
@@ -142,30 +146,71 @@ fn order_list(list: &mut Vec<Shape>, ids: &[ShapeId], how: i32) {
     }
 }
 
-/// Move one shape to `index` among its siblings (0 = back): the Selection pane's drag and drop.
+/// Move shapes to `index` among their siblings (0 = back): the Selection pane's drag and drop.
 /// A shape stays in the list that holds it, so a group's child stays in its group.
+// @rcmola 2026-11-29 (#2453): `ids` moves several siblings as one block that keeps their
+// relative order, in one undo step, so dragging a multi-row selection moves all of it; `index`
+// is where the block's back-most member lands among the siblings left once the block is lifted
+// out (for one `id` that is the same as before).
 fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = id_param(p, "id", "arrange.reorder")?.ok_or_else(|| bad("arrange.reorder", "missing `id`"))?;
-    let to = usize_param(p, "index").ok_or_else(|| bad("arrange.reorder", "missing `index`"))?;
+    const CMD: &str = "arrange.reorder";
+    let ids = reorder_ids(p)?;
+    let to = usize_param(p, "index").ok_or_else(|| bad(CMD, "missing `index`"))?;
+    let first = *ids.first().ok_or_else(|| bad(CMD, "missing `id`"))?;
     let st = s.doc()?;
-    let siblings: &[Shape] = match deckcraft_model::parent_of(st.shapes(), id) {
-        None => return Err(bad("arrange.reorder", "no such shape")),
-        Some(None) => st.shapes(),
-        Some(Some(g)) => st.shape(g).map(Shape::children).unwrap_or(&[]),
-    };
-    let from = siblings.iter().position(|x| x.id == id).ok_or_else(|| bad("arrange.reorder", "no such shape"))?;
-    if from == to.min(siblings.len().saturating_sub(1)) {
-        return Ok(json!({"index": from}));
+    let parent = deckcraft_model::parent_of(st.shapes(), first).ok_or_else(|| bad(CMD, "no such shape"))?;
+    // @rcmola 2026-11-29 (#2453): a block lives in one list; mixing parents would have to pull a
+    // child out of its group, which reorder never does, so it is refused before anything changes.
+    for id in &ids {
+        match deckcraft_model::parent_of(st.shapes(), *id) {
+            None => return Err(bad(CMD, "no such shape")),
+            Some(q) if q != parent => return Err(bad(CMD, "`ids` must be siblings: objects in the same group, or all at the top level")),
+            Some(_) => {}
+        }
     }
+    let siblings: &[Shape] = match parent {
+        None => st.shapes(),
+        Some(g) => st.shape(g).map(Shape::children).unwrap_or(&[]),
+    };
+    // @rcmola 2026-11-29 (#2453): work out the new order first, so a drop that changes nothing
+    // (the block already sits there) leaves no undo step, as a single-object drop did.
+    let before: Vec<ShapeId> = siblings.iter().map(|x| x.id).collect();
+    let (moved, mut after): (Vec<ShapeId>, Vec<ShapeId>) = before.iter().partition(|x| ids.contains(x));
+    let at = to.min(after.len());
+    after.splice(at..at, moved);
+    if after == before {
+        return Ok(json!({"index": at}));
+    }
+    // @rcmola 2026-11-29 (#2453): the same lift-and-splice on the real list, in one edit, so the
+    // whole block is one undo step.
     s.edit(|doc, sel| {
-        let tree = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.reorder", "no slide"))?;
-        let list = deckcraft_model::sibling_list_mut(tree, id).ok_or_else(|| bad("arrange.reorder", "no such shape"))?;
-        let i = list.iter().position(|x| x.id == id).ok_or_else(|| bad("arrange.reorder", "no such shape"))?;
-        let sh = list.remove(i);
-        let at = to.min(list.len());
-        list.insert(at, sh);
+        let tree = crate::shapes_mut(doc, sel).ok_or_else(|| bad(CMD, "no slide"))?;
+        let list = deckcraft_model::sibling_list_mut(tree, first).ok_or_else(|| bad(CMD, "no such shape"))?;
+        let (moved, mut rest): (Vec<Shape>, Vec<Shape>) = list.drain(..).partition(|x| ids.contains(&x.id));
+        let at = to.min(rest.len());
+        rest.splice(at..at, moved);
+        *list = rest;
         Ok(json!({"index": at}))
     })
+}
+
+/// The shapes `arrange.reorder` moves: `ids` when given (then `id` is ignored), else `id`.
+// @rcmola 2026-11-29 (#2453): a bad entry in `ids` is an error rather than skipped, so a drop
+// never silently moves only part of what was asked for. A set drops repeats, so a hostile list of
+// a million copies of one id costs one tree walk, not a million.
+fn reorder_ids(p: &Value) -> Result<BTreeSet<ShapeId>> {
+    const CMD: &str = "arrange.reorder";
+    match p.get("ids") {
+        None | Some(Value::Null) => Ok(id_param(p, "id", CMD)?.into_iter().collect()),
+        Some(Value::Array(a)) if a.is_empty() => Err(bad(CMD, "`ids` is empty")),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_u64().and_then(|v| u32::try_from(v).ok()).map(ShapeId).ok_or_else(|| bad(CMD, format!("`ids` has an invalid shape id: {v}")))
+            })
+            .collect(),
+        Some(v) => Err(bad(CMD, format!("`ids` is not a list of shape ids: {v}"))),
+    }
 }
 
 /// Bounds of shapes (rotation included).
