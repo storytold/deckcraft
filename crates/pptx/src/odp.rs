@@ -36,7 +36,10 @@ fn is_presentation_mime(m: &str) -> bool {
 /// Is this an OpenDocument presentation or template, packaged (`.odp`, `.otp`) or flat (`.fodp`)?
 pub fn sniff(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"PK") {
-        return Package::open(bytes, &LIMITS).ok().and_then(|mut z| z.mimetype()).is_some_and(|m| is_presentation_mime(m.trim()));
+        let Ok(mut z) = Package::open(bytes, &LIMITS) else { return false };
+        // Old packages may lack `mimetype`; the manifest's root entry names the type then.
+        let mime = z.mimetype().or_else(|| z.manifest().entries.into_iter().find(|e| e.path == "/").map(|e| e.media_type));
+        return mime.is_some_and(|m| is_presentation_mime(m.trim()));
     }
     flat_mime(bytes).is_some_and(is_presentation_mime)
 }
@@ -45,7 +48,7 @@ pub fn sniff(bytes: &[u8]) -> bool {
 fn flat_mime(bytes: &[u8]) -> Option<&str> {
     let head = bytes.get(..bytes.len().min(16 << 10))?;
     let head = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])).ok()?;
-    let doc = head.find("<office:document ")?;
+    let doc = head.match_indices("<office:document").find(|(i, t)| head[i + t.len()..].starts_with(char::is_whitespace))?.0;
     let rest = &head[doc..];
     let at = rest.find("office:mimetype=")? + "office:mimetype=".len();
     let q = rest[at..].chars().next()?;

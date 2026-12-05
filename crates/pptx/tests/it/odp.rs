@@ -158,11 +158,17 @@ fn opens_flat_documents_and_templates() {
     let p = deckcraft_pptx::import_odp(flat.as_bytes()).expect("flat import");
     assert!(p.slides[0].shapes.iter().any(|sh| sh.text.as_ref().is_some_and(|t| t.text() == "Flat")));
     assert!(!deckcraft_pptx::sniff_odp(flat.replace("presentation\"", "text\"").as_bytes()));
+    assert!(deckcraft_pptx::sniff_odp(flat.replacen("<office:document ", "<office:document\n  ", 1).as_bytes()), "line break in the root tag");
 
     let template = odp_with_mime("application/vnd.oasis.opendocument.presentation-template");
     assert!(deckcraft_pptx::sniff_odp(&template));
     assert_eq!(deckcraft_pptx::import_odp(&template).expect("template import").slides.len(), 3);
     assert!(!deckcraft_pptx::sniff_odp(&odp_with_mime("application/vnd.oasis.opendocument.text")));
+    let old = without_mimetype(
+        r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:media-type="application/vnd.oasis.opendocument.presentation" manifest:full-path="/"/></manifest:manifest>"#,
+    );
+    assert!(deckcraft_pptx::sniff_odp(&old), "no mimetype, the manifest names the type");
+    assert_eq!(deckcraft_pptx::import_odp(&old).expect("manifest-only import").slides.len(), 3);
 }
 
 /// The test package with another `mimetype`.
@@ -238,4 +244,25 @@ fn saves_templates_and_flat_documents() {
         assert!(deckcraft_pptx::sniff_odp(&bytes), "{kind:?} sniffs");
         check_rich(&deckcraft_pptx::import_odp(&bytes).expect("reimport"));
     }
+}
+
+/// The test package without `mimetype`, with `manifest` as its manifest.
+fn without_mimetype(manifest: &str) -> Vec<u8> {
+    let mut a = zip::ZipArchive::new(Cursor::new(odp())).expect("zip");
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default();
+    z.start_file("META-INF/manifest.xml", opts).expect("start");
+    z.write_all(manifest.as_bytes()).expect("write");
+    for i in 0..a.len() {
+        let mut f = a.by_index(i).expect("entry");
+        if f.name() == "mimetype" {
+            continue;
+        }
+        let name = f.name().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut data).expect("read");
+        z.start_file(name.as_str(), opts).expect("start");
+        z.write_all(&data).expect("write");
+    }
+    z.finish().expect("finish").into_inner()
 }
