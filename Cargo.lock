@@ -1185,6 +1185,7 @@ dependencies = [
  "craft-behavior",
  "craft-browse",
  "craft-color-ui",
+ "craft-control",
  "craft-dialogs",
  "craft-draw",
  "craft-drawingml",
