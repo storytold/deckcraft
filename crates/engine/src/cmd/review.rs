@@ -253,23 +253,29 @@ fn neighbour(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
 const PICTURE_EXTENSIONS: [&str; 15] = ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
 
 /// Containers Insert Video and Insert Audio take, so a clip's default alt text (its file name,
-/// `clip.mp4`) is reported the way a picture's is (#2549).
-const MEDIA_EXTENSIONS: [&str; 25] = [
-    "mp4", "m4v", "mov", "3gp", "ogv", "webm", "mkv", "avi", "wmv", "asf", "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
-    "opus", "wma", "mka", "weba", "caf",
+/// `clip.mp4`) is reported the way a picture's is (#2549). The MP4 family is wider than `.mp4` and
+/// `.mov`: `content_type` types any `ftyp` file as video/mp4 unless it is `.m4a`, `.m4b` or `.mov`.
+/// The list can't name every file the commands take — bytes that probe as video pass under any
+/// extension — and the picture list has the same kind of gap (`.jfif`), which is a separate issue.
+const MEDIA_EXTENSIONS: [&str; 28] = [
+    "mp4", "m4v", "m4p", "mov", "3gp", "3g2", "f4v", "ogv", "webm", "mkv", "avi", "wmv", "asf", "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff",
+    "flac", "ogg", "oga", "opus", "wma", "mka", "weba", "caf",
 ];
 
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
-    is_file_name_with(alt, file, &PICTURE_EXTENSIONS)
+    is_file_name_with(alt, file, &PICTURE_EXTENSIONS, &[&PICTURE_EXTENSIONS])
 }
 
 /// Whether a clip's alt text is its media file's name. Media shapes keep the picture rule as well,
-/// so an image file name in their alt text stays reported.
+/// so an image file name in their alt text stays reported, and a description inside a clip's alt
+/// text may name an image as well as the clip.
 fn is_media_file_name(alt: &str, file: Option<&str>) -> bool {
-    is_file_name_with(alt, file, &MEDIA_EXTENSIONS)
+    is_file_name_with(alt, file, &MEDIA_EXTENSIONS, &[&PICTURE_EXTENSIONS, &MEDIA_EXTENSIONS])
 }
 
-fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str]) -> bool {
+/// `extensions` are the containers that may end the alt text; `mentioned` are the lists a file
+/// named inside a longer description may end in, which is wider for a clip's alt text.
+fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str], mentioned: &[&[&str]]) -> bool {
     let alt = alt.trim();
     if alt.is_empty() {
         return false;
@@ -283,21 +289,21 @@ fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str]) -> bool
     if stem.is_empty() || !extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
         return false;
     }
-    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem, extensions)
+    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem, mentioned)
 }
 
 /// Whether a stem that ends in a known file extension has a file name's shape rather than a
 /// sentence's. A path is a name even when a folder has spaces. Otherwise a stem of three words or
 /// fewer is a name, and a longer stem must have at least two name parts: digits, `_`, `-`, an
 /// internal `.`, an uppercase after the first letter, or a multi-letter all-caps word.
-fn is_spaced_file_name(stem: &str, extensions: &[&str]) -> bool {
+fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     // A path is a file name even when a folder has spaces; a slash inside a descriptive clause is
     // not, so the clause check still follows for non-path stems.
     if is_path_shaped(stem) {
         return true;
     }
     // A description that mentions a file inside a sentence is prose, not a file name.
-    if mentions_a_file(stem, extensions) {
+    if mentions_a_file(stem, mentioned) {
         return false;
     }
     // Clause punctuation introduces a description: "A red square, from IMG_2041.png".
@@ -327,12 +333,12 @@ fn is_path_shaped(stem: &str) -> bool {
 
 /// Whether a word names a file inside a longer description: a known extension follows its last
 /// dot (`IMG_2041.png`). A trailing dot (`Dr.`) has no extension after it.
-fn mentions_a_file(stem: &str, extensions: &[&str]) -> bool {
+fn mentions_a_file(stem: &str, extension_lists: &[&[&str]]) -> bool {
     stem.split_whitespace().any(|word| {
         let Some((before, ext)) = word.rsplit_once('.') else {
             return false;
         };
-        !before.is_empty() && extensions.iter().any(|e| ext.eq_ignore_ascii_case(e))
+        !before.is_empty() && extension_lists.iter().any(|list| list.iter().any(|e| ext.eq_ignore_ascii_case(e)))
     })
 }
 
@@ -1378,14 +1384,31 @@ mod accessibility_contrast_tests {
         assert_eq!(named(&mut s, &video), 1, "a video named after its file");
         assert_eq!(named(&mut s, &audio), 1, "an audio clip named after its file");
 
+        // A spaced media name is caught by the media rule: three words and a media container.
+        s.execute("shape.altText", &json!({"text": "Podcast Episode 12.wma", "ids": [audio]})).unwrap();
+        assert_eq!(named(&mut s, &audio), 1, "a spaced media name is reported");
+        s.execute("shape.altText", &json!({"text": "tone.wma", "ids": [audio]})).unwrap();
+
         // A description that only mentions the file is prose, as it is for a picture.
         s.execute("shape.altText", &json!({"text": "A clip of traffic, from clip.mp4", "ids": [video]})).unwrap();
         assert_eq!(named(&mut s, &video), 0, "a description that mentions the file is clear");
+
+        // A description that names an image as well as the clip is prose too: the image name is a
+        // file, so the sentence is not a file name (#2549).
+        s.execute("shape.altText", &json!({"text": "A comparison of IMG_2041.png and Clip_2.mp4", "ids": [video]})).unwrap();
+        assert_eq!(named(&mut s, &video), 0, "a description that names an image and the clip is clear");
 
         // An image file name in a clip's alt text was reported before and stays reported.
         for text in ["diagram.png", "IMG 2041.png"] {
             s.execute("shape.altText", &json!({"text": text, "ids": [video]})).unwrap();
             assert_eq!(named(&mut s, &video), 1, "{text:?} in a clip's alt text is still reported");
+        }
+
+        // The MP4 family is wider than `.mp4`, `.m4a`, `.m4b` and `.mov`: Insert Video types any
+        // `ftyp` file as video/mp4, so its other container names are media file names too (#2549).
+        for text in ["clip.3g2", "clip.f4v", "clip.m4p"] {
+            s.execute("shape.altText", &json!({"text": text, "ids": [video]})).unwrap();
+            assert_eq!(named(&mut s, &video), 1, "{text:?} is a media file name");
         }
 
         // A media container is a clip's file name, not a picture's.
@@ -1398,7 +1421,8 @@ mod accessibility_contrast_tests {
     }
 
     /// #2549: Insert Audio takes the `.mka` and `.weba` containers as `audio/webm`, and a spaced
-    /// media file name is reported by its shape after the PPTX round trip renames the media item.
+    /// media file name is still reported once the PPTX round trip has renamed the clip's media item,
+    /// so only the extension rule can find it.
     #[test]
     fn a_spaced_media_file_name_is_still_reported_after_a_pptx_round_trip() {
         let mut s = Session::with_new();
@@ -1417,9 +1441,14 @@ mod accessibility_contrast_tests {
         pptx_round_trip(&mut s);
 
         let doc = s.execute("document.inspect", &json!({})).unwrap();
+        let media_names: Vec<&str> = doc["media"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
         assert!(
-            !doc["media"].as_array().unwrap().iter().any(|m| m["name"] == "Podcast Episode 12.wma"),
-            "the round trip renamed the media item, so only the extension rule can find the alt text: {doc}"
+            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
+            "the round trip renamed the media item, as it does a picture's: {doc}"
+        );
+        assert!(
+            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.wma")),
+            "no media item carries the alt text, so the exact-name rule cannot report it: {doc}"
         );
         let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
         assert!(
