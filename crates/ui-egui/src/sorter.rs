@@ -15,7 +15,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, PaintShape, StrokeWidth};
-use craft::ui::runtime::commands::{CommandRef, CommandScope, CommandState, Commands as _, EditCommands};
+use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::style::{DataColor, FieldLook, Ink, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
@@ -119,14 +119,32 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let aspect = (doc.slide_size.width / doc.slide_size.height.max(1.0)) as f32;
     // PLAN: assumed SlideApp::slide_reveal: Option<SlideId> (shell-w11).
     let reveal = app.slide_reveal.take().map(Key::Slide);
-    Stack::new().id_salt(("sorter-scope", uid)).command_scope(CommandScope::new("sorter")).fill().show(ui, |ui, cx| {
+    // The sorter is a slide list: its keys are the thumbnail pane's, in the shared `slides` scope.
+    Stack::new().id_salt(("sorter-scope", uid)).command_scope(crate::slide_commands::SLIDES_SCOPE).fill().show(ui, |ui, cx| {
         let words = cx.words::<SorterWords>();
-        cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!keys.is_empty()));
+        let any = !keys.is_empty();
+        cx.publish(EditCommands::SelectAll, CommandState::new().enabled(any));
+        cx.publish(EditCommands::Delete, CommandState::new().enabled(any));
+        cx.publish(crate::slide_commands::SlideCommands::Duplicate, CommandState::new().enabled(any));
         while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-            if command == EditCommands::SelectAll {
-                let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
-            } else {
-                let _ = app.run(&fired.command.id, fired.command.params);
+            match command {
+                EditCommands::SelectAll => {
+                    let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
+                }
+                // `scope: slides`: the engine names the slide list only when asked (#2370).
+                EditCommands::Delete => {
+                    let _ = app.run("edit.delete", json!({"scope": "slides"}));
+                }
+                _ => {
+                    let _ = app.run(&fired.command.id, fired.command.params);
+                }
+            }
+        }
+        while let Some((command, _fired)) = cx.take_command::<crate::slide_commands::SlideCommands>() {
+            match command {
+                crate::slide_commands::SlideCommands::Duplicate => {
+                    let _ = app.run("slide.duplicate", json!({}));
+                }
             }
         }
         // The button stands off the window's edge, as production's 24 pt inset row.

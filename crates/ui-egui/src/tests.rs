@@ -847,6 +847,44 @@ fn select_all_follows_the_focused_pane() {
     assert!(!st.selection.shapes.is_empty(), "canvas select all picks the shapes");
 }
 
+/// #2370: ⌘D and Delete in the slide list act on the slides: ⌘D duplicates the selected slide,
+/// Delete and Backspace remove it. With the canvas focused the same keys keep their meaning.
+#[test]
+fn duplicate_and_delete_follow_the_focused_pane() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    let click = |h: &mut egui_kittest::Harness<'_, SlideApp>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(2);
+    };
+    let slides = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.active().unwrap().doc.slides.len();
+    let w = harness.state().ui.thumbs_width;
+    click(&mut harness, egui::pos2(w / 2.0, 300.0));
+    let before = slides(&harness);
+
+    // ⌘D adds a copy of the slide in the pane; Backspace removes the selected one.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::D);
+    harness.run_steps(2);
+    let after_duplicate = slides(&harness);
+    assert!(after_duplicate > before, "Cmd+D duplicates the slide in the list: {before} -> {after_duplicate}");
+    harness.key_press(egui::Key::Backspace);
+    harness.run_steps(2);
+    assert_eq!(slides(&harness), after_duplicate - 1, "Backspace deletes the slide in the list");
+
+    // On the canvas the keys no longer reach the slide list.
+    click(&mut harness, egui::pos2(700.0, 400.0));
+    let held = slides(&harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::D);
+    harness.run_steps(2);
+    assert_eq!(slides(&harness), held, "Cmd+D on the canvas does not duplicate the slide");
+    harness.key_press(egui::Key::Backspace);
+    harness.run_steps(2);
+    assert_eq!(slides(&harness), held, "Backspace on the canvas does not delete the slide");
+}
+
 fn harness() -> egui_kittest::Harness<'static, SlideApp> {
     crate::test_harness::harness(Session::new(), Services::default())
 }
