@@ -48,7 +48,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
                                 let rgb = deckcraft_color::Rgba::from_hex(fields.text(slot.xml_name()).unwrap_or("000000"))
                                     .unwrap_or(deckcraft_color::Rgba::BLACK);
                                 let mut rgba = Rgba([rgb.r, rgb.g, rgb.b, 255]);
-                                Text::new(label).show(ui);
+                                Text::new(tl!(label)).show(ui);
                                 Swatch::new(label, Srgba::from(rgba)).show(ui);
                                 let edit = TextField::hex(format!("{label} hex"), Bind::bound(&mut rgba)).show(ui);
                                 context.unparsed(edit.unparsed);

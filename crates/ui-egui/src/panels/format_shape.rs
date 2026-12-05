@@ -131,7 +131,7 @@ fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKin
 }
 
 fn select(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static str, &str)]) -> Option<String> {
-    let entries: Vec<_> = items.iter().map(|(name, value)| Entry::new((*value).to_owned(), Word::plain(name))).collect();
+    let entries: Vec<_> = items.iter().map(|(name, value)| Entry::new((*value).to_owned(), Word::plain(crate::i18n::t(name)))).collect();
     let mut field = Field::new(Word::plain(crate::i18n::t(label)))
         .layout(FieldLayout::Beside)
         .id_salt(label)
@@ -206,7 +206,9 @@ fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
         let mut row = Row::new().show(ui, |ui, _| {
             let mut picked = None;
             for (sample, (name, preset, _)) in DASH_ICONS.iter().zip(DASHES) {
-                if craft::ui::contract::clicked(&IconButton::new(IconSpec::glyph(sample)).label(Word::plain(name)).id_salt(preset).show(ui)) {
+                if craft::ui::contract::clicked(
+                    &IconButton::new(IconSpec::glyph(sample)).label(Word::plain(crate::ribbon::dash_label(name))).id_salt(preset).show(ui),
+                ) {
                     picked = Some(preset.to_owned());
                 }
             }
@@ -221,7 +223,7 @@ fn radios(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static st
     let mut group = RadioGroup::new(Word::plain(crate::i18n::t(label)), Bind::given(current.to_owned())).id_salt(label).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
             for (name, value) in items {
-                Radio::new((*value).to_owned()).label(Word::plain(name)).show(ui);
+                Radio::new((*value).to_owned()).label(Word::plain(crate::i18n::t(name))).show(ui);
             }
         });
     });
@@ -229,7 +231,7 @@ fn radios(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static st
 }
 
 fn checkbox(ui: &mut Ui, label: &'static str, value: bool) -> Option<bool> {
-    Checkbox::new(Bind::given(value)).label(Word::plain(label)).show(ui).events.committed().copied()
+    Checkbox::new(Bind::given(value)).label(Word::plain(crate::i18n::t(label))).show(ui).events.committed().copied()
 }
 
 /// Renders the shape-format pane's fill, effects, size, text and picture controls.

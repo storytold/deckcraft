@@ -28,7 +28,7 @@ pub(crate) fn chart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 if let Some(id) = id {
                     params["id"] = json!(id.0);
                 }
-                if MenuItem::command(CommandRef::with_params("chart.type", params)).label(kind.label()).show(ui).ran {
+                if MenuItem::command(CommandRef::with_params("chart.type", params)).label(tl!(kind.label())).show(ui).ran {
                     cx.request_close();
                 }
             }
