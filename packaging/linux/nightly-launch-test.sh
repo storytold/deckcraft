@@ -88,12 +88,19 @@ env -u XDG_DATA_HOME -u HOME "$flat/deckcraft" book.pptx >/dev/null 2>&1 || stat
 # ---- the AppImage: AppRun at the mount root, the GUI and the entry's copy in usr/bin ----
 appdir="$work/DeckCraft.AppDir"
 recorder "$appdir/usr/bin/deckcraft-bin"
+recorder "$appdir/usr/bin/deckcraft-cli"
 cp "$package_launcher" "$appdir/AppRun"
 chmod 755 "$appdir/AppRun"
 expect "$appdir/AppRun" "$(nightly_argv; printf '<%s>\n' book.pptx)" book.pptx
 cp "$package_launcher" "$appdir/usr/bin/deckcraft-nightly"
 chmod 755 "$appdir/usr/bin/deckcraft-nightly"
 expect "$appdir/usr/bin/deckcraft-nightly" "$(nightly_argv; printf '<%s>\n' book.pptx)" book.pptx
+# --cli and ARGV0=deckcraft-cli forward directly to deckcraft-cli without profile wrapping or HOME.
+actual=$(env -u XDG_DATA_HOME -u HOME "$appdir/AppRun" --cli mcp --sample)
+[[ "$actual" == "$(printf '<%s>\n' mcp --sample)" ]] || { printf 'AppRun --cli printed:\n%s\n' "$actual" >&2; exit 1; }
+actual=$(ARGV0=deckcraft-cli "$appdir/AppRun" run --sample)
+[[ "$actual" == "$(printf '<%s>\n' run --sample)" ]] || { printf 'AppRun ARGV0 printed:\n%s\n' "$actual" >&2; exit 1; }
+expect "$appdir/usr/bin/deckcraft-nightly" "$(printf '<%s>\n' --help)" --cli --help
 test ! -e "$profile"
 
 # ---- the distro tree tarball: bin/deckcraft-nightly beside bin/deckcraft-bin ----
@@ -113,6 +120,9 @@ chmod 755 "$empty/deckcraft"
 status=0
 "$empty/deckcraft" book.pptx >/dev/null 2>&1 || status=$?
 [[ "$status" -eq 2 ]] || { printf 'a launcher with no GUI must exit 2, got %s\n' "$status" >&2; exit 1; }
+status=0
+"$empty/deckcraft" --cli --help >/dev/null 2>&1 || status=$?
+[[ "$status" -eq 2 ]] || { printf 'a launcher with no CLI must exit 2, got %s\n' "$status" >&2; exit 1; }
 recorder "$work/nodata/deckcraft-bin"
 cp "$package_launcher" "$work/nodata/deckcraft"
 chmod 755 "$work/nodata/deckcraft"
