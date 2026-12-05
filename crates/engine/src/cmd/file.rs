@@ -761,7 +761,13 @@ fn save_bytes_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let (bytes, lost) = odp_report(&s.doc()?.doc, format)?;
         return Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len(), "lost": lost}));
     }
-    let bytes = save_bytes(&s.doc()?.doc, format)?;
+    let doc = &s.doc()?.doc;
+    let bytes = save_bytes(doc, format)?;
+    // OpenDocument transitions with no preset of their own save as the nearest one.
+    if format == "pptx" && doc.slides.iter().any(|sl| sl.transition.as_ref().is_some_and(|t| t.odf.is_some())) {
+        let lost = ["LibreOffice transitions this format has no form for (saved as the nearest one)"];
+        return Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len(), "lost": lost}));
+    }
     Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len()}))
 }
 

@@ -72,6 +72,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
                 t.option = option.clone();
                 t.duration_ms = duration.unwrap_or(info.3);
                 t.raw = None;
+                t.odf = None;
                 sl.transition = if info.0 == "none" && t.advance_after_ms.is_none() && t.advance_on_click && t.sound.is_none() && !t.stop_sound {
                     None
                 } else {
@@ -93,6 +94,7 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 && let Some(t) = Arc::make_mut(sl).transition.as_mut()
             {
                 t.option = option.clone();
+                t.odf = None;
             }
         }
         Ok(())

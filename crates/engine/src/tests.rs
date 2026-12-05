@@ -10050,3 +10050,22 @@ fn exports_odp_with_text_shapes_pictures_and_notes() {
     assert!(content.contains("presentation:preset-id=\"ooo-entrance-fade-in\"") && content.contains("smil:targetElement=\"shape"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A LibreOffice transition with no preset is kept until another is picked, and a .pptx save
+/// says it became the nearest one.
+#[test]
+fn odf_transitions_are_reported_for_pptx_and_cleared_by_a_new_pick() {
+    use deckcraft_model::anim::{OdfTransition, Transition};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut p = (*s.doc().unwrap().doc).clone();
+    let odf = OdfTransition { kind: "snakeWipe".into(), subtype: "topLeftHorizontal".into(), ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).transition = Some(Transition { kind: "wipe".into(), odf: Some(odf), ..Default::default() });
+    let data = crate::cmd::base64_encode(&crate::cmd::file::odp_report(&p, "odp").unwrap().0);
+    s.execute("file.openBytes", &json!({"name": "x.odp", "data": data})).unwrap();
+    let lost = |s: &mut Session, f: &str| s.execute("file.saveBytes", &json!({"format": f})).unwrap()["lost"].as_array().cloned().unwrap_or_default();
+    assert!(lost(&mut s, "odp").is_empty());
+    assert_eq!(lost(&mut s, "pptx").len(), 1);
+    s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+    assert!(lost(&mut s, "pptx").is_empty());
+}
