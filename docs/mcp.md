@@ -42,10 +42,19 @@ The server finds the window through that file on every tool call, so the configu
 port and no token, and a window opened later is found too. Files the window opens, saves and
 exports for agents must lie in the agent folders (`Documents/ArtCraft/Agents/DeckCraft` unless
 set otherwise; the `agent_folders` tool names them); the person at the keyboard is not confined.
-While DeckCraft is closed, plain `mcp` starts it; `--when-closed headless` works without a window
-in the agent folders instead, and `--when-closed error` answers with an error that asks to open
-DeckCraft. A session that went headless stays headless, so its documents don't move under the
-agent. With *Let AI agents use this window* off, plain `mcp` never uses the window.
+
+While DeckCraft is closed, plain `mcp` follows the saved closed-app choice (*When DeckCraft is
+closed*, which Preferences › AI Integrations shows with the suite's `AI-MCP` flag; start DeckCraft
+unless set otherwise), and `--when-closed launch|headless|error` overrides it for the session:
+
+- `launch` starts DeckCraft, which needs the desktop app installed beside `deckcraft-cli` (as an
+  installed DeckCraft has it). `cargo install` of the CLI alone puts no app there: the call then
+  answers with an error that asks to open DeckCraft, so open it yourself first.
+- `headless` works without a window, opening and saving files only in the agent folders.
+- `error` answers with an error that asks to open DeckCraft.
+
+A session that went headless stays headless, so its documents don't move under the agent. With
+*Let AI agents use this window* off, plain `mcp` never uses the window.
 
 With the suite's `AI-MCP` flag on, the ArtCraft Launcher's *Settings › AI agents* switch decides
 instead of *Let AI agents use this window*, and Preferences › AI Integrations shows the agent folders and the
