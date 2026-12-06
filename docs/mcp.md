@@ -1,8 +1,8 @@
 # MCP server
 
 `deckcraft-cli mcp` runs a Model Context Protocol server on stdio. Stdio request frames are
-limited to 16 MiB including the newline; oversized frames receive a JSON-RPC error and are drained
-so the next request can still be handled. Invalid UTF-8 frames receive a parse error.
+limited to 16 MiB, not counting the newline; oversized frames receive a JSON-RPC error and are
+drained so the next request can still be handled. Invalid UTF-8 frames receive a parse error.
 
 ## Set up
 
@@ -12,10 +12,12 @@ Install the CLI from the repository root:
 cargo install --path apps/deckcraft-cli --locked
 ```
 
-This puts `deckcraft-cli` in Cargo's bin folder (`~/.cargo/bin` unless `CARGO_HOME` or
-`--root` says otherwise). You don't run the server yourself: your MCP client starts it. Add it to
-the client's configuration as a stdio server, with the full path of the binary, a folder the agent
-may read from and one it may write to:
+This puts `deckcraft-cli` in the `bin` folder of Cargo's install root: `~/.cargo/bin` unless
+`--root`, `CARGO_INSTALL_ROOT`, the `install.root` setting or `CARGO_HOME` says otherwise.
+
+You don't run the server yourself: your MCP client starts it. Add it to the client's configuration
+as a stdio server, with the full path of the binary, a folder the agent may read from and one it
+may write to:
 
 ```json
 {"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli",
@@ -30,9 +32,7 @@ The server then opens files only inside the read root and saves and exports only
 root ([Confining file access](#confining-file-access)); both must be existing folders. With them,
 the server always runs headless (no window).
 
-Without the roots, `--headless` or `--sample`, `mcp` first looks for an open DeckCraft window
-that lets agents in (`crates/mcp/src/agents.rs`) and otherwise runs headless, with no limit on the
-files it reads and writes.
+Always give both roots: `mcp` without them is not a supported agent setup.
 
 ## `--connect` (deprecated)
 
