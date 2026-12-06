@@ -218,7 +218,6 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         app.pane_menu = None;
         return;
     };
-    let doc = state.doc.clone();
     let words = Env::of(ui).view().words::<ThumbWords>();
     let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "thumbs" && usize::try_from(*held).is_ok_and(|held| held == at));
     let mut menu = Menu::context(words.slide_menu.clone(), opener);
@@ -246,7 +245,7 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         }
         let _ = Divider::horizontal().show(ui);
         let _ = MenuItem::command(CommandRef::with_params("section.add", json!({"at": at}))).show(ui);
-        let _ = Menu::submenu_row(ui, words.layout.clone(), |ui, _| crate::ribbon::galleries::layout_menu_rows(ui, &doc));
+        let _ = Menu::submenu_row(ui, words.layout.clone(), |ui, cx| crate::ribbon::galleries::layout_gallery(app, ui, cx, "slide.layout"));
         // The registry's labels are the ribbon's ("Reset", the pane toggle); the slide menu names what they do to the slide.
         let _ = MenuItem::command(CommandRef::new("slide.reset")).label(tl!("Reset Slide")).show(ui);
         let pane = CommandRef::with_params("view.pane", json!({"pane": "background"}));
@@ -560,7 +559,7 @@ mod tests {
         h.get_by_role_and_label(Role::MenuItem, ThumbWords::english().layout.as_str()).click();
         h.run_steps(4);
         assert!(h.query_by_label("Second Look").is_some(), "the second master's name heads its layouts");
-        h.get_by_label(wanted.1.as_str()).click();
+        h.get_by_role_and_label(Role::ListItem, wanted.1.as_str()).click();
         h.run_steps(3);
         assert_eq!(deck(&h)?.doc.slides[0].layout, wanted.0, "the slide moved onto the second master's layout");
         Ok(())

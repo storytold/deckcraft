@@ -196,11 +196,7 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 fn slide_items(app: &mut SlideApp, ui: &mut Ui) {
-    Menu::submenu_row(ui, tl!("Layout"), |ui, _| {
-        if let Some(doc) = app.session.active().map(|st| st.doc.clone()) {
-            crate::ribbon::galleries::layout_menu_rows(ui, &doc);
-        }
-    });
+    Menu::submenu_row(ui, tl!("Layout"), |ui, cx| crate::ribbon::galleries::layout_gallery(app, ui, cx, "slide.layout"));
     Menu::submenu_row(ui, tl!("Grid and Guides"), |ui, _| {
         MenuItem::command(CommandRef::with_params("view.guides", json!({"on": !app.ui.guides})))
             .label(tl!("Guides"))
