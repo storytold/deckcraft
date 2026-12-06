@@ -15,30 +15,62 @@ cargo install --path apps/deckcraft-cli --locked
 This puts `deckcraft-cli` in the `bin` folder of Cargo's install root: `~/.cargo/bin` unless
 `--root`, `CARGO_INSTALL_ROOT`, the `install.root` setting or `CARGO_HOME` says otherwise.
 
-You don't run the server yourself: your MCP client starts it. Add it to the client's configuration
-as a stdio server, with the full path of the binary, a folder the agent may read from and one it
-may write to:
-
-```json
-{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli",
-  "args": ["mcp", "--automation-read-root", "/work/project", "--automation-write-root", "/work/project/out"]}}}
-```
-
 On Windows the binary is `deckcraft-cli.exe`. Without installing, `cargo build --release -p
 deckcraft-cli` builds it as `target/release/deckcraft-cli`; give the client that file's full path
 instead.
 
-The server then opens files only inside the read root and saves and exports only inside the write
-root ([Confining file access](#confining-file-access)); both must be existing folders. With them,
-the server always runs headless (no window).
+You don't run the server yourself: your MCP client starts it, as a stdio server, by the binary's
+full path. There are two setups.
 
-Always give both roots: `mcp` without them is not a supported agent setup.
+### In the open window
+
+The agent works in the DeckCraft window you have open, and you watch it.
+
+1. In DeckCraft, turn on **Preferences › AI Integrations › Allow Agent Control** (off by default).
+   The window then serves agents on `127.0.0.1`, with a token only your user account can read, and
+   publishes where in `agent-connection.json` in its settings folder. Turning it off stops that at
+   once.
+2. Register plain `mcp`, with no roots:
+
+```json
+{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli", "args": ["mcp"]}}}
+```
+
+The server finds the window through that file on every tool call, so the configuration holds no
+port and no token, and a window opened later is found too. Files the window opens, saves and
+exports for agents must lie in the agent folders (`Documents/ArtCraft/Agents/DeckCraft` unless
+set otherwise; the `agent_folders` tool names them); the person at the keyboard is not confined.
+While DeckCraft is closed, plain `mcp` starts it; `--when-closed headless` works without a window
+in the agent folders instead, and `--when-closed error` answers with an error that asks to open
+DeckCraft. A session that went headless stays headless, so its documents don't move under the
+agent. With Allow Agent Control off, plain `mcp` never uses the window.
+
+With the suite's `AI-MCP` flag on, the ArtCraft Launcher's *Settings › AI agents* switch decides
+instead of Allow Agent Control, and Preferences › AI Integrations shows the agent folders and the
+closed-app choice.
+
+### Without a window
+
+Give a folder the agent may read from and one it may write to:
+
+```json
+{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli",
+  "args": ["mcp", "--headless", "--automation-read-root", "/work/project", "--automation-write-root", "/work/project/out"]}}}
+```
+
+The server then runs headless (no window, also with the roots alone), opens files only inside the
+read root and saves and exports only inside the write root
+([Confining file access](#confining-file-access)); both must be existing folders. Without a window,
+always give both roots: a headless `mcp` without them is not confined and is not a supported agent
+setup.
 
 ## `--connect` (deprecated)
 
 `deckcraft-cli mcp --connect PORT --control-token-file PATH` still drives a DeckCraft started with
-`--control PORT --control-token-file PATH` for one more release, and says on stderr that it is
-deprecated. The client authenticates with the app's per-launch token. Alternatively, use
+`--control PORT --control-token-file PATH` for now, and says on stderr that it is deprecated: it
+will be removed in a later release, so use plain `mcp` with Allow Agent Control instead. A window
+started with `--control` serves only that channel for the whole run; Allow Agent Control doesn't
+change it. The client authenticates with the app's per-launch token. Alternatively, use
 `--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
 fallbacks when their corresponding flags are absent. Headless mode does not resolve these
 credentials. Nothing confines a `--control` window.

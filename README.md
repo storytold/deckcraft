@@ -162,9 +162,11 @@ deckcraft-cli run --sample --cmd 'slide.new={"layout":"titleOnly","title":"Hello
 ```
 
 To give an agent DeckCraft, install the CLI with `cargo install --path apps/deckcraft-cli --locked`
-and add it to your MCP client's configuration as a stdio server: the command is the installed
-binary's full path, the arguments `mcp --automation-read-root DIR --automation-write-root DIR`, and
-the client starts it. [docs/mcp.md](docs/mcp.md) shows the configuration.
+and add it to your MCP client's configuration as a stdio server by the installed binary's full
+path; the client starts it. To let the agent work in your open window, turn on Preferences › AI
+Integrations › Allow Agent Control and give plain `mcp` as the arguments. To work without a window,
+give `mcp --headless --automation-read-root DIR --automation-write-root DIR`.
+[docs/mcp.md](docs/mcp.md) shows both configurations.
 
 ## Roadmap
 
