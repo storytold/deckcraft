@@ -377,7 +377,7 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(sl) = doc.slides.get_mut(sel.slide) {
                 let new = deckcraft_model::find_shape(&sl.shapes, id).and_then(|sh| sh.text.as_ref());
                 // The whole text is new: no place where the edit began.
-                let moves = animation::paragraph_moves(&old, new.map(|t| t.paragraphs.as_slice()).unwrap_or_default(), usize::MAX);
+                let moves = animation::paragraph_moves(&old, new.map(|t| t.paragraphs.as_slice()).unwrap_or_default(), None);
                 animation::follow_paragraphs(std::sync::Arc::make_mut(sl), id, &moves);
             }
             Ok(())

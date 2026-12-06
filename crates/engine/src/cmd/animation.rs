@@ -8,7 +8,8 @@ use deckcraft_model::{ShapeId, Slide};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, always, bad, bool_or, bool_param, cmd, has_selection, has_slide, id_param, ok, opt_usize_param, str_param, targets, usize_param,
+    CommandSpec, always, bad, bool_or, bool_param, cmd, explicit_ids, has_selection, has_slide, id_param, ok, opt_usize_param, str_param, targets,
+    usize_param,
 };
 use crate::{Result, Session};
 
@@ -389,8 +390,8 @@ fn easing_fraction(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
 
 /// The paragraphs of one text box an effect should animate on their own, with the level of each,
 /// or `None` to animate whole shapes. Explicit `paragraphs: [n, …]` (or `paragraph: n`) with one
-/// target shape; otherwise `DocState::animated_paragraphs`, blank paragraphs skipped, an error
-/// when all are blank.
+/// target shape, taken in document order whatever order they are listed in; otherwise
+/// `DocState::animated_paragraphs`, blank paragraphs skipped, an error when all are blank.
 fn paragraph_targets(s: &Session, p: &Value, ids: &[ShapeId]) -> Result<Option<Vec<(u32, u8)>>> {
     let st = s.doc()?;
     let text_of =
@@ -415,13 +416,14 @@ fn paragraph_targets(s: &Session, p: &Value, ids: &[ShapeId]) -> Result<Option<V
             if i >= n {
                 return Err(bad("animation", format!("no paragraph {i} in the shape (0-based)")));
             }
-            if !wanted.contains(&i) {
-                wanted.push(i);
-            }
+            wanted.push(i);
         }
+        // Document order, as for a highlight, whatever order the script lists them in.
+        wanted.sort_unstable();
+        wanted.dedup();
         (*id, wanted)
     } else {
-        if p.get("ids").is_some() || p.get("id").is_some() {
+        if explicit_ids(p) {
             return Ok(None);
         }
         let (Some(t), Some((shape, chosen))) = (st.selection.text.as_ref(), st.animated_paragraphs()) else { return Ok(None) };
@@ -566,9 +568,14 @@ fn split_builds(anims: &mut Vec<Animation>, id: ShapeId, paras: &[(u32, bool)]) 
 /// their text, so they keep their place (shifted by what the edit added or removed). They are
 /// matched by text alone: an edit also rewrites the formatting of the paragraphs it touches (a
 /// deletion across a paragraph mark keeps the first paragraph's level and properties, typing
-/// merges runs), and `text.set` rebuilds the formatting of all of them. The stretch starts at
-/// paragraph `from` at the latest (where the edit began), which tells apart paragraphs with the
-/// same text: deleting the first of three "X" lines leaves the last two.
+/// merges runs), and `text.set` rebuilds the formatting of all of them.
+///
+/// `start` is where the edit began, as (paragraph, character): the earliest point it touched (a
+/// backward deletion starts before the caret), or `None` when the whole text was set. The
+/// stretch starts at `start`'s paragraph at the latest, or at the one after it when `start` is at
+/// that paragraph's end, since an edit there only adds after its text. This tells apart
+/// paragraphs with the same text: deleting the first of three "X" lines leaves the last two, and
+/// pasting "\nEcho" at the end of "Echo" adds a second "Echo" and leaves the first where it was.
 ///
 /// Inside the stretch, the old paragraphs take the new ones in order. A paragraph split in
 /// pieces (Enter, or a paste of several lines) stays on the first piece, unless only the last
@@ -576,10 +583,14 @@ fn split_builds(anims: &mut Vec<Animation>, id: ShapeId, paras: &[(u32, bool)]) 
 /// paragraphs, blank ones go first, then the last ones: a paragraph joined onto the one before
 /// it (Backspace at its start, Delete at the end of the one before) is gone, the one it joined
 /// stays.
-pub(crate) fn paragraph_moves(old: &[Paragraph], new: &[Paragraph], from: usize) -> Vec<Option<usize>> {
+pub(crate) fn paragraph_moves(old: &[Paragraph], new: &[Paragraph], start: Option<(usize, usize)>) -> Vec<Option<usize>> {
     let old_text: Vec<String> = old.iter().map(Paragraph::text).collect();
     let new_text: Vec<String> = new.iter().map(Paragraph::text).collect();
-    let head = old_text.iter().zip(&new_text).take_while(|(a, b)| a == b).count().min(from);
+    let cap = start.map_or(usize::MAX, |(p, c)| match old.get(p) {
+        Some(para) if c >= para.char_len() => p.saturating_add(1),
+        _ => p,
+    });
+    let head = old_text.iter().zip(&new_text).take_while(|(a, b)| a == b).count().min(cap);
     let most = old.len().min(new.len()).saturating_sub(head);
     let tail = old_text.iter().rev().zip(new_text.iter().rev()).take(most).take_while(|(a, b)| a == b).count();
     // The edited stretch: `gone` old paragraphs became `came` new ones.
@@ -1739,12 +1750,12 @@ mod tests {
 
     /// `paragraph_moves` on paragraphs given by their text.
     fn moves(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
-        moves_from(old, new, usize::MAX)
+        moves_from(old, new, None)
     }
 
-    fn moves_from(old: &[&str], new: &[&str], from: usize) -> Vec<Option<usize>> {
+    fn moves_from(old: &[&str], new: &[&str], start: Option<(usize, usize)>) -> Vec<Option<usize>> {
         let ps = |v: &[&str]| v.iter().map(|t| Paragraph::new(t)).collect::<Vec<_>>();
-        paragraph_moves(&ps(old), &ps(new), from)
+        paragraph_moves(&ps(old), &ps(new), start)
     }
 
     #[test]
@@ -1765,9 +1776,9 @@ mod tests {
         assert_eq!(moves(&abc, &["A", "New", "New B", "C"]), [Some(0), Some(2), Some(3)]);
         assert_eq!(moves(&abc, &["A", "B", "New", "C"]), [Some(0), Some(1), Some(3)], "pasted at the end of B");
         // Where the edit began tells lines with the same text apart.
-        assert_eq!(moves_from(&["X", "X", "X"], &["X", "X"], 0), [None, Some(0), Some(1)], "first line deleted");
-        assert_eq!(moves_from(&["X", "X", "X"], &["X", "X"], 1), [Some(0), None, Some(1)], "second line deleted");
-        assert_eq!(moves_from(&abc, &["A", "B", "", "C"], 1), [Some(0), Some(1), Some(3)], "Enter at the end of B");
+        assert_eq!(moves_from(&["X", "X", "X"], &["X", "X"], Some((0, 0))), [None, Some(0), Some(1)], "first line deleted");
+        assert_eq!(moves_from(&["X", "X", "X"], &["X", "X"], Some((1, 0))), [Some(0), None, Some(1)], "second line deleted");
+        assert_eq!(moves_from(&abc, &["A", "B", "", "C"], Some((1, 1))), [Some(0), Some(1), Some(3)], "Enter at the end of B");
     }
 
     /// Bullets "One", "Two", "Three" being edited, with `fly` on "Two" and `zoom` on "Three".
@@ -1982,5 +1993,105 @@ mod tests {
         s.execute("text.exit", &json!({})).unwrap();
         s.execute("text.set", &json!({"id": tb, "text": "\tTwo\nThree"})).unwrap();
         assert_eq!(played(&mut s, tb), both());
+    }
+
+    /// A text box of `text` open for editing, with an effect from `fx` (name, paragraph) on each
+    /// listed paragraph.
+    fn box_with(text: &str, fx: &[(&str, u64)]) -> (Session, u64) {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.textBox", &json!({"rect": [50, 50, 400, 200], "text": text})).unwrap();
+        let tb = r.get("id").unwrap().as_u64().unwrap();
+        for (effect, p) in fx {
+            s.execute("animation.add", &json!({"effect": effect, "class": "entrance", "ids": [tb], "paragraphs": [p]})).unwrap();
+        }
+        s.execute("text.edit", &json!({"id": tb})).unwrap();
+        (s, tb)
+    }
+
+    /// Each paragraph effect as (paragraph, effect name).
+    fn on_paragraphs(s: &mut Session) -> Vec<(u64, String)> {
+        effects(s).into_iter().filter_map(|(_, p, e, _)| Some((p?, e))).collect()
+    }
+
+    #[test]
+    fn pasting_a_copy_of_a_line_after_it_leaves_the_effect_on_the_original() {
+        let (mut s, _) = box_with("Echo\nTail", &[("fly", 0)]);
+        s.execute("text.select", &json!({"anchor": [0, 4], "caret": [0, 4]})).unwrap();
+        s.execute("edit.pasteText", &json!({"text": "\nEcho"})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
+    }
+
+    #[test]
+    fn deleting_from_the_end_of_a_line_through_the_next_with_the_same_text_removes_the_next_effect() {
+        let (mut s, tb) = box_with("A\nA\nC", &[("fly", 0), ("zoom", 1)]);
+        s.execute("text.select", &json!({"anchor": [0, 1], "caret": [1, 1]})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        let t = s.execute("text.get", &json!({"id": tb})).unwrap();
+        assert_eq!(t["paragraphs"].as_array().unwrap().len(), 2);
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
+    }
+
+    // The next four pass with and without the edit position: they guard the cases around it.
+    #[test]
+    fn enter_at_the_end_of_an_animated_line_leaves_its_effect_there() {
+        let (mut s, _) = box_with("Echo\nTail", &[("fly", 0)]);
+        s.execute("text.select", &json!({"anchor": [0, 4], "caret": [0, 4]})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
+    }
+
+    #[test]
+    fn a_copy_of_a_line_pasted_before_it_takes_the_effect_along() {
+        let (mut s, _) = box_with("Echo\nTail", &[("fly", 0)]);
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 0]})).unwrap();
+        s.execute("edit.pasteText", &json!({"text": "Echo\n"})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(1, "fly".to_string())]);
+    }
+
+    #[test]
+    fn backspace_on_a_blank_line_keeps_the_effects_above_it() {
+        let (mut s, _) = box_with("A\nX\n", &[("fly", 1)]);
+        s.execute("text.select", &json!({"anchor": [2, 0], "caret": [2, 0]})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(1, "fly".to_string())]);
+        let (mut s, _) = box_with("A\n\n", &[("fly", 0)]);
+        s.execute("text.select", &json!({"anchor": [2, 0], "caret": [2, 0]})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
+    }
+
+    #[test]
+    fn delete_surrounding_joining_a_line_removes_its_effect() {
+        let (mut s, _) = box_with("X\nX\nX", &[("fly", 1), ("zoom", 2)]);
+        s.execute("text.select", &json!({"anchor": [1, 1], "caret": [1, 1]})).unwrap();
+        s.execute("text.deleteSurrounding", &json!({"before": 2, "after": 0})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(1, "zoom".to_string())]);
+    }
+
+    #[test]
+    fn explicit_paragraphs_are_taken_in_document_order() {
+        let (mut s, tb, _) = bullets();
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [tb], "paragraphs": [2, 0, 2]})).unwrap();
+        assert_eq!(effects(&mut s), vec![(tb, Some(0), "fade".into(), "onClick".into()), (tb, Some(2), "fade".into(), "onClick".into())]);
+    }
+
+    #[test]
+    fn a_sub_bullet_listed_before_its_parent_still_follows_it() {
+        let (mut s, tb, _) = bullets();
+        reshape(&mut s, tb, |ps| ps[1].level = 1);
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [tb], "paragraphs": [1, 0]})).unwrap();
+        assert_eq!(effects(&mut s), vec![(tb, Some(0), "fade".into(), "onClick".into()), (tb, Some(1), "fade".into(), "withPrevious".into())]);
+    }
+
+    #[test]
+    fn null_or_empty_ids_fall_back_to_the_highlight() {
+        for ids in [json!({"ids": null}), json!({"id": null}), json!({"ids": []})] {
+            let (mut s, tb, _) = bullets();
+            s.execute("text.select", &json!({"anchor": [1, 0], "caret": [1, 3]})).unwrap();
+            let mut p = json!({"effect": "fade", "class": "entrance"});
+            p.as_object_mut().unwrap().extend(ids.as_object().unwrap().clone());
+            s.execute("animation.add", &p).unwrap();
+            assert_eq!(effects(&mut s), vec![(tb, Some(1), "fade".into(), "onClick".into())], "{ids}");
+        }
     }
 }
