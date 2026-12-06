@@ -322,6 +322,10 @@ impl SlideApp {
                 self.pick_and_run("picture", "smartArt.picture", p.clone());
             }
             "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
+            // The clipboard belongs to the pass: `fire` runs this one, as it runs Paste.
+            "app.changePictureFromClipboard" => {
+                return Err("Change Picture from Clipboard runs from the menu, which has the window".into());
+            }
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
             "app.reuseSlidesDialog" => {
                 let keep = p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false);
@@ -406,6 +410,11 @@ impl SlideApp {
         };
         match id {
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
+            "app.changePictureFromClipboard" => {
+                if let Err(error) = self.change_picture_from_clipboard(ctx) {
+                    self.set_status(error);
+                }
+            }
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }

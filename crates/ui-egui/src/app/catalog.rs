@@ -70,6 +70,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
     UiCommand { id: "app.smartArtPictureDialog", label: "Insert Picture in Diagram…", params: "{id?, index}" },
     UiCommand { id: "app.changePictureDialog", label: "Change Picture…", params: "{}" },
+    UiCommand { id: "app.changePictureFromClipboard", label: "Change Picture from Clipboard", params: "{}" },
     UiCommand { id: "app.insertAudioDialog", label: "Audio from File…", params: "{}" },
     UiCommand { id: "app.reuseSlidesDialog", label: "Reuse Slides…", params: "{keepFormatting?: bool, path?: string}" },
     UiCommand { id: "app.insertVideoDialog", label: "Video from File…", params: "{}" },
