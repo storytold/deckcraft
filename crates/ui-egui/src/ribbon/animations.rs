@@ -16,14 +16,34 @@ use deckcraft_model::AnimClass;
 use egui::{Rect, Ui, pos2, vec2};
 use serde_json::json;
 
+/// The effect the ribbon shows and changes: the Animation Pane row `picked`; else the chosen
+/// bullet's own (`DocState::animated_paragraphs`), or the whole-box effect that plays it; else the
+/// first selected shape's first effect.
+fn current_effect(d: &deckcraft_engine::DocState, picked: Option<usize>) -> Option<deckcraft_model::Animation> {
+    let s = d.current_slide()?;
+    if let Some(i) = picked {
+        return s.animations.get(i).cloned();
+    }
+    let id = d.selection.shapes.first()?;
+    let mut mine = s.animations.iter().filter(|a| a.shape == *id);
+    let Some((_, range)) = d.animated_paragraphs().filter(|x| x.0 == *id) else { return mine.next().cloned() };
+    let own = mine.clone().find(|a| a.paragraph.is_some_and(|i| range.contains(&(i as usize))));
+    own.or_else(|| mine.find(|a| a.paragraph.is_none())).cloned()
+}
+
+/// `params` aimed at the Animation Pane row `picked`, if there is one.
+fn at_row(mut params: serde_json::Value, picked: Option<usize>) -> serde_json::Value {
+    if let (Some(i), Some(map)) = (picked, params.as_object_mut()) {
+        map.insert("index".into(), i.into());
+    }
+    params
+}
+
 /// Opens the animation controls for the selected shape.
 pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let has_sel = app.session.active().is_some_and(|d| !d.selection.shapes.is_empty());
-    let cur = app.session.active().and_then(|d| {
-        let slide = d.current_slide()?;
-        let id = d.selection.shapes.first()?;
-        slide.animations.iter().find(|a| a.shape == *id).cloned()
-    });
+    let picked = app.anim_row_index();
+    let cur = app.session.active().and_then(|d| current_effect(d, picked));
     row.group(RibbonGroup::new("preview", tl!("Preview"), Icon::Preview.id().into()), |ui| {
         ToggleButton::command("animation.preview")
             .label(tl!("Preview"))
@@ -93,24 +113,30 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .more(GalleryMore::Body(&mut more))
                 .show(ui);
             if let Some(a) = output.picked.and_then(|i| quick.get(i).copied()).or_else(|| more_pick.and_then(|i| all.get(i).copied())) {
-                let _ = app.run("animation.set", json!({"effect": a.0, "class": a.2.xml()}));
+                let _ = app.run("animation.set", at_row(json!({"effect": a.0, "class": a.2.xml()}), picked));
             }
             let effect_rows = cur.as_ref().map(|c| animation_effect_rows(&c.effect, c.class, Some(c.option.as_str()))).unwrap_or_default();
             let effect = cur.as_ref().map(|c| c.effect.as_str()).unwrap_or_default();
             let build = cur.as_ref().map(|c| text_build_id(c.text_build));
+            // How a whole box plays is no choice for a single bullet's effect. By Paragraph applies to
+            // any text, also to an effect with no options of its own.
+            let has_text = cur.as_ref().is_some_and(|c| {
+                c.paragraph.is_none() && app.session.active().and_then(|d| d.shape(c.shape)).is_some_and(|shape| shape.text.is_some())
+            });
+            let build_rows = if has_text { marked_options(&["asOne", "byParagraph"], build) } else { vec![] };
             let button = Button::new(tl!("Effect\nOptions"))
                 .icon(Icon::EffectOptions.id())
                 .arrangement(Arrangement::Stacked)
-                .enabled(cur.is_some())
+                .enabled(!effect_rows.is_empty() || !build_rows.is_empty())
                 .popup(PopupKind::Menu)
                 .show(ui);
             Menu::new(tl!("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for &(option, on) in &effect_rows {
                     if MenuItem::new(animation_option_label(effect, option)).radio_mark(on).show(ui).ran {
-                        let _ = app.run("animation.options", json!({"option": option}));
+                        let _ = app.run("animation.options", at_row(json!({"option": option}), picked));
                     }
                 }
-                for (id, on) in marked_options(&["asOne", "byParagraph"], build) {
+                for &(id, on) in &build_rows {
                     let label = if id == "byParagraph" { "By Paragraph" } else { "As One Object" };
                     if MenuItem::new(tl!(label)).radio_mark(on).show(ui).ran {
                         let _ = app.run("animation.options", json!({"textBuild": id}));
@@ -138,7 +164,13 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     for a in deckcraft_model::anim::ANIMATIONS.iter().filter(|a| a.2 == class) {
                         // An effect's name shows as written: `&&` keeps its ampersand from marking a mnemonic.
                         if MenuItem::new(a.1.replace('&', "&&")).show(ui).ran {
-                            let _ = app.run("animation.add", json!({"effect": a.0, "class": a.2.xml()}));
+                            let mut params = json!({"effect": a.0, "class": a.2.xml()});
+                            // A second effect on the row's bullet; on a whole-box row, on the box.
+                            if let Some(c) = cur.as_ref().filter(|c| picked.is_some() && c.paragraph.is_some()) {
+                                params["ids"] = json!([c.shape.0]);
+                                params["paragraphs"] = json!([c.paragraph]);
+                            }
+                            let _ = app.run("animation.add", params);
                         }
                     }
                 }
@@ -156,13 +188,13 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
             Menu::new(tl!("Trigger")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 if MenuItem::new(tl!("On Click of… (none)")).show(ui).ran {
-                    let _ = app.run("animation.timing", json!({"trigger": null}));
+                    let _ = app.run("animation.timing", at_row(json!({"trigger": null}), picked));
                 }
                 let shapes: Vec<_> = app.session.active().map(|d| d.shapes().iter().map(|s| (s.id.0, s.name.clone())).collect()).unwrap_or_default();
                 Menu::submenu_row(ui, tl!("On Click Of"), |ui, _| {
                     for (id, name) in &shapes {
                         if MenuItem::new(name.clone()).show(ui).ran {
-                            let _ = app.run("animation.timing", json!({"trigger": id}));
+                            let _ = app.run("animation.timing", at_row(json!({"trigger": id}), picked));
                         }
                     }
                 });
@@ -195,17 +227,17 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .unwrap_or("")
             .to_string();
         // Start, Duration and Delay stand in three rows, as the old ribbon stacked them.
-        Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref(), &starts, &start));
+        Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref(), picked, &starts, &start));
     });
 }
 
 /// The Timing group's labelled Start, Duration and Delay fields over the current animation `cur`.
-fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animation>, starts: &[Entry<String>], start: &str) {
+fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animation>, picked: Option<usize>, starts: &[Entry<String>], start: &str) {
     let mut field = Field::new(tl!("Start")).id_salt("start").show(ui, |ui, _| {
         Select::new(tl!("Start"), Bind::given(start.to_owned()), starts).enabled(cur.is_some()).show(ui).events.committed().cloned()
     });
     if let Some(start) = field.settle(|_, value| value.take()).flatten() {
-        let _ = app.run("animation.timing", json!({"start": start}));
+        let _ = app.run("animation.timing", at_row(json!({"start": start}), picked));
     }
     for (label, key, seconds) in [
         ("Duration", "duration", cur.map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5)),
@@ -227,7 +259,7 @@ fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animati
                 .flatten()
         });
         if let Some(seconds) = field.settle(|_, value| value.take()).flatten() {
-            let _ = app.run("animation.timing", json!({(key): (seconds * 1000.0).round() as u64}));
+            let _ = app.run("animation.timing", at_row(json!({(key): (seconds * 1000.0).round() as u64}), picked));
         }
     }
 }
