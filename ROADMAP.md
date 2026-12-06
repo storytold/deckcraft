@@ -2,6 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
+> **Last reviewed:** 2026-12-06 · **Last updated:** 2026-12-06 · **Change:** trivial (only shadow edits resolve inherited text effects, limited to affected paragraphs and selected table cells; ordinary font edits no longer snapshot effects, #1726; parity scores unchanged)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-09 · **Change:** trivial (Text Shadow can explicitly disable inherited shadows and retain that choice through native and PPTX save/reopen, #1662; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-14 · **Change:** trivial (a slide the show advances to again plays its animations again, #2090; slide-list entries with missing relationships are reported as lost slides and open as repaired copies; the Opus decoder and the Ogg, MP4 and Matroska demuxers come from craft-libs; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-03 · **Change:** trivial (progress log: web `?host=parent` bridge opens and saves through a same-origin framing page; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)

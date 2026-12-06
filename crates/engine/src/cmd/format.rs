@@ -465,6 +465,59 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_font_edits_do_not_materialize_inherited_effects() {
+        use deckcraft_model::style::Glow;
+        use deckcraft_model::text::LevelStyle;
+        use deckcraft_model::{ColorRef, Rgba};
+
+        for editing_text in [false, true] {
+            for (command, params) in [("format.bold", json!({"on": true})), ("format.fontDialog", json!({"size": 22}))] {
+                let mut s = shape();
+                let id = s.doc().unwrap().selection.shapes[0];
+                let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                let run = RunProps { glow: Some(Glow { color: ColorRef::rgb(Rgba::BLACK), radius: 6.0 }), ..Default::default() };
+                doc.default_text_style.set(0, LevelStyle { run, ..Default::default() });
+                let sh = Arc::make_mut(&mut doc.slides[0]).shape_mut(id).unwrap();
+                sh.text.as_mut().unwrap().paragraphs[0].runs[0].props.no_shadow = true;
+                if editing_text {
+                    s.execute("text.edit", &json!({"id": id})).unwrap();
+                    s.execute("text.selectAll", &json!({})).unwrap();
+                }
+                s.execute(command, &params).unwrap();
+                if editing_text {
+                    s.execute("text.exit", &json!({})).unwrap();
+                }
+                assert!(props(&s).glow.is_none(), "ordinary {command} must not freeze inherited effects");
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_edit_does_not_materialize_effects_outside_the_text_range() {
+        use deckcraft_model::style::Glow;
+        use deckcraft_model::text::LevelStyle;
+        use deckcraft_model::{ColorRef, Rgba};
+
+        let mut s = shape();
+        let id = s.doc().unwrap().selection.shapes[0];
+        let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let glow = Glow { color: ColorRef::rgb(Rgba::BLACK), radius: 6.0 };
+        let run = RunProps { shadow: Some(default_text_shadow()), glow: Some(glow.clone()), ..Default::default() };
+        doc.default_text_style.set(0, LevelStyle { run, ..Default::default() });
+        let sh = Arc::make_mut(&mut doc.slides[0]).shape_mut(id).unwrap();
+        let body = sh.text.as_mut().unwrap();
+        let mut other = body.paragraphs[0].clone();
+        other.runs[0].props.no_shadow = true;
+        body.paragraphs.push(other);
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 5]})).unwrap();
+        s.execute("format.textShadow", &json!({"on": false})).unwrap();
+        let body = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap();
+        assert_eq!(body.paragraphs[0].runs[0].props.glow.as_ref(), Some(&glow));
+        assert!(body.paragraphs[1].runs[0].props.glow.is_none(), "unselected paragraph must keep inheriting effects");
+    }
+
+    #[test]
     fn font_dialog_applies_character_formatting_in_one_undo() {
         let mut s = shape();
         let before = s.doc().unwrap().history.undo.len();

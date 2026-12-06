@@ -11,6 +11,11 @@ pub(crate) fn format_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sy
     format_run_levels(s, f, &|r, _| f(r))
 }
 
+/// Shadow-off writes an explicit effect list, so only this path snapshots inherited effects.
+pub(crate) fn format_shadow_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sync)) -> Result<Value> {
+    format_run_levels_impl(s, f, &|r, _| f(r), true)
+}
+
 /// Like [`format_run`], with a separate change for the list-style levels of a layout or master
 /// placeholder: `lf` gets the level's own run props and the level's effective ones (what a run at
 /// that level resolves to), so a relative change (grow/shrink) steps each level from its own value.
@@ -19,14 +24,45 @@ pub(crate) fn format_run_levels(
     f: &(dyn Fn(&mut RunProps) + Send + Sync),
     lf: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
 ) -> Result<Value> {
+    format_run_levels_impl(s, f, lf, false)
+}
+
+fn format_run_levels_impl(
+    s: &mut Session,
+    f: &(dyn Fn(&mut RunProps) + Send + Sync),
+    lf: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
+    shadow: bool,
+) -> Result<Value> {
     let st = s.doc()?;
     if let Some(t) = st.selection.text.clone() {
         let (a, b) = format_range(st, &t);
         // Only the levels of the paragraphs the selected range touches.
         let levels = if a == b { Vec::new() } else { master_levels(st, &t, t.ordered()) };
-        let inherited = body_of(st, &t).zip(st.shape(t.shape)).map(|(body, sh)| inherited_effects(st, sh, body)).unwrap_or_default();
+        let inherited = if shadow {
+            body_of(st, &t).zip(st.shape(t.shape)).map(|(body, sh)| inherited_effects(st, sh, body, a.0, b.0)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         edit_text(s, |body, _| {
-            if levels.is_empty() {
+            if shadow && !inherited.is_empty() {
+                for (pi, inh) in &inherited {
+                    let p = &body.paragraphs[*pi];
+                    let from = if *pi == a.0 { a.1.min(p.char_len()) } else { 0 };
+                    let to = if *pi == b.0 { b.1.min(p.char_len()) } else { p.char_len() };
+                    if from == to && a != b && p.char_len() > 0 {
+                        continue;
+                    }
+                    let eff = levels.iter().find(|(l, _)| *l == p.level.min(LIST_LEVELS - 1)).map(|(_, r)| r);
+                    ed::format(body, (*pi, from), (*pi, to), &|r| {
+                        if let Some(eff) = eff {
+                            lf(r, eff);
+                        } else {
+                            f(r);
+                        }
+                        keep_inherited_run_effects(r, inh);
+                    });
+                }
+            } else if levels.is_empty() {
                 ed::format(body, a, b, f);
             } else {
                 format_by_level(body, a, b, lf, &levels);
@@ -36,7 +72,6 @@ pub(crate) fn format_run_levels(
                 lf(&mut lvl.run, eff);
                 body.list_style.set(*l, lvl);
             }
-            keep_inherited_effects(body, &inherited);
         })?;
         return ok();
     }
@@ -58,29 +93,43 @@ pub(crate) fn format_run_levels(
     } else {
         Vec::new()
     };
-    // Each shape's (or table cell's) paragraph-level effects, for runs whose shadow is turned off.
-    let inherited: Vec<(ShapeId, Vec<RunProps>)> =
-        ids.iter().filter_map(|id| st.shape(*id).and_then(|sh| Some((*id, inherited_effects(st, sh, sh.text.as_ref()?))))).collect();
-    let inherited_cells: Vec<(ShapeId, Vec<Vec<Vec<RunProps>>>)> = ids
-        .iter()
-        .filter_map(|id| {
-            let sh = st.shape(*id)?;
-            let ShapeKind::Table(t) = &sh.kind else { return None };
-            Some((*id, t.rows.iter().map(|row| row.cells.iter().map(|cell| inherited_effects(st, sh, &cell.text)).collect()).collect()))
-        })
-        .collect();
+    // Snapshot only shadow edits and selected cells; ordinary font edits do no effect resolution.
+    let mut inherited = Vec::new();
+    let mut inherited_cells = Vec::new();
+    if shadow {
+        for id in &ids {
+            let Some(sh) = st.shape(*id) else { continue };
+            match &sh.kind {
+                ShapeKind::Table(t) => {
+                    let range = crate::cmd::table::selected_range(cells, *id, t);
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.cells.iter().enumerate() {
+                            if crate::cmd::table::in_range(range, r, c) {
+                                inherited_cells.push((*id, r, c, inherited_effects(st, sh, &cell.text, 0, usize::MAX)));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(body) = &sh.text {
+                        inherited.push((*id, inherited_effects(st, sh, body, 0, usize::MAX)));
+                    }
+                }
+            }
+        }
+    }
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let id = sh.id;
         match &mut sh.kind {
             ShapeKind::Table(t) => {
                 // Only the selected cells, when a range of them is selected.
                 let range = crate::cmd::table::selected_range(cells, id, t);
-                let inh = inherited_cells.iter().find(|(i, _)| *i == id).map(|(_, v)| v);
+                let mut inherited = inherited_cells.iter().filter(|(i, _, _, _)| *i == id);
                 for (r, row) in t.rows.iter_mut().enumerate() {
                     for (c, cell) in row.cells.iter_mut().enumerate() {
                         if crate::cmd::table::in_range(range, r, c) {
                             ed::format_all(&mut cell.text, f);
-                            if let Some(e) = inh.and_then(|v| v.get(r)).and_then(|row| row.get(c)) {
+                            if let Some((_, _, _, e)) = inherited.next() {
                                 keep_inherited_effects(&mut cell.text, e);
                             }
                         }
@@ -120,30 +169,44 @@ pub(crate) fn format_run_levels(
 
 /// The effects a run with none of its own takes in each paragraph of `body`: the paragraph's
 /// `defRPr` and the list style (the shape's own, its layout's and master's placeholder levels).
-fn inherited_effects(st: &DocState, shape: &deckcraft_model::Shape, body: &TextBody) -> Vec<RunProps> {
+fn inherited_effects(st: &DocState, shape: &deckcraft_model::Shape, body: &TextBody, first: usize, last: usize) -> Vec<(usize, RunProps)> {
     let Some(ctx) = crate::cmd::text::ctx_for(&st.doc, &st.selection) else { return Vec::new() };
-    body.paragraphs.iter().map(|p| deckcraft_model::resolve::run(&ctx, shape, p, &RunProps::default())).collect()
+    body.paragraphs
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(last.saturating_sub(first).saturating_add(1))
+        .map(|(pi, p)| (pi, deckcraft_model::resolve::run(&ctx, shape, p, &RunProps::default())))
+        .collect()
 }
 
 /// A run with its shadow turned off is written with its own `a:effectLst`, which replaces the
 /// whole inherited list in PowerPoint: an inherited glow, inner shadow, reflection or soft edge
 /// would go with the shadow. Copy those into the run, so only the shadow is dropped.
-fn keep_inherited_effects(body: &mut TextBody, inherited: &[RunProps]) {
-    for (p, inh) in body.paragraphs.iter_mut().zip(inherited) {
-        for r in p.runs.iter_mut().map(|r| &mut r.props).chain([&mut p.end_props]).filter(|r| r.no_shadow) {
-            if r.glow.is_none() {
-                r.glow.clone_from(&inh.glow);
-            }
-            if r.inner_shadow.is_none() {
-                r.inner_shadow.clone_from(&inh.inner_shadow);
-            }
-            if r.reflection.is_none() {
-                r.reflection.clone_from(&inh.reflection);
-            }
-            if r.soft_edge.is_none() {
-                r.soft_edge = inh.soft_edge;
-            }
+fn keep_inherited_effects(body: &mut TextBody, inherited: &[(usize, RunProps)]) {
+    for (pi, inh) in inherited {
+        let Some(p) = body.paragraphs.get_mut(*pi) else { continue };
+        for r in p.runs.iter_mut().map(|r| &mut r.props).chain([&mut p.end_props]) {
+            keep_inherited_run_effects(r, inh);
         }
+    }
+}
+
+fn keep_inherited_run_effects(r: &mut RunProps, inh: &RunProps) {
+    if !r.no_shadow {
+        return;
+    }
+    if r.glow.is_none() {
+        r.glow.clone_from(&inh.glow);
+    }
+    if r.inner_shadow.is_none() {
+        r.inner_shadow.clone_from(&inh.inner_shadow);
+    }
+    if r.reflection.is_none() {
+        r.reflection.clone_from(&inh.reflection);
+    }
+    if r.soft_edge.is_none() {
+        r.soft_edge = inh.soft_edge;
     }
 }
 
