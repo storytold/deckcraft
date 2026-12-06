@@ -55,7 +55,7 @@ pub mod thumb_source;
 pub mod toast;
 pub mod uifonts;
 #[cfg(not(target_arch = "wasm32"))]
-mod wingman;
+craft_wingman::bind!(deckcraft);
 
 mod app;
 mod icon_sheet;
