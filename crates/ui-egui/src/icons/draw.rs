@@ -1,11 +1,16 @@
-use super::geometry::{B, C, D, G, Glyph, K, N, O, P2, PU, Pen, R, W, Y, arc_pts, cubic_pts, quad_pts, rad, round_pts, rrect_pts, t, tf};
+//! Icon compositions emitted as SVG parts in their paint order.
+
+use super::geometry::{
+    B, C, D, G, Glyph, K, N, O, P2, PU, Pen, R, W, WHITE_MARK_BASE_OPACITY, Y, arc_pts, cubic_pts, quad_pts, rad, round_pts, rrect_pts, t, tf,
+};
 use super::{Icon, PI};
 
 // ---------------------------------------------------------------------------------------------
 // The icons
 // ---------------------------------------------------------------------------------------------
 
-pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
+/// Emits the composition belonging to the icon's declared group.
+pub(super) fn draw(p: &Pen, icon: Icon) {
     let _ = draw_clipboard_to_drawing(p, icon)
         || draw_insert_to_design(p, icon)
         || draw_motion_to_view(p, icon)
@@ -13,7 +18,7 @@ pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
         || draw_chrome_and_status(p, icon);
 }
 
-fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
+fn draw_clipboard_to_drawing(p: &Pen, icon: Icon) -> bool {
     use Icon as I;
     match icon {
         // ----- Clipboard & slides -----
@@ -298,7 +303,7 @@ fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
     true
 }
 
-fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
+fn draw_insert_to_design(p: &Pen, icon: Icon) -> bool {
     use Icon as I;
     match icon {
         // ----- Insert -----
@@ -403,7 +408,8 @@ fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
         }
         I::Object => {
             p.page(3.0, 2.0, 16.0, 19.0, N, K);
-            p.rect((11.5, 11.5, 21.5, 21.5), 1.6, B, N);
+            p.on(|p| p.rect((11.5, 11.5, 21.5, 21.5), 1.6, B, N));
+            p.off(|p| p.rect((11.5, 11.5, 21.5, 21.5), 1.6, B.a(WHITE_MARK_BASE_OPACITY), N));
             p.rect((14.2, 14.2, 18.8, 18.8), 0.6, N, W);
         }
         I::Equation => {
@@ -480,8 +486,14 @@ fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
 
         // ----- Design -----
         I::Themes => {
-            p.rect((9.5, 2.5, 21.5, 14.5), 2.0, O, N);
-            p.rect((2.5, 8.5, 15.0, 21.5), 2.0, B, N);
+            p.on(|p| {
+                p.rect((9.5, 2.5, 21.5, 14.5), 2.0, O, N);
+                p.rect((2.5, 8.5, 15.0, 21.5), 2.0, B, N);
+            });
+            p.off(|p| {
+                p.rect((9.5, 2.5, 21.5, 14.5), 2.0, O.a(WHITE_MARK_BASE_OPACITY), N);
+                p.rect((2.5, 8.5, 15.0, 21.5), 2.0, B.a(WHITE_MARK_BASE_OPACITY), N);
+            });
             p.text("Aa", (8.75, 15.0), 10.0, W);
         }
         I::Variants => {
@@ -531,7 +543,7 @@ fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
     true
 }
 
-fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
+fn draw_motion_to_view(p: &Pen, icon: Icon) -> bool {
     use Icon as I;
     match icon {
         // ----- Transitions / animations -----
@@ -675,8 +687,14 @@ fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
             p.line(&[(9.0, 18.5), (12.0, 13.8), (15.0, 18.5)], B);
         }
         I::Translate => {
-            p.rect((10.0, 9.0, 21.5, 20.5), 2.0, O, N);
-            p.rect((2.5, 3.5, 14.0, 15.0), 2.0, B, N);
+            p.on(|p| {
+                p.rect((10.0, 9.0, 21.5, 20.5), 2.0, O, N);
+                p.rect((2.5, 3.5, 14.0, 15.0), 2.0, B, N);
+            });
+            p.off(|p| {
+                p.rect((10.0, 9.0, 21.5, 20.5), 2.0, O.a(WHITE_MARK_BASE_OPACITY), N);
+                p.rect((2.5, 3.5, 14.0, 15.0), 2.0, B.a(WHITE_MARK_BASE_OPACITY), N);
+            });
             p.letter_a(5.5, 5.8, 11.0, 12.8, W, 0.9);
             p.seg_w((17.75, 10.8), (17.75, 11.9), W, 0.8);
             p.seg_w((15.2, 12.9), (20.3, 12.9), W, 0.8);
@@ -837,7 +855,7 @@ fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
     true
 }
 
-fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
+fn draw_arrange_to_media(p: &Pen, icon: Icon) -> bool {
     use Icon as I;
     match icon {
         // ----- Arrange -----
@@ -1000,14 +1018,16 @@ fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
         I::ChangePicture => {
             p.picture(2.0, 3.0, 18.0, 15.5);
             let c = (17.5, 17.5);
-            if p.dis {
-                p.circle(c, 5.0, N, G);
-            } else {
+            p.on(|p| {
                 p.circle(c, 5.0, G, N);
-            }
-            let wc = if p.dis { K } else { W };
-            p.arc_arrow(c, 2.8, 200.0, 330.0, wc);
-            p.arc_arrow(c, 2.8, 20.0, 150.0, wc);
+                p.arc_arrow(c, 2.8, 200.0, 330.0, W);
+                p.arc_arrow(c, 2.8, 20.0, 150.0, W);
+            });
+            p.off(|p| {
+                p.circle(c, 5.0, N, G);
+                p.arc_arrow(c, 2.8, 200.0, 330.0, K);
+                p.arc_arrow(c, 2.8, 20.0, 150.0, K);
+            });
         }
         I::ResetPicture => {
             p.picture(2.0, 3.0, 18.0, 15.5);
@@ -1130,7 +1150,7 @@ fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
     true
 }
 
-fn draw_chrome_and_status(p: &Pen<'_>, icon: Icon) -> bool {
+fn draw_chrome_and_status(p: &Pen, icon: Icon) -> bool {
     use Icon as I;
     match icon {
         // ----- Window chrome -----
