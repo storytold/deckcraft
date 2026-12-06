@@ -687,6 +687,48 @@ fn text_shape(id: u32, text: &str, x: f64, y: f64) -> Shape {
 }
 
 #[test]
+fn desaturate_grays_text_box_runs_without_recoloring_the_fill() {
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut sh = text_shape(2, "MM", 80.0, 80.0);
+    let id = sh.id;
+    let yellow = Rgba::rgb(255, 212, 32);
+    sh.fill = Some(Fill::solid(ColorRef::rgb(yellow)));
+    let runs = &mut sh.text.as_mut().unwrap().paragraphs[0].runs;
+    let mut next = runs[0].clone();
+    next.text = "M".into();
+    next.props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 220))));
+    runs[0].text = "M".into();
+    runs[0].props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(220, 0, 0))));
+    runs.push(next);
+    let mut p = deck_with(vec![sh]);
+    std::sync::Arc::make_mut(&mut p.slides[0]).animations.push(Animation {
+        shape: id,
+        class: AnimClass::Emphasis,
+        effect: "desaturate".into(),
+        duration_ms: 500,
+        ..Default::default()
+    });
+    let timeline = deckcraft_anim::Timeline::new(&p.slides[0], p.slide_size.width, p.slide_size.height);
+    let at_end = |id| ShapeState::from(timeline.state_at(id, None, 1.0));
+    let before = render_slide(&p, 0, &RenderOpts::default());
+    let after = render_slide(&p, 0, &RenderOpts { state: Some(&at_end), ..Default::default() });
+    assert_eq!(after.pixel(400, 140), before.pixel(400, 140), "text-box fill");
+    let gray = |ink| {
+        before
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.pixels.as_chunks::<4>().0)
+            .find_map(|(source, target)| (source[..3] == ink && target[0] == target[1] && target[1] == target[2]).then_some(target[0]))
+    };
+    let red = gray([220, 0, 0]).expect("the red glyph is gray");
+    let blue = gray([0, 0, 220]).expect("the blue glyph is gray");
+    assert!(red > blue, "the two glyphs keep their relative luminance");
+}
+
+#[test]
 fn morph_text_tokens_are_words_or_characters() {
     let p = Presentation::default();
     let rctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
@@ -1180,6 +1222,14 @@ fn colour_glyphs_paint_their_layers() {
     assert!((share - 0.16).abs() < 0.03, "blue share {share}");
     // The text-colour glyph is as big as the other square.
     assert!((green as f64 / (red + blue) as f64 - 1.0).abs() < 0.1, "green {green} vs {}", red + blue);
+
+    let desaturate = |_: ShapeId| ShapeState { text_desaturation: 1.0, ..Default::default() };
+    let gray = render_slide(&p, 0, &RenderOpts { state: Some(&desaturate), ..Default::default() });
+    let layers = img.pixels.as_chunks::<4>().0.iter().zip(gray.pixels.as_chunks::<4>().0);
+    for rgb in [[255, 0, 0], [0, 0, 255], [0, 160, 0]] {
+        let (before, after) = layers.clone().find(|(px, _)| px[..3] == rgb).expect("the source colour is visible");
+        assert!(after[0] == after[1] && after[1] == after[2] && after[0] < 255, "the glyph colour {before:?} becomes gray: {after:?}");
+    }
 }
 
 #[test]
@@ -3256,20 +3306,33 @@ fn line_chart_value_labels_are_drawn_above_their_points() {
         let sh = Shape { id: ShapeId(633), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
         render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
     };
-    let red = |img: &Image| {
-        (0..400u32)
-            .flat_map(|x| (0..300u32).map(move |y| (x, y)))
-            .filter(|(x, y)| {
-                let p = img.pixel(*x, *y);
-                p[0] > 200 && p[1] < 60 && p[2] < 60
-            })
-            .count()
+    let is_red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let red = |img: &Image| (0..400u32).flat_map(|x| (0..300u32).map(move |y| (x, y))).filter(|(x, y)| is_red(img.pixel(*x, *y))).count();
+    // The labels' own ink, counted as separate runs of columns, so the check holds in any interface face: every
+    // point gets a label of its own, whatever its glyphs weigh.
+    let label_runs = |off: &Image, on: &Image| {
+        let added: Vec<bool> = (0..400u32).map(|x| (0..300u32).any(|y| is_red(on.pixel(x, y)) && !is_red(off.pixel(x, y)))).collect();
+        let mut runs = 0;
+        let mut gap = usize::MAX;
+        for inked in added {
+            if inked {
+                if gap >= 3 {
+                    runs += 1;
+                }
+                gap = 0;
+            } else {
+                gap = gap.saturating_add(1);
+            }
+        }
+        runs
     };
     for kind in [ChartType::Line, ChartType::LineMarkers] {
-        let (off, on) = (red(&draw(kind, false, false)), red(&draw(kind, true, false)));
-        assert!(on > off + 100, "{kind:?}: labels add red ink ({off} → {on})");
-        let own = red(&draw(kind, true, true));
-        assert!(own > off + 30, "{kind:?}: a series' own showVal shows its labels ({off} → {own})");
+        let points = Chart::sample(kind).categories.len();
+        let (off, on) = (draw(kind, false, false), draw(kind, true, false));
+        assert!(red(&on) > red(&off), "{kind:?}: labels add red ink");
+        assert!(label_runs(&off, &on) >= points, "{kind:?}: every point has its label ({} runs, {points} points)", label_runs(&off, &on));
+        let own = draw(kind, true, true);
+        assert!(label_runs(&off, &own) >= points, "{kind:?}: a series' own showVal labels each of its points");
     }
     // Area series keep none, and scatter and bubble series (drawn by the same code) are unchanged.
     for kind in [ChartType::Area, ChartType::Scatter, ChartType::Bubble] {

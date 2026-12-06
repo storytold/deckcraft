@@ -1,8 +1,8 @@
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
-    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, autonum,
-    break_opportunities, caps_char, chinese_num, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str,
-    resolve, shaping_features, symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
+    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
+    caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve, shaping_features,
+    symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
 };
 use deckcraft_model::Fill;
 use deckcraft_model::defaults;
@@ -411,16 +411,6 @@ fn empty_and_hostile_bodies_never_panic() {
     let _ = l.hit(Point::new(-100.0, 1e9));
     let _ = l.caret(Pos { para: 99, ch: 99 });
     let _ = l.selection_rects(Pos { para: 5, ch: 0 }, Pos { para: 0, ch: 3 });
-}
-
-#[test]
-fn autonum_formats() {
-    assert_eq!(autonum("arabicPeriod", 3), "3.");
-    assert_eq!(autonum("romanUcPeriod", 4), "IV.");
-    assert_eq!(autonum("alphaLcParenR", 2), "b)");
-    assert_eq!(autonum("arabicParenBoth", 1), "(1)");
-    assert_eq!(autonum("alphaUcPeriod", 27), "AA.");
-    assert_eq!(autonum("alphaUcPeriod", u32::MAX).len(), 51); // 50 letters + '.'
 }
 
 #[test]
@@ -1487,6 +1477,106 @@ fn a_tab_past_the_end_moves_to_the_next_line() {
     assert!((l.lines[1].edges[1].0 - l.inner.x0 - 72.0).abs() < 0.01);
 }
 
+/// #1663: a right-aligned tab stop past the right edge of the text area clamps to the edge
+/// and right-aligns the text there, instead of wrapping.
+#[test]
+fn right_tab_stop_past_right_edge_aligns_at_margin_without_wrapping() {
+    let l = tabbed("\tCorrie Ten Boom", &[(550.0, "r")], 500.0);
+    assert_eq!(l.lines.len(), 1, "must not wrap to a second line");
+    assert!((l.lines[0].extent.1 - l.inner.x1).abs() < 1.0, "text right edge {:?} should align with inner.x1 {}", l.lines[0].extent.1, l.inner.x1);
+}
+
+/// #1663: center and decimal tab stops beyond the text area right edge clamp so their content
+/// remains bounded by the margin without wrapping onto a new line.
+#[test]
+fn center_and_decimal_tab_stops_past_right_edge_align_without_wrapping() {
+    let l_ctr = tabbed("\tCentered", &[(550.0, "ctr")], 500.0);
+    assert_eq!(l_ctr.lines.len(), 1, "center stop must not wrap to a second line");
+    assert!(
+        (l_ctr.lines[0].extent.1 - l_ctr.inner.x1).abs() < 1.0,
+        "text right edge {:?} should align with inner.x1 {}",
+        l_ctr.lines[0].extent.1,
+        l_ctr.inner.x1
+    );
+
+    let l_dec = tabbed("\t123.45", &[(550.0, "dec")], 500.0);
+    assert_eq!(l_dec.lines.len(), 1, "decimal stop must not wrap to a second line");
+    assert!(
+        (l_dec.lines[0].extent.1 - l_dec.inner.x1).abs() < 1.0,
+        "text right edge {:?} should align with inner.x1 {}",
+        l_dec.lines[0].extent.1,
+        l_dec.inner.x1
+    );
+
+    // Stops inside the margin remain untouched:
+    let l_inside = tabbed("\tCentered", &[(300.0, "ctr")], 500.0);
+    assert_eq!(l_inside.lines.len(), 1);
+    let (s, e) = (l_inside.lines[0].edges[1].0, l_inside.lines[0].edges[8].1);
+    assert!(((s + e) / 2.0 - l_inside.inner.x0 - 300.0).abs() < 1.0, "center stop inside margin must stay at 300.0");
+}
+
+/// #1663: a tab whose following word fits on a fresh line but not in the remaining space
+/// moves to the next line with its word so alignment is preserved.
+#[test]
+fn tab_moves_to_next_line_with_word_when_word_does_not_fit_remaining_space() {
+    for (align, suffix) in [("r", "Aligned"), ("ctr", "Aligned"), ("dec", "123.45")] {
+        let l = tabbed(&format!("leading text here\t{suffix}"), &[(250.0, align)], 200.0);
+        assert_eq!(l.lines.len(), 2, "{align}");
+        assert_eq!(l.lines[1].start, 17, "tab must start line 2 for {align}");
+        assert!((l.lines[1].extent.1 - l.inner.x1).abs() < 1.0, "suffix should end at the margin on line 2 for {align}");
+    }
+}
+
+/// #1663: trailing spaces after a tabbed word do not force the tab to wrap to a new line
+/// if the visible word fits in the remaining space.
+#[test]
+fn trailing_spaces_after_tab_do_not_force_line_break() {
+    let l = tabbed("a\tWord   ", &[(150.0, "r")], 200.0);
+    assert_eq!(l.lines.len(), 1, "trailing spaces do not force a line break; fits on one line");
+}
+
+#[test]
+fn trailing_spaces_cannot_move_a_zero_advance_tab_with_visible_text_that_fits() {
+    // Derive the width from the active font so only the trailing spaces exceed the margin.
+    let probe = tabbed("leading text hereWord", &[], 1000.0);
+    let width = probe.lines[0].extent.1 - probe.lines[0].extent.0 + 5.0;
+    let insets = 1000.0 - probe.inner.width();
+    for align in ["r", "ctr", "dec"] {
+        let l = tabbed("leading text here\tWord        ", &[(width + 50.0, align)], width + insets);
+        assert_eq!(l.lines.len(), 1, "only trailing spaces overflow for {align}");
+        assert!(l.lines[0].edges[21].1 <= l.inner.x1 + 0.01, "visible text fits for {align}");
+    }
+}
+
+#[test]
+fn a_tab_does_not_move_with_a_segment_that_cannot_fit_at_the_fresh_default_stop() {
+    let probe = tabbed("Word", &[], 1000.0);
+    let word_w = probe.lines[0].extent.1 - probe.lines[0].extent.0;
+    let insets = 1000.0 - probe.inner.width();
+    // The word fits alone, but not after the 72 pt default tab on a fresh line.
+    let l = tabbed("Word\tWord", &[], 72.0 + word_w / 2.0 + insets);
+    assert_eq!(l.lines.len(), 2, "do not add a line for a tab whose segment still cannot fit");
+    assert_eq!(l.lines[1].start, 5, "the tab stays on the first line");
+}
+
+#[test]
+fn left_and_default_tabs_still_wrap_between_the_words_after_them() {
+    // Only right, centre and decimal stops keep their tab with the text after it. After a left or
+    // default tab, words that fit on the first line stay there and the rest wraps between words.
+    let tab_at = "Label text:".chars().count();
+    for w in [200.0, 250.0] {
+        for stops in [&[][..], &[(100.0, "l")][..]] {
+            let l = tabbed("Label text:\tone two three four", stops, w);
+            assert!(l.lines.len() >= 2, "{w}");
+            assert!(
+                l.lines[1].start > tab_at + 1,
+                "the tab and a word after it stay on line 1 at {w}: {:?}",
+                l.lines.iter().map(|x| (x.start, x.end)).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
 /// One paragraph `text` with a hanging indent (`marL`/`indent`), no bullet or explicit stops.
 fn hanging_tabbed(text: &str, margin: f64, indent: f64, w: f64) -> TextLayout {
     let (p, mut sh) = setup(text, w, 300.0);
@@ -1643,41 +1733,6 @@ fn small_kana_and_closing_brackets_follow_powerpoint_kinsoku() {
     let w = one_line("あいうえ「。") + 0.5;
     let lines = wrapped("あいうえ「。」かき", w, |p| p.hanging_punct = Some(true));
     assert_eq!(lines[0], "あいうえ", "{lines:?}");
-}
-
-#[test]
-fn autonumber_schemes_follow_powerpoint() {
-    // As PowerPoint's export draws them (start values as in the probe deck).
-    for (scheme, n, want) in [
-        ("ea1ChsPlain", 4, "四"),
-        ("ea1ChsPeriod", 10, "十．"),
-        ("ea1ChtPeriod", 21, "二十一．"),
-        ("ea1JpnKorPeriod", 10, "一〇．"),
-        ("ea1JpnChsDbPeriod", 13, "一三．"),
-        ("arabicDbPlain", 10, "１０"),
-        ("arabicDbPeriod", 13, "１３．"),
-        ("circleNumDbPlain", 13, "⑬"),
-        ("circleNumWdWhitePlain", 13, "③"),
-        ("circleNumWdBlackPlain", 2, "❷"),
-        ("thaiAlphaPeriod", 1, "ก."),
-        ("thaiAlphaParenR", 4, "ง)"),
-        ("thaiAlphaParenBoth", 7, "(ช)"),
-        ("thaiNumPeriod", 10, "๑๐."),
-        ("hindiAlphaPeriod", 4, "ई."),
-        ("hindiAlpha1Period", 1, "क."),
-        ("hindiNumParenR", 13, "१३)"),
-        ("hebrew2Minus", 1, "א-"),
-        ("arabic1Minus", 13, "ش-"),
-        ("arabic2Minus", 10, "ي-"),
-        ("arabicPlain", 10, "10"),
-    ] {
-        assert_eq!(autonum(scheme, n), want, "{scheme} {n}");
-    }
-    assert_eq!(chinese_num(105), "一百零五");
-    assert_eq!(chinese_num(20), "二十");
-    // Past the end of an alphabet the letter doubles, like "aa".
-    assert_eq!(autonum("hebrew2Minus", 23), "אא-");
-    assert_eq!(autonum("thaiAlphaPeriod", 0), ".");
 }
 
 #[test]

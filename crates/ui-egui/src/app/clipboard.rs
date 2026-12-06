@@ -1,14 +1,13 @@
+use super::keys::{color_image_png, paste_image_pixels};
 use super::{SlideApp, Value, json};
+use craft::platform::clipboard::HTML;
+use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
-/// Invisible prefix for textless-object clipboard identities. A nonempty text payload keeps
-/// egui-winit delivering Ctrl+V (#182); the identity binds it to one copy in one window.
 const OBJECTS_MARKER_PREFIX: &str = "\u{2060}\u{2063}";
 
-/// Also recognize the old, unscoped marker, which cannot safely identify a local copy.
-pub(super) fn is_objects_marker(text: &str) -> bool {
+fn is_objects_marker(text: &str) -> bool {
     text == "\u{2060}" || text.starts_with(OBJECTS_MARKER_PREFIX)
 }
-
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
 /// text, or HTML that is a lone `<img>`. Then Ctrl+V pastes the picture, as PowerPoint does.
@@ -56,12 +55,11 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
-    /// Publish words unchanged, or a fresh invisible identity for this textless copy.
-    /// Rotating on every copy/cut prevents an older marker from selecting newer local objects.
-    pub(super) fn system_clipboard_text(&mut self, text: &str) -> String {
+    /// Bind a textless clipboard offer to this copy, never to an older or foreign object.
+    fn system_clipboard_text(&mut self, text: &str) -> String {
         self.objects_marker = None;
         if !text.is_empty() {
-            return text.to_string();
+            return text.to_owned();
         }
         use std::hash::{BuildHasher, Hasher};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,7 +70,6 @@ impl SlideApp {
         let identity = hash.finish();
         let mut marker = String::with_capacity(OBJECTS_MARKER_PREFIX.len() + 16 * 3);
         marker.push_str(OBJECTS_MARKER_PREFIX);
-        // Variation selectors encode the identity without adding visible words in other apps.
         for shift in (0..64).step_by(4) {
             if let Some(ch) = char::from_u32(0xfe00 + ((identity >> shift) & 0xf) as u32) {
                 marker.push(ch);
@@ -82,22 +79,92 @@ impl SlideApp {
         marker
     }
 
-    /// Offer the copy or cut on the system clipboard.
-    ///
-    /// Slides go out as plain text. Text goes out as HTML plus the same plain words, so a paste
-    /// back into DeckCraft still uses the internal clipboard. A textless shape leaves the
-    /// invisible object identity rather than a picture: with only an image on the clipboard
-    /// egui-winit drops Ctrl+V, and the shortcut could no longer paste the shape here (#182).
-    pub(super) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
-        let cmd = if cut { "edit.cut" } else { "edit.copy" };
-        let Ok(v) = self.session.execute(cmd, &json!({})) else { return };
-        let text = v.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-        let html = v.get("html").and_then(Value::as_str).unwrap_or("").to_string();
-        let system_text = self.system_clipboard_text(&text);
-        if self.session.clipboard.slides.is_empty() && !html.is_empty() && self.services.clipboard_set_html.as_mut().is_some_and(|f| f(&html, &text))
-        {
+    /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
+    pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
+        let command = if cut { "edit.cut" } else { "edit.copy" };
+        if let Ok(reply) = self.run(command, json!({})) {
+            self.offer_clipboard(ctx, &reply);
+        }
+    }
+
+    /// Offers an already executed copy reply without executing the command again.
+    pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
+        if reply.get("copied").and_then(Value::as_bool) == Some(false) {
             return;
         }
-        ctx.copy_text(system_text);
+        let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
+        let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
+        let system_text = self.system_clipboard_text(text);
+        let items = if self.session.clipboard.slides.is_empty()
+            && let Some(html) = html
+        {
+            vec![ClipItem::Html(html.into()), ClipItem::Text(system_text.into())]
+        } else {
+            vec![ClipItem::Text(system_text.into())]
+        };
+        if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
+            self.set_status(error.to_string());
+        }
+    }
+
+    /// Pastes this event's content, or reads the installed clipboard for a bare paste chord.
+    pub(crate) fn paste(&mut self, ctx: &egui::Context, pasted: Option<ClipContent>) {
+        let result = (|| -> Result<(), String> {
+            let clipboard = ClipboardHandle::of(ctx);
+            let pasted = pasted.unwrap_or_default();
+            if let Some(image) = pasted.image {
+                return self.paste_picture(&image);
+            }
+            let event_text = pasted.text.filter(|text| !text.is_empty());
+            let read_image = || -> Result<Option<egui::ColorImage>, String> {
+                let Some(image) = clipboard.read_image().map_err(|e| e.to_string())? else { return Ok(None) };
+                let size = [image.width as usize, image.height as usize];
+                paste_image_pixels(size)?;
+                Ok(Some(egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)))
+            };
+            if event_text.is_none()
+                && let Some(image) = read_image()?
+            {
+                return self.paste_picture(&image);
+            }
+            let html = clipboard
+                .read(&[HTML])
+                .map_err(|e| e.to_string())?
+                .map(|flavor| String::from_utf8(flavor.data).map_err(|e| format!("invalid clipboard HTML: {e}")))
+                .transpose()?
+                .filter(|html| !html.is_empty());
+            if event_text.as_deref().is_some_and(|text| names_a_picture(text, html.as_deref()))
+                && let Some(image) = read_image()?
+            {
+                return self.paste_picture(&image);
+            }
+            let text = match event_text {
+                Some(text) => Some(text.to_string()),
+                None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
+            };
+            let local_objects = text.as_deref().is_some_and(|text| self.objects_marker.as_deref() == Some(text));
+            if text.as_deref().is_some_and(is_objects_marker) && !local_objects {
+                return Err("Pasting objects from another window or an older copy is not supported.".into());
+            }
+            if local_objects {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
+            let mut params = json!({});
+            if let Some(text) = text {
+                params["text"] = json!(text);
+            }
+            if let Some(html) = html {
+                params["html"] = json!(html);
+            }
+            self.run("edit.paste", params).map(|_| ())
+        })();
+        if let Err(error) = result {
+            self.set_status(error);
+        }
+    }
+
+    pub(super) fn paste_picture(&mut self, image: &egui::ColorImage) -> Result<(), String> {
+        let png = color_image_png(image)?;
+        self.run("insert.picture", json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})).map(|_| ())
     }
 }
