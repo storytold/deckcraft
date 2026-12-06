@@ -602,6 +602,15 @@ mod tests {
         out
     }
 
+    /// The app bundle declares exactly the interface languages DeckCraft offers, so AppKit's own
+    /// panels follow the system language where DeckCraft has a catalog for it, and stay English
+    /// otherwise as the interface does.
+    #[test]
+    fn bundle_localizations_are_the_interface_languages() {
+        let plist = include_str!("../../../packaging/macos/Info.plist.in");
+        assert_eq!(plist_strings(plist, "CFBundleLocalizations"), deckcraft_ui_egui::i18n::LANGUAGES);
+    }
+
     /// Every desktop offers the same file types: macOS (`CFBundleTypeExtensions` and the native
     /// type's extension in `Info.plist.in`), Windows (`SupportedTypes` in `deckcraft.wxs`) and
     /// Linux (`MimeType` in the desktop file). A format added to one installer must reach the

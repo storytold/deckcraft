@@ -6,6 +6,14 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <!-- The interface languages (LANGUAGES in crates/ui-egui/src/i18n.rs), so AppKit shows its own
+       panels (Open, Save, the About panel) in a language DeckCraft offers. A test in
+       apps/deckcraft keeps the two lists equal. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>de</string>
+  </array>
   <key>CFBundleDisplayName</key>
   <string>DeckCraft</string>
   <key>CFBundleName</key>
