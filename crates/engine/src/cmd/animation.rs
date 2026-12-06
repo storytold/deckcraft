@@ -2031,7 +2031,8 @@ mod tests {
         assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
     }
 
-    // The next four pass with and without the edit position: they guard the cases around it.
+    // The next four also pass with the old edit position (the paragraph where the selection
+    // began): they guard the cases around the new one.
     #[test]
     fn enter_at_the_end_of_an_animated_line_leaves_its_effect_there() {
         let (mut s, _) = box_with("Echo\nTail", &[("fly", 0)]);
@@ -2066,6 +2067,14 @@ mod tests {
         s.execute("text.select", &json!({"anchor": [1, 1], "caret": [1, 1]})).unwrap();
         s.execute("text.deleteSurrounding", &json!({"before": 2, "after": 0})).unwrap();
         assert_eq!(on_paragraphs(&mut s), [(1, "zoom".to_string())]);
+    }
+
+    #[test]
+    fn delete_surrounding_after_a_selection_removes_the_next_line() {
+        let (mut s, _) = box_with("A\nA\nA", &[("fly", 0), ("zoom", 1)]);
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 1]})).unwrap();
+        s.execute("text.deleteSurrounding", &json!({"before": 0, "after": 2})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 for &(id, on) in &build_rows {
                     let label = if id == "byParagraph" { "By Paragraph" } else { "As One Object" };
                     if MenuItem::new(tl!(label)).radio_mark(on).show(ui).ran {
-                        let _ = app.run("animation.options", json!({"textBuild": id}));
+                        let _ = app.run("animation.options", at_row(json!({"textBuild": id}), picked));
                     }
                 }
             });

@@ -3,8 +3,8 @@ use super::editing::{inherited_aligns, insert_text, promote_rtl_if_needed};
 use super::ime::{composition_range, model_pos, walk_backward, walk_forward};
 use super::layout::{ctx_for, fit_text_box, layout_for, pos_param};
 use super::{
-    DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text, id_param,
-    json, ok, push_undo, str_param, xfrm_of,
+    DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text,
+    edit_text_at, id_param, json, ok, push_undo, str_param, xfrm_of,
 };
 use crate::cmd::animation;
 
@@ -123,7 +123,9 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     let before_sel = st.selection.clone();
     let composing = st.composition.is_some();
     let vertex_kind = s.tool.vertex_kind.clone();
-    edit_text(s, |body, t| {
+    // The deletion begins before the selection, or, with nothing deleted before it, after it.
+    let at = if before_chars > 0 { from } else { end };
+    edit_text_at(s, Some(at), |body, t| {
         // Delete the after-range first, so the positions of the earlier range stay valid; then
         // the text before the selection.
         if after_chars > 0 {
