@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
-/// The colour box's text for the engine's colour value: a scheme name or an RGB string.
+/// The colour box's text for the engine's colour value: a scheme, preset or system name, or an RGB string.
 fn color_label(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Object(object) => object.get("scheme").or_else(|| object.get("rgb")).and_then(Value::as_str).unwrap_or("").to_owned(),
+        Value::Object(object) => {
+            ["scheme", "rgb", "preset", "last"].iter().find_map(|key| object.get(*key)).and_then(Value::as_str).unwrap_or("").to_owned()
+        }
         _ => String::new(),
     }
 }
@@ -45,7 +47,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     HostedParamDialog::new(ctx, "font", fields, move |fields| {
         let theme_rows = Arc::clone(&theme_rows);
         let mut rows = vec![
-            Param::custom("family", "Font", move |ui, fields, custom| {
+            Param::custom("family", tl!("Font"), move |ui, fields, custom| {
                 let mut family = fields.text("family").unwrap_or_default().to_owned();
                 let groups = [HostFontGroup::new(None, theme_rows.as_slice())];
                 let output = FontPicker::new("Font", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
@@ -60,8 +62,8 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 output.edit.response
             }),
             Param::number("size", "Size", 18.0, 1.0, 2).unit(UnitKind::Points),
-            Param::new("bold", "Bold", ParamKind::bool(false)),
-            Param::new("italic", "Italic", ParamKind::bool(false)),
+            Param::new("bold", tl!("Bold"), ParamKind::bool(false)),
+            Param::new("italic", tl!("Italic"), ParamKind::bool(false)),
         ];
         for (key, label, options) in [
             (
@@ -83,12 +85,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
         ] {
             rows.push(Param::new(
                 key,
-                label,
-                ParamKind::choice(options.iter().map(|(id, name)| ((*id).into(), (*name).into())).collect(), Some("none".into())),
+                crate::i18n::t(label),
+                ParamKind::choice(options.iter().map(|(id, name)| ((*id).into(), crate::i18n::t(name).into())).collect(), Some("none".into())),
             ));
         }
         rows.push(Param::new("color", "Color", ParamKind::text("")));
-        rows.push(Param::custom("spacing", "Spacing", |ui, fields, custom| {
+        rows.push(Param::custom("spacing", tl!("Spacing"), |ui, fields, custom| {
             let presets = [
                 Entry::new(NumberPick::Number(-3.0), "Very tight"),
                 Entry::new(NumberPick::Number(-1.5), "Tight"),
@@ -112,7 +114,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
         // PLAN: plan error: no hidden Json row kind in Param; the hidden custom row needs a response without a raw egui allocation
         rows.push(Param::custom("colorWas", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false));
         let ready = !fields.text("family").unwrap_or_default().trim().is_empty();
-        ParamDialog::new("font", "Font", rows)
+        ParamDialog::new("font", tl!("Font"), rows)
             .layout(ParamLayout::Document)
             .caption_column(true)
             .ok_enabled(ready)
@@ -120,7 +122,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             .below(|ui, fields| {
                 let size = fields.number("size").unwrap_or(18.0).clamp(*SAMPLE_PT.start() as f64, *SAMPLE_PT.end() as f64) as f32;
                 // PLAN: plan error: DocRun takes a data colour and the framework offers no text ink for a document-size run
-                let mut sample = DocRun::new("AaBbCcDd", FontRef::proportional(), size, DataColor::new(ui.visuals().text_color()));
+                let mut sample = DocRun::new(tl!("AaBbCcDd"), FontRef::proportional(), size, DataColor::new(ui.visuals().text_color()));
                 if fields.bool("bold").unwrap_or(false) {
                     sample = sample.bold();
                 }
@@ -158,11 +160,8 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
         Some(FieldValue::Json(value)) => value,
         _ => &Value::Null,
     };
-    if color == color_label(original) {
-        if !original.is_null() {
-            params["color"] = original.clone();
-        }
-    } else if !color.trim().is_empty() {
+    // An untouched Color field sends no `color`, so the text keeps its color reference as stored.
+    if color != color_label(original) && !color.trim().is_empty() {
         params["color"] = json!(color.trim());
     }
     app.run("format.fontDialog", params).map(|_| ())

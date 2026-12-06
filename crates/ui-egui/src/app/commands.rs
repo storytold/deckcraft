@@ -3,6 +3,7 @@ use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 
@@ -34,12 +35,7 @@ impl SlideApp {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
-                    let name = d
-                        .path
-                        .as_deref()
-                        .and_then(|path| std::path::Path::new(path).file_name())
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
+                    let (name, _, _) = super::files::save_target(d.path.as_deref(), &d.title());
                     match self.save_document(uid) {
                         SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
                         SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
@@ -73,6 +69,13 @@ impl SlideApp {
             self.slide_reveal = d.current_slide().map(|slide| slide.id);
         }
         r
+    }
+
+    /// The `language` setting, the language the interface is drawn in, and every one it can be
+    /// (`app.language`).
+    fn language_state(&self) -> Value {
+        let available: Vec<Value> = i18n::Lang::all().map(|l| json!({"code": l.code(), "name": l.name()})).collect();
+        json!({"language": self.ui.language, "current": i18n::Lang::from_pref(&self.ui.language).code(), "available": available})
     }
 
     fn flag(&mut self, params: &Value, cur: bool) -> bool {
@@ -298,6 +301,16 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.language" => {
+                if let Some(v) = p.get("language") {
+                    let code = v.as_str().and_then(i18n::normalize_pref).ok_or_else(|| {
+                        let offered: Vec<&str> = std::iter::once(i18n::AUTO).chain(i18n::Lang::all().map(i18n::Lang::code)).collect();
+                        format!("`language` must be one of {}", offered.join(", "))
+                    })?;
+                    self.ui.language = code.to_string();
+                }
+                return Ok(self.language_state());
+            }
             "app.openDialog" => self.pick_and_open(),
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
@@ -387,6 +400,16 @@ impl SlideApp {
         if fired.source == FireSource::Palette {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
+        // Ctrl+= and Ctrl+Shift+= are also Subscript and Superscript: the key formats while text or shapes are
+        // selected and zooms only with nothing to format. Buttons keep zooming.
+        let id = if id == "view.zoomIn"
+            && fired.source == FireSource::Key
+            && self.session.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty())
+        {
+            if fired.mods.shift || ctx.input(|i| i.modifiers.shift) { "format.superscript" } else { "format.subscript" }
+        } else {
+            id
+        };
         match id {
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {

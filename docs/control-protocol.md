@@ -3,6 +3,13 @@
 Start the app with `--control <port>`. The server listens on `127.0.0.1` only and speaks JSON
 lines: one request object per line, one reply per line.
 
+While the ArtCraft Launcher's *Settings › AI agents* switch names DeckCraft, the open window also
+serves these methods to agents, on a port it publishes in `agent-connection.json` in its settings
+folder ([MCP server](mcp.md#agents-in-the-open-window)). That server takes only the challenge
+handshake's proof or the token from the file it names, keeps the framework's own limits (1 MiB
+requests, 8 MiB replies), and runs every request with the agent folders in force: a path outside
+them is refused. A window started with `--control` serves only that channel.
+
 Authenticate before sending app methods, using the server's token or its challenge-response
 handshake. Before authentication, a request line is limited to 1 MiB. Authenticated request
 lines and replies are limited to 256 MiB. Malformed JSON gets an error reply and the connection

@@ -493,8 +493,8 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
-    let Some(tr) = &show.trans else { return };
-    let p = ((now - tr.start) / tr.dur.max(0.01)).clamp(0.0, 1.0);
+    let Some(tr) = &mut show.trans else { return };
+    let p = tr.progress(now);
     if p >= 1.0 {
         return;
     }

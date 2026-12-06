@@ -65,6 +65,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.checkUpdates", label: "Check for Updates…", params: "{}" },
     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
+    UiCommand { id: "app.language", label: "Interface Language", params: "{language?: auto|en|de} → {language, current, available}" },
     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
     UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },
     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
@@ -261,7 +262,24 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
         states.set(def.command.clone(), CommandState::new().enabled(enabled));
     }
     crate::ribbon::states::publish(app, &mut states);
+    translate_labels(app, &mut states);
     states
+}
+
+/// Gives every catalogue command its label in the interface language for this frame. The catalogue keeps the
+/// English labels (its ids and the palette's search use them), so a language switch shows at once.
+fn translate_labels(app: &SlideApp, states: &mut CommandStates) {
+    if crate::i18n::current() == crate::i18n::Lang::EN {
+        return;
+    }
+    for def in app.catalog.defs() {
+        let shown = crate::i18n::t_flat(&def.label);
+        if shown == def.label {
+            continue;
+        }
+        let state = states.get(&def.command).cloned().unwrap_or_else(CommandState::new);
+        states.set(def.command.clone(), state.title(shown));
+    }
 }
 
 /// Commands admitted while no document is open.

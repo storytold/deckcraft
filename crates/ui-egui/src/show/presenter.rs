@@ -273,6 +273,8 @@ fn remote_pass(
             current,
             next: next_preview,
             slides: show.presenter_grid.then(|| show.remote_grid.clone()),
+            // The popup is its own program on the web: it draws in the audience window's language.
+            language: crate::i18n::current().code().to_string(),
         };
         let refresh = link.take_ready();
         let seq = show.remote_images.seq();

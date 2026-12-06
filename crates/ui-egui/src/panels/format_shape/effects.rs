@@ -20,7 +20,7 @@ use crate::panels::{cref_param, effect_presets, run};
 /// Shows the Shadow, Reflection, Glow, Soft Edges and 3-D controls.
 pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
     let fx = sh.effects.clone().unwrap_or_default();
-    Section::fixed(Word::plain("Shadow")).id_salt((sh.id.0, "shadow")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("Shadow"))).id_salt((sh.id.0, "shadow")).show(ui, |ui, _| {
         if let Some(value) = effect_presets::shadow_row(ui, effect_presets::shadow_preset_id(&fx)) {
             run(app, "shape.effects", json!({"shadow": value}));
         }
@@ -41,7 +41,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
             }
         }
     });
-    Section::fixed(Word::plain("Reflection")).id_salt((sh.id.0, "reflection")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("Reflection"))).id_salt((sh.id.0, "reflection")).show(ui, |ui, _| {
         let entries = [
             Entry::new("none", Word::plain("None")),
             Entry::new("tight", Word::plain("Tight")),
@@ -71,7 +71,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
             }
         }
     });
-    Section::fixed(Word::plain("Glow")).id_salt((sh.id.0, "glow")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("Glow"))).id_salt((sh.id.0, "glow")).show(ui, |ui, _| {
         let radius = fx.glow.as_ref().map_or(0.0, |glow| glow.radius);
         if let Some(value) = effect_presets::glow_row(ui, radius) {
             run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
@@ -88,7 +88,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
             }
         }
     });
-    Section::fixed(Word::plain("Soft Edges")).id_salt((sh.id.0, "softEdges")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("Soft Edges"))).id_salt((sh.id.0, "softEdges")).show(ui, |ui, _| {
         let radius = fx.soft_edge.unwrap_or(0.0);
         if let Some(value) = effect_presets::soft_edge_row(ui, radius) {
             run(app, "shape.effects", json!({"softEdges": value}));
@@ -98,7 +98,7 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
         }
     });
     three_d_options(app, ui, sh.id.0, fx.raw3d.as_deref());
-    if Button::new(Word::plain("Reset Effects")).show(ui).clicked() {
+    if Button::new(Word::plain(tl!("Reset Effects"))).show(ui).clicked() {
         run(app, "shape.effects", json!({"reset": true}));
     }
 }
@@ -151,7 +151,7 @@ fn three_d_number(app: &mut SlideApp, ui: &mut Ui, label: &'static str, value: f
 fn three_d_options(app: &mut SlideApp, ui: &mut Ui, shape_id: u32, raw: Option<&str>) {
     let shape = raw.map(Shape3d::parse).unwrap_or_default();
     let bevels: Vec<_> = std::iter::once("none").chain(BEVELS.iter().copied()).collect();
-    Section::fixed(Word::plain("3-D Format")).id_salt((shape_id, "threeDFormat")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("3-D Format"))).id_salt((shape_id, "threeDFormat")).show(ui, |ui, _| {
         for (label, key, bevel) in [("Top bevel", "bevelTop", &shape.top), ("Bottom bevel", "bevelBottom", &shape.bottom)] {
             three_d_combo(app, ui, label, key, bevel.as_ref().map_or("none", |bevel| bevel.preset.as_str()), &bevels);
             if let Some(bevel) = bevel {
@@ -164,14 +164,14 @@ fn three_d_options(app: &mut SlideApp, ui: &mut Ui, shape_id: u32, raw: Option<&
         three_d_combo(app, ui, "Material", "material", &shape.material, MATERIALS);
         three_d_combo(app, ui, "Lighting", "lighting", &shape.light, LIGHTS);
     });
-    Section::fixed(Word::plain("3-D Rotation")).id_salt((shape_id, "threeDRotation")).show(ui, |ui, _| {
+    Section::fixed(Word::plain(tl!("3-D Rotation"))).id_salt((shape_id, "threeDRotation")).show(ui, |ui, _| {
         three_d_combo(app, ui, "Presets", "camera", &shape.camera, CAMERAS);
         let (rx, ry, rz) = shape.rot.unwrap_or((0.0, 0.0, 0.0));
         for (label, value, key) in [("X Rotation", rx, "rotX"), ("Y Rotation", ry, "rotY"), ("Z Rotation", rz, "rotZ")] {
             three_d_number(app, ui, label, value, UnitKind::Degrees, key);
         }
         three_d_number(app, ui, "Distance from ground", shape.z, UnitKind::Points, "z");
-        if Button::new(Word::plain("Reset 3-D")).enabled(raw.is_some()).show(ui).clicked() {
+        if Button::new(Word::plain(tl!("Reset 3-D"))).enabled(raw.is_some()).show(ui).clicked() {
             run(app, "shape.effects", json!({"threeD": {"reset": true}}));
         }
     });
