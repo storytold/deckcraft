@@ -1911,6 +1911,75 @@ fn the_wheel_turns_the_page_anywhere_in_presenter_view_but_long_notes() {
     assert_eq!(strip_show(&harness).state.slide, 1, "over notes that scroll, the wheel scrolls them");
 }
 
+/// #975: the first wheel notch on a slide whose long notes the pointer is already over scrolls them; it does not read
+/// the previous slide's notes and turn the page.
+#[test]
+fn the_first_notch_after_turning_to_long_notes_scrolls_them() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = long_notes_harness();
+    let notes = harness.query_all_by_label("Notes").map(|node| node.rect()).max_by(|a, b| a.height().total_cmp(&b.height())).expect("the notes");
+    harness.hover_at(pos2(notes.center().x, notes.top() + 20.0));
+    harness.run_steps(1);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(strip_show(&harness).state.slide, 1, "on the slide with long notes");
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(3);
+    assert_eq!(strip_show(&harness).state.slide, 1, "the first notch scrolls the notes");
+}
+
+/// #975: a high-resolution wheel's fractions of a line add up to one page a line in presenter view, as over the
+/// audience window, instead of a page each.
+#[test]
+fn fractions_of_a_wheel_line_add_up_to_one_page() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(10);
+    harness.hover_at(harness.get_by_label("Current slide").rect().center());
+    harness.run_steps(1);
+    for _ in 0..10 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -0.1),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    assert_eq!(strip_show(&harness).state.slide, 1, "ten tenths of a line: one slide on");
+}
+
+/// #975: very tall slides on a short presenter window: the strip, its scroll control included, stays inside the window
+/// and leaves room above it.
+#[test]
+fn the_strip_stays_inside_a_short_window_with_tall_slides() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 1..40 {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    session.execute("design.slideSize", &json!({"w": 200.0, "h": 1000.0, "scale": "none"})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let (width, height) = (1400.0, 520.0);
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(width, height)), |_| {});
+    harness.state_mut().show = Some(Show::new(&doc, 0, false, true));
+    harness.run_steps(3);
+    let strip = harness.get_by_label("Strip slides").rect();
+    let scroll = harness.get_by_label("Scroll the slide strip").rect();
+    assert!(strip.bottom() <= height && scroll.bottom() <= height, "inside the window: {strip:?}, {scroll:?}");
+    assert!(strip.top() >= height / 3.0, "the pictures keep room above the strip: {strip:?}");
+}
+
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
 fn show_with_slow_fade(after_ms: Option<u32>) -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();

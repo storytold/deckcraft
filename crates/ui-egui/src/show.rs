@@ -33,6 +33,9 @@ pub struct Show {
     pub(crate) presenter_start: PresenterStart,
     /// Native presenter identity for capture requests while its body is open.
     pub(crate) presenter_viewport: Option<egui::ViewportId>,
+    /// The layer Presenter View's body was drawn in last pass. Where Presenter View is a layer over the show (one
+    /// display), the show's wheel leaves the wheel over it to Presenter View.
+    pub(crate) presenter_layer: Option<egui::LayerId>,
     remote_images: crate::presenter::DeltaCache,
     /// A control-requested logical time; wall-clock wakeups cannot advance it.
     hold: Option<f64>,
@@ -213,6 +216,7 @@ impl Show {
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
+            presenter_layer: None,
             remote_images: Default::default(),
             hold: None,
             instance: 0,

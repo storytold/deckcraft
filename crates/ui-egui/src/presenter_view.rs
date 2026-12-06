@@ -145,9 +145,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 }
             });
             let aspect = slide_aspect(model.aspect);
-            if !model.grid && !craft::ui::runtime::measure::active(ui.ctx()) {
-                crate::show::page_wheel::turn_pages(ui, ui.max_rect(), out);
-            }
+            let wheel_area = ui.max_rect();
             if model.grid {
                 let slides = match &model.slides {
                     GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
@@ -160,7 +158,9 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 // The grid covers the strip too: it is the bigger way to pick a slide. The strip stands on the bottom
                 // edge, whatever the notes take above it.
                 let room = ui.available_rect_before_wrap();
-                let band = crate::show::strip::height(ui, model, aspect).min(room.height());
+                // At most half the room, so tall slides on a short window leave room for the pictures and stay inside it.
+                let (width, band) = crate::show::strip::fit(ui, model, aspect, room.height() / 2.0);
+                let band = band.min(room.height());
                 let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.section;
                 let strip_top = (room.max.y - band).max(room.min.y);
                 Stack::new().fill_width().room_height((strip_top - gap - room.min.y).max(0.0)).show(ui, |ui, _| {
@@ -171,9 +171,13 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 if short.is_finite() && short > 0.0 {
                     ui.add_space(short);
                 }
-                crate::show::strip::strip(ui, model, first, aspect, out);
+                crate::show::strip::strip(ui, model, first, aspect, width, out);
             } else {
                 pictures_and_notes(ui, model, aspect, 0.0, out);
+            }
+            // After the notes, so the wheel reads where this slide's notes scroll, not the previous slide's.
+            if !model.grid && !craft::ui::runtime::measure::active(ui.ctx()) {
+                crate::show::page_wheel::turn_pages(ui, wheel_area, out);
             }
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });
@@ -274,8 +278,10 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
             let mut notes = crate::notes::to_notes(model.notes);
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                let shown =
-                    craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
+                let shown = craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes)
+                    .read_only(true)
+                    .zoom(model.notes_px / 12.0)
+                    .show(ui);
                 // Notes taller than their room keep the wheel to scroll them; shorter ones let it turn the page.
                 if !craft::ui::runtime::measure::active(ui.ctx()) {
                     let view = ui.clip_rect().intersect(ui.max_rect());

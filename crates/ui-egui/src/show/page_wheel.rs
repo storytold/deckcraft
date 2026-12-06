@@ -24,6 +24,8 @@ struct Memory {
     swipe: f32,
     swipe_at: f64,
     turned: bool,
+    /// Lines a high-resolution wheel sent short of a whole one, kept for the next notch (as the audience window does).
+    lines: f32,
     notes: Option<Rect>,
 }
 
@@ -62,7 +64,16 @@ pub(crate) fn turn_pages(ui: &mut Ui, area: Rect, out: &mut Vec<Command>) {
                 return false;
             }
             match unit {
-                egui::MouseWheelUnit::Line => turns += if along < 0.0 { along.round().min(-1.0) as i32 } else { along.round().max(1.0) as i32 },
+                egui::MouseWheelUnit::Line => {
+                    if memory.lines * along < 0.0 {
+                        memory.lines = 0.0;
+                    }
+                    memory.lines += along;
+                    // The small slack keeps sums such as 10 × 0.1 from falling just short of a line.
+                    let whole = (memory.lines.abs() + 1e-4).floor();
+                    memory.lines -= whole.copysign(memory.lines);
+                    turns += whole.copysign(along) as i32;
+                }
                 _ => {
                     if now - memory.swipe_at > SWIPE_QUIET {
                         memory.swipe = 0.0;

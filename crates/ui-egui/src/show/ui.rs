@@ -236,6 +236,14 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
+    // Presenter View shown as a layer over the show turns the page itself, and keeps the wheel over long notes.
+    let over_presenter = show.presenter_viewport == Some(ctx.viewport_id())
+        && show.presenter_layer.is_some()
+        && ctx.input(|input| input.pointer.hover_pos()).is_some_and(|at| ctx.layer_id_at(at) == show.presenter_layer);
+    if over_presenter {
+        show.wheel_taken = false;
+        return;
+    }
     let mut steps = Vec::new();
     let mut handled = false;
     ctx.input_mut(|input| {

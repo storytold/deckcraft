@@ -17,7 +17,7 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::runtime::env::Env;
 use craft::ui::tile_grid::{ColumnRule, Tile, TileGrid};
 use craft::ui::value_drag::Slider;
-use egui::Ui;
+use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 /// The strip always has room for the previous slide, the current one and at least this many coming up: its
 /// thumbnails shrink before one of them drops out.
@@ -98,15 +98,40 @@ fn scroll_control<'a>(window: &Window, env: &Env) -> Slider<'a> {
         )
 }
 
-/// The height the strip takes in `ui`'s width: its row of slides, and its scroll control when the deck does not fit.
-pub(crate) fn height(ui: &Ui, model: &PresenterModel<'_>, aspect: f32) -> f32 {
-    let height = stack().measure_in(ui, Proposal::Width(ui.available_width()), |ui, _| contents(ui, model, None, aspect, &mut Vec::new())).y;
+/// The strip's height laid out `width` wide: its row of slides, and its scroll control when the deck does not fit.
+fn height_at(ui: &Ui, model: &PresenterModel<'_>, aspect: f32, width: f32) -> f32 {
+    let height = stack().measure_in(ui, Proposal::Width(width), |ui, _| contents(ui, model, None, aspect, &mut Vec::new())).y;
     if height.is_finite() { height.max(0.0) } else { 0.0 }
 }
 
-/// Shows the strip, from `first` once its scroll control moved it, else lined up with the show.
-pub(crate) fn strip(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, out: &mut Vec<Command>) {
-    stack().show(ui, |ui, _| contents(ui, model, first, aspect, out));
+/// The width and height the strip takes in `ui`: the full width, or narrower and centred where that would make it
+/// taller than `max_height`, since its slides shrink with its width (tall slides on a short window).
+pub(crate) fn fit(ui: &Ui, model: &PresenterModel<'_>, aspect: f32, max_height: f32) -> (f32, f32) {
+    let mut width = ui.available_width();
+    let mut height = height_at(ui, model, aspect, width);
+    // The slides' height follows the width and the scroll control's does not, so a few rounds close in on the limit.
+    for _ in 0..4 {
+        if !(height > max_height && max_height > 0.0 && width > 1.0) {
+            break;
+        }
+        width = (width * max_height / height).max(1.0);
+        height = height_at(ui, model, aspect, width);
+    }
+    (width, height)
+}
+
+/// Shows the strip `width` wide and centred (see [`fit`]), from `first` once its scroll control moved it, else lined up
+/// with the show.
+pub(crate) fn strip(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, width: f32, out: &mut Vec<Command>) {
+    let room = ui.available_rect_before_wrap();
+    if width.is_nan() || width >= room.width() - 0.5 {
+        stack().show(ui, |ui, _| contents(ui, model, first, aspect, out));
+        return;
+    }
+    let at = Rect::from_min_size(pos2(room.center().x - width / 2.0, room.top()), vec2(width, room.height()));
+    ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+        stack().show(ui, |ui, _| contents(ui, model, first, aspect, out));
+    });
 }
 
 fn contents(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, out: &mut Vec<Command>) {

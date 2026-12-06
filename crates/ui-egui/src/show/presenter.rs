@@ -109,6 +109,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
+        let mut layer = None;
         if show.strip_for != show.state.slide {
             // The show moved on: the strip lines up with it again.
             show.strip_for = show.state.slide;
@@ -151,6 +152,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .show(ui, |ui, cx| {
                     if !craft::ui::runtime::measure::active(ui.ctx()) {
                         viewport = Some(ui.ctx().viewport_id());
+                        layer = Some(ui.layer_id());
                     }
                     presenter_body(ui, cx, &model, &mut out);
                 })
@@ -158,6 +160,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
+        show.presenter_layer = layer;
         let mut keep = true;
         for command in out {
             if !apply_command(show, doc, now, command, &zoom) {
