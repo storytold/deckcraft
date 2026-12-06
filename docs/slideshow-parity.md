@@ -1,6 +1,6 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (pinned wheel-source metadata limitations documented; no behavior or parity-score change)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-06 · **Change:** minor (wheel handling reconciled with main's shared-canvas and visible-slide navigation; tilt/Shift and bounded input retained; pixel-only metadata limitation unchanged)
 
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-15 · **Change:** minor (tilt and Shift+wheel notches turn the page; one wheel event takes a bounded number of steps, #1724; previous: minor, discrete wheel smoothing tails cannot trigger another swipe, #1724; previous: minor, ordered discrete wheel steps and immediate media cue application, #1724; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-14 · **Change:** minor (a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -18,7 +18,7 @@ ready** (estimated), **10–16 h** to parity.
 | Play from Start / from Current Slide (F5, Shift+F5, Cmd+Enter) | yes | yes | |
 | Next/previous by click, arrows, Space, Page Up/Down, Enter, Backspace | yes | yes | #17 reported arrows not working in v0.3.0 AppImage; recheck |
 | Go to slide (number + Enter), first/last | yes | yes: the digits show as "Go to slide …" until Enter, Backspace, Esc, or 3 seconds | Slide numbers are 1-based; 0 and a number past the end do not move |
-| Next/previous by trackpad swipe or mouse wheel | yes | partial | Line/Page wheel input applies each whole notch in event order without cooldown; fractions accumulate. A tilt wheel or Shift+wheel counts its sideways notches the same way. Smoothing tails do not turn another page, even after a stalled frame. Raw Point input retains the trackpad flick threshold and cooldown: pinned backends do not distinguish pixel-only wheels from trackpads. The pen ignores both |
+| Next/previous by trackpad swipe or mouse wheel | yes | partial | Line/Page wheel input navigates visible slides in event order without cooldown, retaining main's #2158 slide/end-screen/loop behavior; fractions accumulate and reversing direction resets the carry. Tilt and Shift+wheel use the dominant axis. Each event is bounded by the deck length. Ctrl/Cmd+wheel zooms; the pen ignores navigation. Point input remains on the shared canvas gesture path: backends do not reliably distinguish pixel-only wheels from trackpads |
 | Go to slide (number + Enter), first/last | yes | yes | |
 | Black / white screen (B / W) | yes | yes | |
 | End screen, Esc to leave | yes | yes | |
@@ -44,10 +44,10 @@ ready** (estimated), **10–16 h** to parity.
 
 ### Pixel-only wheel limitation
 
-The pinned [egui/eframe revision `b9770908`](https://github.com/storytold/egui/tree/b9770908e0f304896f9658d239a7b29cf8af1564)
+The pinned [egui/eframe revision `07c20531`](https://github.com/storytold/egui/tree/07c20531f89717e461c0f387dd1f9649553f9321)
 has `MouseWheelSource` and phase fields, but these are not reliable device metadata across the
 supported backends. Its native `egui-winit::on_mouse_wheel` receives only delta and phase from
-[winit `a517b384`](https://github.com/storytold/winit/tree/a517b3846ee8457d84ee4975110bfda6797c44dc):
+[winit `0dfcec0e`](https://github.com/storytold/winit/tree/0dfcec0eb62fda5904137a63a6dd0c3d83295f45):
 non-macOS sources are `Unknown`; on macOS Point input is classified as Trackpad (including Magic
 Mouse), while momentum is identified separately. The browser wheel adapter always emits
 `Unknown` and a Move phase. Thus the presence of these fields does not establish that a Point
@@ -100,6 +100,7 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | Merged main's #2158 and shared-canvas cutover instead of restoring obsolete canvas input or step-navigation code. Kept dominant-axis tilt/Shift notches, fractional/reversal behavior and deck-bounded input, with migrated regressions. Point metadata prerequisite remains open |
 | 2026-11-30 | trivial | Inspected pinned egui/eframe and winit wheel adapters: source fields exist but are Unknown or platform-derived, not reliable cross-platform pixel-wheel notch metadata. Limitation retained; no behavior change |
 | 2026-11-15 | minor | Tilt-wheel and Shift+wheel Line notches turn the page again; one wheel event is capped at a full pass through the show, and rewinding on the first slide stops at once (#1724 review) |
 | 2026-11-10 | minor | Swipe navigation reads raw Point events, so a discrete wheel's smoothing tail cannot turn another page after a stalled frame; real Point swipes and Ctrl/Cmd wheel zoom remain available (#1724 review) |
