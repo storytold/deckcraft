@@ -127,7 +127,10 @@ fn slider_field(
             .field_decimals(decimals)
             .show(ui)
     });
-    field.settle(|_, output| output.events.committed().copied()).flatten()
+    field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| match value {
+        Mixed::Same(current) => *shown != current,
+        Mixed::Mixed => true,
+    })
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {

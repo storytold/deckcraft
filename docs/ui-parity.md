@@ -81,7 +81,8 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 
 Picture Corrections commit typed percentages on submission, not on each keystroke. Mixed
 picture selections show an empty mixed field; submitting a value applies it to every selected
-picture, even when it matches one picture's previous value.
+picture, even when it matches one picture's previous value. Resubmitting an unchanged value
+for a uniform selection does not add an undo step.
 
 ## Direct manipulation
 

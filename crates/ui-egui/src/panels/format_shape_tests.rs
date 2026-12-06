@@ -320,6 +320,10 @@ fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(undo_len(&h)?, before + 1, "one submitted value is one edit for {label}");
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 1, "resubmitting the now-uniform value must not add an undo step for {label}");
     }
     for shape in h.state().session.active().ok_or("no document")?.selected_shapes() {
         let ShapeKind::Picture { fill } = &shape.kind else { return Err("selection is not a picture".into()) };
