@@ -260,7 +260,7 @@ impl AgentsPart {
                 changed = true;
             }
             craft::ui::display::Text::new(tl!(
-                "AI apps on this computer then reach this window through deckcraft-cli mcp, which finds it by itself. They open and save files only in the agent folders."
+                "AI apps on this computer then reach this window through deckcraft-cli mcp, which finds it by itself, while Allow Agent Control below is on too. They open and save files only in the agent folders."
             ))
             .shade(craft::ui::display::Shade::Muted)
             .show(ui);
@@ -719,7 +719,7 @@ mod agents_ok_tests {
     }
 
     // A simulated click (here a `--control` client's `ui.click`; the agent link injects the same
-    // input) never ticks Let AI agents use this window; the person's own click does.
+    // input) never ticks Let AI agents use this window and saves nothing; the person's own click does.
     #[test]
     fn a_simulated_click_cannot_tick_the_consent() {
         let base = std::env::temp_dir().join(format!("dc-ui-prefs-agents-click-{}", std::process::id()));
@@ -732,7 +732,14 @@ mod agents_ok_tests {
             egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
             |platform| platform.control = Some(craft::automation::control::ControlChannel::new(receiver)),
         );
-        let save: crate::agents::SaveFn = Box::new(|_| Ok(()));
+        let saved = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let into = saved.clone();
+        let save: crate::agents::SaveFn = Box::new(move |prefs| {
+            into.lock().unwrap().push(prefs.connect_agents);
+            Ok(())
+        });
+        // Not started with `--control`: there the person's own change is refused too, so only this
+        // window shows that the page itself tells the two clicks apart.
         let agents = crate::agents::Agents::new(
             Some(base.join("settings")),
             "DeckCraft test".into(),
@@ -740,8 +747,7 @@ mod agents_ok_tests {
             AgentSettings::default(),
             save,
         )
-        .with_default_folder(None)
-        .launched_with_control(Some(7));
+        .with_default_folder(None);
         h.state_mut().with_agents(agents);
         h.run_steps(2);
         h.state_mut().open_dialog("preferences", json!({}));
@@ -753,7 +759,7 @@ mod agents_ok_tests {
             }
         });
         h.run_steps(3);
-        // The pages share one scrolling column: bring the checkbox into view before clicking its rect.
+        // The pages share one scrolling column: bring the checkbox into view before clicking it.
         let checkbox = |h: &egui_kittest::Harness<'static, crate::SlideApp>| {
             let node = egui_kittest::kittest::Queryable::get_by_role_and_label(h, egui::accesskit::Role::CheckBox, "Let AI agents use this window");
             node.scroll_to_me();
@@ -761,15 +767,9 @@ mod agents_ok_tests {
         checkbox(&h);
         h.run_steps(30);
         assert!(!consent_ticked(&h), "off by default");
-        // The person's own clicks tick and untick it.
-        for want in [true, false] {
-            checkbox(&h);
-            h.run_steps(30);
-            egui_kittest::kittest::Queryable::get_by_role_and_label(&h, egui::accesskit::Role::CheckBox, "Let AI agents use this window").click();
-            h.run_steps(3);
-            assert_eq!(consent_ticked(&h), want, "the person's own click");
-        }
 
+        // The simulated click comes first: once the person lets agents in, the window's agent link
+        // serves the control channel in place of this test's.
         let (click, reply) = craft::automation::control::ControlRequest::new("ui.click", json!({"label": "Let AI agents use this window"}));
         sender.send(click).unwrap();
         let mut answer = None;
@@ -783,6 +783,17 @@ mod agents_ok_tests {
         h.run_steps(3);
         assert!(answer.is_some_and(|a| a["ok"] == true), "the click reached the window");
         assert!(!consent_ticked(&h), "a simulated click ticked the consent");
+        assert!(!saved.lock().unwrap().contains(&true), "a simulated click saved the consent");
+
+        // The person's own clicks tick and untick it.
+        for want in [true, false] {
+            checkbox(&h);
+            h.run_steps(30);
+            egui_kittest::kittest::Queryable::get_by_role_and_label(&h, egui::accesskit::Role::CheckBox, "Let AI agents use this window").click();
+            h.run_steps(3);
+            assert_eq!(consent_ticked(&h), want, "the person's own click");
+        }
+        assert!(saved.lock().unwrap().contains(&true), "the person's click saved the consent");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

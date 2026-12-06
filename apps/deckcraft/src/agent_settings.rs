@@ -37,15 +37,11 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
     settings
 }
 
-/// Whether Let AI agents use this window is saved on in `dir` ([`CONNECT_AGENTS`]); off when nothing is
-/// saved or the file can't be read. As in every Craft app, a saved usable Control Port without a
-/// `connectAgents` key reads as on (a choice made before the setting existed); a saved value wins.
+/// Whether Let AI agents use this window is saved on in `dir` ([`CONNECT_AGENTS`]): only a saved
+/// `true` is; a missing key, nothing saved or a file that can't be read is off. Other saved settings,
+/// a Control Port among them, never count as the person's consent.
 pub fn read_consent(dir: &Path) -> bool {
-    let Some(saved) = read_saved(dir) else { return false };
-    match saved.get(CONNECT_AGENTS) {
-        Some(value) => value.as_bool().unwrap_or(false),
-        None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|port| (1..=65535).contains(&port)),
-    }
+    read_saved(dir).and_then(|saved| saved.get(CONNECT_AGENTS).and_then(Value::as_bool)).unwrap_or(false)
 }
 
 /// The saved settings object in `dir`, or `None`.
@@ -86,16 +82,13 @@ mod tests {
         let read = read_settings(&dir);
         assert_eq!(read.when_app_closed, WhenAppClosed::Error);
         assert_eq!(read.read_root, "");
-        // Let AI agents use this window: off unless saved on; a usable Control Port saved without it reads as
-        // on, and a saved value wins over the port.
+        // Let AI agents use this window: on only when saved on; a saved Control Port alone is no consent.
         assert!(!read_consent(&dir));
         std::fs::write(dir.join(SETTINGS_FILE), r#"{"connectAgents": true}"#).unwrap();
         assert!(read_consent(&dir));
         std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 7990}"#).unwrap();
-        assert!(read_consent(&dir));
-        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 0}"#).unwrap();
         assert!(!read_consent(&dir));
-        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 7990, "connectAgents": false}"#).unwrap();
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 7990, "connectAgents": "yes"}"#).unwrap();
         assert!(!read_consent(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
