@@ -118,12 +118,9 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let effect_rows = cur.as_ref().map(|c| animation_effect_rows(&c.effect, c.class, Some(c.option.as_str()))).unwrap_or_default();
             let effect = cur.as_ref().map(|c| c.effect.as_str()).unwrap_or_default();
             let build = cur.as_ref().map(|c| text_build_id(c.text_build));
-            // How a whole box plays is no choice for a single bullet's effect. By Paragraph applies to
-            // any text, also to an effect with no options of its own.
-            let has_text = cur.as_ref().is_some_and(|c| {
-                c.paragraph.is_none() && app.session.active().and_then(|d| d.shape(c.shape)).is_some_and(|shape| shape.text.is_some())
-            });
-            let build_rows = if has_text { marked_options(&["asOne", "byParagraph"], build) } else { vec![] };
+            // How a whole box plays is no choice for a single bullet's effect.
+            let whole_box = cur.as_ref().is_some_and(|c| c.paragraph.is_none());
+            let build_rows = if whole_box { marked_options(&["asOne", "byParagraph"], build) } else { vec![] };
             let button = Button::new(tl!("Effect\nOptions"))
                 .icon(Icon::EffectOptions.id())
                 .arrangement(Arrangement::Stacked)
