@@ -75,7 +75,7 @@ fn album_file_size(path: &str) -> Option<usize> {
 fn read_album_picture(app: &SlideApp, path: &str) -> Result<(Value, usize), String> {
     let name = album_file_name(path);
     let bytes = if let Some(read) = app.services.read.as_ref() {
-        read(path)?
+        read(path).map_err(|e| format!("{name}: {e}"))?
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         {
