@@ -116,7 +116,7 @@ fn write_agent_settings(dir: &std::path::Path, settings: &deckcraft_ui_egui::age
 }
 
 /// Agents in the open window (`deckcraft_ui_egui::agents`): while the person lets agents in (the
-/// ArtCraft Launcher's switch with the suite's `AI-MCP` flag, Allow Agent Control without it), the
+/// ArtCraft Launcher's switch with the suite's `AI-MCP` flag, Let AI agents use this window without it), the
 /// window serves agents on loopback and publishes the connection in its
 /// settings folder `dir`, where `deckcraft-cli mcp` finds it. A connection file a crashed run left
 /// is removed first. With `--control` (`launched`, the server it started, or `None` when it

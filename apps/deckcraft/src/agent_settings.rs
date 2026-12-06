@@ -13,7 +13,7 @@ use serde_json::Value;
 /// "allowAgentControl"}`, the framework's `AgentSettings`, and DeckCraft's own `"connectAgents"`.
 pub const SETTINGS_FILE: &str = "agents.json";
 
-/// The key of Preferences › AI Integrations › Allow Agent Control without the suite's `AI-MCP`
+/// The key of Preferences › AI Integrations › Let AI agents use this window without the suite's `AI-MCP`
 /// flag: the person lets agents use the open window (off by default).
 pub const CONNECT_AGENTS: &str = "connectAgents";
 
@@ -37,7 +37,7 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
     settings
 }
 
-/// Whether Allow Agent Control is saved on in `dir` ([`CONNECT_AGENTS`]); off when nothing is
+/// Whether Let AI agents use this window is saved on in `dir` ([`CONNECT_AGENTS`]); off when nothing is
 /// saved or the file can't be read. As in every Craft app, a saved usable Control Port without a
 /// `connectAgents` key reads as on (a choice made before the setting existed); a saved value wins.
 pub fn read_consent(dir: &Path) -> bool {
@@ -86,7 +86,7 @@ mod tests {
         let read = read_settings(&dir);
         assert_eq!(read.when_app_closed, WhenAppClosed::Error);
         assert_eq!(read.read_root, "");
-        // Allow Agent Control: off unless saved on; a usable Control Port saved without it reads as
+        // Let AI agents use this window: off unless saved on; a usable Control Port saved without it reads as
         // on, and a saved value wins over the port.
         assert!(!read_consent(&dir));
         std::fs::write(dir.join(SETTINGS_FILE), r#"{"connectAgents": true}"#).unwrap();

@@ -1,7 +1,7 @@
 //! Agents in the open window: the CLI's side of the ArtCraft Launcher's switch.
 //!
 //! While the person lets agents use DeckCraft (the launcher's *Settings › AI agents* switch with
-//! the suite's `AI-MCP` flag; Preferences › AI Integrations › Allow Agent Control without it), the
+//! the suite's `AI-MCP` flag; Preferences › AI Integrations › Let AI agents use this window without it), the
 //! desktop app serves its control channel on loopback and publishes where in its
 //! settings folder (`craft::automation::agents::AgentLink`, `deckcraft_ui_egui::agents`). Plain
 //! `deckcraft-cli mcp` reads that file on every tool call ([`LiveBackend`], over the shared
@@ -41,7 +41,7 @@ pub const APP_EXE: &str = "deckcraft";
 pub use crate::headless::{FOLDERS_METHOD, NEEDS_WINDOW};
 
 /// Whether the person lets agents use DeckCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch; without it `consent`, the app's Allow Agent Control (`connectAgents` in
+/// launcher's switch; without it `consent`, the app's Let AI agents use this window (`connectAgents` in
 /// `agents.json`).
 pub fn allowed_now(consent: bool) -> bool {
     shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), consent)
@@ -199,7 +199,7 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
-    /// Reads the app's own consent saved in a settings folder (Allow Agent Control, which counts
+    /// Reads the app's own consent saved in a settings folder (Let AI agents use this window, which counts
     /// without the suite's `AI-MCP` flag); off unless set.
     pub consent: fn(&Path) -> bool,
     /// Whether agents may use the app now, given the app's consent ([`allowed_now`]); tests replace it.

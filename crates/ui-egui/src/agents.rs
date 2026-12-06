@@ -43,7 +43,7 @@ pub struct AgentPrefs {
     pub settings: AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may use the open window: it serves its control
     /// channel on loopback for plain `deckcraft-cli mcp`, and starts or stops it at once when this
-    /// changes. Off by default; Preferences shows it as Allow Agent Control. With the flag the
+    /// changes. Off by default; Preferences shows it as *Let AI agents use this window* (Allow Agent Control is the framework's veto, a setting of its own). With the flag the
     /// ArtCraft Launcher's switch decides instead.
     pub connect_agents: bool,
 }
@@ -121,7 +121,7 @@ impl Agents {
     }
 
     /// Whether the person lets agents use DeckCraft now: with the `AI-MCP` flag the launcher's
-    /// switch, without it Allow Agent Control ([`AgentPrefs::connect_agents`]).
+    /// switch, without it Let AI agents use this window ([`AgentPrefs::connect_agents`]).
     pub fn allowed(&self) -> bool {
         self.switch.allows(self.prefs.connect_agents)
     }
@@ -173,12 +173,12 @@ pub(crate) fn sync(app: &mut SlideApp, ctx: &egui::Context) {
 }
 
 /// The keys `app.agents` takes.
-const KEYS: [&str; 5] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed", CONNECT_AGENTS];
+const KEYS: [&str; 6] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed", "allowAgentControl", CONNECT_AGENTS];
 
 /// The person's change of the agent settings of Preferences › AI Integrations (the page's Apply and
 /// OK), and what `app.agents` answers: the settings, the link's status and the launcher's switch.
 /// `{controlPort?, readRoot?, writeRoot?, whenAppClosed?, connectAgents?}` changes and saves those
-/// settings first (`connectAgents` is Allow Agent Control, which counts without the `AI-MCP` flag).
+/// settings first (`connectAgents` is Let AI agents use this window, which counts without the `AI-MCP` flag).
 /// Control requests reach it only through [`request`], which never changes them. Agents can't change them: their requests run confined to the agent folders, and
 /// widening those is the person's choice.
 pub(crate) fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
@@ -200,6 +200,13 @@ pub(crate) fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
         if next.settings.control_port > u32::from(u16::MAX) {
             return Err(format!("controlPort must be 0 to {}, not {}", u16::MAX, next.settings.control_port));
         }
+        // A `--control` client may click Preferences too, and a consent it gave would outlive its run.
+        let current = agents.prefs();
+        if agents.link.is_none()
+            && (next.connect_agents != current.connect_agents || next.settings.allow_agent_control != current.settings.allow_agent_control)
+        {
+            return Err("DeckCraft was started with --control: start it normally to change who may use this window".into());
+        }
         agents.set(next)?;
     }
     Ok(json!({"settings": agents.prefs(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
@@ -207,7 +214,7 @@ pub(crate) fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
 
 /// `app.agents` over a control channel (the agent link or `--control`): the settings, the link's
 /// status and the switch. A change is refused whatever the channel, so no client can grant itself
-/// agent access or keep it: Allow Agent Control, the port and the folders are the person's to set,
+/// agent access or keep it: Let AI agents use this window, Allow Agent Control, the port and the folders are the person's to set,
 /// in Preferences.
 pub(crate) fn request(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
     if p.as_object().is_some_and(|o| !o.is_empty()) {

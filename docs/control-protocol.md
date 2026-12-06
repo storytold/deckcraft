@@ -3,7 +3,7 @@
 Start the app with `--control <port>`. The server listens on `127.0.0.1` only and speaks JSON
 lines: one request object per line, one reply per line.
 
-While Preferences › AI Integrations › Allow Agent Control is on (with the suite's `AI-MCP` flag:
+While Preferences › AI Integrations › Let AI agents use this window is on (with the suite's `AI-MCP` flag:
 while the ArtCraft Launcher's *Settings › AI agents* switch names DeckCraft), the open window also
 serves these methods to agents, on a port it publishes in `agent-connection.json` in its settings
 folder, where plain `deckcraft-cli mcp` finds it ([MCP server](mcp.md#in-the-open-window)). That

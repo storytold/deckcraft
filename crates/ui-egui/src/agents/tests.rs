@@ -146,7 +146,7 @@ fn with_the_switch_off_nothing_listens() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-// Without the suite's `AI-MCP` flag, Allow Agent Control (DeckCraft's own consent) lets agents
+// Without the suite's `AI-MCP` flag, Let AI agents use this window (DeckCraft's own consent) lets agents
 // into the window through the same link plain `deckcraft-cli mcp` finds; off, nothing listens.
 #[test]
 fn without_the_flag_allow_agent_control_lets_agents_in() {
@@ -183,7 +183,7 @@ fn without_the_flag_allow_agent_control_lets_agents_in() {
 
 // A `--control` client isn't confined, yet `app.agents` from it can't grant agents access either.
 #[test]
-fn a_control_request_cannot_turn_allow_agent_control_on() {
+fn a_control_request_cannot_let_agents_in() {
     let base = folders("control");
     let (mut harness, saved) = window_with_agents(&base, AgentSwitch::fixed(false, false));
     let ctx = harness.ctx.clone();

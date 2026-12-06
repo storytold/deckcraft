@@ -26,10 +26,12 @@ full path. There are two setups.
 
 The agent works in the DeckCraft window you have open, and you watch it.
 
-1. In DeckCraft, turn on **Preferences › AI Integrations › Allow Agent Control** (off by default).
+1. In DeckCraft, turn on **Preferences › AI Integrations › Let AI agents use this window** (off by default).
    The window then serves agents on `127.0.0.1`, with a token only your user account can read, and
    publishes where in `agent-connection.json` in its settings folder. Turning it off stops that at
-   once.
+   once. **Allow Agent Control** on the same page (on by default) is a veto: off, no agent gets in
+   either way. **Control Port** picks the port (0 is any free port). Only you change these: requests
+   and simulated clicks or keys from an agent or a `--control` client can't.
 2. Register plain `mcp`, with no roots:
 
 ```json
@@ -43,10 +45,10 @@ set otherwise; the `agent_folders` tool names them); the person at the keyboard 
 While DeckCraft is closed, plain `mcp` starts it; `--when-closed headless` works without a window
 in the agent folders instead, and `--when-closed error` answers with an error that asks to open
 DeckCraft. A session that went headless stays headless, so its documents don't move under the
-agent. With Allow Agent Control off, plain `mcp` never uses the window.
+agent. With *Let AI agents use this window* off, plain `mcp` never uses the window.
 
 With the suite's `AI-MCP` flag on, the ArtCraft Launcher's *Settings › AI agents* switch decides
-instead of Allow Agent Control, and Preferences › AI Integrations shows the agent folders and the
+instead of *Let AI agents use this window*, and Preferences › AI Integrations shows the agent folders and the
 closed-app choice.
 
 ### Without a window
@@ -68,8 +70,8 @@ setup.
 
 `deckcraft-cli mcp --connect PORT --control-token-file PATH` still drives a DeckCraft started with
 `--control PORT --control-token-file PATH` for now, and says on stderr that it is deprecated: it
-will be removed in a later release, so use plain `mcp` with Allow Agent Control instead. A window
-started with `--control` serves only that channel for the whole run; Allow Agent Control doesn't
+will be removed in a later release, so use plain `mcp` with *Let AI agents use this window* instead. A window
+started with `--control` serves only that channel for the whole run; *Let AI agents use this window* doesn't
 change it. The client authenticates with the app's per-launch token. Alternatively, use
 `--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
 fallbacks when their corresponding flags are absent. Headless mode does not resolve these

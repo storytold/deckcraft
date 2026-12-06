@@ -226,45 +226,55 @@ impl AgentsPart {
         part
     }
 
-    /// The draft's key of the page's Allow Agent Control.
-    fn allow_key() -> String {
-        format!("{}.allowAgentControl", crate::agents::PAGE)
+    /// The draft's key of one agent setting.
+    fn key(name: &str) -> String {
+        format!("{}.{name}", crate::agents::PAGE)
     }
 
-    /// The draft back to the settings last applied. Without the suite's `AI-MCP` flag the page's
-    /// Allow Agent Control is DeckCraft's own consent ([`crate::agents::AgentPrefs::connect_agents`]).
+    /// The draft back to the settings last applied.
     fn reset(&mut self) {
-        self.draft.set(crate::agents::PAGE, &self.saved.settings);
-        if !self.mcp_flag {
-            self.draft.set(&Self::allow_key(), &self.saved.connect_agents);
-        }
+        self.draft.set(crate::agents::PAGE, &self.saved);
     }
 
     /// The settings the draft holds.
     fn edited(&self) -> crate::agents::AgentPrefs {
-        let mut settings: craft::automation::agents::AgentSettings =
-            self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.settings.clone());
-        let mut connect_agents = self.saved.connect_agents;
-        if !self.mcp_flag {
-            connect_agents = settings.allow_agent_control;
-            settings.allow_agent_control = self.saved.settings.allow_agent_control;
-        }
-        crate::agents::AgentPrefs { settings, connect_agents }
+        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
     }
 
-    /// The page: the framework's Agents page over the draft. With the suite's `AI-MCP` flag the
-    /// ArtCraft Launcher's switch decides (the page has none of its own); without it the page shows
-    /// Allow Agent Control and Control Port, and Allow Agent Control lets agents into this window.
-    /// Returns whether the draft changed.
+    /// The page. Without the suite's `AI-MCP` flag: DeckCraft's own consent, *Let AI agents use
+    /// this window* (`connectAgents`), above the framework's no-flag page (Allow Agent Control, the
+    /// veto, and Control Port). With the flag the framework's page alone: the ArtCraft Launcher's
+    /// switch decides. A pass driven by simulated input (an agent's or a `--control` client's clicks
+    /// and keys) never changes either checkbox, so no client grants itself access. Returns whether
+    /// the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
+        let before = self.edited();
+        let mut changed = false;
         if !self.mcp_flag {
+            let on = before.connect_agents;
+            let label = craft::i18n::Word::plain(tl!("Let AI agents use this window"));
+            if let Some(next) = Checkbox::new(Bind::given(on)).label(label).show(ui).events.committed().copied()
+                && next != on
+            {
+                self.draft.set(&Self::key(crate::agents::CONNECT_AGENTS), &next);
+                changed = true;
+            }
             craft::ui::display::Text::new(tl!(
-                "With Allow Agent Control on, AI agents connected through deckcraft-cli mcp use this window. They open and save files only in the agent folders."
+                "AI apps on this computer then reach this window through deckcraft-cli mcp, which finds it by itself. They open and save files only in the agent folders."
             ))
             .shade(craft::ui::display::Shade::Muted)
             .show(ui);
         }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(self.mcp_flag).show(ui).changed
+        changed |= craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status)
+            .mcp_flag(self.mcp_flag)
+            .show(ui)
+            .changed;
+        if craft::ui::runtime::windows::WindowHost::of(ui.ctx()).injected_pass() {
+            self.draft.set(&Self::key(crate::agents::CONNECT_AGENTS), &before.connect_agents);
+            self.draft.set(&Self::key("allowAgentControl"), &before.settings.allow_agent_control);
+            changed = self.edited() != before;
+        }
+        changed
     }
 }
 
@@ -640,10 +650,7 @@ fn save_agents(app: &mut SlideApp, settings: &crate::agents::AgentPrefs) {
     if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
         return;
     }
-    // The page's Allow Agent Control is DeckCraft's own consent (`connectAgents`); it never sets
-    // the framework's.
-    let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    given.remove("allowAgentControl");
+    let given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     if let Err(error) = crate::agents::command(app, &Value::Object(given)) {
         app.set_status(error);
     }
@@ -694,12 +701,82 @@ mod agents_ok_tests {
             let mut edited = part.edited();
             edited.settings.when_app_closed =
                 if edited.settings.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
-            part.draft.set(crate::agents::PAGE, &edited.settings);
+            part.draft.set(crate::agents::PAGE, &edited);
             assert!(host.confirm::<PreferencesDialog>(&ctx), "OK closes the dialog");
             edited
         });
         h.run_steps(1);
         assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.settings.when_app_closed), "the edit is saved");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Whether the AI Integrations page's draft has Let AI agents use this window ticked.
+    fn consent_ticked(h: &egui_kittest::Harness<'static, crate::SlideApp>) -> bool {
+        WindowDialogs::of(&h.ctx, &WindowKey::main()).with(|host| {
+            host.get_mut::<PreferencesDialog>()
+                .and_then(|dialog| dialog.agents.as_ref())
+                .expect("the AI Integrations page is there")
+                .edited()
+                .connect_agents
+        })
+    }
+
+    // A simulated click (here a `--control` client's `ui.click`; the agent link injects the same
+    // input) never ticks Let AI agents use this window; the person's own click does.
+    #[test]
+    fn a_simulated_click_cannot_tick_the_consent() {
+        let base = std::env::temp_dir().join(format!("dc-ui-prefs-agents-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("settings")).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(craft::automation::control::ControlChannel::new(receiver)),
+        );
+        let save: crate::agents::SaveFn = Box::new(|_| Ok(()));
+        let agents = crate::agents::Agents::new(
+            Some(base.join("settings")),
+            "DeckCraft test".into(),
+            AgentSwitch::fixed(false, false),
+            AgentSettings::default(),
+            save,
+        )
+        .with_default_folder(None)
+        .launched_with_control(Some(7));
+        h.state_mut().with_agents(agents);
+        h.run_steps(2);
+        h.state_mut().open_dialog("preferences", json!({}));
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        WindowDialogs::of(&ctx, &WindowKey::main()).with(|host| {
+            if let Some(dialog) = host.get_mut::<PreferencesDialog>() {
+                dialog.state.selected = crate::agents::PAGE.into();
+            }
+        });
+        h.run_steps(3);
+        assert!(!consent_ticked(&h), "off by default");
+        // The person's own clicks tick and untick it.
+        for want in [true, false] {
+            egui_kittest::kittest::Queryable::get_by_role_and_label(&h, egui::accesskit::Role::CheckBox, "Let AI agents use this window").click();
+            h.run_steps(3);
+            assert_eq!(consent_ticked(&h), want, "the person's own click");
+        }
+
+        let (click, reply) = craft::automation::control::ControlRequest::new("ui.click", json!({"label": "Let AI agents use this window"}));
+        sender.send(click).unwrap();
+        let mut answer = None;
+        for _ in 0..30 {
+            h.run_steps(1);
+            if let Ok(a) = reply.try_recv() {
+                answer = Some(a);
+                break;
+            }
+        }
+        h.run_steps(3);
+        assert!(answer.is_some_and(|a| a["ok"] == true), "the click reached the window");
+        assert!(!consent_ticked(&h), "a simulated click ticked the consent");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

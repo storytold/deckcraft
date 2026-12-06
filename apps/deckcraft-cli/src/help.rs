@@ -144,7 +144,7 @@ Start the app with --control-token-file PATH to have it create or read that file
         usage: "mcp [--headless] [--when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
         summary: "serve the commands to an agent over MCP on stdio",
         details: "Runs a Model Context Protocol server on stdin and stdout. Every tool call goes to the open DeckCraft
-window while AI agents may use it (Preferences > AI Integrations > Allow Agent Control in DeckCraft;
+window while AI agents may use it (Preferences > AI Integrations > Let AI agents use this window in DeckCraft;
 with the suite's AI-MCP flag, ArtCraft Launcher > Settings > AI agents instead), found through the
 connection file the window publishes in its settings folder: no port or token to configure, and a
 window opened after the session started is found too. Otherwise the call runs on a presentation
