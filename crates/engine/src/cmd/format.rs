@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::text::{format_body, format_para, format_run, format_run_levels};
 use super::{
     CommandSpec, always, bad, base64_decode, bool_or, bool_param, cmd, color_param, edit_shapes, f64_or, f64_param, has_doc, has_text,
-    has_text_or_shapes, ids_param, ok, str_param,
+    has_text_or_shapes, ids_param, ok, require_any, str_param,
 };
 use crate::{Result, Session};
 use deckcraft_model::ShapeId;
@@ -29,7 +29,10 @@ use font::{
 };
 pub use painter::Painted;
 pub(crate) use painter::apply_painted;
-use painter::{font_add, font_rescan, painter_apply, painter_pick, state};
+use painter::{font_add, font_rescan, painter_apply, painter_enabled, painter_pick, state};
+// PLAN: assumed paragraph::PARAGRAPH_PT_RANGE: RangeInclusive<f64> (dialogs-w8)
+// PLAN: assumed paragraph::COLUMN_COUNT_RANGE: RangeInclusive<u32> (dialogs-w8)
+pub use paragraph::{COLUMN_COUNT_RANGE, PARAGRAPH_PT_RANGE};
 use paragraph::{
     align, align_to, anchor, autofit, bullets, columns, direction, level, line_spacing, margins, numbering, paragraph, paragraph_dialog, rtl, wrap,
 };
@@ -62,7 +65,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("format.superscript", "Superscript", ["Home", "Font"], Some("Cmd+Shift+="), "{on?: bool}", has_text_or_shapes, superscript),
         cmd!("format.subscript", "Subscript", ["Home", "Font"], Some("Cmd+="), "{on?: bool}", has_text_or_shapes, subscript),
-        cmd!("format.font", "Font", ["Home", "Font"], None, "{family}", has_text_or_shapes, font),
+        cmd!(
+            "format.font",
+            "Font",
+            ["Home", "Font"],
+            None,
+            "{family, eastAsia?: family, complexScript?: family} — `family` is the Latin typeface (`a:latin`); the other two set the East Asian (`a:ea`) and complex-script (`a:cs`) typefaces, which are left alone when not given",
+            has_text_or_shapes,
+            font
+        ),
         cmd!("format.size", "Font Size", ["Home", "Font"], None, "{size: pt}", has_text_or_shapes, size),
         cmd!("format.grow", "Increase Font Size", ["Home", "Font"], Some("Cmd+Shift+."), "{}", has_text_or_shapes, grow),
         cmd!("format.shrink", "Decrease Font Size", ["Home", "Font"], Some("Cmd+Shift+,"), "{}", has_text_or_shapes, shrink),
@@ -199,7 +210,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paragraph…",
             ["Format"],
             None,
-            "{align?, indentLeft?: pt, indentFirst?: pt (negative = hanging), spaceBefore?: pt, spaceAfter?: pt, lineSpacing?: lines}",
+            "{align?, indentLeft?: pt, indentFirst?: pt (negative = hanging), spaceBefore?: pt, spaceAfter?: pt, lineSpacing?: lines, lineSpacingPt?: pt} (at least one key)",
             has_text_or_shapes,
             paragraph
         ),
@@ -248,11 +259,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Box Margins",
             ["Format Shape", "Text Box"],
             None,
-            "{left?: pt, top?: pt, right?: pt, bottom?: pt}",
+            "{left?: pt, top?: pt, right?: pt, bottom?: pt} (at least one key)",
             has_text_or_shapes,
             margins
         ),
-        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool}", has_text_or_shapes, painter_pick),
+        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool, on?: bool}", painter_enabled, painter_pick),
         cmd!("format.painterApply", "Paste Formatting", [], Some("Cmd+Shift+V"), "{ids?}", has_text_or_shapes, painter_apply),
         cmd!(query "format.state", "Formatting State", [], None, "{} → the effective formatting at the selection (font, size, bold, …)", has_doc, state),
     ]
@@ -276,8 +287,16 @@ fn current_run(s: &Session) -> RunProps {
         }
         None => {
             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return RunProps::default() };
-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
-            let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+            // A selected table reads its first selected cell (the whole table without a range: its first cell).
+            let body = match &sh.kind {
+                deckcraft_model::ShapeKind::Table(tb) => {
+                    let first = super::table::selected_range(st.selection.cells, sh.id, tb).map_or((0, 0), |(a, _)| a);
+                    tb.cell(first.0, first.1).map(|c| &c.text)
+                }
+                _ => sh.text.as_ref(),
+            };
+            let para = body.and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
+            let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_else(|| para.end_props.clone());
             (sh, para, rp)
         }
     };
@@ -319,6 +338,24 @@ mod tests {
 
     use super::*;
     use crate::{Session, UiRequest};
+
+    #[test]
+    fn an_armed_format_painter_can_disarm_without_a_source_but_cannot_rearm() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "rect"}))?;
+        s.execute("format.painter", &json!({"sticky": true}))?;
+        s.select(|_, sel| {
+            sel.shapes.clear();
+            sel.text = None;
+        })?;
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_some(), "a refused pick keeps the armed painter available to disarm");
+        s.execute("format.painter", &json!({"on": false}))?;
+        assert!(s.painter.is_none());
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_none());
+        Ok(())
+    }
 
     fn shape() -> Session {
         let mut s = Session::with_new();
@@ -395,6 +432,87 @@ mod tests {
         let r = props(&s);
         assert_eq!(r.bold, Some(true));
         assert!(r.size.is_none() && r.fill.is_none());
+    }
+
+    #[test]
+    fn font_dialog_ok_keeps_the_text_color() {
+        use deckcraft_color::Rgba;
+        let preset = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }.with(ColorTransform::LumMod(50_000));
+        let system = ColorRef { base: ColorBase::System { name: "windowText".into(), last: Rgba::rgb(0x12, 0x34, 0x56) }, mods: vec![] }
+            .with(ColorTransform::Alpha(60_000));
+        // A transform without a value, and a color that is not opaque.
+        let inverted = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }.with(ColorTransform::Inv);
+        let translucent = ColorRef { base: ColorBase::System { name: "windowText".into(), last: Rgba::rgba(0x12, 0x34, 0x56, 0x80) }, mods: vec![] };
+        let rgb = ColorRef::rgb(Rgba::rgba(0x12, 0x34, 0x56, 0x80));
+        // A repeated transform, and two transforms in an order that is not alphabetical.
+        let twice = inverted.clone().with(ColorTransform::Inv);
+        let ordered = ColorRef::scheme(SchemeSlot::Accent2).with(ColorTransform::LumOff(20_000)).with(ColorTransform::LumMod(50_000));
+        for color in [preset, system, inverted, translucent, rgb, twice, ordered] {
+            let mut s = shape();
+            let fill = Fill::Solid { color: color.clone() };
+            format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+            s.ui_requests.clear();
+            s.execute("format.fontDialog", &json!({})).unwrap();
+            let Some(UiRequest::Dialog { params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+            s.execute("format.fontDialog", &json!({"color": params["color"]})).unwrap();
+            assert_eq!(props(&s).fill, Some(Fill::Solid { color }), "{}", params["color"]);
+        }
+    }
+
+    #[test]
+    fn font_dialog_ok_without_color_keeps_colors_a_command_cannot_give() {
+        use deckcraft_color::Rgba;
+        let last = Rgba::rgb(0x12, 0x34, 0x56);
+        let preset = ColorRef { base: ColorBase::Preset { name: "notAColor".into() }, mods: vec![] }.with(ColorTransform::LumMod(50_000));
+        let system = ColorRef { base: ColorBase::System { name: "notAColor".into(), last }, mods: vec![] };
+        // More transforms than a command's `mods` list may carry, as an opened file can hold.
+        let many = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![ColorTransform::Inv; crate::cmd::MAX_COLOR_MODS + 1] };
+        for color in [preset, system, many] {
+            let mut s = shape();
+            let fill = Fill::Solid { color: color.clone() };
+            format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+            s.ui_requests.clear();
+            s.execute("format.fontDialog", &json!({})).unwrap();
+            let Some(UiRequest::Dialog { mut params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+            // OK with the Color field untouched and another field edited, as the dialog sends it.
+            params.as_object_mut().unwrap().remove("color");
+            params["size"] = json!(20.0);
+            params["bold"] = json!(true);
+            s.execute("format.fontDialog", &params).unwrap();
+            let r = props(&s);
+            assert_eq!((r.size, r.bold), (Some(20.0), Some(true)));
+            assert_eq!(r.fill, Some(Fill::Solid { color }));
+        }
+    }
+
+    #[test]
+    fn font_dialog_color_mods_round_trip_and_unknown_ops_are_errors() {
+        let two = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }
+            .with(ColorTransform::LumMod(75_000))
+            .with(ColorTransform::LumOff(10_000));
+        let mut s = shape();
+        let fill = Fill::Solid { color: two.clone() };
+        format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+        s.ui_requests.clear();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        let Some(UiRequest::Dialog { params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+        assert_eq!(params["color"], json!({"preset": "red", "mods": [{"op": "lumMod", "val": 75_000}, {"op": "lumOff", "val": 10_000}]}));
+        s.execute("format.fontDialog", &json!({"color": params["color"]})).unwrap();
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: two.clone() }));
+        // An unknown op is an error, and the run keeps its color.
+        let n = s.doc().unwrap().history.undo.len();
+        let err = s.execute("format.fontDialog", &json!({"color": {"preset": "red", "mods": [{"op": "sparkle"}]}})).unwrap_err();
+        assert!(err.to_string().contains("color"), "{err}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: two }));
+        // An empty list gives the color with no transforms.
+        s.execute("format.fontDialog", &json!({"color": {"preset": "red", "mods": []}})).unwrap();
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] } }));
+        // A scheme color with a keyed `lumMod` and a list keeps both, the keyed one first.
+        s.execute("format.fontDialog", &json!({"color": {"scheme": "accent2", "lumMod": 75_000, "mods": [{"op": "lumOff", "val": 10_000}]}}))
+            .unwrap();
+        let scheme = ColorRef::scheme(SchemeSlot::Accent2).with(ColorTransform::LumMod(75_000)).with(ColorTransform::LumOff(10_000));
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: scheme }));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::{
     ColorRef, ColorTransform, Dash, Effects, Fill, Geom, Glow, Gradient, GradientShape, GradientStop, Line, LineEnd, PictureFill, PictureMode,
     Reflection, Result, Rgba, SchemeSlot, Session, Shadow, ShapeStyle, Value, apply_fill, bad, bool_or, color_param, color_value, edit_geometry,
-    edit_shapes, f64_param, inherited_fills, json, opt_usize_param, requested_fill, str_param, targets,
+    edit_shapes, f64_param, inherited_fills, json, opt_usize_param, requested_fill, require_any, str_param, targets,
 };
 
 pub(super) fn adjust(s: &mut Session, p: &Value) -> Result<Value> {
@@ -9,7 +9,7 @@ pub(super) fn adjust(s: &mut Session, p: &Value) -> Result<Value> {
     let v = f64_param(p, "value").ok_or_else(|| bad("shape.adjust", "missing `value`"))?;
     edit_geometry(s, p, "shape.adjust", |sh| {
         if let Geom::Preset { name, adj } = &mut sh.geom {
-            let defaults = deckcraft_geom::preset::info(name).map(|x| x.defaults).unwrap_or(&[]);
+            let defaults = deckcraft_geom::preset::adjust_defaults(name);
             while adj.len() <= i {
                 let k = adj.len();
                 adj.push(defaults.get(k).copied().unwrap_or(0.0));
@@ -68,6 +68,8 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let info = deckcraft_geom::preset::info(name).ok_or_else(|| bad("shape.change", format!("unknown preset `{name}`")))?;
     edit_geometry(s, p, "shape.change", |sh| {
         sh.geom = Geom::preset(info.name);
+        let (tag, value) = crate::icons::INSERTED_ICON_TAG;
+        sh.tags.retain(|(key, tag_value)| key != tag || tag_value != value);
         Ok(())
     })
 }
@@ -237,6 +239,7 @@ fn line_end(v: &str) -> Option<LineEnd> {
 }
 
 pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
+    require_any(p, "shape.line", &["color", "none", "width", "dash", "cap", "join", "compound", "head", "tail", "headSize", "tailSize", "reset"])?;
     let reset = bool_or(p, "reset", false);
     let none = bool_or(p, "none", false);
     let color = color_param(p, "color");
@@ -356,6 +359,15 @@ fn shadow_preset(v: &Value) -> Option<Option<Shadow>> {
 }
 
 pub(super) fn effects(s: &mut Session, p: &Value) -> Result<Value> {
+    // `glow: null` and `softEdges: null` clear those effects (No Glow, No Soft Edges), so a null
+    // counts as something to set for them.
+    if !["glow", "softEdges"].iter().any(|k| p.get(*k).is_some()) {
+        require_any(
+            p,
+            "shape.effects",
+            &["shadow", "glow", "softEdges", "reflection", "bevel", "threeD", "shadowProps", "glowProps", "reflectionProps", "reset"],
+        )?;
+    }
     let reset = bool_or(p, "reset", false);
     let shadow = p.get("shadow").and_then(shadow_preset);
     let glow: Option<Option<Glow>> = p.get("glow").map(|g| match g {
