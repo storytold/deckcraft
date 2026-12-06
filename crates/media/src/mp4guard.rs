@@ -35,6 +35,17 @@ pub(crate) fn probe_fits(b: &[u8]) -> bool {
     }
 }
 
+/// The check every path into symphonia's demuxer runs first: `Corrupt` when symphonia would read
+/// `b` (sniffed as `c`) as an MP4 whose tables do not fit the file. Other known containers skip
+/// it (a WAV's audio bytes can spell an `ftyp`, but symphonia opens it as a WAV).
+pub(crate) fn check(c: crate::Container, b: &[u8]) -> crate::Result<()> {
+    use crate::Container;
+    if matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) && !probe_fits(b) {
+        return Err(crate::MediaError::Corrupt("the MP4's sample tables do not fit the file".into()));
+    }
+    Ok(())
+}
+
 use craft_media::isobmff::boxes::BoxIter;
 
 fn be32(b: &[u8], at: usize) -> Option<u64> {
