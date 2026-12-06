@@ -4,7 +4,7 @@
 //! through the list. Everything it changes goes through engine commands.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::{ColumnKey, DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::ui::bars::{Bar, BarKind};
@@ -282,14 +282,27 @@ fn reorder_params(rows: &[Row], key: u32, keys: &[u32], to: usize) -> Option<ser
 /// Whether the selection holds a group together with something inside it (rows as shown).
 // @rcmola 2026-12-03 (#2453): such a selection keeps the one-row drag, so a child can still be
 // restacked inside its selected group.
+// @rcmola 2026-12-06 (#2453): this runs on every paint, so the parent lookup and the selection
+// test are hash lookups built once per call, not row scans per selected object (review on #2598:
+// Select All on a large slide made the scans grow with the square of the row count).
 fn selection_nests(rows: &[Row], selected: &[u32]) -> bool {
-    let parent_of = |id: u32| rows.iter().find(|row| row.id == id).and_then(|row| row.parent);
+    // One selected object cannot hold another.
+    if selected.len() < 2 {
+        return false;
+    }
+    // The first row with an id wins, as the row scan did, should a damaged file repeat an id.
+    let mut parents: HashMap<u32, Option<u32>> = HashMap::with_capacity(rows.len());
+    for row in rows {
+        parents.entry(row.id).or_insert(row.parent);
+    }
+    let chosen: HashSet<u32> = selected.iter().copied().collect();
+    let parent_of = |id: u32| parents.get(&id).copied().flatten();
     selected.iter().any(|id| {
         let mut up = parent_of(*id);
         // Rows nest at most 64 deep (`rows`), so the walk ends even on a malformed list.
         for _ in 0..=64 {
             match up {
-                Some(p) if selected.contains(&p) => return true,
+                Some(p) if chosen.contains(&p) => return true,
                 Some(p) => up = parent_of(p),
                 None => return false,
             }
@@ -378,6 +391,27 @@ mod tests {
         assert!(selection_nests(&rows, &[9, 4]));
         assert!(!selection_nests(&rows, &[9, 3, 1]));
         assert!(!selection_nests(&rows, &[5, 4]));
+    }
+
+    // @rcmola 2026-12-06 (#2453): the walk must climb past a group that is not selected, so a
+    // grandchild with its outer group still nests; the one-level cases above miss a walk that
+    // stops at the direct parent.
+    #[test]
+    fn selection_nests_climbs_past_an_unselected_inner_group() {
+        let row = |id: u32, parent: Option<u32>| Row {
+            id,
+            name: String::new(),
+            depth: 0,
+            group: false,
+            hidden: false,
+            dimmed: false,
+            locked: false,
+            parent,
+        };
+        // Group 9 holds group 7, which holds 6; 3 is a top-level sibling of 9.
+        let rows = [row(9, None), row(7, Some(9)), row(6, Some(7)), row(3, None)];
+        assert!(selection_nests(&rows, &[6, 9]));
+        assert!(!selection_nests(&rows, &[6, 3]));
     }
 }
 
