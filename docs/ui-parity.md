@@ -24,7 +24,7 @@ ends and are omitted from thumbnails, slide shows and exports.
 | Element | PowerPoint for Mac | DeckCraft | Gap |
 |---|---|---|---|
 | Title bar: AutoSave, Home, Save, Undo/Redo, document title, Share, search | yes | yes, plus Export; no Share (cloud) | #71 macOS window controls misaligned |
-| Native macOS menu bar (File, Edit, View, Insert, Format, Arrange, Tools, Slide Show, Window, Help) | yes | **no** (`menus::menu_tree()` is defined but not installed) | 3–5 h |
+| Native macOS menu bar (File, Edit, View, Insert, Format, Arrange, Tools, Slide Show, Window, Help) | yes | **no native menu bar** | 3–5 h |
 | Menu-bar items with a DeckCraft equivalent | 217 app-specific items | 128 matched by name (59%, heuristic lower bound) | See [target-app-parity.md](target-app-parity.md) |
 | Ribbon tabs: Home, Insert, Draw, Design, Transitions, Animations, Slide Show, Record, Review, View | 10 | 10 | Record tab is a placeholder |
 | Colour menus: theme and standard colours, hex field, Eyedropper | yes (plus a More Colors dialog) | yes: theme and standard colours, hex field and an Eyedropper that takes the colour drawn under the pointer on the slide (#367) | More Colors dialog; Eyedropper only takes colours from the slide, not the rest of the screen |
@@ -83,21 +83,20 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 ### Nonblocking file pickers
 
 Desktop Open, Reuse Slides, Insert/Change Picture, Diagram pictures, Insert Audio/Video,
-transition sounds, Browse for Themes and Compare use the host's `Services::open_dialog`
-callback without blocking the frame. Hosts may supply that callback without `pick_open`;
-the blocking callback remains supported for hosts that provide only it. Browser-only
-`open_async` hosts retain their existing behavior; theme, comparison, Diagram-picture and
-transition-sound actions do not redirect files into the generic browser document opener.
+transition sounds, Browse for Themes and Compare use the host's `Files` tickets without
+blocking the frame. The desktop keeps current main's shared `FileService`/`FilePanels`
+implementation; the PR-local rfd launcher and legacy `Services` picker callbacks are removed.
+Browser file contents follow the same captured command, including Change Picture, rather
+than falling through to the generic document opener.
 
 Files apply to the captured document, slide and relevant picture/slide selection. Reuse
-Slides restores that document's later view and complete selection even if another document
-is active; slide identities keep the viewed slide stable when insertion changes its index.
-An empty or disconnected dialog answer cancels the action and releases the pending slot.
-There is no timing-based retry: rfd does not distinguish a backend failure from cancellation,
-so even an immediate empty answer must not reopen the picker.
-
-Photo Album, Format Background, Format Shape picture fills and save dialogs still use
-blocking pickers. Parity scores are unchanged.
+Slides restores that document's later view and complete selection before reactivating another
+document; slide identities keep the viewed slide stable when insertion changes its index.
+A cancelled ticket completes once and is removed. There is no app-level timing-based retry.
+Multiple pending tickets retain independent operations and targets, as on current main.
+Other file panels, including Save, retain main's shared host implementation. Parity scores
+are unchanged. Earlier November native evidence predates this host migration and is not
+fresh evidence for the migrated implementation.
 
 ## Direct manipulation
 
@@ -179,7 +178,7 @@ consistency is open (#73, #56).
 
 | Work | Hours |
 |---|---|
-| Native macOS menu bar from `menu_tree()`, filled out to PowerPoint's menu items | 3–5 |
+| Native macOS menu bar (none installed), filled out to PowerPoint's menu items | 3–5 |
 | Format Shape pane depth | 6–10 |
 | Missing dialogs (Print, Insert Object and the rest of PowerPoint's ~60) | 4–8 |
 | Window chrome and system appearance (#41, #71) | 3–5 |
@@ -197,7 +196,7 @@ consistency is open (#73, #56).
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
 | 2026-10-31 | trivial | No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged |
-| 2026-10-29 | trivial | Picture Format: the Picture Styles row shows as many styles as fit beside the groups after it (at least two) and a More arrow with all 24, as the Transitions and Animations galleries do; Crop and Size are in view in the default window (#1232) |
+| 2026-10-29 | trivial | Picture Format: Picture Styles uses a fixed `tiles(6, 2)` strip at each group level and the gallery's More grid for all 24 styles; Crop and Size are in view in the default window (#1232) |
 | 2026-10-26 | trivial | Thumbnail pane and Slide Sorter: dragging one of several selected slides moves the whole selection |
 | 2026-10-24 | trivial | Table cells: dragging across cells selects a range of cells |
 | 2026-10-24 | trivial | Edit Points: Shift, Ctrl/Cmd or Alt/Option held while dragging a handle makes the point smooth, straight or corner |
