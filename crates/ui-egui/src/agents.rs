@@ -175,10 +175,11 @@ pub(crate) fn sync(app: &mut SlideApp, ctx: &egui::Context) {
 /// The keys `app.agents` takes.
 const KEYS: [&str; 5] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed", CONNECT_AGENTS];
 
-/// `app.agents`: the agent settings of Preferences › AI Integrations, the link's status and the
-/// launcher's switch. `{controlPort?, readRoot?, writeRoot?, whenAppClosed?, connectAgents?}` changes
-/// and saves those settings first (`connectAgents` is Allow Agent Control, which counts without the
-/// `AI-MCP` flag). Agents can't change them: their requests run confined to the agent folders, and
+/// The person's change of the agent settings of Preferences › AI Integrations (the page's Apply and
+/// OK), and what `app.agents` answers: the settings, the link's status and the launcher's switch.
+/// `{controlPort?, readRoot?, writeRoot?, whenAppClosed?, connectAgents?}` changes and saves those
+/// settings first (`connectAgents` is Allow Agent Control, which counts without the `AI-MCP` flag).
+/// Control requests reach it only through [`request`], which never changes them. Agents can't change them: their requests run confined to the agent folders, and
 /// widening those is the person's choice.
 pub(crate) fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
     let Some(agents) = app.agents.as_mut() else {
@@ -202,6 +203,17 @@ pub(crate) fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
         agents.set(next)?;
     }
     Ok(json!({"settings": agents.prefs(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
+}
+
+/// `app.agents` over a control channel (the agent link or `--control`): the settings, the link's
+/// status and the switch. A change is refused whatever the channel, so no client can grant itself
+/// agent access or keep it: Allow Agent Control, the port and the folders are the person's to set,
+/// in Preferences.
+pub(crate) fn request(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
+    if p.as_object().is_some_and(|o| !o.is_empty()) {
+        return Err(format!("a control request can't change the agent settings: the person sets them in Preferences › {PAGE_TITLE}"));
+    }
+    command(app, &json!({}))
 }
 
 /// What Preferences' Agents page needs: the saved settings, the link's status and the suite's

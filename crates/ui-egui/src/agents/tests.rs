@@ -161,6 +161,13 @@ fn without_the_flag_allow_agent_control_lets_agents_in() {
     assert!(inside.is_ok(), "{inside:?}");
     let outside = agent_request(&mut harness, &mut client, "app.open", json!({"path": s(base.join("outside/b.deckcraft"))}));
     assert!(outside.is_err(), "the agent folders still confine it: {outside:?}");
+    // An agent can't take its permission away from the person, or move the port, over the link.
+    let before = harness.state().agents.as_ref().map(|a| a.prefs().clone());
+    for change in [json!({"connectAgents": false}), json!({"controlPort": 7990}), json!({"readRoot": s(base.clone())})] {
+        let r = agent_request(&mut harness, &mut client, "app.agents", change.clone());
+        assert!(r.is_err(), "{change}: {r:?}");
+    }
+    assert_eq!(harness.state().agents.as_ref().map(|a| a.prefs().clone()), before, "the agent settings are unchanged");
     super::command(harness.state_mut(), &json!({"connectAgents": false})).unwrap();
     harness.run_steps(2);
     assert_eq!(harness.state().agents.as_ref().and_then(|a| a.status().port), None, "turned off, the link stops");
@@ -172,6 +179,20 @@ fn without_the_flag_allow_agent_control_lets_agents_in() {
     assert!(!flagged.join("settings").join(CONNECTION_FILE).exists());
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&flagged);
+}
+
+// A `--control` client isn't confined, yet `app.agents` from it can't grant agents access either.
+#[test]
+fn a_control_request_cannot_turn_allow_agent_control_on() {
+    let base = folders("control");
+    let (mut harness, saved) = window_with_agents(&base, AgentSwitch::fixed(false, false));
+    let ctx = harness.ctx.clone();
+    let (request, _reply) = craft::automation::control::ControlRequest::new("app.agents", json!({"connectAgents": true}));
+    let reply = crate::control::handle(harness.state_mut(), &ctx, &request);
+    assert!(matches!(&reply, craft::automation::control::Reply::Done(answer) if answer["ok"] != true), "the change is refused");
+    assert!(!harness.state().agents.as_ref().is_some_and(|a| a.prefs().connect_agents || a.allowed()));
+    assert!(saved.lock().unwrap().is_empty(), "nothing was saved");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 // `app.agents` saves the person's settings, refuses unknown keys, and refuses every change from a
