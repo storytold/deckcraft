@@ -4,15 +4,17 @@
 
 DeckCraft's interface is shown in English, German or French. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
-UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from `CRAFT_I18N_DIR` at
-the commit in `craft-i18n.rev`, and a build without it is English only. The interface follows the
+UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from the checkout in
+`CRAFT_I18N_DIR` as it is (CI and releases check out the commit in `craft-i18n.rev`; a local
+build has to check out that commit itself), and a build without it is English only. The interface follows the
 system language (#15), or Preferences › Interface language and `app.language` (`auto`, `en`,
 `de`, `fr`). A catalog craft-i18n has for a language DeckCraft doesn't offer yet is embedded but
 not shown. Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
 English. Still English: slide placeholder prompts (drawn by the renderer), status messages from the
 engine, the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
-(Ukrainian) and the language PRs listed in storytold/craft-i18n#48, which can now land as
-catalog-only PRs there. Dimension score: **~18% ready** (estimated: English complete, German and French
+(Ukrainian) and the language PRs listed in storytold/craft-i18n#48, whose catalogs can now land
+in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
+(see below). Dimension score: **~18% ready** (estimated: English complete, German and French
 mostly, slide-text script
 support partly there), **40–75 h** to parity plus native-speaker review.
 
