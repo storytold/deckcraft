@@ -56,8 +56,14 @@ fn undo_len(h: &Harness<'_, SlideApp>) -> TestResult<usize> {
     Ok(h.state().session.active().ok_or("no active document")?.history.undo.len())
 }
 
+/// The Fill section's Transparency slider, which comes before the Line section's.
 fn transparency(h: &Harness<'_, SlideApp>) -> TestResult<f64> {
-    Ok(h.get_by_role_and_label(Role::Slider, "Transparency").accesskit_node().numeric_value().ok_or("slider has no numeric value")?)
+    let slider = h.query_all_by_role_and_label(Role::Slider, "Transparency").next().ok_or("no Transparency slider")?;
+    Ok(slider.accesskit_node().numeric_value().ok_or("slider has no numeric value")?)
+}
+
+fn slider_values(h: &Harness<'_, SlideApp>) -> Vec<f64> {
+    h.query_all_by_role(Role::Slider).filter_map(|n| n.accesskit_node().numeric_value()).collect()
 }
 
 fn color_rows(h: &Harness<'_, SlideApp>) -> usize {
@@ -111,7 +117,8 @@ fn fill_transparency_slider_follows_the_selection() -> TestResult {
     assert!((second - f64::from(solid_fill_transparency_percent(before.as_ref()))).abs() < 0.01);
 
     let undo = undo_len(&h)?;
-    h.get_by_role_and_label(Role::Slider, "Transparency").click();
+    // The Fill section's slider comes before the Line section's.
+    h.query_all_by_role_and_label(Role::Slider, "Transparency").next().ok_or("no Transparency slider")?.click();
     h.run_steps(2);
     let after = transparency(&h)?;
     assert!(after > second);
@@ -145,9 +152,10 @@ fn fill_color_and_transparency_show_only_where_they_change_the_fill() -> TestRes
             h.run_steps(2);
         }
         assert_eq!(color_rows(&h) > line_colors, color, "{kind}: fill colour row");
-        // A gradient's selected stop has a Transparency slider of its own, beside its Position.
+        // A gradient's selected stop has a Transparency slider of its own, beside its Position. The
+        // count also includes the Line section's row for the rectangle's automatic line.
         let sliders = h.query_all_by_role_and_label(Role::Slider, "Transparency").count();
-        assert_eq!(sliders, usize::from(slider) + usize::from(gradient), "{kind}: fill and stop transparency");
+        assert_eq!(sliders, usize::from(slider) + usize::from(gradient) + 1, "{kind}: fill, stop and line transparency");
         assert_eq!(h.query_by_role_and_label(Role::SpinButton, "Position").is_some(), gradient, "{kind}: stop position");
         assert_eq!(h.query_by_role_and_label(Role::Group, "Gradient").is_some(), gradient, "{kind}: gradient editor");
         assert_eq!(h.query_by_role_and_label(Role::Button, "Foreground color").is_some(), pattern, "{kind}: pattern colour row");
@@ -227,7 +235,8 @@ fn slide_background_fill_is_a_fill_option() -> TestResult {
         assert_eq!(undo_len(&h)?, undo + 1, "{kind}: one undo step");
         let selected = h.get_by_role_and_label(Role::RadioButton, "Slide background fill");
         assert_eq!(selected.accesskit_node().toggled(), Some(Toggled::True), "{kind}: the displayed radio follows members");
-        assert!(h.query_by_role_and_label(Role::Slider, "Transparency").is_none());
+        // The line keeps its Transparency slider; a group shows its rectangle member's line.
+        assert_eq!(h.query_all_by_role_and_label(Role::Slider, "Transparency").count(), 1, "{kind}: only the line's Transparency");
         assert!(h.query_by_role_and_label(Role::Group, "Gradient").is_none(), "a retained group fill must not expose an editor");
         assert_eq!(shape_fill(&h, shape_id.ok_or("selection has no shape")?)?, Some(Fill::Background));
         if let Some(id) = picture_id {
@@ -294,5 +303,310 @@ fn picture_sliders_share_one_column() -> TestResult {
         .map(|label| h.get_by_role_and_label(Role::Slider, label).rect().left())
         .collect();
     assert!(starts.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5), "the sliders start in one column: {starts:?}");
+    Ok(())
+}
+
+/// Format Shape ▸ Line ▸ Transparency shows a solid line's transparency and sets it in one
+/// undo step; No line has no Transparency row.
+#[test]
+fn line_transparency_slider_shows_and_sets_the_lines_transparency() -> TestResult {
+    let mut h = fill_pane(Some(json!({"none": true})))?;
+    let line_alpha = |h: &Harness<'_, SlideApp>| {
+        let doc = h.state().session.active().unwrap();
+        match doc.selected_shapes()[0].line.as_ref().and_then(|l| l.fill.as_ref()) {
+            Some(Fill::Solid { color }) => color.mods.iter().find_map(|m| match m {
+                ColorTransform::Alpha(v) => Some(*v),
+                _ => None,
+            }),
+            other => panic!("expected a solid line, got {other:?}"),
+        }
+    };
+    h.state_mut().session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    h.run_steps(3);
+    let rows = || h.query_all_by_role_and_label(Role::Slider, "Transparency").count();
+    assert_eq!(rows(), 1, "no fill, so the one Transparency row is the line's");
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 40.0).abs() < 0.5), "a 40% transparent line should show 40%, got {shown:?}");
+
+    h.get_by_role_and_label(Role::Slider, "Transparency").click();
+    h.run_steps(2);
+    assert_eq!(line_alpha(&h), Some(50_000));
+    h.state_mut().session.execute("edit.undo", &json!({}))?;
+    h.run_steps(2);
+    assert_eq!(line_alpha(&h), Some(60_000));
+
+    h.state_mut().session.execute("shape.line", &json!({"none": true}))?;
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role_and_label(Role::Slider, "Transparency").count(), 0, "No line");
+    Ok(())
+}
+
+/// A selected group with no line of its own shows its members' solid line transparency, and the
+/// slider changes each member's line alpha while keeping its color.
+#[test]
+fn line_transparency_slider_sets_a_groups_member_lines() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    session.execute("edit.select", &json!({"ids": [a]}))?;
+    session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    session.execute("edit.select", &json!({"ids": [b]}))?;
+    session.execute("shape.line", &json!({"color": "#0000ff", "transparency": 0.4}))?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    let mut h = pane(session);
+    let members = |h: &Harness<'_, SlideApp>| -> Vec<Option<ColorRef>> {
+        let doc = h.state().session.active().unwrap();
+        doc.selected_shapes()[0]
+            .children()
+            .iter()
+            .map(|m| match m.line.as_ref().and_then(|l| l.fill.as_ref()) {
+                Some(Fill::Solid { color }) => Some(color.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = members(&h);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 40.0).abs() < 0.5), "the group's member lines are 40% transparent, got {shown:?}");
+
+    let rows = h.query_all_by_role_and_label(Role::Slider, "Transparency").count();
+    h.query_all_by_role_and_label(Role::Slider, "Transparency").nth(rows - 1).ok_or("no line Transparency row")?.click();
+    h.run_steps(2);
+    let after = members(&h);
+    assert_eq!(after.len(), 2);
+    for (old, new) in before.iter().zip(&after) {
+        let (old, new) = (old.as_ref().ok_or("member lost its solid line")?, new.as_ref().ok_or("member lost its solid line")?);
+        assert_eq!(old.base, new.base, "a member keeps its own line color");
+        assert!(new.mods.contains(&ColorTransform::Alpha(50_000)), "a member's line takes the new transparency: {new:?}");
+    }
+    Ok(())
+}
+
+/// A group whose first member has No line still shows the row from a later member's solid line.
+#[test]
+fn line_transparency_slider_finds_a_later_solid_member_line() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    session.execute("edit.select", &json!({"ids": [a]}))?;
+    session.execute("shape.line", &json!({"none": true}))?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    session.execute("edit.select", &json!({"ids": [b]}))?;
+    session.execute("shape.line", &json!({"color": "#0000ff", "transparency": 0.4}))?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    let h = pane(session);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 40.0).abs() < 0.5), "the later member's line is 40% transparent, got {shown:?}");
+    Ok(())
+}
+
+/// A group with a solid line of its own, a solid member line and a gradient member line shows
+/// the row enabled, with the note that the gradient member keeps its line.
+#[test]
+fn line_transparency_row_notes_a_gradient_member_beside_a_groups_own_line() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let a = rectangle(&mut session)?;
+    let b = u32::try_from(
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 280.0, 80.0]}))?["id"]
+            .as_u64()
+            .ok_or("shape.insert did not return an id")?,
+    )?;
+    let group = session.execute("arrange.group", &json!({"ids": [a, b]}))?["id"].as_u64().ok_or("arrange.group did not return an id")?;
+    session.execute("edit.select", &json!({"ids": [group]}))?;
+    session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    let gradient = deckcraft_model::style::Gradient {
+        stops: vec![
+            deckcraft_model::style::GradientStop { pos: 0.0, color: ColorRef::scheme(SchemeSlot::Accent1) },
+            deckcraft_model::style::GradientStop { pos: 1.0, color: ColorRef::scheme(SchemeSlot::Accent2) },
+        ],
+        shape: deckcraft_model::style::GradientShape::Linear { angle: 90.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    };
+    session.edit(|doc, sel| {
+        if let Some(g) = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(sel.shapes[0])
+            && let Some(children) = g.children_mut()
+            && let Some(l) = children.get_mut(1).and_then(|m| m.line.as_mut())
+        {
+            l.fill = Some(Fill::Gradient(gradient.clone()));
+        }
+        Ok(())
+    })?;
+    let own = session.active().ok_or("no active document")?.selected_shapes()[0].line.as_ref().and_then(|l| l.fill.clone());
+    assert!(matches!(own, Some(Fill::Solid { .. })), "the group has a solid line of its own: {own:?}");
+    let h = pane(session);
+    let rows = h.query_all_by_role_and_label(Role::Slider, "Transparency").map(|n| n.accesskit_node().is_disabled()).collect::<Vec<_>>();
+    assert_eq!(rows.last(), Some(&false), "the group's own solid line has an enabled row: {rows:?}");
+    assert!(h.query_by_label("Transparency applies to solid lines").is_some(), "the row says the gradient member keeps its line");
+    Ok(())
+}
+
+/// A line that changes from solid to a gradient keeps its Transparency row, disabled, with a
+/// note that the setting applies to solid lines; a click on it changes nothing.
+#[test]
+fn line_transparency_slider_is_disabled_for_a_gradient_line() -> TestResult {
+    let mut h = fill_pane(Some(json!({"none": true})))?;
+    h.state_mut().session.execute("shape.line", &json!({"color": "#ff0000", "transparency": 0.4}))?;
+    h.run_steps(3);
+    let note = "Transparency applies to solid lines";
+    let disabled = |h: &Harness<'_, SlideApp>| {
+        h.query_all_by_role_and_label(Role::Slider, "Transparency").map(|n| n.accesskit_node().is_disabled()).collect::<Vec<_>>()
+    };
+    assert_eq!(disabled(&h), [false], "a solid line has an enabled Transparency row");
+    assert!(h.query_by_label(note).is_none(), "no note for a solid line");
+
+    let gradient = deckcraft_model::style::Gradient {
+        stops: vec![
+            deckcraft_model::style::GradientStop { pos: 0.0, color: ColorRef::scheme(SchemeSlot::Accent1) },
+            deckcraft_model::style::GradientStop { pos: 1.0, color: ColorRef::scheme(SchemeSlot::Accent2) },
+        ],
+        shape: deckcraft_model::style::GradientShape::Linear { angle: 90.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    };
+    h.state_mut().session.edit(|doc, sel| {
+        if let Some(sh) = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(sel.shapes[0])
+            && let Some(l) = sh.line.as_mut()
+        {
+            l.fill = Some(Fill::Gradient(gradient.clone()));
+        }
+        Ok(())
+    })?;
+    h.run_steps(3);
+    assert_eq!(disabled(&h), [true], "a gradient line shows the Transparency row disabled");
+    assert!(h.query_by_label(note).is_some(), "the row says the setting applies to solid lines");
+    let before = h.state().session.active().ok_or("no active document")?.selected_shapes()[0].line.clone();
+    h.get_by_role_and_label(Role::Slider, "Transparency").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().ok_or("no active document")?.selected_shapes()[0].line, before, "the disabled row changes nothing");
+    Ok(())
+}
+
+/// A Transparency slider changed from the keyboard commits the step. When a command run outside
+/// the pane then changes the shape while the slider keeps the focus, the slider shows the new
+/// value, and leaving it does not write the earlier one back.
+#[test]
+fn transparency_sliders_drop_a_held_value_when_the_document_changes() -> TestResult {
+    let alpha = |fill: Option<&Fill>| match fill {
+        Some(Fill::Solid { color }) => color.mods.iter().find_map(|m| match m {
+            ColorTransform::Alpha(v) => Some(*v),
+            _ => None,
+        }),
+        other => panic!("expected a solid fill, got {other:?}"),
+    };
+    for (slider, cmd) in [(0, "shape.fill"), (1, "shape.line")] {
+        let mut h = fill_pane(Some(json!({"color": "#00ff00"})))?;
+        h.state_mut().session.execute("shape.line", &json!({"color": "#ff0000"}))?;
+        h.state_mut().session.execute(cmd, &json!({"transparency": 0.4}))?;
+        h.run_steps(3);
+        let read = |h: &Harness<'_, SlideApp>| {
+            let doc = h.state().session.active().unwrap();
+            let sh = doc.selected_shapes()[0];
+            if slider == 0 { alpha(sh.fill.as_ref()) } else { alpha(sh.line.as_ref().and_then(|l| l.fill.as_ref())) }
+        };
+        let value = |h: &Harness<'_, SlideApp>| {
+            h.query_all_by_role_and_label(Role::Slider, "Transparency").nth(slider).unwrap().accesskit_node().numeric_value().unwrap()
+        };
+        h.query_all_by_role_and_label(Role::Slider, "Transparency").nth(slider).ok_or("no slider")?.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert!(value(&h) > 40.5, "{cmd}: the arrow key moves the slider, got {}", value(&h));
+        // The framework's slider field commits a keyboard step at once, as the effect sliders do.
+        assert_eq!(read(&h), Some(59_000), "{cmd}: the keyboard edit is committed immediately");
+
+        h.state_mut().session.execute(cmd, &json!({"transparency": 0.1}))?;
+        h.run_steps(3);
+        assert!((value(&h) - 10.0).abs() < 0.5, "{cmd}: the slider shows the new 10%, got {}", value(&h));
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(read(&h), Some(90_000), "{cmd}: leaving the slider keeps the 10% the command set");
+    }
+    Ok(())
+}
+
+/// An effect slider that has the focus holds its value; a command run outside the pane
+/// replaces it, and leaving the slider does not write the held value back.
+#[test]
+fn effect_sliders_drop_a_held_value_when_the_document_changes() -> TestResult {
+    let mut h = fill_pane(None)?;
+    h.state_mut().session.execute("shape.effects", &json!({"shadow": "outer"}))?;
+    h.state_mut().session.execute("shape.effects", &json!({"shadowProps": {"blur": 4.0}}))?;
+    h.state_mut().ui.format_tab = "effects".into();
+    h.run_steps(3);
+    let blur = |h: &Harness<'_, SlideApp>| {
+        let doc = h.state().session.active().unwrap();
+        doc.selected_shapes()[0].effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).map(|s| s.blur)
+    };
+    let value = |h: &Harness<'_, SlideApp>| h.get_by_role_and_label(Role::Slider, "Blur").accesskit_node().numeric_value().unwrap();
+    h.get_by_role_and_label(Role::Slider, "Blur").focus();
+    h.run_steps(2);
+    assert!((value(&h) - 4.0).abs() < 0.5, "the slider shows 4 pt, got {}", value(&h));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(value(&h) > 4.5, "the arrow key moves the slider, got {}", value(&h));
+    assert_eq!(blur(&h), Some(5.0), "the keyboard edit is committed immediately");
+
+    h.state_mut().session.execute("shape.effects", &json!({"shadowProps": {"blur": 10.0}}))?;
+    h.run_steps(3);
+    assert!((value(&h) - 10.0).abs() < 0.5, "the slider shows the new 10 pt, got {}", value(&h));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(blur(&h), Some(10.0), "leaving the slider keeps the 10 pt the command set");
+    Ok(())
+}
+
+/// An automatic line shows the transparency it inherits from the theme's line style.
+#[test]
+fn line_transparency_slider_shows_an_inherited_lines_transparency() -> TestResult {
+    let mut h = fill_pane(Some(json!({"none": true})))?;
+    h.state_mut().session.edit(|doc, _| {
+        for l in &mut std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.lines {
+            l.fill = Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 255)).with(ColorTransform::Alpha(50_000))));
+        }
+        Ok(())
+    })?;
+    h.run_steps(3);
+    assert!(h.state().session.active().ok_or("no active document")?.selected_shapes()[0].line.is_none(), "the line is automatic");
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 50.0).abs() < 0.5), "a line inheriting 50% should show 50%, got {shown:?}");
+
+    // A line's own `alphaMod` shows as the transparency it draws with.
+    h.state_mut().session.edit(|doc, sel| {
+        let id = sel.shapes[0];
+        let sh = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(id).unwrap();
+        let color = ColorRef::scheme(SchemeSlot::Accent1).with(ColorTransform::AlphaMod(30_000));
+        sh.line = Some(deckcraft_model::Line { fill: Some(Fill::solid(color)), ..Default::default() });
+        Ok(())
+    })?;
+    h.run_steps(3);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 70.0).abs() < 0.5), "alphaMod 30% should show 70%, got {shown:?}");
+
+    // A `phClr` line shows the alpha of the style color it takes.
+    h.state_mut().session.edit(|doc, sel| {
+        let id = sel.shapes[0];
+        let sh = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]).shape_mut(id).unwrap();
+        sh.line = Some(deckcraft_model::Line { fill: Some(Fill::solid(ColorRef::scheme(SchemeSlot::PhClr))), ..Default::default() });
+        sh.style.as_mut().unwrap().line_ref.1 = ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 255)).with(ColorTransform::Alpha(25_000));
+        Ok(())
+    })?;
+    h.run_steps(3);
+    let shown = slider_values(&h);
+    assert!(shown.iter().any(|v| (*v - 75.0).abs() < 0.5), "a phClr line on a 25% opaque style color should show 75%, got {shown:?}");
     Ok(())
 }

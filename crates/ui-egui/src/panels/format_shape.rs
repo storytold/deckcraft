@@ -16,7 +16,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{UnitKind, Word};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, StepArrows};
-use deckcraft_model::{Fill, Shape, ShapeKind};
+use deckcraft_color::ColorTransform;
+use deckcraft_model::{ColorBase, Fill, Shape, ShapeKind};
 use egui::Ui;
 use serde_json::json;
 
@@ -43,6 +44,103 @@ pub(super) fn solid_fill_transparency_percent(fill: Option<&Fill>) -> f32 {
         return 0.0;
     };
     ((1.0 - color.alpha()) * 100.0) as f32
+}
+
+/// Percent transparency (0 = opaque) of the line a shape draws: its own fill when it has one,
+/// otherwise `effective` (the line resolved to RGBA, inherited or not). `None` when that line is
+/// not solid, so Format Shape ▸ Line shows no Transparency row.
+fn line_transparency_percent(own: Option<&Fill>, effective: Option<&Fill>) -> Option<f32> {
+    let Some(Fill::Solid { color }) = own.or(effective) else {
+        return None;
+    };
+    let rgba_alpha = |c: &deckcraft_model::ColorRef| match &c.base {
+        ColorBase::Rgb { rgb } => f64::from(rgb.a) / 255.0,
+        _ => 1.0,
+    };
+    let set = color.mods.iter().any(|m| matches!(m, ColorTransform::Alpha(_)));
+    let relative = color.mods.iter().any(|m| matches!(m, ColorTransform::AlphaMod(_) | ColorTransform::AlphaOff(_)));
+    let alpha = if set && !relative {
+        color.alpha()
+    } else {
+        // `alphaMod`, `alphaOff` and the alpha of the style color `phClr` takes apply only in
+        // the resolved color.
+        let resolved = match effective {
+            Some(Fill::Solid { color: c }) => c,
+            _ => color,
+        };
+        rgba_alpha(resolved)
+    };
+    Some(((1.0 - alpha) * 100.0) as f32)
+}
+
+/// The note Format Shape ▸ Line shows next to a disabled Transparency row.
+const LINE_TRANSPARENCY_SOLID_ONLY: &str = "Transparency applies to solid lines";
+
+/// Format Shape ▸ Line's Transparency row. `shape.line {transparency}` changes a solid line (an
+/// automatic one through its effective color); a gradient, pattern or picture line shows the row
+/// disabled. A group with a line of its own shows that line. A group with none shows its first
+/// member with a solid line (or, with none, its first member with a gradient, pattern or picture
+/// line), since `shape.line` on a group formats its members. When members with gradient, pattern
+/// or picture lines sit beside a solid line (the group's own or a member's), those members keep
+/// their lines, and the row says so.
+fn line_transparency_row(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
+    let (sh, effective_line, skips_members) = {
+        let effective = |s: &Shape| app.session.active().and_then(|st| deckcraft_engine::cmd::shape::effective_line_fill(&st.doc, &st.selection, s));
+        let own = sh.line.as_ref().and_then(|l| l.fill.as_ref());
+        let own_solid = matches!(own, Some(Fill::Solid { .. }));
+        let (mut solid, mut other) = (None, None);
+        if sh.is_group() && own_solid {
+            // The group's own line seeds the row; a member whose line (its own or inherited) is not
+            // solid adds the note. The scan stops at the first such member.
+            deckcraft_model::walk(sh.children(), &mut |m, _| {
+                if other.is_some() || m.is_group() {
+                    return;
+                }
+                let not_solid = |f: Option<&Fill>| matches!(f, Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_)));
+                let found = match m.line.as_ref().and_then(|l| l.fill.as_ref()) {
+                    Some(f) => not_solid(Some(f)),
+                    None => not_solid(effective(m).as_ref()),
+                };
+                if found {
+                    other = Some((m, None));
+                }
+            });
+        } else if sh.is_group() && own.is_none() {
+            deckcraft_model::walk(sh.children(), &mut |m, _| {
+                if m.is_group() {
+                    return;
+                }
+                let e = effective(m);
+                match m.line.as_ref().and_then(|l| l.fill.as_ref()).or(e.as_ref()) {
+                    Some(Fill::Solid { .. }) if solid.is_none() => solid = Some((m, e)),
+                    Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_)) if other.is_none() => other = Some((m, e)),
+                    _ => {}
+                }
+            });
+        }
+        let skips = other.is_some() && (solid.is_some() || own_solid);
+        let (m, e) = if own.is_some() { (sh, effective(sh)) } else { solid.or(other).unwrap_or_else(|| (sh, effective(sh))) };
+        (m, e, skips)
+    };
+    let effective_line = effective_line.as_ref();
+    let line_fill = sh.line.as_ref().and_then(|l| l.fill.as_ref());
+    let Some(seed) = line_transparency_percent(line_fill, effective_line) else {
+        if matches!(line_fill.or(effective_line), Some(Fill::Gradient(_) | Fill::Pattern(_) | Fill::Picture(_))) {
+            ui.add_enabled_ui(false, |ui| {
+                let _ = slider(ui, "Transparency", 0.0, 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS);
+            });
+            Text::new(Word::plain(LINE_TRANSPARENCY_SOLID_ONLY)).shade(Shade::Muted).show(ui);
+        }
+        return;
+    };
+    if let Some(shown) = slider(ui, "Transparency", f64::from(seed), 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS)
+        && let Some(value) = fill_transparency_to_apply(shown as f32, seed)
+    {
+        run(app, "shape.line", json!({"transparency": value}));
+    }
+    if skips_members {
+        Text::new(Word::plain(LINE_TRANSPARENCY_SOLID_ONLY)).shade(Shade::Muted).show(ui);
+    }
 }
 
 /// Fraction to pass to `shape.fill` when the slider moved. An unchanged value (a focus
@@ -354,6 +452,7 @@ fn line_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         let params = pick.map_or_else(|| json!({"none": true}), |color| json!({"color": cref_param(&color)}));
         run(app, "shape.line", params);
     });
+    line_transparency_row(app, ui, sh);
     let width = sh.line.as_ref().and_then(|line| line.width).unwrap_or(0.75);
     if let Some(value) = number(ui, "Width", width, 0.25, UnitKind::Points) {
         run(app, "shape.line", json!({"width": value.max(0.0)}));
