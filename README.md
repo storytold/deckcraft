@@ -159,10 +159,12 @@ same verbs:
 ```sh
 deckcraft-cli commands format.          # list commands
 deckcraft-cli run --sample --cmd 'slide.new={"layout":"titleOnly","title":"Hello"}' --save hello.deckcraft
-deckcraft-cli mcp                       # MCP server over stdio (headless)
-deckcraft-cli mcp --connect 7990 --control-token-file PATH   # drive the running app with its token file
-deckcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # confine the headless agent to folders
+deckcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # MCP server over stdio, files confined to folders
+deckcraft-cli mcp --connect 7990 --control-token-file PATH   # drive an app started with --control (deprecated)
 ```
+
+To give an agent DeckCraft, register the `mcp` command with your agent tool as a stdio MCP server;
+[docs/mcp.md](docs/mcp.md) shows how.
 
 ## Roadmap
 
