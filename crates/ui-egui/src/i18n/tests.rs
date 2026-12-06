@@ -229,7 +229,9 @@ fn mac_app_menu_labels_come_from_the_catalogs() {
 }
 
 /// Every offered language translates the app menu's About and the standard items its catalogs
-/// share (Services, Hide Others, Show All), so the macOS menu bar is not left in English.
+/// share (Services, Hide Others, Show All). `Hide {app}` and `Quit {app}` are left out only
+/// because the pinned craft-i18n has no rows for them yet, so they show in English: add them to
+/// the list once craft-i18n has the rows and `craft-i18n.rev` is bumped.
 /// Skipped in a build without craft-i18n (`CRAFT_I18N_DIR`), which is English only.
 #[test]
 fn offered_languages_translate_the_mac_app_menu() {

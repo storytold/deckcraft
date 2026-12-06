@@ -2,8 +2,21 @@
 //! Quit) in DeckCraft's interface language, in place of winit's default, whose items are
 //! English and whose Quit ends the process without asking about unsaved work.
 //!
-//! The menu takes the language the `language` setting has at startup: craft-menu installs it once
-//! and has no way to relabel it, so a switch in Preferences reaches the app menu at the next start.
+//! Known limits, all in craft-menu (craft-libs) rather than here:
+//!
+//! - The menu takes the language the `language` setting has at startup: craft-menu installs it
+//!   once and has no way to relabel it, so a switch in Preferences reaches the app menu at the
+//!   next start.
+//! - Services, Hide Others and Show All take AppKit's titles when the label is still English, and
+//!   AppKit picks those in the system language, not DeckCraft's. With the interface in English on
+//!   a Mac set to another language, those three items come out in the system language while About,
+//!   Hide and Quit stay English. English is the source language, so the label callback has no way
+//!   to say "English on purpose".
+//! - Hide is AppKit's own item, which takes ⌘H before the window sees it, so on macOS ⌘H hides the
+//!   app instead of opening Replace… (as with winit's menu before).
+//! - About, Hide and Quit are only translated where craft-i18n has rows for them. About falls back
+//!   to the `About DeckCraft` row, whose translation names the stable app, so a Nightly build's
+//!   translated About says `DeckCraft` where Hide and Quit say `DeckCraft Nightly`.
 
 use craft::menu::LayoutOptions;
 use craft::menu::mac::install_app_menu_with;
@@ -42,6 +55,12 @@ mod tests {
         assert_eq!(en.about, format!("About {name}"));
         assert_eq!(en.hide, format!("Hide {name}"));
         assert_eq!(en.quit, format!("Quit {name}"));
+        // English labels equal their keys, so craft-menu shows AppKit's titles for these three,
+        // which follow the system language rather than DeckCraft's (see the module doc).
+        use craft::window::native_menu::system_title;
+        assert_eq!(en.services, system_title("Services"));
+        assert_eq!(en.hide_others, system_title("Hide Others"));
+        assert_eq!(en.show_all, system_title("Show All"));
         let Some(de) = Lang::from_code("de") else {
             eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
             return;
