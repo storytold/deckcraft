@@ -12,7 +12,7 @@ macro_rules! tl {
     };
 }
 
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 /// DeckCraft's identity for the update prompt and installed application menu.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
@@ -315,4 +315,4 @@ mod thumb_source_tests;
 mod ui_soak_tests;
 #[cfg(test)]
 mod units_tests;
-} // wingman:host
+}} // wingman:host

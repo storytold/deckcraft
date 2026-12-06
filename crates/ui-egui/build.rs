@@ -18,7 +18,11 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 fn main() {
+    wingman_build::main();
     // The compiled channel and the version the binary was built as. The desktop crate's build
     // script reads the same two variables, so the About dialog, the window name and the version
     // query agree in one build.
