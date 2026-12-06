@@ -1840,19 +1840,19 @@ fn foreign_objects_marker_never_pastes_the_older_local_clipboard() {
         let foreign_marker = ClipboardHandle::of(&foreign_ctx).read_text().unwrap().unwrap();
         let before = local.state().session.doc().unwrap().doc.clone();
         for text in [foreign_marker, "\u{2060}".to_string()] {
-            clipboard.offer(&[ClipItem::Text(text.into())]).unwrap();
+            assert_eq!(clipboard.offer(&[ClipItem::Text(text.into())]).unwrap(), Written::Written);
             local.state_mut().paste(&ctx, None);
             assert_eq!(local.state().session.doc().unwrap().doc, before);
         }
-        clipboard.offer(&[ClipItem::Text(marker.clone().into())]).unwrap();
+        assert_eq!(clipboard.offer(&[ClipItem::Text(marker.clone().into())]).unwrap(), Written::Written);
         local.state_mut().paste(&ctx, None);
         assert_eq!(local.state().session.doc().unwrap().doc.slides[0].shapes.len(), before.slides[0].shapes.len() + 1);
         local.state_mut().publish_clipboard(&ctx, false);
         let before = local.state().session.doc().unwrap().doc.clone();
-        clipboard.offer(&[ClipItem::Text(marker.into())]).unwrap();
+        assert_eq!(clipboard.offer(&[ClipItem::Text(marker.into())]).unwrap(), Written::Written);
         local.state_mut().paste(&ctx, None);
         assert_eq!(local.state().session.doc().unwrap().doc, before, "retired identities do not select a newer copy");
-        clipboard.offer(&[ClipItem::Text("external words".into())]).unwrap();
+        assert_eq!(clipboard.offer(&[ClipItem::Text("external words".into())]).unwrap(), Written::Written);
         local.state_mut().paste(&ctx, None);
         assert!(
             local.state().session.doc().unwrap().doc.slides[0].shapes.iter().any(|s| s.text.as_ref().is_some_and(|t| t.text() == "external words"))
