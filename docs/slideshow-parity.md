@@ -27,7 +27,7 @@ ready** (estimated), **10–16 h** to parity.
 | A slide the show advances to again (click, →, Space, automatic advance, loop) starts over and plays its animations again | yes | yes | Its triggered animations start over too (#2090) |
 | "Advance on click" off: a click never leaves the slide (animation steps still play, keys still move on) | yes | yes | |
 | Hyperlinks and action settings followed (slides, web, mail, End Show, Last Viewed, Custom Show) | yes | yes | Only `http(s)` and `mailto` open outside the show, by design (`safe_url`). A Custom Show action plays that show |
-| Media playback with controls, play across slides, full-screen video, Play/Pause/Stop in the click sequence | yes | yes | WMA/WMV not decodable. Click sequence since #116. Slide Show ▸ Show Media Controls (on by default) hides the playback bar. Seeks and loops preserve new-generation video frames and end-of-stream; queue regression and repeated seeks across H.264/HEVC/VP9/AV1 in `crates/media` |
+| Media playback with controls, play across slides, full-screen video, Play/Pause/Stop in the click sequence | yes | yes | Live video preserves captions and other shapes stacked above it, including siblings within nested groups. WMA/WMV not decodable. Click sequence since #116. Slide Show ▸ Show Media Controls (on by default) hides the playback bar. Seeks and loops preserve new-generation video frames and end-of-stream; queue regression and repeated seeks across H.264/HEVC/VP9/AV1 in `crates/media` |
 | Hide During Show / Hide While Not Playing | yes | yes (#1659, #1668), including media inside nested groups | Flagged audio stays invisible while playing and cannot intercept links or reveal a playback bar. Flagged videos hide before playback and after it ends; loading, playing and paused videos stay visible and targetable so they can resume. Transition textures and presenter next-slide previews use the entry-hidden state |
 | Animated GIFs play; pause from their corner button | yes | yes (#39) | The corner button hides with Show Media Controls |
 | See All Slides grid during the show | yes | yes: G, or All on the show bar; click a thumbnail, Esc closes the grid | Hidden slides are labelled; the first 48 slides are shown |
@@ -81,6 +81,7 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
 | 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
 | 2026-11-02 | minor | On Linux and the BSDs, Presenter View stays off when winit lists exactly one display; if it lists none, the setting is kept (#1156) |
 | 2026-10-27 | minor | Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows keep a still pointer, so clickable choices stay targetable; Reading View unchanged (#1445) |

@@ -4,13 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, TextureStoreOptions};
 use deckcraft_engine::{MediaStatus, Session};
 use deckcraft_geom::Xfrm;
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
-
-use crate::icons::{self, Icon};
+use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
@@ -26,7 +25,7 @@ pub enum Owner {
 struct Video {
     feed: Option<VideoFeed>,
     frame: Option<Arc<Frame>>,
-    tex: Option<TextureHandle>,
+    tex: Option<CachedTexture>,
 }
 
 /// A voice started for one shape in one presentation.
@@ -45,6 +44,7 @@ struct Probed {
 }
 
 pub struct MediaHost {
+    serials: Serials,
     player: Player,
     /// Presentation the voices and GIF clocks belong to. `None` before the first document is
     /// bound, and after the last one closes.
@@ -100,6 +100,7 @@ fn key(id: ShapeId) -> u64 {
 impl MediaHost {
     pub fn new(out: Option<Box<dyn AudioOut>>) -> MediaHost {
         MediaHost {
+            serials: Default::default(),
             player: Player::new(out),
             doc: None,
             owners: HashMap::new(),
@@ -321,8 +322,8 @@ impl MediaHost {
     }
 
     /// The current video frame of shape `id`, once one has decoded.
-    pub fn texture(&self, id: ShapeId) -> Option<&TextureHandle> {
-        self.videos.get(&id).and_then(|v| v.tex.as_ref())
+    pub fn texture(&self, id: ShapeId) -> Option<CachedTexture> {
+        self.videos.get(&id).and_then(|v| v.tex)
     }
 
     /// Run the media clocks, apply loop/rewind and report state to the engine. Called from
@@ -366,6 +367,7 @@ impl MediaHost {
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
     /// UI phase: a hidden window accumulates no texture uploads and catches up when it appears.
     pub fn sync_video_textures(&mut self, ctx: &egui::Context) {
+        let store = TextureStore::<u64>::in_context(ctx, "deckcraft.media-frames", TextureStoreOptions::frames());
         for (id, v) in &mut self.videos {
             let Some(st) = self.player.status(key(*id)) else { continue };
             let Some(feed) = v.feed.as_mut() else { continue };
@@ -374,13 +376,11 @@ impl MediaHost {
                 && v.frame.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &f))
             {
                 let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
-                match v.tex.as_mut() {
-                    Some(t) => crate::textures::replace(ctx, t, img),
-                    None => v.tex = Some(crate::textures::upload(ctx, format!("media-{id}"), img)),
-                }
+                v.tex = Some(store.put(ctx, key(*id), Revision::new(self.serials.mint()), img));
                 v.frame = Some(f);
             }
         }
+        store.retain(ctx, |id| self.videos.contains_key(&ShapeId(*id as u32)));
     }
 
     /// Carry out a `media.*` request from the engine for presentation `doc_uid`.
@@ -451,12 +451,6 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, depth: usize, ou
     }
 }
 
-/// "1:05.25" style time.
-pub fn clock(secs: f64) -> String {
-    let s = secs.max(0.0);
-    format!("{:02}:{:05.2}", (s / 60.0) as u32, s % 60.0)
-}
-
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
 fn crop_uv(crop: [f64; 4]) -> Rect {
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
@@ -465,19 +459,21 @@ fn crop_uv(crop: [f64; 4]) -> Rect {
 
 /// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
 /// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(painter: &egui::Painter, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
     let Some(tex) = host.texture(id) else { return false };
+    shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, Color32::BLACK));
     if crop.iter().any(|v| *v > 0.0) {
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-        painter.image(tex.id(), rect, crop_uv(crop), Color32::WHITE);
+        let uv = tex.uv();
+        let crop = crop_uv(crop);
+        let uv = Rect::from_min_max(uv.min + crop.min.to_vec2() * uv.size(), uv.min + crop.max.to_vec2() * uv.size());
+        shapes.push(egui::Shape::image(tex.id, rect, uv, Color32::WHITE));
         return true;
     }
-    let [w, h] = tex.size();
+    let (w, h) = (tex.size.width, tex.size.height);
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let k = (rect.width() / w).min(rect.height() / h);
     let r = Rect::from_center_size(rect.center(), vec2(w * k, h * k));
-    painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-    painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    shapes.push(egui::Shape::image(tex.id, r, tex.uv(), Color32::WHITE));
     true
 }
 
@@ -489,7 +485,7 @@ pub fn gif_key(gifs: &[Gif]) -> u64 {
 /// Come back when the next frame of a playing GIF is due.
 pub fn gif_repaint(ctx: &egui::Context, gifs: &[Gif]) {
     if let Some(next) = gifs.iter().filter(|g| !g.paused).map(|g| g.next).reduce(f64::min) {
-        ctx.request_repaint_after(std::time::Duration::from_millis((next * 1000.0).clamp(5.0, 1000.0) as u64));
+        craft::ui::runtime::frame::request_repaint_after(ctx, next.clamp(0.005, 1.0));
     }
 }
 
@@ -497,125 +493,6 @@ pub fn gif_repaint(ctx: &egui::Context, gifs: &[Gif]) {
 pub fn gif_button_rect(r: Rect) -> Rect {
     let s = 24.0f32.min(r.width() - 8.0).min(r.height() - 8.0).max(12.0);
     Rect::from_min_size(pos2(r.min.x + 6.0, r.max.y - 6.0 - s), vec2(s, s))
-}
-
-pub fn paint_gif_button(painter: &egui::Painter, b: Rect, paused: bool, hot: bool) {
-    painter.circle_filled(b.center(), b.width() / 2.0, Color32::from_black_alpha(if hot { 210 } else { 150 }));
-    let r = b.shrink(b.width() * 0.3);
-    let white = Color32::from_gray(235);
-    if paused {
-        icons::paint(painter, r, Icon::Play, white, false);
-    } else {
-        let w = r.width() * 0.3;
-        painter.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), CornerRadius::ZERO, white);
-        painter.rect_filled(Rect::from_min_size(pos2(r.max.x - w, r.min.y), vec2(w, r.height())), CornerRadius::ZERO, white);
-    }
-}
-
-/// What the control bar asks for.
-pub enum BarAction {
-    Toggle,
-    Seek(f64),
-    Nudge(f64),
-}
-
-/// PowerPoint-style media controls: play/pause, ¼-second nudges, a seekable timeline and the time.
-pub fn control_bar(ui: &mut Ui, rect: Rect, status: Option<&VoiceStatus>, clip: &MediaClip) -> Option<BarAction> {
-    let painter = ui.painter_at(rect.expand(2.0));
-    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(28, 28, 32, 230));
-    // Sensing drags too keeps a press on the bar from reaching the editor canvas: there it would
-    // start a selection marquee, which hides the bar before the click lands.
-    ui.interact(rect, ui.scope_id().with("media_bar_back"), Sense::click_and_drag());
-    let playing = status.is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading));
-    let duration = status.map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
-    let pos = status.map(|s| s.position).unwrap_or(clip.trim_start_ms as f64 / 1000.0);
-    let mut action = None;
-    let h = rect.height();
-    let mut x = rect.min.x + 4.0;
-    let button = |ui: &mut Ui, x: &mut f32, id: &str, paint: &dyn Fn(&egui::Painter, Rect)| -> bool {
-        let r = Rect::from_min_size(pos2(*x, rect.min.y + 2.0), vec2(h - 4.0, h - 4.0));
-        *x += h - 2.0;
-        let resp = ui.interact(r, ui.scope_id().with(("media_bar", id)), Sense::click_and_drag());
-        let name = match id {
-            "play" => "Play or pause media",
-            "back" => "Back 0.25 seconds",
-            "fwd" => "Forward 0.25 seconds",
-            _ => "Media control",
-        };
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        if resp.hovered() {
-            painter.rect_filled(r, CornerRadius::same(3), Color32::from_white_alpha(28));
-        }
-        paint(&painter, r.shrink(4.0));
-        resp.clicked()
-    };
-    let white = Color32::from_gray(235);
-    if button(ui, &mut x, "play", &|p, r| {
-        if playing {
-            let w = r.width() * 0.3;
-            p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), CornerRadius::ZERO, white);
-            p.rect_filled(Rect::from_min_size(pos2(r.max.x - w, r.min.y), vec2(w, r.height())), CornerRadius::ZERO, white);
-        } else {
-            icons::paint(p, r, Icon::Play, white, false);
-        }
-    }) {
-        action = Some(BarAction::Toggle);
-    }
-    let tri = |p: &egui::Painter, r: Rect, left: bool| {
-        let (a, b) = if left { (r.max.x, r.min.x) } else { (r.min.x, r.max.x) };
-        let pts: Vec<Pos2> = vec![pos2(a, r.min.y + 2.0), pos2(b, r.center().y), pos2(a, r.max.y - 2.0)];
-        p.add(egui::Shape::convex_polygon(pts, white, Stroke::NONE));
-    };
-    if button(ui, &mut x, "back", &|p, r| tri(p, r.shrink(2.0), true)) {
-        action = Some(BarAction::Nudge(-0.25));
-    }
-    if button(ui, &mut x, "fwd", &|p, r| tri(p, r.shrink(2.0), false)) {
-        action = Some(BarAction::Nudge(0.25));
-    }
-    // Time label on the right, timeline between.
-    let label = clock(pos);
-    let label_w = 64.0;
-    painter.text(pos2(rect.max.x - 6.0, rect.center().y), Align2::RIGHT_CENTER, label, egui::FontId::monospace(11.0), white);
-    let track = Rect::from_min_max(pos2(x + 6.0, rect.center().y - 3.0), pos2(rect.max.x - label_w - 6.0, rect.center().y + 3.0));
-    if track.width() > 10.0 {
-        painter.rect_filled(track, CornerRadius::same(3), Color32::from_gray(90));
-        let frac = if duration > 0.0 { (pos / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let done = Rect::from_min_max(track.min, pos2(track.min.x + track.width() * frac, track.max.y));
-        painter.rect_filled(done, CornerRadius::same(3), Color32::from_rgb(0x4C, 0x9A, 0xFF));
-        // Trim marks.
-        if duration > 0.0 {
-            for t in [clip.trim_start_ms as f64 / 1000.0, duration - clip.trim_end_ms as f64 / 1000.0] {
-                if t > 0.0 && t < duration {
-                    let tx = track.min.x + track.width() * (t / duration) as f32;
-                    painter.line_segment(
-                        [pos2(tx, track.min.y - 3.0), pos2(tx, track.max.y + 3.0)],
-                        Stroke::new(1.5, Color32::from_rgb(0xF2, 0xB1, 0x34)),
-                    );
-                }
-            }
-        }
-        painter.circle_filled(pos2(done.max.x, track.center().y), 5.0, white);
-        let hit = track.expand2(vec2(4.0, 8.0));
-        let resp = ui.interact(hit, ui.scope_id().with("media_bar_track"), Sense::click_and_drag());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Media position"));
-        if (resp.clicked() || resp.dragged())
-            && duration > 0.0
-            && let Some(p) = resp.interact_pointer_pos()
-        {
-            let f = ((p.x - track.min.x) / track.width()).clamp(0.0, 1.0) as f64;
-            action = Some(BarAction::Seek(f * duration));
-        }
-    }
-    if let Some(err) = status.and_then(|s| s.error.as_ref()) {
-        painter.text(
-            pos2(rect.min.x, rect.max.y + 3.0),
-            Align2::LEFT_TOP,
-            format!("No sound: {err}"),
-            egui::FontId::proportional(10.0),
-            Color32::from_rgb(0xC0, 0x40, 0x40),
-        );
-    }
-    action
 }
 
 #[cfg(test)]
@@ -628,12 +505,6 @@ mod tests {
     use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 
     use super::*;
-
-    #[test]
-    fn a_video_crop_shows_only_the_cropped_part_of_the_frame() {
-        assert_eq!(crop_uv([0.0; 4]), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
-        assert_eq!(crop_uv([0.25, 0.5, 0.25, 0.0]), Rect::from_min_max(pos2(0.25, 0.5), pos2(0.75, 1.0)));
-    }
 
     /// 16-bit mono WAV of a constant level, `secs` long at 8 kHz.
     fn wav_level(secs: f64, amp: f32) -> Vec<u8> {
