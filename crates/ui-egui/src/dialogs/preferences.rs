@@ -756,9 +756,18 @@ mod agents_ok_tests {
             }
         });
         h.run_steps(3);
+        // The pages share one scrolling column: bring the checkbox into view before clicking its rect.
+        let checkbox = |h: &egui_kittest::Harness<'static, crate::SlideApp>| {
+            let node = egui_kittest::kittest::Queryable::get_by_role_and_label(h, egui::accesskit::Role::CheckBox, "Let AI agents use this window");
+            node.scroll_to_me();
+        };
+        checkbox(&h);
+        h.run_steps(30);
         assert!(!consent_ticked(&h), "off by default");
         // The person's own clicks tick and untick it.
         for want in [true, false] {
+            checkbox(&h);
+            h.run_steps(30);
             egui_kittest::kittest::Queryable::get_by_role_and_label(&h, egui::accesskit::Role::CheckBox, "Let AI agents use this window").click();
             h.run_steps(3);
             assert_eq!(consent_ticked(&h), want, "the person's own click");
