@@ -38,9 +38,14 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
 }
 
 /// Whether Allow Agent Control is saved on in `dir` ([`CONNECT_AGENTS`]); off when nothing is
-/// saved or the file or the value can't be read.
+/// saved or the file can't be read. As in every Craft app, a saved usable Control Port without a
+/// `connectAgents` key reads as on (a choice made before the setting existed); a saved value wins.
 pub fn read_consent(dir: &Path) -> bool {
-    read_saved(dir).and_then(|saved| saved.get(CONNECT_AGENTS).and_then(Value::as_bool)).unwrap_or(false)
+    let Some(saved) = read_saved(dir) else { return false };
+    match saved.get(CONNECT_AGENTS) {
+        Some(value) => value.as_bool().unwrap_or(false),
+        None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|port| (1..=65535).contains(&port)),
+    }
 }
 
 /// The saved settings object in `dir`, or `None`.
@@ -81,6 +86,17 @@ mod tests {
         let read = read_settings(&dir);
         assert_eq!(read.when_app_closed, WhenAppClosed::Error);
         assert_eq!(read.read_root, "");
+        // Allow Agent Control: off unless saved on; a usable Control Port saved without it reads as
+        // on, and a saved value wins over the port.
+        assert!(!read_consent(&dir));
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"connectAgents": true}"#).unwrap();
+        assert!(read_consent(&dir));
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 7990}"#).unwrap();
+        assert!(read_consent(&dir));
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 0}"#).unwrap();
+        assert!(!read_consent(&dir));
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 7990, "connectAgents": false}"#).unwrap();
+        assert!(!read_consent(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
