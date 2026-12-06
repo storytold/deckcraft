@@ -177,9 +177,7 @@ impl DocWindows {
                 Key::Home => "DeckCraft".to_owned(),
             };
             let raise = self.windows.take_raise(id);
-            let mut window = DocumentWindow::new(title)
-                .id_salt(("deckcraft.window", key))
-                .in_list(self.windows.list_mut(), id);
+            let mut window = DocumentWindow::new(title).id_salt(("deckcraft.window", key)).in_list(self.windows.list_mut(), id);
             if raise {
                 window = window.raise();
             }
@@ -648,6 +646,23 @@ mod tests {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
         h.run_steps(4);
         assert!(h.state_mut().session.documents().is_empty() && !h.state_mut().doc_windows.as_ref().expect("windows").quitting());
+    }
+
+    /// ⌘Q while a presentation's own Close question is up keeps that question: Quit asks nothing new in its window, and
+    /// its answer carries the quit on.
+    #[test]
+    fn quit_keeps_a_close_question_already_up() {
+        let (mut h, [a, b]) = a_and_b([false, true]);
+        h.state_mut().start_closing(craft::quit::CloseScope::Close, vec![b]);
+        h.run_steps(4);
+        assert_eq!(quit_state(&mut h).1, vec![b], "B asks to close");
+        press_quit(&mut h);
+        assert_eq!(quit_state(&mut h), (vec![a, b], vec![b], vec![b]), "the same question stays up");
+        assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").count(), 1, "one question");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't Save").click();
+        h.run_steps(4);
+        assert!(h.state_mut().session.documents().is_empty(), "the answer carries the quit on");
+        assert!(!h.state_mut().doc_windows.as_ref().expect("windows").quitting(), "the app quits");
     }
 
     /// The reverse: the window behind holds the unsaved presentation; it comes to the front and asks there.
