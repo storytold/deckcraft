@@ -33,25 +33,25 @@ pub fn missing_fonts_message(fonts: &[String]) -> Option<String> {
     Some(format!("{names} {it} installed on this computer. Text that uses {them} is shown in a similar font."))
 }
 
-/// Toast the active presentation's missing fonts, once per opened document.
+/// Notify about the active presentation's missing fonts, once per opened document.
 pub fn note_missing_fonts(app: &mut SlideApp) {
     let Some(d) = app.session.active() else { return };
     if !app.fonts_noted.insert(d.uid) {
         return;
     }
     if let Some(text) = missing_fonts_message(&d.missing_fonts) {
-        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
+        app.font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
     }
 }
 
 /// Reopen the active presentation's complete warning, independently of its automatic toast.
 pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
     let doc = app.session.active().ok_or("No presentation is open.")?;
-    let text = missing_fonts_message(&doc.missing_fonts);
+    let text = missing_fonts_message(&deckcraft_engine::fonts::missing_fonts(&doc.doc));
     if let Some(text) = text {
-        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: true });
+        app.font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: true });
     } else {
-        app.toast = None;
+        app.font_warning = None;
         app.set_status("No missing fonts in this presentation.");
     }
     Ok(())
@@ -59,9 +59,9 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
 
 /// Render and dismiss the active transient toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
-    let Some(toast) = app.toast.as_mut() else { return };
+    let Some(toast) = app.font_warning.as_mut() else { return };
     if crate::now_ms() - toast.at > SHOW_MS {
-        app.toast = None;
+        app.font_warning = None;
         return;
     }
     let t = Tokens::get(ctx);
@@ -126,9 +126,9 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         });
     keep |= area.response.contains_pointer();
     if close {
-        app.toast = None;
+        app.font_warning = None;
     } else {
-        if keep && let Some(t) = app.toast.as_mut() {
+        if keep && let Some(t) = app.font_warning.as_mut() {
             t.at = crate::now_ms();
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -142,13 +142,12 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    fn harness(size: egui::Vec2, text: String) -> Harness<'static, SlideApp> {
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
-        app.toast = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
-        let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(size)
-            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+    fn harness(size: egui::Vec2, text: String) -> Harness<'static, crate::test_harness::Framed> {
+        let mut h =
+            crate::test_harness::harness_framed(Session::with_new(), crate::Services::default(), Harness::builder().with_size(size), |app, ui| {
+                show(app, ui.ctx())
+            });
+        h.state_mut().font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
         h.run_steps(3);
         h
     }
@@ -197,24 +196,22 @@ mod tests {
         h.key_up(egui::Key::Enter);
         h.get_by_role_and_label(egui::Role::Button, "Close").click();
         h.run_steps(1);
-        assert!(h.state().toast.is_none());
+        assert!(h.state().font_warning.is_none());
     }
 
     #[test]
     fn expired_warning_can_be_reopened_and_copied_for_the_active_document() {
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
         let fonts: Vec<String> = (0..40).map(|i| format!("UnavailableFont{i}")).collect();
-        app.session.active_mut().unwrap().missing_fonts = fonts.clone();
-        note_missing_fonts(&mut app);
-        app.toast.as_mut().unwrap().at = crate::now_ms() - SHOW_MS - 1.0;
-        let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(vec2(400.0, 300.0))
-            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
-        h.run_steps(2);
-        assert!(h.state().toast.is_none(), "the automatic warning must have expired");
+        let mut h = harness(vec2(400.0, 300.0), String::new());
+        set_document_fonts(&mut h.state_mut().session, &fonts);
+        h.state_mut().session.active_mut().unwrap().missing_fonts = fonts.clone();
+        h.state_mut().font_warning = None;
         note_missing_fonts(h.state_mut());
-        assert!(h.state().toast.is_none(), "automatic warnings remain once per document");
+        h.state_mut().font_warning.as_mut().unwrap().at = crate::now_ms() - SHOW_MS - 1.0;
+        h.run_steps(2);
+        assert!(h.state().font_warning.is_none(), "the automatic warning must have expired");
+        note_missing_fonts(h.state_mut());
+        assert!(h.state().font_warning.is_none(), "automatic warnings remain once per document");
         h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
         h.run_steps(2);
         assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
@@ -233,29 +230,23 @@ mod tests {
         h.key_up(egui::Key::Enter);
         h.get_by_role_and_label(egui::Role::Button, "Close").click();
         h.run_steps(1);
-        h.state_mut().session.active_mut().unwrap().missing_fonts = vec!["OtherDocumentFont".into()];
+        set_document_fonts(&mut h.state_mut().session, &["OtherDocumentFont".into()]);
         h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
-        assert!(!h.state().toast.as_ref().unwrap().text.contains("UnavailableFont"));
-        assert!(h.state().toast.as_ref().unwrap().text.contains("OtherDocumentFont"));
-        h.state_mut().session.active_mut().unwrap().missing_fonts.clear();
+        assert!(!h.state().font_warning.as_ref().unwrap().text.contains("UnavailableFont"));
+        assert!(h.state().font_warning.as_ref().unwrap().text.contains("OtherDocumentFont"));
+        set_document_fonts(&mut h.state_mut().session, &[]);
         h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
-        assert!(h.state().toast.is_none(), "a document without missing fonts must not retain another warning");
+        assert!(h.state().font_warning.is_none(), "a document without missing fonts must not retain another warning");
     }
 
     #[test]
     fn file_menu_reopens_the_warning_with_keyboard_copy_focus() {
-        let mut app = SlideApp::new(Session::with_new(), crate::Services::default());
         let fonts: Vec<String> = (0..20).map(|i| format!("MenuMissingFont{i}")).collect();
-        app.session.active_mut().unwrap().missing_fonts = fonts.clone();
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 720.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut session = Session::with_new();
+        set_document_fonts(&mut session, &fonts);
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), Harness::builder().with_size(vec2(1000.0, 720.0)), |_| {});
         h.run_steps(3);
-        h.state_mut().toast = None;
+        h.state_mut().font_warning = None;
         h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::F);
         h.run_steps(2);
         for _ in 0..64 {
@@ -268,7 +259,7 @@ mod tests {
         assert!(h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused());
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
-        assert!(h.state().toast.is_some());
+        assert!(h.state().font_warning.is_some());
         assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
         h.key_down(egui::Key::Enter);
         h.run_steps(1);
@@ -287,7 +278,34 @@ mod tests {
         h.run_steps(1);
         h.key_press(egui::Key::Enter);
         h.run_steps(1);
-        assert!(h.state().toast.is_none());
+        assert!(h.state().font_warning.is_none());
         assert_eq!(h.state().session.documents().len(), 1, "closing the warning must not close the document");
+    }
+
+    #[test]
+    fn reopening_rechecks_the_live_font_database() {
+        let mut h = harness(vec2(400.0, 300.0), String::new());
+        set_document_fonts(&mut h.state_mut().session, &["DeckCraft Legacy".into()]);
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().font_warning.as_ref().unwrap().text.contains("DeckCraft Legacy"));
+        deckcraft_fonts::FontDb::global().add_font(include_bytes!("../../fonts/tests/fixtures/legacy-regular.ttf").to_vec());
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().font_warning.is_none(), "a newly installed family must disappear from the reopened warning");
+    }
+
+    fn set_document_fonts(session: &mut Session, fonts: &[String]) {
+        let state = session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut state.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        slide.shapes.clear();
+        for (i, font) in fonts.iter().enumerate() {
+            let mut shape = deckcraft_model::Shape {
+                id: deckcraft_model::ShapeId(100 + i as u32),
+                text: Some(deckcraft_model::text::TextBody::from_text("text")),
+                ..Default::default()
+            };
+            shape.text.as_mut().unwrap().paragraphs[0].runs[0].props.font = Some(font.clone());
+            slide.shapes.push(shape);
+        }
     }
 }
