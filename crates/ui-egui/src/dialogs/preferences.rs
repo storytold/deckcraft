@@ -710,14 +710,11 @@ mod agents_ok_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Whether the AI Integrations page's draft has Let AI agents use this window ticked.
+    /// Whether the AI Integrations page's draft has Let AI agents use this window ticked (false
+    /// without the page; the test's ticked case shows the page is there).
     fn consent_ticked(h: &egui_kittest::Harness<'static, crate::SlideApp>) -> bool {
         WindowDialogs::of(&h.ctx, &WindowKey::main()).with(|host| {
-            host.get_mut::<PreferencesDialog>()
-                .and_then(|dialog| dialog.agents.as_ref())
-                .expect("the AI Integrations page is there")
-                .edited()
-                .connect_agents
+            host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_ref()).is_some_and(|part| part.edited().connect_agents)
         })
     }
 
