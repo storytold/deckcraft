@@ -121,10 +121,12 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French is offered when its catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
     let mut expected = vec!["en", "de"];
-    if CRAFT_I18N.iter().any(|(code, ..)| *code == "fr") {
-        expected.push("fr");
+    for code in ["fr", "es"] {
+        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
+            expected.push(code);
+        }
     }
     assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
@@ -229,4 +231,28 @@ fn the_french_catalog_translates_core_labels() {
     assert_eq!(count(0), "0 élément");
     assert_eq!(count(1), "1 élément");
     assert_eq!(count(2), "2 éléments");
+}
+
+/// The Spanish catalogs reach the strings the UI draws: shared `common.tsv` rows, a two-line ribbon
+/// label, a placeholder status line, and the tags of Spain and Latin America. Skipped without
+/// `CRAFT_I18N_DIR`.
+#[test]
+fn the_spanish_catalog_translates_core_labels() {
+    let Some(spanish) = Lang::from_code("es") else {
+        eprintln!("skipped: the es catalogs are not embedded");
+        return;
+    };
+    assert_eq!(spanish.name(), "Español");
+    assert_eq!(tr(spanish, "Insert"), "Insertar");
+    assert_eq!(tr(spanish, "Cancel"), "Cancelar");
+    assert_eq!(tr(spanish, "New\nSlide"), "Nueva\ndiapositiva");
+    assert_eq!(fmt(tr(spanish, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositiva 1 de 8");
+    for tag in ["es-ES", "es-MX", "es-419", "es_AR.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(spanish), "{tag}");
+    }
+    // Spanish, like English and unlike French, puts 0 in the plural.
+    let count = |n| spanish.i18n().trn(spanish.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 elementos");
+    assert_eq!(count(1), "1 elemento");
+    assert_eq!(count(2), "2 elementos");
 }
