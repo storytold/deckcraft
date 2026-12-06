@@ -12,14 +12,7 @@ pub(crate) use picture::Picture;
 
 impl SlideApp {
     pub(crate) fn wingman_tile(&mut self, ui: &mut egui::Ui, band: egui::Rect, compact: bool) {
-        let mut tile =
-            ui.new_child(egui::UiBuilder::new().id_salt("wingman-ribbon").max_rect(band).layout(egui::Layout::top_down(egui::Align::Center)));
-        let button = craft_wingman::commands::ribbon_tile(&mut tile, &mut self.wingman_open, "Wingman", compact);
-        if button.clicked() && !self.wingman_open {
-            self.wingman.close();
-        }
-        let key = egui::Id::unique(("wingman-launcher", ui.ctx().viewport_id()));
-        ui.data_mut(|d| d.insert_temp(key, button.id));
+        craft_wingman::dock::centered_tile(ui, band, &mut self.wingman_open, &mut self.wingman, "Wingman", compact);
     }
 
     pub(crate) fn wingman_pane(&mut self, ui: &mut egui::Ui) {
@@ -27,28 +20,17 @@ impl SlideApp {
             return;
         }
         let mut wingman = std::mem::take(&mut self.wingman);
-        let max = (ui.available_width() * 0.65).max(160.0);
-        let closed = egui::Panel::right("wingman-pane")
-            .resizable(true)
-            .min_size(195.0f32.min(max))
-            .default_size(330.0f32.min(max))
-            .max_size(max)
-            .frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).card).inner_margin(8))
-            .show(ui, |ui| {
-                if crate::dialogs::modal_open(ui.ctx()) || self.palette_open || self.opening.is_some() {
-                    ui.weak("Wingman will resume when you return to the presentation.");
-                    return false;
-                }
-                self.picture_bar(ui);
-                wingman.show(ui, self)
-            })
-            .inner;
-        if closed {
-            self.wingman_open = false;
-            let key = egui::Id::unique(("wingman-launcher", ui.ctx().viewport_id()));
-            if let Some(launcher) = ui.data(|d| d.get_temp::<egui::Id>(key)) {
-                ui.memory_mut(|m| m.request_focus(launcher));
+        let launcher = craft_wingman::dock::ribbon_id(ui);
+        let fill = crate::theme::Tokens::get(ui.ctx()).card;
+        if craft_wingman::dock::right(ui, "wingman-pane", 160.0, fill, launcher, |ui| {
+            if crate::dialogs::modal_open(ui.ctx()) || self.palette_open || self.opening.is_some() {
+                ui.weak("Wingman will resume when you return to the presentation.");
+                return false;
             }
+            self.picture_bar(ui);
+            wingman.show(ui, self)
+        }) {
+            self.wingman_open = false;
         }
         self.wingman = wingman;
     }
