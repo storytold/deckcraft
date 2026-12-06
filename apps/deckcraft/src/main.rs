@@ -25,6 +25,8 @@ mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod nightly_session;
 mod platform_dir;
 mod process_identity;
@@ -472,6 +474,9 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Called from the creator: winit installs its default menu, in English, before this runs.
+            #[cfg(target_os = "macos")]
+            mac_menu::install(ctx, deckcraft_ui_egui::i18n::Lang::from_pref(&app.ui.language));
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));

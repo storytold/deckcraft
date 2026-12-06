@@ -40,7 +40,8 @@ cpal = "0.16"
 winsafe = { version = "0.0.29", features = ["user", "shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-craft = { workspace = true, features = ["platform-apple-events"] }
+# `menu`: the translated macOS app menu (src/mac_menu.rs) in place of winit's English one.
+craft = { workspace = true, features = ["platform-apple-events", "menu"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
