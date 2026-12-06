@@ -89,14 +89,27 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         app.open_dialog("language", json!({}));
     }
     // On macOS the empty status bar moves the window, as the title bar does. The surface comes after
-    // the bar so it is over the background, and takes drags only: a press on a control keeps its drag
-    // (a slider), and a click still reaches the control.
+    // the bar so it is over the background and takes drags only; a drag that starts on a control is
+    // left to it, so the zoom slider still slides and a click still reaches its button.
     if app.integrated_titlebar {
         let drag = ui.interact(ui.max_rect(), ui.scope_id().with("statusdrag"), egui::Sense::DRAG);
         // The drag surface is not a button: a full-width Button would be announced as one.
         drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, words.window_status_bar.as_str()));
         if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed()) {
-            let on_control = ui.ctx().viewport(|v| v.hits.click.is_some_and(|w| w.id != drag.id));
+            // Any control under the press (a button, the zoom slider, which senses drags only) keeps it; the bar's
+            // own background spans the whole strip and is not one.
+            let at = ui.input(|i| i.pointer.interact_pos());
+            let width = drag.rect.width();
+            let on_control = at.is_some_and(|at| {
+                ui.ctx().viewport(|v| {
+                    v.prev_pass.widgets.get_layer(ui.layer_id()).any(|w| {
+                        w.id != drag.id
+                            && (w.sense.senses_click() || w.sense.senses_drag())
+                            && w.interact_rect.width() < width * 0.9
+                            && w.interact_rect.contains(at)
+                    })
+                })
+            });
             ui.ctx().data_mut(|d| d.insert_temp(drag.id, on_control));
         }
         if drag.drag_started() && !ui.ctx().data(|d| d.get_temp::<bool>(drag.id)).unwrap_or(false) {

@@ -1832,7 +1832,8 @@ fn a_drag_on_the_macos_status_bar_moves_the_window() {
     });
     h.state_mut().integrated_titlebar = true;
     h.run_steps(4);
-    let from = h.get_by_label("Window status bar").rect().center();
+    // The free stretch after the slide counter, before the language link and the controls.
+    let from = egui::pos2(150.0, h.get_by_label("Window status bar").rect().center().y);
     let to = from + egui::vec2(0.0, -60.0);
     let mut started = false;
     for event in [
@@ -1852,4 +1853,28 @@ fn a_drag_on_the_macos_status_bar_moves_the_window() {
             .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
     }
     assert!(started, "the status bar starts the window drag");
+}
+
+/// A drag that starts on a status-bar control stays with it: the zoom slider slides and the window keeps its place.
+#[test]
+fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(4);
+    let from = h.get_by_label("Zoom").rect().center();
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(from + egui::vec2(30.0, 0.0)),
+        egui::Event::PointerMoved(from + egui::vec2(60.0, 0.0)),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "a drag on the zoom slider does not move the window");
 }
