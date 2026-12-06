@@ -4,8 +4,9 @@
 //! `CRAFT_FONTS`, Latin first. Native builds additionally read
 //! `fonts/simplified-chinese-manifest.txt`; it is optional for ordinary local builds but a required
 //! native input (`CRAFT_FONTS_REQUIRED`) fails without it. Unset, `CRAFT_FONTS` is empty. Web
-//! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face) and BIZ UDPGothic
-//! Regular, to stay within the web size budget; native builds also carry BIZ UDPGothic Bold.
+//! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face), BIZ UDPGothic
+//! Regular and the Noto Sans Arabic and Hebrew Regular faces, to stay within the web size budget;
+//! native builds also carry BIZ UDPGothic Bold.
 //! Required builds verify the faces they promise survive exclusion (and, on wasm, the web filter),
 //! so a pin without the Latin manifest or the native bold face fails instead of silently dropping
 //! them. It only reads the local checkout: no network.
@@ -134,6 +135,16 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Font
     Ok(input)
 }
 
+/// Whether a web (wasm32) build embeds this face. A browser has no installed fonts to fall back
+/// on, so the Arabic and Hebrew faces come along: without them that text draws as missing-glyph
+/// boxes. Noto Sans Arabic adds about 845 KB and Noto Sans Hebrew about 66 KB.
+fn web_face(family: &str, style: &str) -> bool {
+    matches!(
+        (family, style),
+        ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable") | ("Noto Sans Arabic" | "Noto Sans Hebrew", "Regular")
+    )
+}
+
 /// Parse one manifest, reject malformed rows, exclude banned families, apply the wasm filter,
 /// canonicalise assets, and emit initialisers.
 fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Result<FontInput, String> {
@@ -149,7 +160,7 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Re
         if is_excluded_family(family) {
             continue;
         }
-        if wasm && !matches!((*family, *style), ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable")) {
+        if wasm && !web_face(family, style) {
             continue;
         }
         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
@@ -293,6 +304,25 @@ mod tests {
         assert_eq!(input_fonts(Some(&fixture.0), true, true).unwrap(), before);
         fixture.optional("malformed row");
         assert_eq!(input_fonts(Some(&fixture.0), true, true).unwrap(), before);
+    }
+
+    /// A browser has no installed Arabic or Hebrew face, so the web build keeps craft-fonts' ones
+    /// (issue #81), while other script faces stay native-only.
+    #[test]
+    fn web_build_keeps_the_arabic_and_hebrew_faces() {
+        let fixture = InputFixture::new();
+        fixture.valid_latin();
+        fixture.main(
+            "BIZ UDPGothic | Regular | fonts/fixture.ttf | Jpan,Latn | OFL-1.1 | OFL.txt | fixture | https://example.invalid\n\
+             Noto Sans Arabic | Regular | fonts/fixture.ttf | Arab | OFL-1.1 | OFL.txt | fixture | https://example.invalid\n\
+             Noto Sans Hebrew | Regular | fonts/fixture.ttf | Hebr | OFL-1.1 | OFL.txt | fixture | https://example.invalid\n\
+             Noto Sans Thai | Regular | fonts/fixture.ttf | Thai | OFL-1.1 | OFL.txt | fixture | https://example.invalid\n",
+        );
+        let web = input_fonts(Some(&fixture.0), true, true).unwrap();
+        assert!(web.contains("\"Noto Sans Arabic\"") && web.contains("&[\"Arab\"]"), "Arabic text needs its face on the web");
+        assert!(web.contains("\"Noto Sans Hebrew\"") && web.contains("&[\"Hebr\"]"), "Hebrew text needs its face on the web");
+        assert!(!web.contains("Noto Sans Thai"), "the other script faces stay off the web bundle");
+        assert!(input_fonts(Some(&fixture.0), false, false).unwrap().contains("Noto Sans Thai"), "native builds keep them");
     }
 
     /// Required native builds fail without the Chinese manifest; optional native and wasm builds
