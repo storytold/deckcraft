@@ -164,3 +164,40 @@ fn speaker_notes_text_does_not_switch_to_format_shape() {
     assert!(h.query_all_by_label("Format Background").next().is_some());
     assert!(h.query_by_label("Format Shape").is_none());
 }
+
+/// Editing text inside a shape (via `text.edit`) selects the shape alongside `selection.text`
+/// and keeps the Format Shape pane open while typing, whereas switching to speaker notes clears
+/// `selection.shapes` and flips back to Format Background.
+#[test]
+fn editing_shape_text_keeps_format_shape_pane() {
+    let mut s = Session::with_new();
+    let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0], "text": "Hello"})).unwrap();
+    let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+
+    let mut h = harness(s);
+    assert_eq!(h.state().ui.pane.as_deref(), Some("background"));
+
+    // Entering shape text editing from an unselected state switches to Format Shape.
+    h.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.pane.as_deref(), Some("format"));
+    assert!(h.state().session.active().is_some_and(|d| {
+        !d.selected_shapes().is_empty() && d.selection.text.as_ref().is_some_and(|t| !t.notes && t.shape == ShapeId(id as u32))
+    }));
+    assert!(h.query_all_by_label("Format Shape").next().is_some());
+    assert!(h.query_by_label("Follow the layout").is_none());
+
+    // Typing inside the shape keeps Format Shape open.
+    h.state_mut().session.execute("text.insert", &json!({"text": " world"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.pane.as_deref(), Some("format"));
+    assert!(h.query_all_by_label("Format Shape").next().is_some());
+
+    // Switching to speaker notes clears shape selection and flips back to Format Background.
+    h.state_mut().session.execute("text.edit", &json!({"notes": true})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.pane.as_deref(), Some("background"));
+    assert!(h.query_all_by_label("Format Background").next().is_some());
+    assert!(h.query_by_label("Format Shape").is_none());
+}
