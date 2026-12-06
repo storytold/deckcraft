@@ -19,19 +19,14 @@ fn harness() -> Harness<'static, SlideApp> {
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
         s.execute("animation.add", &json!({"effect": effect, "start": start, "duration": dur})).unwrap();
     }
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("animation".into());
-    let mut h = Harness::builder()
-        .with_context_setup(crate::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    // The command opens Pane::Task("animation") through the editor's pane host.
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
     h.run_steps(3);
     h
 }
@@ -57,31 +52,68 @@ fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
 #[test]
 fn after_previous_bar_starts_where_the_first_ends() {
     let h = harness();
-    let a = h.get_by_label("Timing bar 1").rect();
-    let b = h.get_by_label("Timing bar 2").rect();
+    let a = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
     assert!((b.left() - a.right()).abs() < 1.5, "{a:?} {b:?}");
     assert!((b.width() - 2.0 * a.width()).abs() < 1.5, "2 s bar twice the 1 s bar");
 }
 
 #[test]
+fn a_long_name_keeps_the_timeline_column() {
+    let mut h = harness();
+    let before = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().run("shape.rename", json!({"id": id, "name": "Aurora borealis over the northern lakes at midnight in winter"})).unwrap();
+    h.run_steps(3);
+    let after = h.query_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").map(|node| node.rect());
+    assert!(after.is_some_and(|after| after.width() >= before.width() - 0.5), "{before:?} {after:?}");
+}
+
+#[test]
 fn dragging_a_bar_sets_the_delay_and_undoes() {
     let mut h = harness();
-    let a = h.get_by_label("Timing bar 1").rect();
-    // One second is the width of bar 1.
-    drag(&mut h, a.center(), a.center() + egui::vec2(a.width() / 2.0, 0.0));
-    assert_eq!(timing(&h, 0), (500, 1000));
+    let before = timing(&h, 0);
+    let a = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    // A click without a drag is not a timing edit.
+    drag(&mut h, a.center(), a.center());
+    assert_eq!(timing(&h, 0), before);
+    // Separate the click from the next press so it is not a double click.
+    h.run_steps(60);
+    let fraction = 0.5;
+    drag(&mut h, a.center(), a.center() + egui::vec2(a.width() * fraction, 0.0));
+    let changed = timing(&h, 0);
+    assert_eq!(changed.0 - before.0, (before.1 as f32 * fraction) as u32);
+    assert_eq!(changed.1, before.1);
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(timing(&h, 0), (0, 1000));
+    assert_eq!(timing(&h, 0), before);
 }
 
 #[test]
 fn dragging_the_edge_sets_the_duration() {
     let mut h = harness();
-    let b = h.get_by_label("Timing bar 2").rect();
-    let one_sec = b.width() / 2.0;
-    let edge = h.get_by_label("Duration handle 2").rect().center();
-    drag(&mut h, edge, edge - egui::vec2(one_sec, 0.0));
-    assert_eq!(timing(&h, 1), (0, 1000));
+    let before = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    drag(&mut h, edge, edge - egui::vec2(b.width() / 2.0, 0.0));
+    assert_eq!(timing(&h, 1), (before.0, before.1 / 2));
+
+    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": before.1, "repeat": 2})).unwrap();
+    h.run_steps(2);
+    let repeated = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    // Half the displayed four-second span is one second per iteration.
+    drag(&mut h, edge, edge - egui::vec2(b.width() / 2.0, 0.0));
+    assert_eq!(timing(&h, 1), (repeated.0, repeated.1 / 2));
+
+    let shortened = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    let least = crate::animtimeline::MIN_DURATION_MS;
+    let span_ms = shortened.1 * 2;
+    let target = egui::pos2(b.left() + b.width() * least as f32 / span_ms as f32, edge.y);
+    drag(&mut h, edge, target);
+    assert_eq!(timing(&h, 1), (before.0, least));
 }
 
 /// Seconds on the play-all clock where the canvas preview is, right after the pane's play button.
@@ -121,7 +153,7 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
     h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
     h.run_steps(2);
     // The row of the pulse, left of its bar.
-    let bar = h.get_by_label("Timing bar 3").rect();
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 3").rect();
     let row = egui::pos2(bar.left() - 20.0, bar.center().y);
     h.hover_at(row);
     h.run_steps(1);
@@ -135,7 +167,7 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
 
 /// Clicks the pane row of effect `n` (1-based), left of its timing bar, with `button`.
 fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
-    let bar = h.get_by_label(&format!("Timing bar {n}")).rect();
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, &format!("Timing bar {n}")).rect();
     let pos = egui::pos2(bar.left() - 20.0, bar.center().y);
     h.event(egui::Event::PointerMoved(pos));
     h.run_steps(1);
@@ -259,12 +291,38 @@ fn held_delete_repeats_after_the_last_animation_do_not_delete_the_shape() {
     assert_eq!(slide.animations.len(), 0, "both effects removed");
     assert_eq!(slide.shapes.len(), shapes, "the shape survived the repeats");
     assert!(!h.state().session.active().unwrap().selection.shapes.is_empty(), "and stays selected");
-    // Release, then a fresh press: the pane has no pick, so Delete is the slide's again.
+    // Release then fresh presses, including the other deletion key, still belong to the empty pane.
     h.event(key(false, false));
     h.run_steps(1);
-    h.key_press(egui::Key::Delete);
-    h.run_steps(2);
-    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes - 1, "a new press deletes the shape");
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes, "the empty pane keeps ownership");
+    }
+}
+
+/// The sole effect's removal cannot hand a fresh deletion press to the selected object.
+#[test]
+fn fresh_delete_after_removing_the_sole_effect_keeps_the_object() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut h = harness();
+        h.state_mut().run("animation.remove", json!({"index": 1})).unwrap();
+        h.run_steps(2);
+        click_row(&mut h, 1, egui::PointerButton::Primary);
+        let id = h.state().session.active().unwrap().selection.shapes[0];
+        for _ in 0..3 {
+            h.key_press(key);
+            h.run_steps(2);
+            let st = h.state().session.active().unwrap();
+            assert!(st.current_slide().unwrap().animations.is_empty());
+            assert!(st.shape(id).is_some(), "press/release/fresh press stays in the empty pane: {key:?}");
+        }
+        // An explicit same-object selection on another surface relinquishes pane ownership.
+        h.state_mut().run("edit.select", json!({"ids": [id.0]})).unwrap();
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(h.state().session.active().unwrap().shape(id).is_none());
+    }
 }
 
 /// Raw presses let regressions keep a key held across input-route changes.
@@ -295,20 +353,22 @@ fn routed_away_releases_allow_fresh_delete_presses() {
                 Route::Field => {
                     h.state_mut().ui.pane = None;
                     h.run_steps(2);
-                    let id = egui::Id::unique("notes_edit");
-                    h.ctx.memory_mut(|m| m.request_focus(id));
+                    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
                     h.run_steps(2);
-                    assert!(h.ctx.memory(|m| m.has_focus(id)));
+                    assert!(craft::ui::runtime::focus::has_any(&h.ctx));
                 }
-                Route::Modal => h.state_mut().dialog = Some(crate::dialogs::Dialog::new("about")),
-                Route::Palette => h.state_mut().palette = Some((String::new(), 0)),
+                Route::Modal => h.state_mut().open_dialog("about", json!({})),
+                Route::Palette => h.state_mut().palette_open = true,
                 Route::File => h.state_mut().open_backstage(crate::backstage::Page::Home),
             }
             h.event(delete_event(key, false, false));
             h.run_steps(1);
-            h.state_mut().dialog = None;
-            h.state_mut().palette = None;
-            h.state_mut().backstage = None;
+            if crate::dialogs::modal_open(&h.ctx) {
+                let ctx = h.ctx.clone();
+                crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.close", &json!({})).unwrap().unwrap();
+            }
+            h.state_mut().palette_open = false;
+            h.state_mut().close_backstage();
             h.state_mut().ui.pane = None;
             if let Some(id) = h.ctx.memory(|m| m.focused()) {
                 h.ctx.memory_mut(|m| m.surrender_focus(id));
@@ -332,12 +392,12 @@ fn releasing_one_delete_key_keeps_the_other_keys_repeats_in_the_pane() {
                 h.run_steps(1);
             }
             if routed_away {
-                h.state_mut().palette = Some((String::new(), 0));
+                h.state_mut().palette_open = true;
             }
             h.event(delete_event(released, false, false));
             h.run_steps(1);
-            h.state_mut().palette = None;
             h.state_mut().ui.pane = None;
+            h.state_mut().palette_open = false;
             if let Some(id) = h.ctx.memory(|m| m.focused()) {
                 h.ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -384,7 +444,7 @@ fn clicking_same_shape_on_canvas_returns_delete_ownership_to_canvas() {
                 Ok(())
             })
             .unwrap();
-        let p = h.state().slide_rect.unwrap().min + egui::vec2(70.0, 80.0) * h.state().canvas_scale;
+        let p = h.state().slide_rect().unwrap().min + egui::vec2(70.0, 80.0) * h.state().canvas_scale();
         h.hover_at(p);
         h.run_steps(1);
         for pressed in [true, false] {
