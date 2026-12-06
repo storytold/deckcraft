@@ -120,11 +120,22 @@ fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> egu
 
 // @rcmola 2026-11-29 (#2454): which bulk lock buttons the toolbar shows: Lock Selected with two
 // or more objects selected, Unlock All while anything on the slide is locked (inside groups too).
+// @rcmola 2026-12-06 (#2454): Lock Selected also needs something left to lock: a selected object,
+// or anything inside a selected group, still unlocked. Otherwise a second press relocked nothing
+// and still left an empty undo step (review on #2599).
 /// (show Lock Selected, show Unlock All)
-fn lock_buttons(selected: usize, shapes: &[Shape]) -> (bool, bool) {
+fn lock_buttons(selected: &[u32], shapes: &[Shape]) -> (bool, bool) {
     let mut any_locked = false;
-    deckcraft_model::walk(shapes, &mut |sh, _| any_locked |= sh.locked);
-    (selected >= 2, any_locked)
+    let mut any_to_lock = false;
+    let chosen: HashSet<u32> = selected.iter().copied().collect();
+    deckcraft_model::walk(shapes, &mut |sh, _| {
+        any_locked |= sh.locked;
+        // `shape.lock` locks a selected group's children with it, so they count too.
+        if !any_to_lock && chosen.contains(&sh.id.0) {
+            deckcraft_model::walk(std::slice::from_ref(sh), &mut |inner, _| any_to_lock |= !inner.locked);
+        }
+    });
+    (chosen.len() >= 2 && any_to_lock, any_locked)
 }
 
 // @rcmola 2026-11-29 (#2454): the toolbar also takes the selected ids and which bulk lock buttons
@@ -162,8 +173,14 @@ fn toolbar(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, selected: &[u32], (lock_
     ui.horizontal(|ui| {
         if lock_selected {
             let resp = ui.push_id("selpane_lock_selected", |ui| ui.add(egui::Button::new("Lock Selected").stroke(Stroke::new(1.0, t.border)))).inner;
+            let had_focus = resp.has_focus();
             if resp.on_hover_text("Lock every selected object").clicked() {
                 run(app, "shape.lock", json!({"ids": selected, "locked": true}));
+                // @rcmola 2026-12-06 (#2454): the button now goes away once the whole selection
+                // is locked, so a keyboard user's focus moves to Show All, as Unlock All does.
+                if had_focus && let Some(id) = show_all_id {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
             }
         }
         if unlock_all {
@@ -218,7 +235,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let selected: Vec<u32> = st.selection.shapes.iter().map(|i| i.0).collect();
     // @rcmola 2026-11-29 (#2454): decided while the document is borrowed; `toolbar` then runs
     // commands on `app`.
-    let lock = lock_buttons(selected.len(), st.shapes());
+    let lock = lock_buttons(&selected, st.shapes());
 
     toolbar(app, ui, &t, &selected, lock);
     ui.add_space(6.0);
@@ -494,6 +511,34 @@ mod tests {
         assert_eq!(drop_target(1, &sib, 500.0), Some((0, 72.0)));
         // Nothing else to drop among.
         assert_eq!(drop_target(1, &[r(1, 0.0)], 10.0), None);
+    }
+
+    // @rcmola 2026-12-06 (#2454): Lock Selected stays while anything selected is still unlocked:
+    // a partly locked selection, and a group whose own flag is locked but which holds an unlocked
+    // child (`shape.lock` would lock that child), so checking only the selected flags is wrong.
+    #[test]
+    fn lock_selected_shows_while_something_selected_is_unlocked() {
+        use serde_json::json;
+        let mut s = deckcraft_engine::Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let mut ids = vec![];
+        for i in 0..4 {
+            let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20.0 + 110.0 * i as f64, 50, 100, 80]})).unwrap();
+            ids.push(r["id"].as_u64().unwrap() as u32);
+        }
+        let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+        let g = s.execute("arrange.group", &json!({"ids": [c, d]})).unwrap()["id"].as_u64().unwrap() as u32;
+        s.execute("shape.lock", &json!({"locked": true, "ids": [a]})).unwrap();
+        let shapes = || s.active().unwrap().shapes();
+        assert!(lock_buttons(&[a, b], shapes()).0, "B is still unlocked");
+        // G and everything in it locked, then D unlocked again: G's own flag says locked.
+        s.execute("shape.lock", &json!({"locked": true, "ids": [g]})).unwrap();
+        s.execute("shape.lock", &json!({"locked": false, "ids": [d]})).unwrap();
+        let shapes = || s.active().unwrap().shapes();
+        assert!(shapes().iter().any(|sh| sh.id.0 == g && sh.locked));
+        assert!(lock_buttons(&[a, g], shapes()).0, "D inside the selected group is still unlocked");
+        s.execute("shape.lock", &json!({"locked": true, "ids": [d]})).unwrap();
+        assert!(!lock_buttons(&[a, g], s.active().unwrap().shapes()).0, "nothing left to lock");
     }
 }
 

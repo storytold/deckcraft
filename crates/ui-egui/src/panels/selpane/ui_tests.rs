@@ -270,9 +270,18 @@ fn lock_selected_and_unlock_all_buttons() {
     assert!(h.query_by_label("Lock Selected").is_none(), "one object: the padlock does it");
     h.get_by_label("C").click_modifiers(Modifiers::COMMAND);
     h.run_steps(2);
-    h.get_by_label("Lock Selected").click();
-    h.run_steps(2);
+    // @rcmola 2026-12-06 (#2454): pressed from the keyboard, so the test also sees where focus goes
+    // when the button disappears.
+    h.get_by_label("Lock Selected").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
     assert!(shape(&h, "A").locked && shape(&h, "C").locked && !shape(&h, "B").locked);
+    // @rcmola 2026-12-06 (#2454): with the whole selection locked there is nothing left to lock,
+    // so the button goes away instead of offering a press that only adds an empty undo step,
+    // and keyboard focus stays in the pane.
+    assert!(h.query_by_label("Lock Selected").is_none(), "the selection is already locked");
+    assert!(h.get_by_label("Show All").is_focused(), "focus stays in the pane");
     h.get_by_label("Unlock All").click();
     h.run_steps(2);
     assert!(!shape(&h, "A").locked && !shape(&h, "C").locked);
