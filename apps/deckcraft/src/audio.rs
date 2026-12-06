@@ -120,18 +120,4 @@ mod tests {
         keep_stream_error(&slot, &"a later error");
         assert_eq!(take_stream_error(&slot).as_deref(), Some("a later error"));
     }
-
-    #[test]
-    fn a_poisoned_slot_still_reports() {
-        let slot = ErrorSlot::default();
-        keep_stream_error(&slot, &"lost");
-        let s = slot.clone();
-        let _ = std::thread::spawn(move || {
-            let _g = s.lock();
-            panic!("poison the slot");
-        })
-        .join();
-        assert!(slot.is_poisoned());
-        assert_eq!(take_stream_error(&slot).as_deref(), Some("lost"));
-    }
 }

@@ -1,6 +1,6 @@
 use super::{
     Bullet, Effects, Fill, Line, ParaProps, Result, RunProps, Session, Shape, Strike, Value, bad, base64_decode, bool_or, current_para, current_run,
-    ed, edit_shapes, format_run, ids_param, json, ok, resolve, str_param,
+    ed, edit_shapes, format_run, has_text_or_shapes, ids_param, json, ok, resolve, str_param,
 };
 
 /// Formatting picked up by the Format Painter.
@@ -14,7 +14,17 @@ pub struct Painted {
     pub style: Option<deckcraft_model::ShapeStyle>,
 }
 
+/// Keeps disarming available when the source selection has gone away.
+pub(super) fn painter_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.painter.is_some() { Ok(()) } else { has_text_or_shapes(s) }
+}
+
 pub(super) fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("on").and_then(Value::as_bool) == Some(false) {
+        s.painter = None;
+        return Ok(json!({"armed": false}));
+    }
+    has_text_or_shapes(s).map_err(|why| bad("format.painter", why))?;
     let st = s.doc()?;
     let mut painted = Painted::default();
     if let Some(t) = &st.selection.text {
@@ -124,7 +134,7 @@ pub(super) fn state(s: &mut Session, _p: &Value) -> Result<Value> {
     }))
 }
 
-/// Add a font from its bytes for this session (it then shows in the font menu and draws).
+/// Registers font bytes through the catalogue adapter shared by rendering and the picker.
 pub(super) fn font_add(_s: &mut Session, p: &Value) -> Result<Value> {
     let data = str_param(p, "data").and_then(base64_decode).ok_or_else(|| bad("font.add", "missing or invalid base64 `data`"))?;
     if data.len() > 64 << 20 {
@@ -137,12 +147,9 @@ pub(super) fn font_add(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"faces": faces}))
 }
 
-/// Catalog the installed fonts again, so fonts installed while DeckCraft runs appear.
+/// Refreshes installed fonts through the catalogue adapter shared by rendering and the picker.
 pub(super) fn font_rescan(_s: &mut Session, _p: &Value) -> Result<Value> {
     let db = deckcraft_fonts::FontDb::global();
-    #[cfg(not(target_arch = "wasm32"))]
     let faces = db.load_system_fonts();
-    #[cfg(target_arch = "wasm32")]
-    let faces = 0usize;
     Ok(json!({"faces": faces, "families": db.families().len()}))
 }

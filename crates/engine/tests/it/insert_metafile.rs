@@ -1,0 +1,79 @@
+//! Standalone EMF and WMF files inserted as pictures (#2392).
+
+use std::io::{Cursor, Read};
+
+use craft_metafile::write::{Op, emf, wmf};
+use deckcraft_engine::Session;
+use deckcraft_engine::cmd::base64_encode;
+use deckcraft_geom::{KurboShape as _, Rect};
+use deckcraft_model::{ShapeId, ShapeKind};
+use serde_json::json;
+
+/// Two solid rectangles, red at the top left and blue at the bottom right, on a 200 x 100 pt
+/// picture.
+fn two_rects() -> (Vec<Op>, Rect) {
+    let fill = |r: Rect, rgb: [u8; 3]| Op::Fill { path: r.to_path(0.1), even_odd: false, rgb };
+    (
+        vec![fill(Rect::new(0.0, 0.0, 100.0, 50.0), [0xC7, 0x30, 0x40]), fill(Rect::new(100.0, 50.0, 200.0, 100.0), [0x20, 0x70, 0xD0])],
+        Rect::new(0.0, 0.0, 200.0, 100.0),
+    )
+}
+
+#[test]
+fn standalone_emf_and_wmf_files_insert_as_pictures_and_save_as_metafile_parts() {
+    let (ops, region) = two_rects();
+    let emf = emf(&ops, region, "DeckCraft", "two rects").expect("EMF");
+    let wmf = wmf(&ops, region).expect("WMF").bytes;
+    for (name, bytes, ext) in [("source.emf", emf, "emf"), ("source.wmf", wmf, "wmf")] {
+        let mut s = Session::with_new();
+        let rect = [200.0, 120.0, 480.0, 270.0];
+        let r = s.execute("insert.picture", &json!({"data": base64_encode(&bytes), "name": name, "rect": rect})).expect(name);
+        let id = ShapeId(r["id"].as_u64().expect("id") as u32);
+        let doc = &s.doc().expect("doc").doc;
+        let sh = doc.slides.iter().flat_map(|sl| &sl.shapes).find(|sh| sh.id == id).expect("inserted shape");
+        let ShapeKind::Picture { fill } = &sh.kind else { panic!("{name} is a picture: {:?}", sh.kind) };
+        let x = sh.xfrm.expect("xfrm");
+        assert_eq!([x.x, x.y, x.w, x.h], rect, "{name} sits at the requested bounds");
+        assert_eq!(doc.media(fill.media).expect("media").data.as_slice(), bytes.as_slice(), "{name} is embedded as given");
+
+        // Saved as a metafile part, and read back as the same picture.
+        let pptx = deckcraft_pptx::export(doc).expect("export");
+        let mut z = zip::ZipArchive::new(Cursor::new(&pptx)).expect("zip");
+        let part = z.file_names().find(|n| n.starts_with("ppt/media/") && n.ends_with(&format!(".{ext}"))).map(str::to_string);
+        let part = part.unwrap_or_else(|| panic!("{name} is saved as a .{ext} part: {:?}", z.file_names().collect::<Vec<_>>()));
+        let mut saved = Vec::new();
+        z.by_name(&part).expect("part").read_to_end(&mut saved).expect("read");
+        assert_eq!(saved, bytes, "{part} holds the file's bytes");
+        let back = deckcraft_pptx::import(&pptx).expect("import");
+        let reopened = back
+            .slides
+            .iter()
+            .flat_map(|sl| &sl.shapes)
+            .find(|sh| matches!(&sh.kind, ShapeKind::Picture { fill } if back.media(fill.media).is_some_and(|m| *m.data == bytes)));
+        let reopened = reopened.unwrap_or_else(|| panic!("{name} reopens as a picture"));
+        let x = reopened.xfrm.expect("reopened xfrm");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(
+            near(x.x, rect[0]) && near(x.y, rect[1]) && near(x.w, rect[2]) && near(x.h, rect[3]),
+            "{name} reopens at the requested bounds: {:?}",
+            [x.x, x.y, x.w, x.h]
+        );
+    }
+}
+
+#[test]
+fn a_photo_album_lays_out_a_metafile_with_its_own_aspect() {
+    let (ops, region) = two_rects();
+    let emf = emf(&ops, region, "DeckCraft", "two rects").expect("EMF");
+    let wmf = wmf(&ops, region).expect("WMF").bytes;
+    for (name, bytes) in [("wide.emf", emf), ("wide.wmf", wmf)] {
+        let mut s = Session::with_new();
+        let item = json!({"data": base64_encode(&bytes), "name": name});
+        s.execute("insert.photoAlbum", &json!({"pictures": [item], "layout": "1"})).expect(name);
+        let doc = &s.doc().expect("doc").doc;
+        let sh = doc.slides.iter().flat_map(|sl| &sl.shapes).find(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).expect("album picture");
+        let x = sh.xfrm.expect("xfrm");
+        let aspect = x.w / x.h;
+        assert!((aspect - 2.0).abs() < 0.05, "{name} keeps its 2:1 frame in the album, got {aspect}");
+    }
+}

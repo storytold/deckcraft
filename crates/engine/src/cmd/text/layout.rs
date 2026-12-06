@@ -1,7 +1,7 @@
 use super::caret::cell_on_slide;
 use super::{
-    Affine, Arc, AutoFit, Ctx, DocState, Paragraph, Point, Pos, Presentation, Rect, Result, Selection, Session, Shape, ShapeId, Target, TextBody,
-    TextSel, Value, ed, resolve, xfrm_of,
+    Affine, Arc, AutoFit, Ctx, DocState, Point, Pos, Presentation, Rect, Result, Selection, Session, Shape, ShapeId, Target, TextBody, TextSel,
+    Value, resolve, xfrm_of,
 };
 
 /// Refit a shape after its text changed: remember the shrink-on-overflow scale the layout
@@ -177,22 +177,6 @@ pub fn caret_line(st: &DocState, t: &TextSel) -> Option<(deckcraft_geom::Point, 
     let (cx, top, bot) = l.caret_drawn(deckcraft_text::Pos { para: t.caret.0, ch: t.caret.1 }, aff)?;
     let m = deckcraft_render::text_transform(x.affine(), geo.text_rect, l.rotation);
     Some((m * deckcraft_geom::Point::new(cx, top), m * deckcraft_geom::Point::new(cx, bot)))
-}
-
-/// The colour of text typed at the caret. The canvas draws the caret in it, so the caret shows
-/// wherever the text does: light on a dark slide, dark on a light one. `None` when that text
-/// has no fill to take a colour from.
-pub fn caret_color(st: &DocState, t: &TextSel) -> Option<deckcraft_color::Rgba> {
-    if t.notes || t.cell.is_some() {
-        return None;
-    }
-    let sh = st.shape(t.shape)?;
-    let body = sh.text.as_ref()?;
-    let ctx = ctx_for(&st.doc, &st.selection)?;
-    let blank = Paragraph::default();
-    let para = body.paragraphs.get(t.caret.0).unwrap_or(&blank);
-    let props = resolve::run(&ctx, sh, para, &ed::props_at(body, t.caret));
-    Some(resolve::text_color(&ctx, &props)).filter(|c| c.a > 0)
 }
 
 pub(super) fn pos_param(p: &Value, key: &str) -> Option<Pos> {

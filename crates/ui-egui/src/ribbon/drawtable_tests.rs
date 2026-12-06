@@ -33,21 +33,19 @@ fn table(h: &Harness<'_, SlideApp>) -> Option<(deckcraft_model::Table, deckcraft
 fn draw_a_table_split_it_and_erase_the_border() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Insert".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     );
+    h.state_mut().ui.tab = "Insert".into();
     h.run_steps(3);
     h.get_by_label("Table").click();
     h.run_steps(2);
     h.get_by_label("Draw Table").click();
     h.run_steps(2);
-    let (slide, k) = (h.state().slide_rect.unwrap(), h.state().canvas_scale);
+    let (slide, k) = (h.state().slide_rect().unwrap(), h.state().canvas_scale());
     let at = |x: f32, y: f32| slide.min + egui::vec2(x * k, y * k);
 
     drag(&mut h, at(200.0, 100.0), at(600.0, 300.0));
