@@ -197,13 +197,8 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
 
 fn slide_items(app: &mut SlideApp, ui: &mut Ui) {
     Menu::submenu_row(ui, tl!("Layout"), |ui, _| {
-        let layouts: Vec<(String, u32)> = app
-            .session
-            .active()
-            .and_then(|st| st.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()))
-            .unwrap_or_default();
-        for (name, id) in layouts {
-            MenuItem::command(CommandRef::with_params("slide.layout", json!({"layout": id}))).label(name).show(ui);
+        if let Some(doc) = app.session.active().map(|st| st.doc.clone()) {
+            crate::ribbon::galleries::layout_menu_rows(ui, &doc);
         }
     });
     Menu::submenu_row(ui, tl!("Grid and Guides"), |ui, _| {
