@@ -147,11 +147,9 @@ pub struct SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     wingman_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    wingman_picture: Option<wingman::Picture>,
+    wingman_picture: craft_wingman::attachments::Slot<u64, wingman::Picture>,
     #[cfg(not(target_arch = "wasm32"))]
     wingman_pick: Option<(u64, craft::host::PickId)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    picture_revision: u64,
     /// Shared services also installed on the window context.
     pub(crate) host: craft::host::Host,
     control: Option<craft::automation::control::ControlChannel>,

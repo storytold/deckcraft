@@ -61,7 +61,7 @@ impl Host for SlideApp {
     }
 
     fn target(&self) -> String {
-        self.session.active().map_or_else(String::new, |d| format!("{}:{}:{:?}:{}", d.uid, d.revision, d.selection, self.picture_revision))
+        self.session.active().map_or_else(String::new, |d| format!("{}:{}:{:?}:{}", d.uid, d.revision, d.selection, self.wingman_picture.revision()))
     }
 
     fn tools(&self) -> Vec<Tool> {

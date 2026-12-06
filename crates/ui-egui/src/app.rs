@@ -145,11 +145,9 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             wingman_open: false,
             #[cfg(not(target_arch = "wasm32"))]
-            wingman_picture: None,
+            wingman_picture: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wingman_pick: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            picture_revision: 0,
             host,
             control,
             control_roots: None,
