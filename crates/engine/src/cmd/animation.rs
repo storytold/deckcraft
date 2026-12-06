@@ -332,18 +332,38 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             let keep_delay = p.get("delay").is_none();
             let fresh = per_paragraph(&a, *id, paras);
             let mut out = vec![];
-            let mut placed = vec![];
+            // The paragraphs replaced in place, with where their effect now is in `out`.
+            let mut placed: Vec<(Option<u32>, usize)> = vec![];
             for x in sl.animations.drain(..) {
                 match fresh.iter().find(|f| x.shape == *id && x.paragraph == f.paragraph) {
-                    Some(f) if !placed.contains(&f.paragraph) => {
-                        placed.push(f.paragraph);
+                    Some(f) if !placed.iter().any(|q| q.0 == f.paragraph) => {
+                        placed.push((f.paragraph, out.len()));
                         out.push(Animation { start: x.start, delay_ms: if keep_delay { x.delay_ms } else { f.delay_ms }, ..f.clone() });
                     }
                     Some(_) => {}
                     None => out.push(x),
                 }
             }
-            out.extend(fresh.into_iter().filter(|f| !placed.contains(&f.paragraph)));
+            // A chosen paragraph without an effect gets one at the end of the sequence, as Add
+            // Animation does, unless it comes in with the chosen paragraph before it (a sub-bullet,
+            // or a later step of a build that isn't On Click): then it goes right after that one, so
+            // it doesn't start with whatever effect happens to be last.
+            let mut prev: Option<usize> = None;
+            for f in fresh {
+                if let Some(&(_, i)) = placed.iter().find(|q| q.0 == f.paragraph) {
+                    prev = Some(i);
+                    continue;
+                }
+                let k = match prev {
+                    Some(i) if f.start != AnimStart::OnClick => i.saturating_add(1).min(out.len()),
+                    _ => out.len(),
+                };
+                out.insert(k, f);
+                for q in placed.iter_mut().filter(|q| q.1 >= k) {
+                    q.1 += 1;
+                }
+                prev = Some(k);
+            }
             if a.effect == "none" {
                 out.retain(|x| !(x.shape == *id && paras.iter().any(|q| x.paragraph == Some(q.0))));
             }
@@ -2074,6 +2094,58 @@ mod tests {
         let (mut s, _) = box_with("A\nA\nA", &[("fly", 0), ("zoom", 1)]);
         s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 1]})).unwrap();
         s.execute("text.deleteSurrounding", &json!({"before": 0, "after": 2})).unwrap();
+        assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
+    }
+
+    #[test]
+    fn the_gallery_keeps_a_new_sub_bullet_with_its_bullet() {
+        // "One" animated, then the rectangle; highlighting "One" and its new sub-bullet "Two"
+        // gives "Two" an effect that comes in with "One", not with the rectangle.
+        let (mut s, tb, pic) = bullets();
+        reshape(&mut s, tb, |ps| ps[1].level = 1);
+        s.execute("animation.add", &json!({"effect": "fly", "class": "entrance", "ids": [tb], "paragraphs": [0]})).unwrap();
+        s.execute("animation.add", &json!({"effect": "zoom", "class": "entrance", "ids": [pic]})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [1, 2]})).unwrap();
+        s.execute("animation.set", &json!({"effect": "wipe", "class": "entrance"})).unwrap();
+        assert_eq!(
+            effects(&mut s),
+            vec![
+                (tb, Some(0), "wipe".into(), "onClick".into()),
+                (tb, Some(1), "wipe".into(), "withPrevious".into()),
+                (pic, None, "zoom".into(), "onClick".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_gallery_keeps_the_steps_of_a_build_that_is_not_on_click_together() {
+        let (mut s, tb, pic) = bullets();
+        s.execute("animation.add", &json!({"effect": "fly", "class": "entrance", "ids": [tb], "paragraphs": [0], "start": "afterPrevious"})).unwrap();
+        s.execute("animation.add", &json!({"effect": "zoom", "class": "entrance", "ids": [pic]})).unwrap();
+        s.execute("animation.set", &json!({"effect": "wipe", "class": "entrance", "ids": [tb], "paragraphs": [0, 1], "start": "afterPrevious"}))
+            .unwrap();
+        let got: Vec<_> = effects(&mut s).into_iter().map(|(sh, p, _, st)| (sh, p, st)).collect();
+        assert_eq!(got, vec![(tb, Some(0), "afterPrevious".into()), (tb, Some(1), "withPrevious".into()), (pic, None, "onClick".into())]);
+    }
+
+    // Passes before and after: a new top-level bullet still goes at the end, as with Add Animation.
+    #[test]
+    fn the_gallery_appends_a_new_bullet_that_takes_its_own_click() {
+        let (mut s, tb, pic) = bullets();
+        s.execute("animation.add", &json!({"effect": "fly", "class": "entrance", "ids": [tb], "paragraphs": [1]})).unwrap();
+        s.execute("animation.add", &json!({"effect": "zoom", "class": "entrance", "ids": [pic]})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [1, 2]})).unwrap();
+        s.execute("animation.set", &json!({"effect": "wipe", "class": "entrance"})).unwrap();
+        let on = |p: u64| (tb, Some(p), "wipe".to_string(), "onClick".to_string());
+        assert_eq!(effects(&mut s), vec![on(1), (pic, None, "zoom".into(), "onClick".into()), on(0)]);
+    }
+
+    // Deletes on both sides of the caret at once; the first line, before both, keeps its effect.
+    #[test]
+    fn delete_surrounding_on_both_sides_keeps_the_line_before() {
+        let (mut s, _) = box_with("A\nA\nA", &[("fly", 0), ("zoom", 1), ("wipe", 2)]);
+        s.execute("text.select", &json!({"anchor": [1, 1], "caret": [1, 1]})).unwrap();
+        s.execute("text.deleteSurrounding", &json!({"before": 2, "after": 2})).unwrap();
         assert_eq!(on_paragraphs(&mut s), [(0, "fly".to_string())]);
     }
 

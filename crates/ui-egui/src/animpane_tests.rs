@@ -288,6 +288,20 @@ fn the_ribbon_shows_the_clicked_rows_own_values() {
 }
 
 #[test]
+fn add_animation_on_a_clicked_bullet_row_adds_to_that_bullet() {
+    let mut h = bullets_harness("fade");
+    let before = effects(&h);
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    h.get_by_label("Add Animation").click();
+    h.run_steps(3);
+    h.get_all_by_label("Bounce").next().unwrap().click(); // the entrance one, first in the menu
+    h.run_steps(3);
+    let after = effects(&h);
+    assert_eq!(&after[..before.len()], &before[..], "the existing effects stay");
+    assert_eq!(after.get(before.len()).map(|e| (e.0, e.1.as_str())), Some((Some(1), "bounce")), "{after:?}");
+}
+
+#[test]
 fn the_gallery_replaces_only_the_clicked_row() {
     let mut h = bullets_harness("fade");
     let before = effects(&h);
