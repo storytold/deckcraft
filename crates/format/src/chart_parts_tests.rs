@@ -281,3 +281,13 @@ fn clipboard_stops_on_corrupt_media_and_caps_payload_items() {
     assert!(super::load_clipboard_checked(&bytes).is_err());
     assert!(load_checked(&bytes).is_ok());
 }
+
+#[test]
+fn clipboard_refuses_missing_linked_media_while_native_loading_keeps_links() {
+    let mut p = Presentation::default();
+    let id = p.add_media("linked.png", "image/png", Vec::new()).unwrap();
+    p.media.iter_mut().find(|m| m.id == id).unwrap().link = Some("https://example.invalid/owned-test-picture.png".into());
+    let bytes = save(&p).unwrap();
+    assert!(load_checked(&bytes).unwrap().1.is_empty(), "native linked-only media is intentional");
+    assert!(super::load_clipboard_checked(&bytes).is_err(), "clipboard import must not accept a missing resource");
+}

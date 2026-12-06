@@ -17,8 +17,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
-        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
-        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html?}", has_doc, copy),
+        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?, copied: false at a caret}", has_doc, cut),
+        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html?, copied: false at a caret}", has_doc, copy),
         cmd!(
             "edit.paste",
             "Paste",
@@ -195,7 +195,7 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
     let t = copy_inner(s, p)?;
     let html = if caret { String::new() } else { copied_html(s) };
-    Ok(json!({"text": t, "html": html}))
+    Ok(json!({"text": t, "html": html, "copied": !caret}))
 }
 
 /// HTML for what was just copied, when it is text (a selection, or the text on the copied shapes)
@@ -226,11 +226,11 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let t = copy_inner(s, p)?;
     if caret {
         // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.
-        return Ok(json!({"text": t, "html": ""}));
+        return Ok(json!({"text": t, "html": "", "copied": false}));
     }
     let html = copied_html(s);
     delete(s, p)?;
-    Ok(json!({"text": t, "html": html}))
+    Ok(json!({"text": t, "html": html, "copied": true}))
 }
 
 /// Give pasted shapes fresh ids (groups included) and return the old-to-new map. Connector ends
@@ -423,15 +423,17 @@ fn load_slides(b64: &str) -> Option<(Vec<Slide>, Vec<MediaItem>)> {
     }
     // A payload missing a part (media without its bytes) is refused rather than pasted half.
     let (deck, damaged) = deckcraft_format::load_clipboard_checked(&super::base64_decode(b64)?).ok()?;
-    if !damaged.is_empty() {
+    if !damaged.is_empty() || deck.slides.is_empty() {
         return None;
     }
-    Some((deck.slides.iter().map(|x| (**x).clone()).collect(), deck.media))
+    let referenced: std::collections::HashSet<_> = deck.slides.iter().flat_map(|slide| crate::media_refs::slide_media(slide)).collect();
+    let media = deck.media.into_iter().filter(|item| referenced.contains(&item.id)).collect();
+    Some((deck.slides.iter().map(|x| (**x).clone()).collect(), media))
 }
 
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     // Windows hands clipboard text over with CRLF line ends; ours are LF.
-    let text = str_param(p, "text").map(|t| t.replace("\r\n", "\n"));
+    let text = str_param(p, "text").map(|t| if t == "\u{2060}" { String::new() } else { t.replace("\r\n", "\n") });
     let text = text.as_deref();
     // Slides copied in another DeckCraft process arrive in the clipboard HTML; slides this session
     // copied carry its own payload identity and paste from its clipboard as before. A marker left
@@ -458,8 +460,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return paste_plain(s, t);
     }
-    let editing = s.doc()?.selection.text.is_some();
-    if editing {
+    let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
+    // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
+    if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
         if let Some(body) = s.clipboard.text.clone() {
             return super::text::paste_body(s, &body);
         }

@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 craft-mime = { workspace = true }
+# Tells EMF from WMF when a picture is inserted (#2392).
+craft-metafile = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-model = { workspace = true }
@@ -31,7 +33,9 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 deckcraft-anim = { workspace = true }
+memory-stats = "1.2.0"
 zip = { workspace = true }
+craft-metafile = { workspace = true, features = ["write"] }
 
 # The browser clock for comment timestamps (wasm has no std::time::SystemTime).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

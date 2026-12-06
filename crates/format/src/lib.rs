@@ -108,8 +108,8 @@ fn load_with_limits(bytes: &[u8], budget: Budget, stop_on_damage: bool) -> Resul
         // A failed read is charged for what it inflated, so later members can't reuse that budget.
         match z.read_charged(&name, &mut left) {
             Ok(data) => item.data = Arc::new(data),
-            Err(_) if linked_only => {}
             Err(e) if stop_on_damage => return Err(e),
+            Err(_) if linked_only => {}
             Err(e) => damaged.push(e.to_string()),
         }
     }

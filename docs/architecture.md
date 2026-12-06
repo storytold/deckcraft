@@ -54,10 +54,31 @@ backgrounds and contents rendered apart (Dynamic Content), from `anim::transitio
 effects project cards through a perspective camera and `anim::layer_mesh` subdivides them so
 textures stay straight; soft edges are per-corner opacities. The show renders the slides once per
 transition and only composites cached textures each frame; `render::composite_transition` is the
-CPU twin used by `deckcraft-cli render-transition` and the tests. The show window and the presenter view are egui viewports; animation state per shape
+CPU twin used by `deckcraft-cli render-transition` and the tests. The show and native presenter windows
+use the framework's `WindowHost`; the web presenter popup is a `WindowLink` peer. Animation state per shape
 comes from `anim::timeline` each frame. Animations ▸ Preview plays that same state on the editor
 canvas for the current slide, then draws the slide at rest. PDF export renders each slide at print resolution and
 overlays an invisible real-text layer with embedded font subsets.
+
+### Text tab alignment and wrapping
+
+Tab positions, the current cursor and the right edge share the text column's start-edge
+coordinate system. Breaking and placement use the same absolute right edge (`x0 + avail`),
+including paragraph indents and right margins. Explicit stops are sorted once and selected
+by their configured positions before any clamping.
+
+Beyond the right edge, right-aligned segments end at the margin. Center and decimal stops
+also account for the segment width after their alignment point, keeping the whole segment
+inside the margin when it fits without moving backward. Stops at or inside the edge keep
+their alignment points, even when their suffix extends past the margin. Left stops beyond
+the edge also clamp to it; default stops retain their regular grid.
+
+Wrapping measures the following segment up to the next tab or line break. If its visible
+text does not fit here but fits together with its tab on a fresh line, the tab moves with
+it; trailing whitespace alone cannot trigger that move. Oversized segments still use
+ordinary wrapping. The hanging-indent implicit stop applies only to LTR first lines, and
+competes with explicit stops at their effective clamped positions. Fresh-line fit checks
+never reuse that first-line-only stop.
 
 ## File I/O
 
@@ -90,6 +111,7 @@ macOS, Windows, Linux, FreeBSD and web artifacts.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-09 | minor | Cross-process slide paste bounds decompressed manifests and cumulative media/chart payloads separately from native file loading; damaged media stops clipboard inflation immediately |
+| 2026-11-30 | minor | PR #1671 merge: center/decimal tab clamping and visible-segment wrapping retain absolute-edge coordinates, binary-search stop selection and first-line hanging-indent behavior |
 | 2026-11-12 | trivial | The `metafile` crate is gone: `render` reads EMF/WMF with craft-metafile from craft-libs |
 | 2026-11-12 | trivial | The `bitstream`, `h264`, `hevc`, `vp9` and `av1` crates are gone: `media` decodes video with craft-video from craft-libs |
 | 2026-11-11 | trivial | The `opus`, `ogg`, `isobmff` and `matroska` crates are gone: `media` uses craft-audio and craft-media from craft-libs |
