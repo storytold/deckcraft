@@ -12,6 +12,7 @@ macro_rules! tl {
     };
 }
 
+craft_wingman::host! {
 /// DeckCraft's identity for the update prompt and installed application menu.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
@@ -54,8 +55,6 @@ pub mod theme;
 pub mod thumb_source;
 pub mod toast;
 pub mod uifonts;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(deckcraft);
 
 mod app;
 mod icon_sheet;
@@ -142,14 +141,6 @@ struct InputTarget {
 
 /// Presentation sessions and the transient state of their window.
 pub struct SlideApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: craft_wingman::Wingman,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_picture: craft_wingman::attachments::Slot<u64, wingman::Picture>,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_pick: Option<(u64, craft::host::PickId)>,
     /// Shared services also installed on the window context.
     pub(crate) host: craft::host::Host,
     control: Option<craft::automation::control::ControlChannel>,
@@ -324,3 +315,4 @@ mod thumb_source_tests;
 mod ui_soak_tests;
 #[cfg(test)]
 mod units_tests;
+} // wingman:host

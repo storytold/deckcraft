@@ -9,6 +9,7 @@ description = "DeckCraft engine: sessions, undo history, selection, the command 
 workspace = true
 
 [dependencies]
+craft-wingman.workspace = true
 craft-mime = { workspace = true }
 # Tells EMF from WMF when a picture is inserted (#2392).
 craft-metafile = { workspace = true }

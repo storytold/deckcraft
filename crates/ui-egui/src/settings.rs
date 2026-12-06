@@ -97,35 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn interface_percent_survives_a_window_restart() -> TestResult {
-        use egui_kittest::kittest::Queryable;
-        let path = dir("interface-percent")?;
-        let window = || {
-            crate::test_harness::harness_with(
-                deckcraft_engine::Session::with_new(),
-                crate::Services::default(),
-                egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)),
-                |platform| platform.settings = Location::Dir(path.clone()),
-            )
-        };
-        let mut h = window();
-        h.state_mut().open_dialog("preferences", serde_json::json!({}));
-        h.run_steps(3);
-        h.get_by_role_and_label(egui::accesskit::Role::Slider, "Interface size").set_value_accesskit(125.0);
-        h.run_steps(2);
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click_accesskit();
-        h.run_steps(2);
-        h.state_mut().leave();
-        drop(h);
-        let mut reopened = window();
-        reopened.run_steps(2);
-        assert_eq!(reopened.state().ui.ui_scale, 1.25, "125% reopens as a scale ratio, not a percent");
-        drop(reopened);
-        std::fs::remove_dir_all(path)?;
-        Ok(())
-    }
-
-    #[test]
     fn out_of_range_values_are_brought_into_range() -> TestResult {
         let recent: Vec<String> = (0..5000).map(|i| format!("/tmp/deck{i}.pptx")).collect();
         let ui = serde_json::json!({

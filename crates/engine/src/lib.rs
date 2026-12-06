@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+craft_wingman::host! {
 pub mod cmd;
 pub mod compare;
 pub mod connect;
@@ -1149,3 +1150,4 @@ impl Session {
         }
     }
 }
+} // wingman:host

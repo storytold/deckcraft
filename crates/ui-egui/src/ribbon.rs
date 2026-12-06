@@ -187,22 +187,6 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
 
 /// Tab row and the ribbon card.
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.ui.show_wingman && ui.available_width() >= 128.0 {
-        let area = ui.available_rect_before_wrap();
-        let compact = app.ui.ribbon_collapsed;
-        let boundary = area.right() - if compact { 88.0 } else { 74.0 };
-        let ribbon = egui::Rect::from_min_max(area.min, egui::pos2(boundary - 6.0, area.bottom()));
-        let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(ribbon), |ui| show_ribbon(app, ui));
-        let height = shown.response.rect.height();
-        let tile = egui::Rect::from_min_max(egui::pos2(boundary, area.top()), egui::pos2(area.right(), area.top() + height));
-        app.wingman_tile(ui, tile, compact);
-        return;
-    }
-    show_ribbon(app, ui);
-}
-
-fn show_ribbon(app: &mut SlideApp, ui: &mut Ui) {
     let current = current_key(app);
     if let TabKey::Tab(id) = current
         && app.ui.tab != id

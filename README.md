@@ -153,8 +153,6 @@ app logs to the browser console instead.
 
 ## Agents, CLI and MCP
 
-For the in-editor assistant, see [Wingman](docs/wingman.md).
-
 Every action in DeckCraft is a command with a stable id, so people, scripts and AI agents use the
 same verbs:
 

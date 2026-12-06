@@ -114,7 +114,6 @@ impl SlideApp {
                 &options.probe,
             );
             if let Some(dir) = resolved.dir {
-                craft_wingman::set_config_dir(dir.clone());
                 options.location = craft::settings::Location::Dir(dir.clone());
                 options.legacy = crate::settings::legacy(&dir);
             } else {
@@ -140,14 +139,6 @@ impl SlideApp {
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
         let mut app = Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_open: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_picture: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_pick: None,
             host,
             control,
             control_roots: None,
@@ -407,8 +398,6 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
             self.take_file_answers();
-            #[cfg(not(target_arch = "wasm32"))]
-            self.take_wingman_picture();
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
@@ -463,11 +452,6 @@ impl SlideApp {
         };
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.wingman_open && (!self.ui.show_wingman || show_page || self.session.active().is_none()) {
-            self.wingman.close();
-            self.wingman_open = false;
-        }
         AppShell::new(WindowKey::main())
             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
@@ -488,8 +472,6 @@ impl SlideApp {
             .page_kind(page_kind)
             .body(|ui, _, app| {
                 if app.session.active().is_some() {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    app.wingman_pane(ui);
                     match app.ui.view {
                         ViewMode::Sorter => sorter::show(app, ui),
                         ViewMode::NotesPage => sorter::notes_page(app, ui),

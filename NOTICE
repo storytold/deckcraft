@@ -12,9 +12,6 @@ Third-party material
 This product bundles third-party material under its own licenses, listed below. The per-file
 list (author, source, license) is in ATTRIBUTION.md.
 
-- Wingman ribbon artwork (vendor/craft-wingman/artcraft-ai-256.png), by CommanderTurtle — MIT OR Apache-2.0.
-  Source: https://github.com/CommanderTurtle/gridcraft/blob/42556202b3bd204026cf4aab34e146a66fc9d376/assets/wingman/artcraft-ai-256.png
-
 - Ubuntu Light (via the epaint_default_fonts crate) — Ubuntu Font Licence 1.0.
 - Hack, Noto Emoji and the egui emoji icon font (via epaint_default_fonts) — MIT, Bitstream Vera,
   OFL-1.1.

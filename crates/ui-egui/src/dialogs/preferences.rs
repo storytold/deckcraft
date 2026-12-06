@@ -13,7 +13,6 @@ use craft::ui::patterns::preferences::{
     Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
     PreferencesWindow, RowKind, RowSpec,
 };
-use craft::ui::runtime::env::UnitKind;
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
 use deckcraft_geom::Unit;
@@ -29,8 +28,6 @@ use crate::state::Brightness;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrefDraft {
     dark: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: bool,
     ui_scale: f64,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
@@ -85,8 +82,6 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     let prefs = &app.session.prefs;
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
-        #[cfg(not(target_arch = "wasm32"))]
-        wingman: app.ui.show_wingman,
         ui_scale: f64::from(app.ui.ui_scale),
         units: prefs.units,
         smart_guides: prefs.smart_guides,
@@ -107,10 +102,6 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
 
 /// Applies the shared preferences value; persistence belongs to the shell's settings store.
 pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.ui.show_wingman = draft.wingman;
-    }
     if draft.dark != (app.ui.brightness == Brightness::Dark)
         && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
     {
@@ -274,8 +265,7 @@ struct PreferencesDialog {
     draft: PrefDraft,
     saved: PrefDraft,
     applied: Option<PrefDraft>,
-    // The control edits whole percentages, while settings and automation keep the scale ratio.
-    scale_percent: f64,
+    scale_shown: f64,
     autocorrect: Option<AutoCorrectForm>,
     actions: Vec<Value>,
     /// The AI Integrations page, where agents may use the window.
@@ -295,8 +285,6 @@ impl PreferencesModel for PreferencesDialog {
             Some(tl!("General")),
             vec![
                 RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
-                #[cfg(not(target_arch = "wasm32"))]
-                RowSpec::new("wingman", tl!("Show Wingman pane"), RowKind::Bool(d.wingman)),
                 RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
                 RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
                 RowSpec::new(
@@ -345,24 +333,21 @@ impl PreferencesModel for PreferencesDialog {
             _ => return,
         };
         if set_serde_field(&mut self.draft, key, json).is_ok() && key == "uiScale" {
-            self.scale_percent = self.draft.ui_scale * 100.0;
+            self.scale_shown = self.draft.ui_scale;
         }
     }
 
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
         match key {
             "uiScale" => {
-                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_percent), 75.0..=175.0)
+                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
                     .layout(SliderFieldLayout::Inline)
-                    .unit_kind(UnitKind::Percent)
-                    .step(1.0)
-                    .field_decimals(FieldDecimals::Fixed(0))
+                    .field_decimals(FieldDecimals::Fixed(2))
                     .show(ui);
                 // Applying Update would resize the track under the pointer.
                 if let Some(value) = response.events.committed() {
-                    let scale = value / 100.0;
-                    let changed = self.draft.ui_scale != scale;
-                    self.draft.ui_scale = scale;
+                    let changed = self.draft.ui_scale != *value;
+                    self.draft.ui_scale = *value;
                     changed
                 } else {
                     false
@@ -435,7 +420,7 @@ impl PreferencesDraft for PreferencesDialog {
 
     fn cancel(&mut self) {
         self.draft = self.saved.clone();
-        self.scale_percent = self.draft.ui_scale * 100.0;
+        self.scale_shown = self.draft.ui_scale;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(agents) = self.agents.as_mut() {
             agents.reset();
@@ -520,15 +505,12 @@ impl StackDialog for PreferencesDialog {
         let value = if field == "language" {
             let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             json!(code)
-        } else if field == "uiScale" {
-            let scale = value.as_f64().filter(|v| (0.5..=3.0).contains(v)).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-            json!(scale)
         } else {
             value
         };
         set_serde_field(&mut self.draft, field, value)?;
         if field == "uiScale" {
-            self.scale_percent = self.draft.ui_scale * 100.0;
+            self.scale_shown = self.draft.ui_scale;
         }
         // A setting set through automation applies live, as one changed in the window does.
         self.apply()
@@ -545,7 +527,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
             state: PreferencesState::default(),
             saved: draft.clone(),
             applied: None,
-            scale_percent: draft.ui_scale * 100.0,
+            scale_shown: draft.ui_scale,
             draft,
             autocorrect: None,
             actions: Vec::new(),
