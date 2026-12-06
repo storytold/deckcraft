@@ -119,6 +119,7 @@ the round trip even though DeckCraft doesn't model it.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | trivial | Reuse Slides shares one copy of a retained relationship owner across the same import, but never confuses it with an earlier ordinary-media mapping. Shared targets must match content type, bytes and link; equal bytes with different OPC types stay distinct (#1993). |
 | 2026-11-16 | trivial | SmartArt and OLE objects kept as XML keep the relationships of their kept parts (pictures, other parts, cycles) and external links on save, parts renamed and content types kept; missing, unsafe or over-limit targets still fall back to the preview, checked before any part is copied. Reuse Slides, paste and accepting a compared slide give such parts their own media items (#1993) |
 | 2026-11-07 | trivial | A slide-list entry whose relationship is missing is reported in `lostSlides` like an unreadable slide part, so the deck opens as a repaired copy; slide lists over 10,000 entries are refused with an import-limit error rather than silently truncated (#1910) |
 | 2026-11-02 | minor | Optional table RTL direction is read and written as `a:tblPr/@rtl`; native and two PPTX saves preserve true, false and absent values with distinguishable column text |

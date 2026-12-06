@@ -348,7 +348,7 @@ pub fn presentation_parts_with_rels(p: &Presentation) -> HashSet<MediaId> {
 /// - an incoming such part (`own`) always gets an item of its own;
 /// - such a part already in the destination, or a copy made for an incoming one, is never shared
 ///   by another incoming item, by id or by bytes;
-/// - any other item is shared only when it matches exactly: bytes and link alike. A linked item
+/// - any other item is shared only when it matches exactly: content type, bytes and link alike. A linked item
 ///   keeps its link; an ordinary one never becomes a linked item or the part pointing at it.
 pub struct MediaInto {
     /// Destination items nothing incoming may share: kept parts with relationships of their own,
@@ -369,7 +369,7 @@ impl MediaInto {
     /// `m` keeps its own id when `doc` doesn't use it (paste, compare), rather than always taking a
     /// fresh one (reuse). `None` when `doc` has no ids left.
     pub fn bring(&mut self, doc: &mut Presentation, m: &deckcraft_model::MediaItem, own: bool, keep_id: bool) -> Option<MediaId> {
-        let same = |x: &deckcraft_model::MediaItem| x.link == m.link && x.data == m.data;
+        let same = |x: &deckcraft_model::MediaItem| x.content_type == m.content_type && x.link == m.link && x.data == m.data;
         if keep_id {
             let at = self.at.get_or_insert_with(|| {
                 let mut at = std::collections::HashMap::new();
@@ -543,5 +543,13 @@ mod tests {
         // Exact matches are still shared, by id or by bytes.
         assert_eq!(into.bring(&mut doc, &item(11, b"plain", None), false, true), Some(MediaId(11)));
         assert_eq!(into.bring(&mut doc, &item(500, b"plain", None), false, false), Some(MediaId(11)));
+        // The same payload under another OPC content type is a different part, by id or by bytes.
+        let mut typed = item(11, b"plain", None);
+        typed.content_type = "image/png".into();
+        let typed_id = into.bring(&mut doc, &typed, false, true).expect("typed id");
+        assert_ne!(typed_id, MediaId(11));
+        assert_eq!(doc.media(typed_id).map(|m| m.content_type.as_str()), Some("image/png"));
+        typed.id = MediaId(501);
+        assert_eq!(into.bring(&mut doc, &typed, false, false), Some(typed_id));
     }
 }

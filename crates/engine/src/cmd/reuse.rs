@@ -481,6 +481,8 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) struct MediaCopies {
     /// Source id → destination id.
     map: HashMap<MediaId, MediaId>,
+    /// Source ids already copied as relationship owners, not merely as ordinary media.
+    owners: HashSet<MediaId>,
     /// How items come in, set up from the destination on first use.
     into: Option<media_refs::MediaInto>,
 }
@@ -517,8 +519,8 @@ pub(crate) fn import_master(
 
 /// Copy the source media `used` into `doc` under fresh ids, once each, sharing only what
 /// [`media_refs::MediaInto`] allows. A kept part with relationships of its own (`own`, #1993) gets
-/// its own item even when an earlier step (a master, another slide) already mapped its id as plain
-/// media.
+/// its own item even when an earlier step already mapped its id as plain media. Once copied as an
+/// owner, later slides and masters in the same import share that owner's copy.
 fn copy_media(
     cmd: &str,
     doc: &mut Presentation,
@@ -529,12 +531,15 @@ fn copy_media(
 ) -> Result<()> {
     let into = copies.into.get_or_insert_with(|| media_refs::MediaInto::new(doc));
     for &id in used {
-        if copies.map.contains_key(&id) && !own.contains(&id) {
+        if copies.map.contains_key(&id) && (!own.contains(&id) || copies.owners.contains(&id)) {
             continue;
         }
         let Some(m) = src.media(id) else { continue };
         let new = into.bring(doc, m, own.contains(&id), false).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
         copies.map.insert(id, new);
+        if own.contains(&id) {
+            copies.owners.insert(id);
+        }
     }
     Ok(())
 }
@@ -970,6 +975,102 @@ mod tests {
         assert_ne!(rel.target, PartRelTarget::Part(rel.from), "the relationship doesn't point at its own part");
         let PartRelTarget::Part(to) = rel.target else { panic!("internal target") };
         assert_eq!(doc.media(to).map(|m| m.data.as_slice()), Some(&b"same"[..]));
+    }
+
+    /// A shared owner is copied once per import, and its child's OPC type survives equal bytes
+    /// already present under another type. Inspect the saved package, not only the model.
+    #[test]
+    fn reused_shared_owner_keeps_one_copy_and_its_targets_content_type() {
+        use deckcraft_model::{MediaItem, PartRel, PartRelTarget};
+        use std::io::{Cursor, Read};
+        const RT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let item = |id, content_type: &str, data: &[u8]| MediaItem {
+            id: MediaId(id),
+            name: "part.bin".into(),
+            content_type: content_type.into(),
+            data: Arc::new(data.to_vec()),
+            link: None,
+        };
+        let mut src = defaults::new_presentation(None);
+        src.media.extend([item(9001, "application/octet-stream", b"owner"), item(9002, "image/png", b"icon")]);
+        src.next_id = src.next_id.max(9200);
+        let object = Shape {
+            id: ShapeId(9101),
+            kind: ShapeKind::Opaque {
+                xml: format!(
+                    r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="{RT}"><p:oleObj r:id="rId2"/></p:graphicFrame>"#
+                ),
+                preview: None,
+                label: "Package".into(),
+                parts: vec![("rId2".into(), "oleObject".into(), MediaId(9001))],
+                part_rels: vec![PartRel {
+                    from: MediaId(9001),
+                    id: "rId1".into(),
+                    rel_type: format!("{RT}/image"),
+                    target: PartRelTarget::Part(MediaId(9002)),
+                }],
+            },
+            ..Default::default()
+        };
+        Arc::make_mut(src.slides.first_mut().expect("slide")).shapes = vec![object.clone()];
+        let layout = src.slides[0].layout;
+        let mut second = defaults::new_slide(&mut src, layout).expect("second slide");
+        second.shapes = vec![object];
+        src.slides.push(Arc::new(second));
+        let bytes = deckcraft_format::save(&src).expect("save source");
+        let mut session = Session::with_new();
+        session
+            .edit(|doc, _| {
+                doc.media.push(item(9501, "application/octet-stream", b"icon"));
+                doc.next_id = doc.next_id.max(9600);
+                Ok(())
+            })
+            .expect("destination media");
+        session
+            .execute("slide.reuse", &json!({"data": super::super::base64_encode(&bytes), "name": "src.deckcraft", "slides": [0, 1]}))
+            .expect("reuse");
+        let doc = &session.doc().expect("doc").doc;
+        let relations: Vec<_> = doc
+            .slides
+            .iter()
+            .skip(1)
+            .map(|sl| {
+                let ShapeKind::Opaque { part_rels, .. } = &sl.shapes[0].kind else { panic!("object") };
+                &part_rels[0]
+            })
+            .collect();
+        assert_eq!(relations.len(), 2);
+        assert_eq!(relations[0].from, relations[1].from, "shared source owner has one imported copy");
+        let PartRelTarget::Part(target) = relations[0].target else { panic!("internal target") };
+        assert_ne!(target, MediaId(9501), "equal bytes with a different content type stay apart");
+        assert_eq!(doc.media(target).map(|m| m.content_type.as_str()), Some("image/png"));
+        let saved = deckcraft_pptx::export(doc).expect("export");
+        let mut zip = zip::ZipArchive::new(Cursor::new(saved)).expect("zip");
+        let read = |zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str| {
+            let mut text = String::new();
+            zip.by_name(name).expect("part").read_to_string(&mut text).expect("xml");
+            deckcraft_pptx::parse_xml(text.as_bytes()).expect("parse")
+        };
+        let types = read(&mut zip, "[Content_Types].xml");
+        let mut owner_parts = Vec::new();
+        for i in 0..zip.len() {
+            let name = zip.by_index(i).expect("entry").name().to_owned();
+            if name.starts_with("ppt/media/_rels/") && name.ends_with(".rels") {
+                owner_parts.push(name);
+            }
+        }
+        assert_eq!(owner_parts.len(), 1, "one embedding relationships part across the reused slides");
+        let rels = read(&mut zip, &owner_parts[0]);
+        let rel = rels.root.children_named("Relationship").find(|r| r.attr("Id") == Some("rId1")).expect("image relationship");
+        let part = format!("/ppt/media/{}", rel.attr("Target").expect("target"));
+        let ext = part.rsplit('.').next().expect("extension");
+        let ct = types
+            .root
+            .children_named("Override")
+            .find(|t| t.attr("PartName") == Some(part.as_str()))
+            .or_else(|| types.root.children_named("Default").find(|t| t.attr("Extension") == Some(ext)))
+            .expect("target content type");
+        assert_eq!(ct.attr("ContentType"), Some("image/png"), "saved target retains its source OPC type");
     }
 
     fn link_to(slide: SlideId) -> Hyperlink {

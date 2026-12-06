@@ -155,6 +155,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 
 | Date | What landed |
 |---|---|
+| 2026-12-06 | Reuse Slides: shared relationship-owning SmartArt/OLE parts get one owner copy per import; ordinary media mappings still upgrade to separate owner copies. Media sharing checks OPC content type as well as bytes and external link, preserving a retained child's type when equal bytes already exist under another type (#1993). Current-main migration still requires the shared craft-pptx prerequisite (craft-libs#4445). |
 | 2026-11-16 | PPTX: a SmartArt or OLE object DeckCraft keeps as XML is no longer saved as its preview when its parts have relationships of their own or it links outside the file. The parts those relationships reach (with cycles and depth, part, relationship and byte limits, all checked before any part is copied) are kept under new names with their content types, and external targets stay links that are never fetched. Missing targets and targets outside the package or the object folders still fall back to the preview. Reuse Slides, paste and accepting a compared slide give such parts their own media items (#1993) |
 | 2026-11-14 | Slide show: a slide the show advances to again (click, →, Space, automatic advance or a loop) starts over, so its animations play again, as in PowerPoint. Back and links still show it as it was left (#2090) |
 | 2026-11-11 | Media: the Opus decoder and the Ogg, MP4/MOV and Matroska demuxers are craft-audio and craft-media from craft-libs; DeckCraft's own copies and re-export crates are removed |
