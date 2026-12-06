@@ -1,84 +1,41 @@
-use super::{SlideApp, json, media, monotonic_secs, theme};
+use super::{SlideApp, json, media};
+use craft::platform::autosave::{Autosave, AutosaveDoc, INTERVAL_CHOICES_MINUTES, interval_for_minutes};
+use std::time::{Duration, Instant};
 
 impl SlideApp {
-    /// Style, fonts and zoom setup. Runs in a real UI pass, not from `run_logic`, because
-    /// `set_fonts`/`set_visuals` only take effect for the pass that lays out the UI.
-    pub(super) fn ui_setup(&mut self, ctx: &egui::Context) -> bool {
-        let scale = self.ui.ui_scale.clamp(0.5, 3.0);
-        if (ctx.zoom_factor() - scale).abs() > 1e-3 {
-            ctx.set_zoom_factor(scale);
-        }
-        if !self.styled {
-            theme::install_fonts_with(ctx, &self.ui_fonts.faces);
-            self.styled = true;
-            self.restyle = true;
-            // Font definitions take effect at the next pass boundary. Do not paint a language
-            // or symbol with the old font set while the new set is still pending.
-            ctx.request_discard("install interface fonts before layout");
-            return false;
-        }
-        if self.restyle {
-            theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
-            self.restyle = false;
-        }
-        self.fonts_ready = true;
-        true
-    }
-
     /// AutoRecover on a monotonic deadline, even when nothing is painted.
     pub(super) fn autosave_if_due(&mut self, ctx: &egui::Context) {
         if self.session.recovery_dir.is_none() {
+            self.autosave = None;
             return;
         }
-        let every = (self.session.prefs.recovery_minutes * 60.0).max(10.0);
-        let now = monotonic_secs();
-        if now - self.last_recovery > every {
-            self.last_recovery = now;
-            if self.session.documents().iter().any(|d| d.is_dirty())
-                && let Err(e) = self.session.execute("file.recovery.save", &json!({}))
-            {
-                self.set_status(format!("Couldn't save AutoRecover information: {e}"));
+        let interval = Duration::try_from_secs_f64((self.session.prefs.recovery_minutes * 60.0).max(10.0))
+            .ok()
+            .or_else(|| INTERVAL_CHOICES_MINUTES.into_iter().max().and_then(interval_for_minutes));
+        let autosave = self.autosave.get_or_insert_with(|| Autosave::new(interval));
+        autosave.set_interval(interval);
+        let docs: Vec<_> = self.session.documents().iter().map(|d| AutosaveDoc { id: d.uid, revision: d.revision, dirty: d.is_dirty() }).collect();
+        let due = autosave.due(Instant::now(), docs.iter().copied());
+        let mut failure = None;
+        for uid in due.discard {
+            if let Err(error) = self.session.execute("file.recovery.discard", &json!({"uid": uid})) {
+                failure = Some(error.to_string());
             }
         }
-        if self.session.documents().iter().any(|d| d.is_dirty()) {
-            let wait = (every - (monotonic_secs() - self.last_recovery)).clamp(0.5, every);
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
-    }
-
-    /// Issue due screenshots and finish pass-local UI bookkeeping. Call once at the end of a real
-    /// pass after layout; the outer [`Self::ui`] wrapper observes IME output after this returns.
-    pub(super) fn ui_end(&mut self, ctx: &egui::Context) {
-        self.ime_frame_viewport = None;
-        let doc = self.session.active().map(|d| d.uid);
-        if self.window_viewport.is_some() && self.capture.is_for(doc) && self.capture.pending() > 0 {
-            // eframe 0.37 takes screenshots of the root window only (its immediate viewports are
-            // painted without them), so one of another window would only time out.
-            self.capture.fail_all("ui.screenshot captures the first window only; use ui.render for this presentation");
-        } else if !self.native_windows || self.capture.is_for(doc) {
-            self.capture.observe_ui(ctx);
-            if !ctx.will_discard() {
-                self.capture.issue(ctx, doc, web_time::Instant::now());
+        if !due.save.is_empty() {
+            let result = self.session.execute("file.recovery.save", &json!({})).map(|_| ()).map_err(|error| error.to_string());
+            for doc in docs.into_iter().filter(|doc| due.save.contains(&doc.id)) {
+                let _ = autosave.finished(doc.id, doc.revision, result.clone());
+            }
+            if let Err(error) = result {
+                failure = Some(error);
             }
         }
-        if self.fonts_ready && !ctx.will_discard() {
-            self.synthetic_pending = false;
-            self.synthetic_injected.clear();
-            self.synthetic_injected_at = None;
-            self.synthetic_injected_time = None;
-            self.synthetic_focus = None;
-            if self.synthetic.is_empty() {
-                self.synthetic_target = None;
-            }
-            self.promote_next_synthetic();
+        if let Some(deadline) = autosave.deadline() {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
-        if self.fonts_ready && !ctx.will_discard() {
-            let now = ctx.input(|i| i.time);
-            let dt = now - self.last_time;
-            if dt > 0.0 {
-                self.perf.fps = self.perf.fps * 0.9 + (1.0 / dt).min(240.0) * 0.1;
-            }
-            self.last_time = now;
+        if let Some(error) = failure {
+            self.set_status(format!("Couldn't save AutoRecover information: {error}"));
         }
     }
 
@@ -106,7 +63,7 @@ impl SlideApp {
                 self.media.stop(id);
             }
         }
-        let playing = self.media.tick_clock(monotonic_secs(), &mut self.session);
+        let playing = self.media.tick_clock(self.clock.now(), &mut self.session);
         if playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(15));
         }
