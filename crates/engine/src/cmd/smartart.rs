@@ -3,7 +3,9 @@
 //! A SmartArt graphic is a group whose `diagram` holds its layout and its nodes (text + outline
 //! level). Every edit changes the nodes and regenerates the group's children inside the group's
 //! child rectangle, so the diagram keeps its size and place. Text typed straight into a diagram
-//! shape is read back into the nodes before each regeneration.
+//! shape is read back into the nodes before each regeneration. Links, language and proofing set on
+//! part of a node's text live on its runs, not in the outline: a regeneration puts them back on
+//! the paragraph with the same text.
 
 use deckcraft_color::SchemeSlot;
 use deckcraft_geom::Xfrm;
@@ -375,6 +377,50 @@ mod tests {
         assert!(enabled(&s, "insert.smartArt"));
         s.execute("insert.smartArt", &json!({"kind": "cycle", "items": ["A", "B"]}))?;
         assert!(edits.iter().chain(&node_edits).all(|id| enabled(&s, id)));
+        Ok(())
+    }
+
+    #[test]
+    fn regenerating_keeps_links_and_languages_on_node_text() -> Result<()> {
+        use deckcraft_model::text::{Hyperlink, Run};
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"}))?;
+        let id = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Read the guide", "Plan"]}))?["id"].as_u64();
+        let gid = ShapeId(id.and_then(|v| u32::try_from(v).ok()).ok_or_else(|| EngineError::Other("no id".into()))?);
+        let link: Hyperlink = serde_json::from_value(json!({"action": {"kind": "url", "url": "https://example.com/guide"}}))
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        // Part of the first node's text gets a link and a language, as typed on the slide.
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            let p = children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).find(|p| p.text() == "Read the guide");
+            let p = p.ok_or_else(|| EngineError::Other("no node text".into()))?;
+            let base = p.runs[0].clone();
+            let mut marked = Run { text: "the guide".into(), ..base.clone() };
+            marked.props.link = Some(link.clone());
+            marked.props.lang = Some("en-GB".into());
+            p.runs = vec![Run { text: "Read ".into(), ..base }, marked];
+            Ok(())
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "index": null, "text": "Ship"}))?;
+        let g = shape_of(&s, gid)?;
+        let paragraphs: Vec<Paragraph> = g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|b| b.paragraphs.clone()).collect();
+        let first = paragraphs.iter().find(|p| p.text() == "Read the guide").ok_or_else(|| EngineError::Other("node text lost".into()))?;
+        let marked: Vec<_> = first.runs.iter().filter(|r| r.props.link.is_some()).collect();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].text, "the guide");
+        assert_eq!(marked[0].props.link.as_ref(), Some(&link));
+        assert_eq!(marked[0].props.lang.as_deref(), Some("en-GB"));
+        // The layout still sizes every part, and the other nodes stay plain.
+        assert!(first.runs.iter().all(|r| r.props.size.is_some()));
+        assert!(
+            paragraphs
+                .iter()
+                .filter(|p| p.text() != "Read the guide")
+                .all(|p| p.runs.iter().all(|r| r.props.link.is_none() && r.props.lang.is_none()))
+        );
         Ok(())
     }
 

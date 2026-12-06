@@ -1,3 +1,5 @@
+use deckcraft_model::text::{RunKind, RunProps};
+
 use super::nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove, sync_text};
 use super::paint::layout;
 use super::{
@@ -50,6 +52,64 @@ fn regenerate(cmd: &str, doc: &mut Presentation, d: &Diagram, area: Xfrm) -> Res
     Ok(v)
 }
 
+/// A paragraph's runs with the marks a regenerate would drop, keyed by the paragraph's text.
+type Marks = Vec<(String, Vec<(String, RunProps)>)>;
+
+/// The run properties that live on a node's text and not in the outline or the graphic's style:
+/// links, language and proofing (#2214).
+fn run_marks(p: &RunProps) -> RunProps {
+    RunProps {
+        link: p.link.clone(),
+        hover: p.hover.clone(),
+        lang: p.lang.clone(),
+        alt_lang: p.alt_lang.clone(),
+        no_proof: p.no_proof,
+        ..RunProps::default()
+    }
+}
+
+/// The paragraphs of `shapes` that carry marks on their runs, with each run's text and marks.
+fn kept_marks(shapes: &[Shape]) -> Marks {
+    let mut out = vec![];
+    for p in shapes.iter().filter_map(|sh| sh.text.as_ref()).flat_map(|b| &b.paragraphs) {
+        if p.runs.iter().any(|r| r.kind != RunKind::Text) {
+            continue;
+        }
+        let runs: Vec<(String, RunProps)> = p.runs.iter().map(|r| (r.text.clone(), run_marks(&r.props))).collect();
+        if runs.iter().any(|(_, m)| *m != RunProps::default()) {
+            out.push((p.text(), runs));
+        }
+    }
+    out
+}
+
+/// Put `kept` marks back on regenerated paragraphs with the same text: the layout's one run is
+/// split where the old runs were, each part keeping the layout's size and colour.
+fn restore_marks(shapes: &mut [Shape], kept: &Marks) {
+    for p in shapes.iter_mut().filter_map(|sh| sh.text.as_mut()).flat_map(|b| &mut b.paragraphs) {
+        let [run] = p.runs.as_slice() else { continue };
+        if run.kind != RunKind::Text {
+            continue;
+        }
+        let Some((_, runs)) = kept.iter().find(|(text, _)| *text == run.text) else { continue };
+        let layout = run.clone();
+        p.runs = runs
+            .iter()
+            .filter(|(text, _)| !text.is_empty())
+            .map(|(text, m)| {
+                let mut r = layout.clone();
+                r.text = text.clone();
+                r.props.link = m.link.clone().or(r.props.link);
+                r.props.hover = m.hover.clone().or(r.props.hover);
+                r.props.lang = m.lang.clone().or(r.props.lang);
+                r.props.alt_lang = m.alt_lang.clone().or(r.props.alt_lang);
+                r.props.no_proof = m.no_proof.or(r.props.no_proof);
+                r
+            })
+            .collect();
+    }
+}
+
 /// Read the diagram (with typed text synced), let `f` change it, and regenerate the group.
 fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Diagram) -> Result<T>) -> Result<T> {
     let gid = target_group(s, p, cmd)?;
@@ -57,10 +117,12 @@ fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Di
         let g = current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, gid)).cloned().ok_or_else(|| bad(cmd, "no such shape"))?;
         let (ShapeKind::Group { children, child }, Some(mut d)) = (g.kind, g.diagram) else { return Err(bad(cmd, "not a Diagram graphic")) };
         sync_text(&mut d, &children);
+        let kept = kept_marks(&children);
         let out = f(&mut d)?;
         normalize(&mut d.nodes);
         d.imported = false;
-        let kids = regenerate(cmd, doc, &d, child)?;
+        let mut kids = regenerate(cmd, doc, &d, child)?;
+        restore_marks(&mut kids, &kept);
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
