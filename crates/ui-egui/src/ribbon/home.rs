@@ -1,474 +1,492 @@
+//! Home ribbon controls over the registered command surface.
+
+use craft::font_manager::picker::{FontPicker, FontPickerKind, HostFontGroup, NameClick};
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, IconButton, PopupMark, SplitButton, SplitMenu, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Gap, PopupKind, Props, Show, ShowContainer, TooltipSpec, Trigger};
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::display::Divider;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::{IconMark, IconSpec};
+use craft::ui::runtime::commands::{self, CommandRef};
+use craft::ui::runtime::env::{Env, Word};
+use craft::ui::style::DataColor;
+use craft::ui::text::{NumberField, NumberPick, PresetClick};
+use egui::{Color32, Ui};
+use serde_json::{Value, json};
+
 use super::arrange::arrange_menu;
-use super::galleries::{cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
-use super::{
-    Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, Value, big, big_button, big_button_ex, color_split, dropdown, enabled,
-    fmt_state, group, icon_toggle, json, pos2, rows, run, scheme, small, small_button, small_button_ex, small_button_named, toggle, vec2, widgets,
+use super::galleries::{
+    self, LayoutPick, apply_fill, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery,
 };
+use super::{fmt_state, fonts};
+use crate::SlideApp;
+use crate::icons::Icon;
+use crate::panels::color_row::{color_menu, take_color_answer};
 
-// ---------- Home ----------
+const HIGHLIGHT_KEY: &str = "ribbon.home.highlight";
+const FONT_COLOR_KEY: &str = "ribbon.home.fontColor";
+const SHAPE_FILL_KEY: &str = "ribbon.home.shapeFill";
+const SHAPE_OUTLINE_KEY: &str = "ribbon.home.shapeOutline";
 
-fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let (main, arrow) = big_button_ex(ui, Icon::Paste, "Paste", enabled(app, "edit.paste"), true, false);
-        if main.on_hover_text("Paste (⌘V)").clicked() {
-            run(app, "edit.paste", json!({}));
-        }
-        if let Some(a) = arrow {
-            egui::Popup::menu(&a).show(|ui| {
-                if ui.button("Paste").clicked() {
-                    run(app, "edit.paste", json!({}));
-                }
-                if ui.button("Paste and Match Formatting").clicked() {
-                    run(app, "edit.pasteText", json!({}));
-                }
-                if ui.button("Paste Special…").clicked() {
-                    run(app, "app.pasteSpecial", json!({}));
-                }
-                if ui.button("Paste Formatting").clicked() {
-                    run(app, "format.painterApply", json!({}));
-                }
-            });
-        }
-        rows(ui, |ui| {
-            small(app, ui, Icon::Cut, "Cut", "edit.cut", json!({}));
-            small(app, ui, Icon::Copy, "Copy", "edit.copy", json!({}));
-            let on = app.session.painter.is_some();
-            let en = enabled(app, "format.painter");
-            let r = small_button(ui, Icon::FormatPainter, "Format", en, on).on_hover_text("Format Painter (double-click to keep it on)");
-            if r.double_clicked() {
-                run(app, "format.painter", json!({"sticky": true}));
-            } else if r.clicked() {
-                if on {
-                    app.session.painter = None;
-                } else {
-                    run(app, "format.painter", json!({}));
-                }
-            }
-        });
+/// Shows a painter whose single click toggles and whose double click keeps it armed.
+pub(super) fn painter_toggle(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    (icon, arrangement): (Icon, Arrangement),
+    label: &str,
+    cmd: &str,
+    armed: bool,
+    tooltip: &str,
+) {
+    let output = ToggleButton::new(label.to_owned(), Bind::given(armed))
+        .icon(icon.id())
+        .arrangement(arrangement)
+        .enabled(commands::resolve(ui.ctx(), cmd).enabled)
+        .tooltip(TooltipSpec::new(tooltip.to_owned()))
+        .show(ui);
+    let params = match output.clicks {
+        2 => json!({"sticky": true}),
+        1 if armed => json!({"on": false}),
+        1 => json!({}),
+        _ => return,
+    };
+    let _ = app.run(cmd, params);
+}
+
+fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
+    let entries = [
+        ("edit.paste", "Paste"),
+        ("edit.pasteText", "Paste and Match Formatting"),
+        ("app.pasteSpecial", "Paste Special…"),
+        ("format.painterApply", "Paste Formatting"),
+    ]
+    .map(|(command, label)| Entry::new(command, Word::plain(tl!(label))).enabled(commands::resolve(ui.ctx(), command).enabled));
+    let output = SplitButton::command("edit.paste", SplitMenu::Entries(&entries))
+        .label(Word::plain(tl!("Paste")))
+        .icon(Icon::Paste.id())
+        .arrangement(Arrangement::Stacked)
+        .show(ui);
+    if let Some(command) = output.chosen {
+        let _ = app.run(command, json!({}));
+    }
+    Stack::new().gap(Gap::None).show(ui, |ui, _| {
+        Button::command("edit.cut").label(Word::plain(tl!("Cut"))).icon(Icon::Cut.id()).show(ui);
+        Button::command("edit.copy").label(Word::plain(tl!("Copy"))).icon(Icon::Copy.id()).show(ui);
+        let armed = app.session.painter.is_some();
+        let tooltip = Env::of(ui).view().resolve(&Word::plain(tl!("Format Painter (double-click to keep it on)")).into());
+        painter_toggle(app, ui, (Icon::FormatPainter, Arrangement::Inline), tl!("Format"), "format.painter", armed, tooltip.as_str());
     });
 }
 
-pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
-    let layouts: Vec<(String, deckcraft_model::LayoutId)> = app
-        .session
-        .active()
-        .and_then(|d| d.doc.masters.first().map(|m| m.layouts.iter().map(|l| (l.name.clone(), l.id)).collect()))
-        .unwrap_or_default();
-    egui::Grid::new(("layouts", cmd)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-        for (k, (name, id)) in layouts.iter().enumerate() {
-            let idx = app.session.active().and_then(|d| d.doc.masters.first().and_then(|m| m.layouts.iter().position(|l| l.id == *id)));
-            let resp = ui.vertical(|ui| {
-                let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 54.0), Sense::click());
-                if let (Some(d), Some(li)) = (app.session.active(), idx) {
-                    let img = deckcraft_render::render_layout(
-                        &d.doc,
-                        0,
-                        Some(li),
-                        &deckcraft_render::RenderOpts {
-                            scale: 192.0 / d.doc.slide_size.width.max(1.0),
-                            edit: true,
-                            size: Some((192, 108)),
-                            ..Default::default()
-                        },
-                    );
-                    let tex = crate::textures::upload_editor(ui.ctx(), format!("layout-{li}"), crate::textures::to_color_image(&img, false));
-                    let at = crate::textures::device_pixel_rect(rect, ui.ctx().pixels_per_point());
-                    ui.painter().image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                let t = Tokens::get(ui.ctx());
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { t.accent } else { t.border }),
-                    egui::StrokeKind::Outside,
-                );
-                ui.add_sized(vec2(96.0, 14.0), egui::Label::new(egui::RichText::new(name).size(10.5)).truncate());
-                resp
-            });
-            if resp.inner.clicked() {
-                run(app, cmd, json!({"layout": id.0}));
-                ui.close();
+fn slides(app: &mut SlideApp, ui: &mut Ui) {
+    SplitButton::<()>::command(
+        "slide.new",
+        SplitMenu::Body(Box::new(|ui, cx| {
+            layout_gallery(app, ui, cx, "slide.new");
+            Divider::horizontal().show(ui);
+            MenuItem::command("slide.duplicate").label(Word::plain(tl!("Duplicate Selected Slides"))).show(ui);
+            if MenuItem::new(Word::plain(tl!("Slides from Outline…"))).show(ui).ran {
+                app.open_dialog("outline", json!({}));
             }
-            if k % 4 == 3 {
-                ui.end_row();
-            }
-        }
-    });
-}
-
-/// Render the Home Slides group: New Slide, Layout, Reset, and Section controls.
-fn slides_group(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let (main, arrow) = big_button_ex(ui, Icon::NewSlide, "New\nSlide", enabled(app, "slide.new"), true, false);
-        if main.on_hover_text("New Slide (⇧⌘N)").clicked() {
-            run(app, "slide.new", json!({}));
-        }
-        if let Some(a) = arrow {
-            egui::Popup::menu(&a).width(420.0).show(|ui| new_slide_menu(app, ui));
-        }
-        rows(ui, |ui| {
-            let (main, arrow) = small_button_ex(ui, Icon::Layout, "Layout", enabled(app, "slide.layout"), false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| layout_menu(app, ui, "slide.layout"));
-            }
-            small(app, ui, Icon::ResetSlide, "Reset", "slide.reset", json!({}));
-            let (main, arrow) = small_button_ex(ui, Icon::Section, "Section", enabled(app, "section.add"), false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| section_menu(app, ui));
-            }
-        });
-    });
-}
-
-/// The New Slide button's menu: layouts, duplication, outline import and slide reuse.
-fn new_slide_menu(app: &mut SlideApp, ui: &mut Ui) {
-    layout_menu(app, ui, "slide.new");
-    ui.separator();
-    if ui.button("Duplicate Selected Slides").clicked() {
-        run(app, "slide.duplicate", json!({}));
-    }
-    if ui.button("Slides from Outline…").clicked() {
-        app.dialog = Some(crate::dialogs::Dialog::new("outline"));
-    }
-    let desktop = app.services.pick_open.is_some();
-    for (label, keep) in [("Reuse Slides…", false), ("Reuse Slides (Keep Source Formatting)…", true)] {
-        let r = ui.add_enabled(desktop, egui::Button::new(label));
-        if r.clicked() {
-            run(app, "app.reuseSlidesDialog", json!({"keepFormatting": keep}));
-        }
-        r.on_disabled_hover_text("Choosing a presentation to reuse needs the desktop app");
-    }
-}
-
-/// The Section split button's menu.
-fn section_menu(app: &mut SlideApp, ui: &mut Ui) {
-    if ui.button("Add Section").clicked() {
-        run(app, "section.add", json!({}));
-    }
-    if ui.button("Remove All Sections").clicked() {
-        run(app, "section.removeAll", json!({}));
-    }
-}
-
-pub fn font_families(app: &SlideApp) -> Vec<String> {
-    let mut v = vec![];
-    if let Some(m) = app.session.active().and_then(|d| d.doc.masters.first()) {
-        v.push(m.theme.fonts.major.latin.clone());
-        v.push(m.theme.fonts.minor.latin.clone());
-    }
-    v.extend(deckcraft_fonts::FontDb::global().families());
-    v.dedup();
-    v
-}
-
-fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
-    let en = enabled(app, "format.bold");
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let font = st.get("font").and_then(Value::as_str).unwrap_or("").to_string();
-                let size = st.get("size").and_then(Value::as_f64);
-                let fams = font_families(app);
-                let theme_fonts: Vec<String> = fams.iter().take(2).cloned().collect();
-                dropdown(ui, "font", &font, 150.0, en, |ui| {
-                    for (k, f) in fams.iter().enumerate() {
-                        let label = if k == 0 && theme_fonts.len() == 2 {
-                            format!("{f} (Headings)")
-                        } else if k == 1 && theme_fonts.len() == 2 {
-                            format!("{f} (Body)")
+            let desktop = app.host.files().can_pick();
+            let reuse =
+                [Entry::new(false, Word::plain(tl!("Reuse Slides…"))), Entry::new(true, Word::plain(tl!("Reuse Slides (Keep Source Formatting)…")))]
+                    .map(|entry| {
+                        if desktop {
+                            entry
                         } else {
-                            f.clone()
-                        };
-                        if ui.button(egui::RichText::new(label)).clicked() {
-                            run(app, "format.font", json!({"family": f}));
-                            ui.close();
-                        }
-                        if k == 1 {
-                            ui.separator();
-                        }
-                    }
-                    ui.separator();
-                    // Fonts installed while DeckCraft runs (e.g. into ~/.local/share/fonts).
-                    if ui.button("Rescan Installed Fonts").clicked() {
-                        run(app, "font.rescan", json!({}));
-                        ui.close();
-                    }
-                });
-                let size_text = size.map(|s| widgets::fmt_num(s, "")).unwrap_or_default();
-                dropdown(ui, "size", &size_text, 52.0, en, |ui| {
-                    for s in deckcraft_engine::cmd::format::SIZES.iter().chain([72.0, 80.0, 88.0, 96.0].iter()) {
-                        if ui.button(widgets::fmt_num(*s, "")).clicked() {
-                            run(app, "format.size", json!({"size": s}));
-                            ui.close();
-                        }
-                    }
-                });
-                toggle(app, ui, Icon::FontGrow, "Increase Font Size", "format.grow", false);
-                toggle(app, ui, Icon::FontShrink, "Decrease Font Size", "format.shrink", false);
-                toggle(app, ui, Icon::ClearFormatting, "Clear All Formatting", "format.clear", false);
-            });
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                let b = |k: &str| st.get(k).and_then(Value::as_bool).unwrap_or(false);
-                toggle(app, ui, Icon::Bold, "Bold", "format.bold", b("bold"));
-                toggle(app, ui, Icon::Italic, "Italic", "format.italic", b("italic"));
-                toggle(app, ui, Icon::Underline, "Underline", "format.underline", b("underline"));
-                toggle(app, ui, Icon::Strikethrough, "Strikethrough", "format.strikethrough", b("strike"));
-                toggle(app, ui, Icon::Superscript, "Superscript", "format.superscript", b("superscript"));
-                toggle(app, ui, Icon::Subscript, "Subscript", "format.subscript", b("subscript"));
-                let r = icon_toggle(ui, Icon::CharSpacing, "Character Spacing", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for (label, pt) in [("Very Tight", -3.0), ("Tight", -1.5), ("Normal", 0.0), ("Loose", 3.0), ("Very Loose", 6.0)] {
-                        if ui.button(label).clicked() {
-                            run(app, "format.spacing", json!({"pt": pt}));
-                        }
-                    }
-                });
-                let r = icon_toggle(ui, Icon::ChangeCase, "Change Case", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for (label, mode) in [
-                        ("Sentence case.", "sentence"),
-                        ("lowercase", "lower"),
-                        ("UPPERCASE", "upper"),
-                        ("Capitalize Each Word", "title"),
-                        ("tOGGLE cASE", "toggle"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            run(app, "format.case", json!({"mode": mode}));
-                        }
-                    }
-                });
-                let sc = scheme(app);
-                let (m, a) = color_split(ui, Icon::Highlight, "Text Highlight Color", Color32::from_rgb(255, 230, 0), en);
-                if m.clicked() {
-                    run(app, "format.highlight", json!({"color": "#FFFF00"}));
-                }
-                widgets::color_popup(&a).show(|ui| {
-                    if let Some(c) = widgets::color_grid(ui, &sc, Some("No Color")) {
-                        run(app, "format.highlight", json!({"color": c.map(|c| serde_json::to_value(cref_param(&c)).unwrap_or_default())}));
-                    }
-                });
-                let (m, a) = color_split(ui, Icon::FontColor, "Font Color", Color32::from_rgb(0xD8, 0x3F, 0x3F), en);
-                if m.clicked() {
-                    run(app, "format.color", json!({"color": "#C00000"}));
-                }
-                widgets::color_popup(&a).show(|ui| {
-                    if let Some(Some(c)) = widgets::color_grid(ui, &sc, None) {
-                        run(app, "format.color", json!({"color": cref_param(&c)}));
-                    }
-                });
-                if ui.add_enabled(en, egui::Button::new("Font…").min_size(vec2(52.0, 22.0))).on_hover_text("Font").clicked() {
-                    run(app, "format.fontDialog", json!({}));
-                }
-            });
-        });
-    });
-}
-
-/// Render paragraph formatting controls using the current paragraph state.
-fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
-    let en = enabled(app, "format.bullets");
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                let b = |k: &str| st.get(k).and_then(Value::as_bool).unwrap_or(false);
-                let (m, a) = small_button_named(ui, Icon::Bullets, "", "Bullets", en, b("bullets"), true);
-                if m.on_hover_text("Bullets").clicked() {
-                    run(app, "format.bullets", json!({}));
-                }
-                if let Some(a) = a {
-                    egui::Popup::menu(&a).show(|ui| {
-                        if ui.button("None").clicked() {
-                            run(app, "format.bullets", json!({"on": false}));
-                        }
-                        for ch in ["•", "○", "■", "□", "◆", "➢", "✓", "–", "★"] {
-                            if ui.button(egui::RichText::new(format!("{ch}  Bullet")).size(14.0)).clicked() {
-                                run(app, "format.bullets", json!({"on": true, "char": ch}));
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Bullets and Numbering…").clicked() {
-                            let mut dlg = crate::dialogs::Dialog::new("bullets");
-                            dlg.fields.insert("tab".into(), "bulleted".into());
-                            app.dialog = Some(dlg);
+                            entry.disabled_reason(Word::plain(tl!("Choosing a presentation to reuse needs the desktop app")))
                         }
                     });
-                }
-                let (m, a) = small_button_named(ui, Icon::Numbering, "", "Numbering", en, b("numbering"), true);
-                if m.on_hover_text("Numbering").clicked() {
-                    run(app, "format.numbering", json!({}));
-                }
-                if let Some(a) = a {
-                    egui::Popup::menu(&a).show(|ui| {
-                        if ui.button("None").clicked() {
-                            run(app, "format.numbering", json!({"on": false}));
-                        }
-                        for (label, sch) in [
-                            ("1. 2. 3.", "arabicPeriod"),
-                            ("1) 2) 3)", "arabicParenR"),
-                            ("I. II. III.", "romanUcPeriod"),
-                            ("i. ii. iii.", "romanLcPeriod"),
-                            ("A. B. C.", "alphaUcPeriod"),
-                            ("a) b) c)", "alphaLcParenR"),
-                            ("a. b. c.", "alphaLcPeriod"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                run(app, "format.numbering", json!({"on": true, "scheme": sch}));
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Bullets and Numbering…").clicked() {
-                            let mut dlg = crate::dialogs::Dialog::new("bullets");
-                            dlg.fields.insert("tab".into(), "numbered".into());
-                            app.dialog = Some(dlg);
-                        }
-                    });
-                }
-                toggle(app, ui, Icon::DecreaseIndent, "Decrease List Level", "format.outdent", false);
-                toggle(app, ui, Icon::IncreaseIndent, "Increase List Level", "format.indent", false);
-                let r = icon_toggle(ui, Icon::LineSpacing, "Line Spacing", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for v in [1.0, 1.5, 2.0, 2.5, 3.0] {
-                        if ui.button(format!("{v:.1}")).clicked() {
-                            run(app, "format.lineSpacing", json!({"lines": v}));
-                        }
-                    }
-                    if ui.button("Line Spacing Options…").clicked() {
-                        run(app, "format.paragraphDialog", json!({}));
-                    }
-                    if ui.button("Tabs…").clicked() {
-                        app.dialog = Some(crate::dialogs::Dialog::new("tabs"));
-                    }
-                });
-                let r = icon_toggle(ui, Icon::Columns, "Columns", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for n in 1..=3 {
-                        if ui.button(format!("{n} Column{}", if n > 1 { "s" } else { "" })).clicked() {
-                            run(app, "format.columns", json!({"count": n, "spacing": 18}));
-                        }
-                    }
-                    if ui.button("More Columns…").clicked() {
-                        run(app, "format.columns", json!({}));
-                    }
-                });
-            });
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                let al = st.get("align").and_then(Value::as_str).unwrap_or("");
-                toggle(app, ui, Icon::AlignLeft, "Align Left", "format.alignLeft", al == "l");
-                toggle(app, ui, Icon::AlignCenter, "Center", "format.alignCenter", al == "ctr");
-                toggle(app, ui, Icon::AlignRight, "Align Right", "format.alignRight", al == "r");
-                toggle(app, ui, Icon::Justify, "Justify", "format.justify", al == "just");
-                let r = icon_toggle(ui, Icon::TextDirection, "Text Direction", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for (l, d) in [
-                        ("Horizontal", "horizontal"),
-                        ("Rotate all text 90°", "rotate90"),
-                        ("Rotate all text 270°", "rotate270"),
-                        ("Stacked", "stacked"),
-                    ] {
-                        if ui.button(l).clicked() {
-                            run(app, "format.direction", json!({"dir": d}));
-                        }
-                    }
-                });
-                let r = icon_toggle(ui, Icon::AlignText, "Align Text", en, false);
-                egui::Popup::menu(&r).show(|ui| {
-                    for (l, a) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
-                        if ui.button(l).clicked() {
-                            run(app, "format.anchor", json!({"anchor": a}));
-                        }
-                    }
-                });
-                let r = icon_toggle(ui, Icon::SmartArt, "Convert to SmartArt", enabled(app, "smartArt.fromText"), false);
-                egui::Popup::menu(&r).show(|ui| smartart_gallery(app, ui, "smartArt.fromText", json!({}), "", ("", ""), None));
-                if ui.add_enabled(en, egui::Button::new("Paragraph…").min_size(vec2(88.0, 22.0))).on_hover_text("Paragraph").clicked() {
-                    run(app, "format.paragraphDialog", json!({}));
-                }
-            });
+            if let Some(keep) = Menu::inline(Word::plain(tl!("Reuse Slides"))).pick(ui, &reuse).picked {
+                let _ = app.run("app.reuseSlidesDialog", json!({"keepFormatting": keep}));
+            }
+        })),
+    )
+    .label(Word::plain(tl!("New Slide")))
+    .icon(Icon::NewSlide.id())
+    .arrangement(Arrangement::Stacked)
+    .show(ui);
+    Stack::new().gap(Gap::None).show(ui, |ui, _| {
+        let layout = Button::new(Word::plain(tl!("Layout")))
+            .icon(Icon::Layout.id())
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .enabled(commands::resolve(ui.ctx(), "slide.layout").enabled)
+            .show(ui);
+        Menu::new(Word::plain(tl!("Layout")))
+            .opened_by(&layout.response, Trigger::Click)
+            .show(ui, |ui, cx| layout_gallery(app, ui, cx, "slide.layout"));
+        Button::command("slide.reset").label(Word::plain(tl!("Reset"))).icon(Icon::ResetSlide.id()).show(ui);
+        let section = Button::new(Word::plain(tl!("Section")))
+            .icon(Icon::Section.id())
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .enabled(commands::resolve(ui.ctx(), "section.add").enabled)
+            .show(ui);
+        Menu::new(Word::plain(tl!("Section"))).opened_by(&section.response, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::command("section.add").label(Word::plain(tl!("Add Section"))).show(ui);
+            MenuItem::command("section.removeAll").label(Word::plain(tl!("Remove All Sections"))).show(ui);
         });
     });
 }
 
-/// Render drawing controls for shapes, text, arrange, quick styles, fill, and outline.
-fn drawing_group(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let en = enabled(app, "shape.insert");
-        let r = big_button(ui, Icon::Shapes, "Shapes", en).on_hover_text("Shapes");
-        egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
-                app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
+fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
+    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            let family = state["font"].as_str().unwrap_or_default().to_owned();
+            let theme = fonts::theme_font_rows(app);
+            let groups = [HostFontGroup::new(None, &theme)];
+            let actions = [Word::plain(tl!("Rescan Installed Fonts")).into()];
+            let picked = FontPicker::new(Word::plain(tl!("Font")), Bind::given(family), fonts::catalog())
+                .kind(FontPickerKind::Plain)
+                .name_click(NameClick::OpensList)
+                .host(&groups)
+                .actions(&actions)
+                .enabled(commands::resolve(ui.ctx(), "format.font").enabled)
+                .show(ui);
+            if let Some(family) = picked.host_picked.as_ref().or(picked.picked.as_ref()).or_else(|| picked.edit.events.committed()) {
+                let _ = app.run("format.font", json!({"family": family}));
+            }
+            // Actions have their own index: action 0 is Rescan even with two theme faces and many families.
+            if picked.action == Some(0) {
+                let _ = app.run("font.rescan", json!({}));
+            }
+            let presets: Vec<_> =
+                deckcraft_engine::cmd::format::SIZES.iter().map(|size| Entry::new(NumberPick::Number(*size), size.to_string())).collect();
+            let size = NumberField::new(Word::plain(tl!("Font size")), Bind::given(state["size"].as_f64()))
+                .presets(&presets)
+                .preset_click(PresetClick::OpensList)
+                .enabled(commands::resolve(ui.ctx(), "format.size").enabled)
+                .show(ui);
+            if let Some(Some(size)) = size.events.committed() {
+                let _ = app.run("format.size", json!({"size": size}));
+            }
+            for (command, label, icon) in [
+                ("format.grow", "Increase Font Size", Icon::FontGrow),
+                ("format.shrink", "Decrease Font Size", Icon::FontShrink),
+                ("format.clear", "Clear All Formatting", Icon::ClearFormatting),
+            ] {
+                IconButton::command(icon.id(), command).label(Word::plain(tl!(label))).show(ui);
             }
         });
-        big(app, ui, Icon::TextBox, "Text Box", "insert.textBox", json!({}));
-        let sel = enabled(app, "shape.fill");
-        let r = big_button(ui, Icon::Arrange, "Arrange", sel);
-        egui::Popup::menu(&r).show(|ui| arrange_menu(app, ui));
-        let r = big_button(ui, Icon::QuickStyles, "Quick\nStyles", sel);
-        egui::Popup::menu(&r).width(330.0).show(|ui| quick_styles(app, ui));
-        rows(ui, |ui| {
-            let sc = scheme(app);
-            let (m, a) = small_button_ex(ui, Icon::ShapeFill, "Shape Fill", sel, false, true);
-            if m.clicked() {
-                let c = app.last_fill.clone();
-                run(app, "shape.fill", json!({"color": c}));
+        Row::new().gap(Gap::None).show(ui, |ui, _| {
+            for (command, label, icon) in [
+                ("format.bold", "Bold", Icon::Bold),
+                ("format.italic", "Italic", Icon::Italic),
+                ("format.underline", "Underline", Icon::Underline),
+                ("format.strikethrough", "Strikethrough", Icon::Strikethrough),
+                ("format.superscript", "Superscript", Icon::Superscript),
+                ("format.subscript", "Subscript", Icon::Subscript),
+            ] {
+                ToggleButton::command(CommandRef::new(command)).label(Word::plain(tl!(label))).icon(icon.id()).icon_only().show(ui);
             }
-            if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| {
-                    if let Some(c) = widgets::color_grid(ui, &sc, Some("No Fill")) {
-                        match c {
-                            Some(c) => {
-                                app.last_fill = cref_param(&c);
-                                run(app, "shape.fill", json!({"color": cref_param(&c)}));
-                            }
-                            None => run(app, "shape.fill", json!({"none": true})),
-                        }
-                    }
-                });
-            }
-            let (m, a) = small_button_ex(ui, Icon::ShapeOutline, "Shape Outline", sel, false, true);
-            if m.clicked() {
-                let c = app.last_outline.clone();
-                run(app, "shape.line", json!({"color": c}));
-            }
-            if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| outline_menu(app, ui, &sc));
-            }
-            let (main, arrow) = small_button_ex(ui, Icon::ShapeEffects, "Shape Effects", sel, false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| effects_menu(app, ui));
-            }
+            let spacing = IconButton::new(Icon::CharSpacing.id())
+                .label(Word::plain(tl!("Character Spacing")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.spacing").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Character Spacing"))).opened_by(&spacing.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, pt) in [("Very Tight", -3.0), ("Tight", -1.5), ("Normal", 0.0), ("Loose", 3.0), ("Very Loose", 6.0)] {
+                    MenuItem::command(CommandRef::with_params("format.spacing", json!({"pt": pt}))).label(Word::plain(tl!(label))).show(ui);
+                }
+            });
+            let case = IconButton::new(Icon::ChangeCase.id())
+                .label(Word::plain(tl!("Change Case")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.case").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Change Case"))).opened_by(&case.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, mode) in [
+                    ("Sentence case.", "sentence"),
+                    ("lowercase", "lower"),
+                    ("UPPERCASE", "upper"),
+                    ("Capitalize Each Word", "title"),
+                    ("tOGGLE cASE", "toggle"),
+                ] {
+                    MenuItem::command(CommandRef::with_params("format.case", json!({"mode": mode}))).label(Word::plain(tl!(label))).show(ui);
+                }
+            });
+            text_color(app, ui, TextColor::Highlight);
+            text_color(app, ui, TextColor::Font);
+            Button::command("format.fontDialog").label(Word::plain(tl!("Font…"))).show(ui);
         });
     });
 }
 
-pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
-    let st = fmt_state(app);
-    clipboard_group(app, ui);
-    slides_group(app, ui);
-    font_group(app, ui, &st);
-    paragraph_group(app, ui, &st);
-    group(ui, |ui| {
-        big(app, ui, Icon::Picture, "Picture", "app.insertPictureDialog", json!({}));
+#[derive(Clone, Copy)]
+enum TextColor {
+    Highlight,
+    Font,
+}
+
+impl TextColor {
+    fn apply(self, app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
+        let command = match self {
+            Self::Highlight => "format.highlight",
+            Self::Font => "format.color",
+        };
+        let _ = app.run(command, json!({"color": pick.as_ref().map(cref_param)}));
+    }
+}
+
+fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
+    let (key, label, command, icon, color, none) = match target {
+        TextColor::Highlight => (HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some(tl!("No Color"))),
+        TextColor::Font => (FONT_COLOR_KEY, "Font Color", "format.color", Icon::FontColor, Color32::from_rgb(0xC0, 0, 0), None),
+    };
+    let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+    SplitButton::<()>::command(
+        CommandRef::with_params(command, json!({"color": hex})),
+        SplitMenu::Body(Box::new(|ui, cx| {
+            if let Some(pick) = color_menu(app, ui, cx, key, none) {
+                target.apply(app, pick);
+            }
+        })),
+    )
+    .label(Word::plain(tl!(label)))
+    .icon(IconSpec::from(icon.id()).with_mark(IconMark::bar(DataColor::new(color))))
+    .icon_only()
+    .show(ui);
+}
+
+fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
+    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        Row::new().gap(Gap::None).show(ui, |ui, _| {
+            for (command, label, icon, tab) in
+                [("format.bullets", "Bullets", Icon::Bullets, "bulleted"), ("format.numbering", "Numbering", Icon::Numbering, "numbered")]
+            {
+                SplitButton::<()>::command(
+                    command,
+                    SplitMenu::Body(Box::new(|ui, cx| {
+                        MenuItem::command(CommandRef::with_params(command, json!({"on": false}))).label(Word::plain(tl!("None"))).show(ui);
+                        if tab == "bulleted" {
+                            let bullet = cx.env.resolve(&Word::plain(tl!("Bullet")).into());
+                            for ch in ["•", "○", "■", "□", "◆", "➢", "✓", "–", "★"] {
+                                MenuItem::command(CommandRef::with_params(command, json!({"on": true, "char": ch})))
+                                    .label(format!("{ch}  {}", bullet.as_str()))
+                                    .show(ui);
+                            }
+                        } else {
+                            for (label, scheme) in [
+                                ("1. 2. 3.", "arabicPeriod"),
+                                ("1) 2) 3)", "arabicParenR"),
+                                ("I. II. III.", "romanUcPeriod"),
+                                ("i. ii. iii.", "romanLcPeriod"),
+                                ("A. B. C.", "alphaUcPeriod"),
+                                ("a) b) c)", "alphaLcParenR"),
+                                ("a. b. c.", "alphaLcPeriod"),
+                            ] {
+                                MenuItem::command(CommandRef::with_params(command, json!({"on": true, "scheme": scheme}))).label(label).show(ui);
+                            }
+                        }
+                        Divider::horizontal().show(ui);
+                        if MenuItem::new(Word::plain(tl!("Bullets and Numbering…"))).show(ui).ran {
+                            app.open_dialog("bullets", json!({"tab": tab}));
+                        }
+                    })),
+                )
+                .label(Word::plain(tl!(label)))
+                .icon(icon.id())
+                .icon_only()
+                .show(ui);
+            }
+            IconButton::command(Icon::DecreaseIndent.id(), "format.outdent").label(Word::plain(tl!("Decrease List Level"))).show(ui);
+            IconButton::command(Icon::IncreaseIndent.id(), "format.indent").label(Word::plain(tl!("Increase List Level"))).show(ui);
+            let spacing = IconButton::new(Icon::LineSpacing.id())
+                .label(Word::plain(tl!("Line Spacing")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.lineSpacing").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Line Spacing"))).opened_by(&spacing.response, Trigger::Click).show(ui, |ui, _| {
+                for lines in [1.0, 1.5, 2.0, 2.5, 3.0] {
+                    MenuItem::command(CommandRef::with_params("format.lineSpacing", json!({"lines": lines}))).label(format!("{lines:.1}")).show(ui);
+                }
+                MenuItem::command("format.paragraphDialog").label(Word::plain(tl!("Line Spacing Options…"))).show(ui);
+                if MenuItem::new(Word::plain(tl!("Tabs…"))).show(ui).ran {
+                    app.open_dialog("tabs", json!({}));
+                }
+            });
+            let columns = IconButton::new(Icon::Columns.id())
+                .label(Word::plain(tl!("Columns")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.columns").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Columns"))).opened_by(&columns.response, Trigger::Click).show(ui, |ui, _| {
+                for (count, label) in [(1, "1 Column"), (2, "2 Columns"), (3, "3 Columns")] {
+                    MenuItem::command(CommandRef::with_params("format.columns", json!({"count": count, "spacing": 18})))
+                        .label(Word::plain(tl!(label)))
+                        .show(ui);
+                }
+                MenuItem::command("format.columns").label(Word::plain(tl!("More Columns…"))).show(ui);
+            });
+        });
+        Row::new().gap(Gap::None).show(ui, |ui, _| {
+            for (command, label, icon) in [
+                ("format.alignLeft", "Align Left", Icon::AlignLeft),
+                ("format.alignCenter", "Center", Icon::AlignCenter),
+                ("format.alignRight", "Align Right", Icon::AlignRight),
+                ("format.justify", "Justify", Icon::Justify),
+            ] {
+                ToggleButton::command(CommandRef::new(command)).label(Word::plain(tl!(label))).icon(icon.id()).icon_only().show(ui);
+            }
+            let direction = IconButton::new(Icon::TextDirection.id())
+                .label(Word::plain(tl!("Text Direction")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.direction").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Text Direction"))).opened_by(&direction.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, dir) in
+                    [("Horizontal", "horizontal"), ("Rotate all text 90°", "rotate90"), ("Rotate all text 270°", "rotate270"), ("Stacked", "stacked")]
+                {
+                    MenuItem::command(CommandRef::with_params("format.direction", json!({"dir": dir}))).label(Word::plain(tl!(label))).show(ui);
+                }
+            });
+            let anchor = IconButton::new(Icon::AlignText.id())
+                .label(Word::plain(tl!("Align Text")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "format.anchor").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Align Text"))).opened_by(&anchor.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, anchor) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
+                    MenuItem::command(CommandRef::with_params("format.anchor", json!({"anchor": anchor}))).label(Word::plain(tl!(label))).show(ui);
+                }
+            });
+            let diagram = IconButton::new(Icon::SmartArt.id())
+                .label(Word::plain(tl!("Convert to Diagram")))
+                .popup(PopupKind::Menu)
+                .popup_mark(PopupMark::Menu)
+                .enabled(commands::resolve(ui.ctx(), "smartArt.fromText").enabled)
+                .show(ui);
+            Menu::new(Word::plain(tl!("Convert to Diagram"))).opened_by(&diagram.response, Trigger::Click).show(ui, |ui, cx| {
+                let pick = LayoutPick { cmd: "smartArt.fromText", extra: json!({}), current: "", style: "", colors: "", nodes: None };
+                smartart_gallery(app, ui, cx, pick);
+            });
+            Button::command("format.paragraphDialog").label(Word::plain(tl!("Paragraph…"))).show(ui);
+        });
     });
-    drawing_group(app, ui);
-    // Editing, as in PowerPoint: Find, Replace and Replace Fonts, then the Selection Pane.
-    group(ui, |ui| {
-        ui.vertical(|ui| {
-            small(app, ui, Icon::Search, "Find", "app.find", json!({}));
-            small(app, ui, Icon::Spelling, "Replace", "app.replace", json!({}));
-            if small_button(ui, Icon::Fonts, "Replace Fonts…", enabled(app, "font.replace"), false).clicked() {
-                app.dialog = Some(crate::dialogs::Dialog::new("replaceFonts"));
+}
+
+fn drawing(app: &mut SlideApp, ui: &mut Ui) {
+    let shapes = Button::new(Word::plain(tl!("Shapes")))
+        .icon(Icon::Shapes.id())
+        .arrangement(Arrangement::Stacked)
+        .trailing_icon(DisclosureGlyph::menu_button())
+        .popup(PopupKind::Menu)
+        .enabled(commands::resolve(ui.ctx(), "shape.insert").enabled)
+        .show(ui);
+    Menu::new(Word::plain(tl!("Shapes"))).opened_by(&shapes.response, Trigger::Click).show(ui, |ui, cx| {
+        if let Some(preset) = shapes_gallery(ui, cx) {
+            let _ = app.run("tool.set", json!({"kind": "shape", "preset": preset}));
+        }
+    });
+    Button::command("insert.textBox").label(Word::plain(tl!("Text Box"))).icon(Icon::TextBox.id()).arrangement(Arrangement::Stacked).show(ui);
+    let arrange = Button::new(Word::plain(tl!("Arrange")))
+        .icon(Icon::Arrange.id())
+        .arrangement(Arrangement::Stacked)
+        .trailing_icon(DisclosureGlyph::menu_button())
+        .popup(PopupKind::Menu)
+        .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+        .show(ui);
+    Menu::new(Word::plain(tl!("Arrange"))).opened_by(&arrange.response, Trigger::Click).show(ui, |ui, cx| arrange_menu(app, ui, cx));
+    let styles = Button::new(Word::plain(tl!("Quick Styles")))
+        .icon(Icon::QuickStyles.id())
+        .arrangement(Arrangement::Stacked)
+        .trailing_icon(DisclosureGlyph::menu_button())
+        .popup(PopupKind::Menu)
+        .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+        .show(ui);
+    Menu::new(Word::plain(tl!("Quick Styles"))).opened_by(&styles.response, Trigger::Click).show(ui, |ui, cx| quick_styles(app, ui, cx));
+    Stack::new().gap(Gap::None).show(ui, |ui, _| {
+        let last = app.last_fill.clone();
+        SplitButton::<()>::command(
+            CommandRef::with_params("shape.fill", json!({"color": last})),
+            SplitMenu::Body(Box::new(|ui, cx| {
+                if let Some(pick) = color_menu(app, ui, cx, SHAPE_FILL_KEY, Some(tl!("No Fill"))) {
+                    apply_fill(app, pick);
+                }
+            })),
+        )
+        .label(Word::plain(tl!("Shape Fill")))
+        .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Fill"))]))
+        .icon(Icon::ShapeFill.id())
+        .show(ui);
+        let last = app.last_outline.clone();
+        SplitButton::<()>::command(
+            CommandRef::with_params("shape.line", json!({"color": last})),
+            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, SHAPE_OUTLINE_KEY))),
+        )
+        .label(Word::plain(tl!("Shape Outline")))
+        .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Outline"))]))
+        .icon(Icon::ShapeOutline.id())
+        .show(ui);
+        let effects = Button::new(Word::plain(tl!("Shape Effects")))
+            .icon(Icon::ShapeEffects.id())
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+            .show(ui);
+        Menu::new(Word::plain(tl!("Shape Effects"))).opened_by(&effects.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+    });
+}
+
+/// Opens the Home tab's groups in document-editing order.
+pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    // Answers are taken outside group bodies because those bodies also run for measurement.
+    for (key, target) in [(HIGHLIGHT_KEY, TextColor::Highlight), (FONT_COLOR_KEY, TextColor::Font)] {
+        if let Some(pick) = take_color_answer(app, key) {
+            target.apply(app, pick);
+        }
+    }
+    let state = fmt_state(app);
+    row.group(RibbonGroup::new("home.clipboard", Word::plain(tl!("Clipboard")), Icon::Paste.id().into()), |ui| clipboard(app, ui));
+    row.group(RibbonGroup::new("home.slides", Word::plain(tl!("Slides")), Icon::NewSlide.id().into()), |ui| slides(app, ui));
+    row.group(RibbonGroup::new("home.font", Word::plain(tl!("Font")), Icon::Fonts.id().into()), |ui| font(app, ui, &state));
+    row.group(RibbonGroup::new("home.paragraph", Word::plain(tl!("Paragraph")), Icon::AlignLeft.id().into()), |ui| paragraph(app, ui));
+    row.group(RibbonGroup::new("home.picture", Word::plain(tl!("Picture")), Icon::Picture.id().into()), |ui| {
+        Button::command("app.insertPictureDialog")
+            .label(Word::plain(tl!("Picture")))
+            .icon(Icon::Picture.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    if let Some(pick) = take_color_answer(app, SHAPE_FILL_KEY) {
+        apply_fill(app, pick);
+    }
+    galleries::apply_line_answer(app, SHAPE_OUTLINE_KEY);
+    row.group(RibbonGroup::new("home.drawing", Word::plain(tl!("Drawing")), Icon::Shapes.id().into()), |ui| drawing(app, ui));
+    row.group(RibbonGroup::new("home.editing", Word::plain(tl!("Editing")), Icon::Search.id().into()), |ui| {
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            Button::command("app.find").label(Word::plain(tl!("Find"))).icon(Icon::Search.id()).show(ui);
+            Button::command("app.replace").label(Word::plain(tl!("Replace"))).icon(Icon::Spelling.id()).show(ui);
+            if Button::new(Word::plain(tl!("Replace Fonts…")))
+                .icon(Icon::Fonts.id())
+                .enabled(commands::resolve(ui.ctx(), "font.replace").enabled)
+                .show(ui)
+                .clicked()
+            {
+                app.open_dialog("replaceFonts", json!({}));
             }
         });
-        // Also under Arrange, but that is disabled until something is selected (#132).
-        big(app, ui, Icon::SelectionPane, "Selection\nPane", "view.pane", json!({"pane": "selection"}));
+        Button::command(CommandRef::with_params("view.pane", json!({"pane": "selection"})))
+            .label(crate::i18n::t_flat("Selection Pane"))
+            .icon(Icon::SelectionPane.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
-    group(ui, |ui| {
-        big(app, ui, Icon::DesignIdeas, "Design\nIdeas", "view.pane", json!({"pane": "designer"}));
+    row.group(RibbonGroup::new("home.designer", Word::plain(tl!("Design Ideas")), Icon::DesignIdeas.id().into()), |ui| {
+        Button::command(CommandRef::with_params("view.pane", json!({"pane": "designer"})))
+            .label(Word::plain(tl!("Design Ideas")))
+            .icon(Icon::DesignIdeas.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
