@@ -19,6 +19,10 @@ use vello_cpu::{Pixmap, RenderContext, peniko};
 /// Longest side of the rasterised gradient, in pixels (bilinear sampling smooths the rest).
 const MAX_SIDE: f64 = 384.0;
 
+/// Fewest pixels across the short side of a long, thin gradient (a line's stroke), up to its size
+/// on the output, so the colors still change across it.
+const MIN_SIDE: f64 = 64.0;
+
 /// Most pixel × outline-edge tests one `shape` gradient may cost; a denser outline is simplified
 /// to fit (each pixel tests every edge).
 const MAX_EDGE_WORK: u64 = 64_000_000;
@@ -297,6 +301,24 @@ pub fn fill(ctx: &mut RenderContext, kind: &str, focus: [f64; 4], stops: &[(f64,
     fill_tiled(ctx, kind, focus, stops, bounds, bounds, path, m, alpha);
 }
 
+/// Set the transform to `m` and the paint to a `rect` or `shape` path gradient of `stops` over
+/// `bounds`, `outline` being the shape whose contours a `shape` gradient follows. Returns false,
+/// with nothing set, when `bounds` is empty or there are no stops. The caller resets the paint
+/// transform after drawing with it.
+#[allow(clippy::too_many_arguments)]
+pub fn set_paint(
+    ctx: &mut RenderContext,
+    kind: &str,
+    focus: [f64; 4],
+    stops: &[(f64, Rgba)],
+    bounds: Rect,
+    outline: &BezPath,
+    m: Affine,
+    alpha: f64,
+) -> bool {
+    set_paint_tiled_flipped(ctx, kind, focus, stops, bounds, bounds, GradientFlip::None, outline, m, alpha)
+}
+
 /// [`fill`] with the gradient laid out in `tile` (the `a:tileRect` box in path units) and
 /// repeated across the shape where `tile` does not cover it; a `tile` equal to `bounds` draws
 /// as [`fill`] does.
@@ -341,12 +363,34 @@ pub(crate) fn fill_tiled_flipped(
     m: Affine,
     alpha: f64,
 ) {
-    if bounds.width() <= 0.0 || bounds.height() <= 0.0 || !bounds.is_finite() || stops.is_empty() {
+    if !set_paint_tiled_flipped(ctx, kind, focus, stops, bounds, tile, flip, path, m, alpha) {
         return;
+    }
+    ctx.fill_path(path);
+    ctx.reset_paint_transform();
+}
+
+/// [`set_paint`] with the gradient laid out in `tile` and repeated, reflecting alternate tiles
+/// along `flip` axes, as [`fill_tiled_flipped`] draws it.
+#[allow(clippy::too_many_arguments)]
+fn set_paint_tiled_flipped(
+    ctx: &mut RenderContext,
+    kind: &str,
+    focus: [f64; 4],
+    stops: &[(f64, Rgba)],
+    bounds: Rect,
+    tile: Rect,
+    flip: GradientFlip,
+    outline: &BezPath,
+    m: Affine,
+    alpha: f64,
+) -> bool {
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 || !bounds.is_finite() || stops.is_empty() {
+        return false;
     }
     let tile = if tile.is_finite() && tile.width() > 0.0 && tile.height() > 0.0 { tile } else { bounds };
     let untiled = tile == bounds;
-    let cover = kurbo::Shape::bounding_box(path);
+    let cover = kurbo::Shape::bounding_box(outline);
     let cover = if cover.is_finite() { cover.union(bounds) } else { bounds };
     let (sample, repeat_x, repeat_y) = if untiled { (bounds, false, false) } else { tiled_sample(cover, tile) };
     let k = crate::scale_of(m);
@@ -360,11 +404,16 @@ pub(crate) fn fill_tiled_flipped(
         (valid_scale(a.hypot(b)), valid_scale(c.hypot(d)))
     };
     let limit = if untiled { 4096.0 } else { MAX_SIDE };
-    let (pw, ph) = ((sample.width() * sx).ceil().clamp(1.0, limit) as u32, (sample.height() * sy).ceil().clamp(1.0, limit) as u32);
+    let side = |len: f64, scale: f64| {
+        let n = (len * scale).ceil();
+        let n = if untiled { n.max((len * k).ceil().min(MIN_SIDE)) } else { n };
+        n.clamp(1.0, limit) as u32
+    };
+    let (pw, ph) = (side(sample.width(), sx), side(sample.height(), sy));
     let (mut outline, pw, ph) = if kind == "shape" {
         let max_edges = edge_budget(pw, ph);
         let pixel = (bounds.width() / f64::from(pw)).min(bounds.height() / f64::from(ph));
-        let o = simplify(polygons(path), pixel, max_edges);
+        let o = simplify(polygons(outline), pixel, max_edges);
         let (pw, ph) = fit_raster(o.iter().map(|p| p.len().saturating_sub(1)).sum(), pw, ph);
         (o, pw, ph)
     } else {
@@ -373,7 +422,7 @@ pub(crate) fn fill_tiled_flipped(
     // An outline `polygons` refused (too many points) has no contours: skip the shape rather than
     // paint it with the rectangle fallback's different gradient.
     if kind == "shape" && outline.is_empty() {
-        return;
+        return false;
     }
     if !untiled {
         for poly in &mut outline {
@@ -417,8 +466,7 @@ pub(crate) fn fill_tiled_flipped(
     ctx.set_paint_transform(
         Affine::translate(sample.origin().to_vec2()) * Affine::scale_non_uniform(sample.width() / pw as f64, sample.height() / ph as f64),
     );
-    ctx.fill_path(path);
-    ctx.reset_paint_transform();
+    true
 }
 
 #[cfg(test)]
