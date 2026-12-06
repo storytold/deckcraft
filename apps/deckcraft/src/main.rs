@@ -105,7 +105,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
 
 /// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a
 /// `deckcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
-fn write_agent_settings(dir: &std::path::Path, settings: &craft::automation::agents::AgentSettings) -> std::io::Result<()> {
+fn write_agent_settings(dir: &std::path::Path, settings: &deckcraft_ui_egui::agents::AgentPrefs) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
     let partial = dir.join(format!("{}.{}.tmp", agent_settings::SETTINGS_FILE, std::process::id()));
@@ -115,8 +115,9 @@ fn write_agent_settings(dir: &std::path::Path, settings: &craft::automation::age
     })
 }
 
-/// Agents in the open window (`deckcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
-/// names DeckCraft, the window serves agents on loopback and publishes the connection in its
+/// Agents in the open window (`deckcraft_ui_egui::agents`): while the person lets agents in (the
+/// ArtCraft Launcher's switch with the suite's `AI-MCP` flag, Allow Agent Control without it), the
+/// window serves agents on loopback and publishes the connection in its
 /// settings folder `dir`, where `deckcraft-cli mcp` finds it. A connection file a crashed run left
 /// is removed first. With `--control` (`launched`, the server it started, or `None` when it
 /// couldn't listen) that channel serves the whole run and the link stays off.
@@ -133,7 +134,8 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, control: bool, laun
         write_agent_settings(&save_dir, settings).map_err(|e| format!("couldn't save the agent settings in {}: {e}", save_dir.display()))
     });
     let version = format!("DeckCraft {}", deckcraft_ui_egui::flavor::version());
-    let agents = Agents::new(Some(dir.clone()), version, switch, agent_settings::read_settings(&dir), save);
+    let agents = Agents::new(Some(dir.clone()), version, switch, agent_settings::read_settings(&dir), save)
+        .with_connect_agents(agent_settings::read_consent(&dir));
     if control { agents.launched_with_control(launched.map(|l| l.addr.port())) } else { agents }
 }
 

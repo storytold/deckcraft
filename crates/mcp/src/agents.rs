@@ -1,7 +1,8 @@
 //! Agents in the open window: the CLI's side of the ArtCraft Launcher's switch.
 //!
-//! While the launcher's *Settings › AI agents* switch names DeckCraft (behind the suite's `AI-MCP`
-//! flag), the desktop app serves its control channel on loopback and publishes where in its
+//! While the person lets agents use DeckCraft (the launcher's *Settings › AI agents* switch with
+//! the suite's `AI-MCP` flag; Preferences › AI Integrations › Allow Agent Control without it), the
+//! desktop app serves its control channel on loopback and publishes where in its
 //! settings folder (`craft::automation::agents::AgentLink`, `deckcraft_ui_egui::agents`). Plain
 //! `deckcraft-cli mcp` reads that file on every tool call ([`LiveBackend`], over the shared
 //! `craft::automation::agents::Live`), so an MCP client's configuration holds no port and no token,
@@ -40,10 +41,10 @@ pub const APP_EXE: &str = "deckcraft";
 pub use crate::headless::{FOLDERS_METHOD, NEEDS_WINDOW};
 
 /// Whether the person lets agents use DeckCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. DeckCraft had no agent consent of its own before the switch, so without the
-/// flag agents get a session without a window.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// launcher's switch; without it `consent`, the app's Allow Agent Control (`connectAgents` in
+/// `agents.json`).
+pub fn allowed_now(consent: bool) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), consent)
 }
 
 /// The automation roots for `folders`: what a session with these folders may open and save. A kind
@@ -198,8 +199,11 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Reads the app's own consent saved in a settings folder (Allow Agent Control, which counts
+    /// without the suite's `AI-MCP` flag); off unless set.
+    pub consent: fn(&Path) -> bool,
+    /// Whether agents may use the app now, given the app's consent ([`allowed_now`]); tests replace it.
+    pub allowed: fn(bool) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
     /// Makes each new headless session.
@@ -216,6 +220,7 @@ impl LiveConfig {
             when_closed: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
+            consent: |_| false,
             allowed: allowed_now,
             default_folder: craft::control::agents::default_folder(APP_NAME),
             headless: Box::new(|roots| Headless::with_document().with_automation_roots(roots)),
@@ -235,8 +240,9 @@ pub struct LiveBackend {
 
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, read_settings, when_closed, launch, launch_timeout, allowed, default_folder, headless } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+        let LiveConfig { config_dir, read_settings, when_closed, launch, launch_timeout, consent: saved_consent, allowed, default_folder, headless } =
+            cfg;
+        let consent = move |dir: &Path| Consent::new(allowed(saved_consent(dir)), read_settings(dir));
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
@@ -246,7 +252,7 @@ impl LiveBackend {
         let make_headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
             // No folders: unconfined only for plain `mcp` as it always ran, with agents not let in.
             // A session for agents the person let in that has no agent folder may use no files.
-            let agents_in = || allowed() && read_settings(&settings_dir).allow_agent_control;
+            let agents_in = || allowed(saved_consent(&settings_dir)) && read_settings(&settings_dir).allow_agent_control;
             let roots = if wanted.read.is_empty() && wanted.write.is_none() {
                 agents_in().then(AutomationRoots::none)
             } else {

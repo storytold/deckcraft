@@ -10,8 +10,12 @@ use craft::automation::agents::AgentSettings;
 use serde_json::Value;
 
 /// The file in the settings folder: `{"controlPort", "readRoot", "writeRoot", "whenAppClosed",
-/// "allowAgentControl"}`, the framework's `AgentSettings`.
+/// "allowAgentControl"}`, the framework's `AgentSettings`, and DeckCraft's own `"connectAgents"`.
 pub const SETTINGS_FILE: &str = "agents.json";
+
+/// The key of Preferences › AI Integrations › Allow Agent Control without the suite's `AI-MCP`
+/// flag: the person lets agents use the open window (off by default).
+pub const CONNECT_AGENTS: &str = "connectAgents";
 
 /// The largest settings file read; the settings are a few short strings.
 const MAX_SETTINGS_FILE: u64 = 64 * 1024;
@@ -19,12 +23,7 @@ const MAX_SETTINGS_FILE: u64 = 64 * 1024;
 /// The agent settings saved in `dir`; the defaults when nothing is saved or the file can't be read,
 /// so neither the app nor the CLI fails over them. One bad value resets only itself.
 pub fn read_settings(dir: &Path) -> AgentSettings {
-    let Ok(file) = std::fs::File::open(dir.join(SETTINGS_FILE)) else { return AgentSettings::default() };
-    let mut text = String::new();
-    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
-        return AgentSettings::default();
-    }
-    let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(&text) else { return AgentSettings::default() };
+    let Some(saved) = read_saved(dir) else { return AgentSettings::default() };
     let mut settings = AgentSettings::default();
     for (key, value) in saved {
         let Ok(Value::Object(mut one)) = serde_json::to_value(&settings) else { continue };
@@ -36,6 +35,25 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
         }
     }
     settings
+}
+
+/// Whether Allow Agent Control is saved on in `dir` ([`CONNECT_AGENTS`]); off when nothing is
+/// saved or the file or the value can't be read.
+pub fn read_consent(dir: &Path) -> bool {
+    read_saved(dir).and_then(|saved| saved.get(CONNECT_AGENTS).and_then(Value::as_bool)).unwrap_or(false)
+}
+
+/// The saved settings object in `dir`, or `None`.
+fn read_saved(dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let file = std::fs::File::open(dir.join(SETTINGS_FILE)).ok()?;
+    let mut text = String::new();
+    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(saved)) => Some(saved),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

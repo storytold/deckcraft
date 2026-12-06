@@ -209,46 +209,62 @@ struct AgentsPart {
     /// The settings as the page edits them, under [`crate::agents::PAGE`].
     draft: craft::ui::patterns::preferences::SettingsDraft,
     /// The settings last applied.
-    saved: craft::automation::agents::AgentSettings,
+    saved: crate::agents::AgentPrefs,
     /// The settings when Preferences opened, which Cancel puts back.
-    opening: craft::automation::agents::AgentSettings,
+    opening: crate::agents::AgentPrefs,
     /// Applied and not yet saved by [`pump`].
-    applied: Option<craft::automation::agents::AgentSettings>,
+    applied: Option<crate::agents::AgentPrefs>,
     status: craft::automation::agents::AgentLinkStatus,
     mcp_flag: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AgentsPart {
-    fn new(settings: craft::automation::agents::AgentSettings, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
+    fn new(settings: crate::agents::AgentPrefs, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
         let mut part = Self { draft: Default::default(), saved: settings.clone(), opening: settings, applied: None, status, mcp_flag };
         part.reset();
         part
     }
 
-    /// The draft back to the settings last applied.
+    /// The draft's key of the page's Allow Agent Control.
+    fn allow_key() -> String {
+        format!("{}.allowAgentControl", crate::agents::PAGE)
+    }
+
+    /// The draft back to the settings last applied. Without the suite's `AI-MCP` flag the page's
+    /// Allow Agent Control is DeckCraft's own consent ([`crate::agents::AgentPrefs::connect_agents`]).
     fn reset(&mut self) {
-        self.draft.set(crate::agents::PAGE, &self.saved);
+        self.draft.set(crate::agents::PAGE, &self.saved.settings);
+        if !self.mcp_flag {
+            self.draft.set(&Self::allow_key(), &self.saved.connect_agents);
+        }
     }
 
     /// The settings the draft holds.
-    fn edited(&self) -> craft::automation::agents::AgentSettings {
-        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    fn edited(&self) -> crate::agents::AgentPrefs {
+        let mut settings: craft::automation::agents::AgentSettings =
+            self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.settings.clone());
+        let mut connect_agents = self.saved.connect_agents;
+        if !self.mcp_flag {
+            connect_agents = settings.allow_agent_control;
+            settings.allow_agent_control = self.saved.settings.allow_agent_control;
+        }
+        crate::agents::AgentPrefs { settings, connect_agents }
     }
 
-    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
-    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
-    /// says so, as DeckCraft had no agent settings before the switch. Returns whether the draft changed.
+    /// The page: the framework's Agents page over the draft. With the suite's `AI-MCP` flag the
+    /// ArtCraft Launcher's switch decides (the page has none of its own); without it the page shows
+    /// Allow Agent Control and Control Port, and Allow Agent Control lets agents into this window.
+    /// Returns whether the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
         if !self.mcp_flag {
             craft::ui::display::Text::new(tl!(
-                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
+                "With Allow Agent Control on, AI agents connected through deckcraft-cli mcp use this window. They open and save files only in the agent folders."
             ))
             .shade(craft::ui::display::Shade::Muted)
             .show(ui);
-            return false;
         }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(self.mcp_flag).show(ui).changed
     }
 }
 
@@ -257,7 +273,7 @@ impl AgentsPart {
 struct PreferencesOk {
     draft: PrefDraft,
     #[cfg(not(target_arch = "wasm32"))]
-    agents: Option<craft::automation::agents::AgentSettings>,
+    agents: Option<crate::agents::AgentPrefs>,
 }
 
 struct PreferencesDialog {
@@ -620,11 +636,12 @@ fn pump_agents(app: &mut SlideApp, host: &mut DialogHost) {
 /// Saves `settings` as the agent settings (`app.agents`), unless they are saved already; a refusal
 /// shows in the status bar.
 #[cfg(not(target_arch = "wasm32"))]
-fn save_agents(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) {
+fn save_agents(app: &mut SlideApp, settings: &crate::agents::AgentPrefs) {
     if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
         return;
     }
-    // Allow Agent Control belongs to the time before the launcher's switch; the page never sets it.
+    // The page's Allow Agent Control is DeckCraft's own consent (`connectAgents`); it never sets
+    // the framework's.
     let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     given.remove("allowAgentControl");
     if let Err(error) = crate::agents::command(app, &Value::Object(given)) {
@@ -654,8 +671,8 @@ mod agents_ok_tests {
         let mut h = harness(deckcraft_engine::Session::with_new(), crate::Services::default());
         let saved = Arc::new(Mutex::new(Vec::<AgentSettings>::new()));
         let into = saved.clone();
-        let save: crate::agents::SaveFn = Box::new(move |settings| {
-            into.lock().unwrap().push(settings.clone());
+        let save: crate::agents::SaveFn = Box::new(move |prefs| {
+            into.lock().unwrap().push(prefs.settings.clone());
             Ok(())
         });
         let agents = crate::agents::Agents::new(
@@ -675,13 +692,14 @@ mod agents_ok_tests {
         let edited = WindowDialogs::of(&ctx, &WindowKey::main()).with(|host| {
             let part = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_mut()).expect("the AI Integrations page is there");
             let mut edited = part.edited();
-            edited.when_app_closed = if edited.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
-            part.draft.set(crate::agents::PAGE, &edited);
+            edited.settings.when_app_closed =
+                if edited.settings.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
+            part.draft.set(crate::agents::PAGE, &edited.settings);
             assert!(host.confirm::<PreferencesDialog>(&ctx), "OK closes the dialog");
             edited
         });
         h.run_steps(1);
-        assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.when_app_closed), "the edit is saved");
+        assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.settings.when_app_closed), "the edit is saved");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

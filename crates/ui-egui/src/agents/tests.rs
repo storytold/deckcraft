@@ -50,8 +50,8 @@ fn window_with_agents(base: &Path, switch: AgentSwitch) -> (Harness, Arc<Mutex<V
     settings.write_root = s(base.join("out"));
     let saved = Arc::new(Mutex::new(Vec::new()));
     let into = saved.clone();
-    let save: super::SaveFn = Box::new(move |settings| {
-        into.lock().unwrap().push(settings.clone());
+    let save: super::SaveFn = Box::new(move |prefs| {
+        into.lock().unwrap().push(prefs.settings.clone());
         Ok(())
     });
     let agents = Agents::new(Some(base.join("settings")), "DeckCraft test".into(), switch, settings, save).with_default_folder(None);
@@ -144,6 +144,34 @@ fn with_the_switch_off_nothing_listens() {
     assert_eq!(harness.state().agents.as_ref().and_then(|a| a.status().port), None);
     assert!(!base.join("settings").join(CONNECTION_FILE).exists());
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// Without the suite's `AI-MCP` flag, Allow Agent Control (DeckCraft's own consent) lets agents
+// into the window through the same link plain `deckcraft-cli mcp` finds; off, nothing listens.
+#[test]
+fn without_the_flag_allow_agent_control_lets_agents_in() {
+    let base = folders("noflag");
+    let (mut harness, _) = window_with_agents(&base, AgentSwitch::fixed(false, false));
+    assert!(!base.join("settings").join(CONNECTION_FILE).exists(), "off by default");
+    let on = super::command(harness.state_mut(), &json!({"connectAgents": true})).unwrap();
+    assert_eq!(on["allowed"], true);
+    harness.run_steps(2);
+    let mut client = Some(agent_client(&base, &harness));
+    let inside = agent_request(&mut harness, &mut client, "app.open", json!({"path": s(base.join("in/a.deckcraft"))}));
+    assert!(inside.is_ok(), "{inside:?}");
+    let outside = agent_request(&mut harness, &mut client, "app.open", json!({"path": s(base.join("outside/b.deckcraft"))}));
+    assert!(outside.is_err(), "the agent folders still confine it: {outside:?}");
+    super::command(harness.state_mut(), &json!({"connectAgents": false})).unwrap();
+    harness.run_steps(2);
+    assert_eq!(harness.state().agents.as_ref().and_then(|a| a.status().port), None, "turned off, the link stops");
+    // With the flag the launcher's switch decides alone: the app's own consent doesn't count.
+    let flagged = folders("flagged");
+    let (mut harness, _) = window_with_agents(&flagged, AgentSwitch::fixed(true, false));
+    super::command(harness.state_mut(), &json!({"connectAgents": true})).unwrap();
+    harness.run_steps(2);
+    assert!(!flagged.join("settings").join(CONNECTION_FILE).exists());
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&flagged);
 }
 
 // `app.agents` saves the person's settings, refuses unknown keys, and refuses every change from a
