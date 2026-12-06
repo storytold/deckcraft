@@ -1,7 +1,7 @@
 //! Spell checking with Hunspell-format dictionaries (`xx_YY.aff` + `xx_YY.dic`).
 //!
 //! A subset of Hunspell: `SET` (UTF-8 and ISO-8859-1), `FLAG` (default, `long`, `num`, `UTF-8`),
-//! `PFX`/`SFX` with strip, conditions and cross products, continuation flags on affixes (one
+//! `AF` flag aliases, `PFX`/`SFX` with strip, conditions and cross products, continuation flags on affixes (one
 //! level: a suffix that allows a further suffix), `NEEDAFFIX`, `FORBIDDENWORD`, `NOSUGGEST`,
 //! `KEEPCASE`, `TRY`, `REP` and `WORDCHARS`. Compounding, `ICONV`/`OCONV` and morphology are not
 //! read; words they would accept are reported as misspelt.
@@ -162,6 +162,13 @@ impl Dictionary {
             })
             .unwrap_or(FlagMode::Char);
         let mut d = Dictionary { compound_min: 3, ..Dictionary::default() };
+        // `AF` flag aliases: with them, a flag field in the .dic and after an affix's `/` is the
+        // 1-based number of an alias line instead of the flags themselves (hu_HU uses them).
+        let mut aliases: Vec<Vec<Flag>> = Vec::new();
+        let flags = |s: &str, aliases: &[Vec<Flag>]| match s.parse::<usize>() {
+            Ok(n) if !aliases.is_empty() => aliases.get(n.wrapping_sub(1)).cloned().unwrap_or_default(),
+            _ => parse_flags(s, mode),
+        };
         let mut lines = aff.lines().map(|l| l.split('#').next().unwrap_or("")).peekable();
         while let Some(l) = lines.next() {
             let w: Vec<&str> = l.split_whitespace().collect();
@@ -180,6 +187,16 @@ impl Dictionary {
                 ["COMPOUNDPERMITFLAG", f, ..] => d.compound_permit = one_flag(Some(f), mode),
                 ["COMPOUNDMIN", n, ..] => d.compound_min = n.parse::<usize>().unwrap_or(3).max(1),
                 ["COMPOUNDWORDMAX", n, ..] => d.compound_max = n.parse().unwrap_or(0),
+                ["AF", n] if aliases.is_empty() && n.parse::<usize>().is_ok() => {
+                    for _ in 0..n.parse::<usize>().unwrap_or(0) {
+                        let Some(line) = lines.next() else { break };
+                        let r: Vec<&str> = line.split_whitespace().collect();
+                        aliases.push(match r.as_slice() {
+                            ["AF", f, ..] => parse_flags(f, mode),
+                            _ => vec![],
+                        });
+                    }
+                }
                 ["REP", n] => {
                     for _ in 0..n.parse::<usize>().unwrap_or(0) {
                         // The count is the file's claim: stop when the records run out.
@@ -199,7 +216,7 @@ impl Dictionary {
                         let r: Vec<&str> = line.split_whitespace().collect();
                         let [_, _, strip, add, rest @ ..] = r.as_slice() else { continue };
                         let (add, cont) = match add.split_once('/') {
-                            Some((a, c)) => (a, parse_flags(c, mode)),
+                            Some((a, c)) => (a, flags(c, &aliases)),
                             None => (*add, vec![]),
                         };
                         let a = Affix {
@@ -228,7 +245,7 @@ impl Dictionary {
                 continue;
             }
             let (word, flags) = match entry.split_once('/') {
-                Some((w, f)) if !w.is_empty() => (w, parse_flags(f, mode)),
+                Some((w, f)) if !w.is_empty() => (w, flags(f, &aliases)),
                 _ => (entry, vec![]),
             };
             d.words.entry(word.to_string()).or_default().push(flags);
@@ -1274,6 +1291,20 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.check("dogs"));
         let d = Dictionary::parse(b"SET ISO8859-1\n", b"1\ncaf\xe9\n");
         assert!(d.check("café"));
+    }
+
+    #[test]
+    fn af_aliases_stand_for_flags_in_the_dic_and_after_an_affix() {
+        // hu_HU writes every flag field as an alias number: `ház/2` means the flags of `AF` line 2.
+        let aff = "AF 2\nAF B\nAF AC\nSFX A Y 1\nSFX A 0 ban/1 .\nSFX B Y 1\nSFX B 0 i .\nSFX C Y 1\nSFX C 0 ak .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\nház/2\n".as_bytes());
+        for w in ["ház", "házban", "házak", "házbani"] {
+            assert!(d.check(w), "{w}");
+        }
+        // The number names an alias, not the flag `2`, and a number without a line has no flags.
+        let d = Dictionary::parse(format!("{aff}SFX 2 Y 1\nSFX 2 0 x .\n").as_bytes(), "2\nház/2\nkert/9\n".as_bytes());
+        assert!(!d.check("házx"));
+        assert!(d.check("kert") && !d.check("kertban"));
     }
 
     #[test]
