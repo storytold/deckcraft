@@ -52,7 +52,11 @@ pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
     if info.duration_ms == 0 && info.audio.as_ref().is_some_and(|a| a.decodable) && info.video.is_none() {
         // No length in the header (raw MP3 / ADTS without an index): add up the packet
         // lengths. This only demuxes, so a long file neither allocates its PCM nor stalls the caller.
-        if let Some(d) = crate::audio::demux_duration_ms(bytes, Container::sniff(bytes).name()) {
+        // Our MP4 parser can describe a track whose `stsz` claims a sample symphonia would read
+        // whole, so the tables are checked first here too.
+        let c = Container::sniff(bytes);
+        crate::mp4guard::check(c, bytes)?;
+        if let Some(d) = crate::audio::demux_duration_ms(bytes, c.name()) {
             info.duration_ms = d;
         }
     }
@@ -72,10 +76,8 @@ pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
     };
     if info.audio.is_none() && info.video.is_none() || info.audio.as_ref().is_some_and(|a| a.sample_rate == 0) {
         // Plain audio files (and anything our demuxers didn't describe): symphonia's probe.
-        // Symphonia opens an MP4 wherever its probe finds an `ftyp` (after leading ID3v2 tags too); other known containers (a WAV's audio bytes can spell an `ftyp`) skip the check.
-        if matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) && !crate::mp4guard::probe_fits(bytes) {
-            return Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()));
-        }
+        // Symphonia opens an MP4 wherever its probe finds an `ftyp` (after leading ID3v2 tags too).
+        crate::mp4guard::check(c, bytes)?;
         let (codec, rate, channels, frames) = std::panic::catch_unwind(|| crate::audio::probe_symphonia(bytes, c.name()))
             .ok()
             .flatten()

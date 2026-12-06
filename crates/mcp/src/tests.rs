@@ -272,6 +272,36 @@ fn export_tool_lists_pdf_and_its_options() {
 }
 
 #[test]
+fn export_tool_lists_txt_and_writes_crlf() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let export = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "export").unwrap().clone();
+    let props = &export["inputSchema"]["properties"];
+    let formats = props["format"]["enum"].as_array().unwrap();
+    for f in ["outline", "txt"] {
+        assert!(formats.iter().any(|x| x == f), "format {f}: {export}");
+    }
+    // What the schema lists is accepted: `txt` is the outline with CRLF line ends.
+    let dir = std::env::temp_dir().join(format!("deckcraft-mcp-txt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "add_slide", json!({"layout": "titleAndContent", "title": "Alpha heading", "body": "First body"}));
+    let path = dir.join("deck.txt");
+    tool(&mut s, "export", json!({"path": path.to_string_lossy(), "format": "txt"}));
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(text.contains("\r\n"), "txt must use CRLF: {text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF: {text:?}");
+    assert!(text.contains("Alpha heading"), "{text:?}");
+    // The outline reads back into the slides it was written from.
+    tool(&mut s, "open_presentation", json!({"path": path.to_string_lossy()}));
+    let reopened = tool(&mut s, "inspect_document", json!({}));
+    let titles: Vec<&str> = reopened["slides"].as_array().unwrap().iter().filter_map(|sl| sl["title"].as_str()).collect();
+    assert!(titles.contains(&"Alpha heading"), "{titles:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn export_rejects_unknown_format() {
     let mut s = Server::new(Box::new(Headless::new()));
     tool(&mut s, "new_presentation", json!({"theme": "Harbor"}));

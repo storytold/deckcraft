@@ -35,12 +35,7 @@ impl SlideApp {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
-                    let name = d
-                        .path
-                        .as_deref()
-                        .and_then(|path| std::path::Path::new(path).file_name())
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("{}.deckcraft", d.title()));
+                    let (name, _, _) = super::files::save_target(d.path.as_deref(), &d.title());
                     match self.save_document(uid) {
                         SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
                         SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
@@ -399,6 +394,16 @@ impl SlideApp {
         if fired.source == FireSource::Palette {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
+        // Ctrl+= and Ctrl+Shift+= are also Subscript and Superscript: the key formats while text or shapes are
+        // selected and zooms only with nothing to format. Buttons keep zooming.
+        let id = if id == "view.zoomIn"
+            && fired.source == FireSource::Key
+            && self.session.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty())
+        {
+            if fired.mods.shift || ctx.input(|i| i.modifiers.shift) { "format.superscript" } else { "format.subscript" }
+        } else {
+            id
+        };
         match id {
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
