@@ -1,29 +1,30 @@
 # MCP server
 
-`deckcraft-cli mcp` runs a Model Context Protocol server on stdio. Stdio request frames are limited to 16 MiB including the newline; oversized frames receive
-a JSON-RPC error and are drained so the next request can still be handled. Invalid UTF-8 frames
-receive a parse error.
+`deckcraft-cli mcp` runs a Model Context Protocol server on stdio. Stdio request frames are
+limited to 16 MiB including the newline; oversized frames receive a JSON-RPC error and are drained
+so the next request can still be handled. Invalid UTF-8 frames receive a parse error.
 
 ## Set up
 
-Build the CLI (the binary is `target/release/deckcraft-cli`; put it on your `PATH` or use its full
-path below):
+Install the CLI from the repository root:
 
 ```sh
-cargo build --release -p deckcraft-cli
+cargo install --path apps/deckcraft-cli --locked
 ```
 
-Register it with your agent tool as a stdio MCP server, with a folder the agent may read from and
-one it may write to:
-
-```sh
-deckcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
-```
+This puts `deckcraft-cli` in Cargo's bin folder (`~/.cargo/bin` unless `CARGO_HOME` or
+`--root` says otherwise). You don't run the server yourself: your MCP client starts it. Add it to
+the client's configuration as a stdio server, with the full path of the binary, a folder the agent
+may read from and one it may write to:
 
 ```json
-{"mcpServers": {"deckcraft": {"command": "deckcraft-cli",
+{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli",
   "args": ["mcp", "--automation-read-root", "/work/project", "--automation-write-root", "/work/project/out"]}}}
 ```
+
+On Windows the binary is `deckcraft-cli.exe`. Without installing, `cargo build --release -p
+deckcraft-cli` builds it as `target/release/deckcraft-cli`; give the client that file's full path
+instead.
 
 The server then opens files only inside the read root and saves and exports only inside the write
 root ([Confining file access](#confining-file-access)); both must be existing folders. With them,

@@ -159,12 +159,12 @@ same verbs:
 ```sh
 deckcraft-cli commands format.          # list commands
 deckcraft-cli run --sample --cmd 'slide.new={"layout":"titleOnly","title":"Hello"}' --save hello.deckcraft
-deckcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # MCP server over stdio, files confined to folders
-deckcraft-cli mcp --connect 7990 --control-token-file PATH   # drive an app started with --control (deprecated)
 ```
 
-To give an agent DeckCraft, register the `mcp` command with your agent tool as a stdio MCP server;
-[docs/mcp.md](docs/mcp.md) shows how.
+To give an agent DeckCraft, install the CLI with `cargo install --path apps/deckcraft-cli --locked`
+and add it to your MCP client's configuration as a stdio server: the command is the installed
+binary's full path, the arguments `mcp --automation-read-root DIR --automation-write-root DIR`, and
+the client starts it. [docs/mcp.md](docs/mcp.md) shows the configuration.
 
 ## Roadmap
 
