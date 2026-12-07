@@ -1084,6 +1084,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckcraft-collab-adapter"
+version = "0.15.0"
+dependencies = [
+ "deckcraft-engine",
+ "deckcraft-model",
+ "deckcraft-pptx",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "deckcraft-color"
 version = "0.15.0"
 dependencies = [
