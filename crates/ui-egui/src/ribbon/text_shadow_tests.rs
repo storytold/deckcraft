@@ -5,8 +5,9 @@
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeId;
 use deckcraft_model::text::{LevelStyle, RunProps};
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::states::fmt_state;
@@ -43,8 +44,11 @@ fn run_props(h: &Harness<'_, SlideApp>, id: ShapeId) -> RunProps {
     h.state().session.active().unwrap().shape(id).unwrap().text.clone().unwrap().paragraphs[0].runs[0].props.clone()
 }
 
+/// Whether the Text Shadow button is drawn pressed, checked against the `format.state` it is lit from.
 fn lit(h: &mut Harness<'_, SlideApp>) -> bool {
-    fmt_state(h.state_mut())["shadow"] == true
+    let pressed = h.get_by_role_and_label(Role::Button, "Text Shadow").accesskit_node().toggled() == Some(Toggled::True);
+    assert_eq!(pressed, fmt_state(h.state_mut())["shadow"] == true, "the button follows format.state");
+    pressed
 }
 
 #[test]
@@ -52,12 +56,12 @@ fn text_shadow_button_shows_and_toggles_an_inherited_shadow() {
     let (mut h, id) = shadowed_text_box();
     assert!(lit(&mut h), "the inherited shadow lights the button");
     assert!(run_props(&h, id).shadow.is_none());
-    h.get_by_label("Text Shadow").click();
-    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Text Shadow").click();
+    h.run_steps(3);
     assert!(!lit(&mut h), "one click turns the inherited shadow off");
     assert_eq!(run_props(&h, id).own_effects, Some(true));
-    h.get_by_label("Text Shadow").click();
-    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Text Shadow").click();
+    h.run_steps(3);
     assert!(lit(&mut h));
     assert!(run_props(&h, id).shadow.is_some(), "the second click sets the run's own shadow");
 }
