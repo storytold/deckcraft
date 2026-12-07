@@ -48,10 +48,15 @@ fn dark(app: &SlideApp) -> bool {
     app.ui.brightness == Brightness::Dark
 }
 
-fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
+fn try_request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) -> Value {
     let (request, _reply) = ControlRequest::new(method, params);
     let ctx = h.ctx.clone();
     let Reply::Done(answer) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} must reply") };
+    answer
+}
+
+fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
+    let answer = try_request(h, method, params);
     assert_eq!(answer["ok"], true, "{method}: {answer}");
 }
 
@@ -264,4 +269,101 @@ fn options_escape_on_start_screen_cancels_and_returns_to_home() {
     h.run_steps(2);
     assert_eq!(h.state().backstage.as_ref().map(|b| b.page), Some(Page::Home));
     assert_eq!(h.state().session.prefs.smart_guides, before, "Esc restores snapshot on start screen");
+}
+
+/// Switching to Arabic sets `RootEnv.direction` to RTL, and Cancel restores LTR.
+#[test]
+fn root_env_direction_tracks_arabic_rtl_and_restores_ltr_on_cancel() {
+    use craft::ui::runtime::env::{Direction, Env};
+
+    crate::i18n::use_fixture("ar", "@id\tlanguage.name\tالعربية\n\tCancel\tإلغاء الأمر\n");
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    assert_eq!(Env::of_root(&h.ctx).direction, Direction::Ltr);
+
+    open_options(&mut h);
+    request(&mut h, "ui.options", json!({ "fields": { "language": "ar" } }));
+    h.run_steps(3);
+    assert_eq!(Env::of_root(&h.ctx).direction, Direction::Rtl, "Arabic switches RootEnv.direction to RTL");
+
+    options_button(&h, "إلغاء الأمر").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.language, crate::i18n::AUTO);
+    assert_eq!(Env::of_root(&h.ctx).direction, Direction::Ltr, "Cancel restores RootEnv.direction to LTR");
+}
+
+/// Invalid `ui.options` requests (closed Options, unknown action, or out-of-range/overflowing `uiScale`)
+/// return an error without mutating any preferences.
+#[test]
+fn ui_options_errors_do_not_mutate_preferences_and_validate_ui_scale() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let before = crate::dialogs::preferences::of(h.state());
+
+    // Editing fields while Options is closed must fail without mutating preferences.
+    let closed_err = try_request(&mut h, "ui.options", json!({ "fields": { "smartGuides": !before.smart_guides } }));
+    assert_eq!(closed_err["ok"], false, "fields require Options to be open");
+    assert_eq!(crate::dialogs::preferences::of(h.state()), before);
+
+    open_options(&mut h);
+    // An invalid action combined with valid fields must fail before writing any field.
+    let bad_action =
+        try_request(&mut h, "ui.options", json!({ "fields": { "smartGuides": !before.smart_guides, "dark": !before.dark }, "action": "invalid" }));
+    assert_eq!(bad_action["ok"], false, "unknown action is rejected");
+    assert_eq!(crate::dialogs::preferences::of(h.state()), before, "rejected action leaves preferences untouched");
+
+    // Out-of-range and f32-overflowing `uiScale` values must be rejected without mutating other fields.
+    for bad_scale in [json!(0.1), json!(-1.0), json!(3.5), json!(1.0e308)] {
+        let reply = try_request(&mut h, "ui.options", json!({ "fields": { "smartGuides": !before.smart_guides, "uiScale": bad_scale } }));
+        assert_eq!(reply["ok"], false, "uiScale {bad_scale} must be rejected");
+        assert_eq!(crate::dialogs::preferences::of(h.state()), before, "rejected uiScale mutates nothing");
+    }
+
+    // Valid scale within `UI_SCALE_RANGE` succeeds.
+    request(&mut h, "ui.options", json!({ "fields": { "uiScale": 1.5 } }));
+    assert!((h.state().ui.ui_scale - 1.5).abs() < f32::EPSILON);
+    request(&mut h, "ui.options", json!({ "action": "cancel" }));
+    assert_eq!(crate::dialogs::preferences::of(h.state()), before);
+}
+
+/// Saving Options without touching AI Integrations must not overwrite external `app.agents` updates.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn options_save_does_not_overwrite_untouched_external_agents_update() {
+    use std::sync::{Arc, Mutex};
+
+    use craft::automation::agents::{AgentSettings, AgentSwitch, WhenAppClosed};
+
+    let base = std::env::temp_dir().join(format!("dc-ui-opts-agents-untouched-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("settings")).unwrap();
+    let mut h = harness(Session::with_new(), Services::default());
+    let saved = Arc::new(Mutex::new(Vec::<AgentSettings>::new()));
+    let into = saved.clone();
+    let save: crate::agents::SaveFn = Box::new(move |settings| {
+        into.lock().unwrap().push(settings.clone());
+        Ok(())
+    });
+    let agents = crate::agents::Agents::new(
+        Some(base.join("settings")),
+        "DeckCraft test".into(),
+        AgentSwitch::fixed(true, false),
+        AgentSettings::default(),
+        save,
+    )
+    .with_default_folder(None);
+    h.state_mut().with_agents(agents);
+    h.run_steps(2);
+
+    open_options(&mut h);
+    // Simulate an external update to `app.agents` while Options stays on General.
+    let updated = if AgentSettings::default().when_app_closed == WhenAppClosed::Headless { "launch" } else { "headless" };
+    crate::agents::command(h.state_mut(), &json!({ "whenAppClosed": updated })).unwrap();
+    let external_saved = crate::agents::page_state(h.state()).unwrap().0;
+    let count_before_save = saved.lock().unwrap().len();
+
+    options_button(&h, "Save").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(crate::agents::page_state(h.state()).unwrap().0, external_saved, "external agents update is preserved");
+    assert_eq!(saved.lock().unwrap().len(), count_before_save, "untouched agents draft triggers no overwrite");
+    let _ = std::fs::remove_dir_all(&base);
 }

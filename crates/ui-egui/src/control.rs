@@ -610,8 +610,35 @@ fn set_prefs(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
 }
 
 /// Automation control for the Backstage Options transaction (`open`, `fields`, `action`: save/cancel/reset).
+///
+/// Both `fields` and `action` require Options to be open (already on `Page::Options` or opened via
+/// `"open": true` in the same call). All inputs are validated before any state is mutated.
 fn handle_options(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
-    if params.get("open").and_then(Value::as_bool) == Some(true) {
+    let open_req = match params.get("open") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or("`open` must be a boolean")?),
+    };
+    let action = match params.get("action") {
+        None => None,
+        Some(v) => {
+            let name = v.as_str().ok_or("`action` must be a string")?;
+            if !matches!(name, "save" | "cancel" | "reset") {
+                return Err(format!("unknown Options action `{name}` (use `save`, `cancel`, or `reset`)"));
+            }
+            Some(name)
+        }
+    };
+    let already_open = app.backstage.as_ref().is_some_and(|bs| bs.page == crate::backstage::Page::Options);
+    let will_be_open = open_req == Some(true) || already_open;
+    if (params.get("fields").is_some() || action.is_some()) && !will_be_open {
+        return Err("Options is not open".into());
+    }
+    let parsed_draft = match params.get("fields") {
+        Some(fields) => Some(parse_option_fields(app, fields)?),
+        None => None,
+    };
+
+    if open_req == Some(true) {
         let _ = app.run("app.preferences", json!({}));
     }
     if let Some(mut bs) = app.backstage.take() {
@@ -620,10 +647,10 @@ fn handle_options(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Re
         }
         app.backstage = Some(bs);
     }
-    if let Some(fields) = params.get("fields") {
-        apply_option_fields(app, fields)?;
+    if let Some(draft) = parsed_draft {
+        crate::dialogs::preferences::write(app, &draft);
     }
-    if let Some(action) = params.get("action").and_then(Value::as_str) {
+    if let Some(action) = action {
         run_options_action(app, action)?;
     }
     ctx.request_repaint();
@@ -632,7 +659,7 @@ fn handle_options(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Re
     Ok(json!({ "open": open, "fields": fields }))
 }
 
-fn apply_option_fields(app: &mut SlideApp, fields: &Value) -> Result<(), String> {
+fn parse_option_fields(app: &SlideApp, fields: &Value) -> Result<crate::dialogs::preferences::PrefDraft, String> {
     let Some(map) = fields.as_object() else {
         return Err("`fields` must be an object".into());
     };
@@ -645,9 +672,15 @@ fn apply_option_fields(app: &mut SlideApp, fields: &Value) -> Result<(), String>
             value.clone()
         };
         craft::ui::dialog::set_serde_field(&mut draft, field, value)?;
+        if field == "uiScale" {
+            let min = f64::from(*crate::state::UI_SCALE_RANGE.start());
+            let max = f64::from(*crate::state::UI_SCALE_RANGE.end());
+            if !draft.ui_scale.is_finite() || !(min..=max).contains(&draft.ui_scale) {
+                return Err(format!("`uiScale` must be a finite number between {min} and {max}"));
+            }
+        }
     }
-    crate::dialogs::preferences::write(app, &draft);
-    Ok(())
+    Ok(draft)
 }
 
 fn run_options_action(app: &mut SlideApp, action: &str) -> Result<(), String> {

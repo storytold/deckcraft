@@ -204,6 +204,11 @@ pub fn is_rtl(lang: Lang) -> bool {
     lang.i18n().rtl(lang.lang)
 }
 
+/// The interface layout direction for `lang` (`Rtl` for Arabic, `Ltr` otherwise).
+pub fn direction(lang: Lang) -> craft_i18n::Direction {
+    if is_rtl(lang) { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr }
+}
+
 /// Does `lang` have a translation for this string? (English never does: it is the source.)
 pub fn has(lang: Lang, s: &str) -> bool {
     lang.i18n().get(lang.lang, "", s).is_some()

@@ -263,6 +263,8 @@ impl Backstage {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     self.options.agents_opening = None;
+                    self.options.agents_dirty = false;
+                    self.options.agents_touched = false;
                 }
             } else if self.page == Page::Options {
                 self.options.opened_from_command = false;
@@ -374,6 +376,10 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             match act(app, nav, bs.page) {
                 Some(page) => out.page = Some(page),
                 None => out.close = true,
+            }
+            let leaves_options = bs.page == Page::Options && (out.close || out.page.is_some_and(|p| p != Page::Options) || app.docs_key() != bs.docs);
+            if leaves_options {
+                bs.options.cancel(app);
             }
         }
         Some(BackstageEvent::Back) => {

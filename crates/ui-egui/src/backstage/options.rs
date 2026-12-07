@@ -76,6 +76,12 @@ pub struct OptionsState {
     pub(crate) agents_draft: craft::ui::patterns::preferences::SettingsDraft,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agents_saved: Option<craft::automation::agents::AgentSettings>,
+    /// Whether the agents draft currently holds an unpersisted user edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agents_dirty: bool,
+    /// Whether the user edited AI Integrations during this Options session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agents_touched: bool,
 }
 
 impl OptionsState {
@@ -93,6 +99,8 @@ impl OptionsState {
             self.agents_opening = Some(settings.clone());
             self.agents_saved = Some(settings.clone());
             self.agents_draft.set(crate::agents::PAGE, &settings);
+            self.agents_dirty = false;
+            self.agents_touched = false;
         }
     }
 
@@ -104,8 +112,14 @@ impl OptionsState {
             self.last_scale_written = opening.ui_scale as f32;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(opening) = self.agents_opening.take() {
-            let _ = save_agents_if_changed(app, &opening);
+        {
+            let touched = std::mem::take(&mut self.agents_touched);
+            self.agents_dirty = false;
+            if let Some(opening) = self.agents_opening.take()
+                && touched
+            {
+                let _ = save_agents_if_changed(app, &opening);
+            }
             self.agents_saved = None;
         }
     }
@@ -113,13 +127,15 @@ impl OptionsState {
     /// Commits current edits and clears the pending transaction. Returns `false` if saving agents failed.
     pub(crate) fn save(&mut self, app: &mut SlideApp) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((persisted, _, _)) = crate::agents::page_state(app)
+        if self.agents_dirty
+            && let Some((persisted, _, _)) = crate::agents::page_state(app)
             && let Some(edited) = self.agents_draft.get::<craft::automation::agents::AgentSettings>(crate::agents::PAGE)
             && edited != persisted
             && !save_agents_if_changed(app, &edited)
         {
             self.agents_saved = Some(persisted.clone());
             self.agents_draft.set(crate::agents::PAGE, &persisted);
+            self.agents_dirty = false;
             return false;
         }
         self.opening = None;
@@ -128,7 +144,12 @@ impl OptionsState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.agents_opening = None;
+            self.agents_dirty = false;
+            self.agents_touched = false;
             self.agents_saved = crate::agents::page_state(app).map(|(settings, _, _)| settings);
+            if let Some(persisted) = &self.agents_saved {
+                self.agents_draft.set(crate::agents::PAGE, persisted);
+            }
         }
         true
     }
@@ -341,7 +362,9 @@ fn show_agents(app: &mut SlideApp, ui: &mut Ui, state: &mut OptionsState) {
     };
     if state.agents_saved.as_ref() != Some(&settings) {
         state.agents_saved = Some(settings.clone());
-        state.agents_draft.set(crate::agents::PAGE, &settings);
+        if !state.agents_dirty {
+            state.agents_draft.set(crate::agents::PAGE, &settings);
+        }
     }
     if !mcp_flag {
         Text::new(tl!(
@@ -353,9 +376,16 @@ fn show_agents(app: &mut SlideApp, ui: &mut Ui, state: &mut OptionsState) {
     }
     if craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut state.agents_draft, &status).mcp_flag(true).show(ui).changed
         && let Some(edited) = state.agents_draft.get::<craft::automation::agents::AgentSettings>(crate::agents::PAGE)
-        && !save_agents_if_changed(app, &edited)
     {
-        state.agents_draft.set(crate::agents::PAGE, &settings);
+        state.agents_dirty = true;
+        state.agents_touched = true;
+        if save_agents_if_changed(app, &edited) {
+            state.agents_saved = Some(edited);
+            state.agents_dirty = false;
+        } else {
+            state.agents_draft.set(crate::agents::PAGE, &settings);
+            state.agents_dirty = false;
+        }
     }
 }
 

@@ -127,6 +127,9 @@ impl Default for UiState {
 /// The editor's zoom range (1 = 100 %).
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.1..=4.0;
 
+/// The interface scale range allowed by settings sanitization and automation (`1.0` = 100 %).
+pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
 const ZOOM_RUNGS: &[f64] = &[0.1, 0.25, 0.33, 0.5, 0.66, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// The editor's zoom policy, with 100 % expressed in the current display's device pixels.
@@ -149,7 +152,7 @@ impl UiState {
         let within = |v: f32, lo: f32, hi: f32, default: f32| if v.is_finite() { v.clamp(lo, hi) } else { default };
         self.zoom = self.zoom.filter(|z| z.is_finite() && *z > 0.0).map(|z| z.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()));
         self.sorter_zoom = within(self.sorter_zoom, 0.5, 3.0, d.sorter_zoom);
-        self.ui_scale = within(self.ui_scale, 0.5, 3.0, d.ui_scale);
+        self.ui_scale = within(self.ui_scale, *UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end(), d.ui_scale);
         self.notes_height = within(self.notes_height, 0.0, 2000.0, d.notes_height);
         self.thumbs_width = within(self.thumbs_width, 60.0, 1000.0, d.thumbs_width);
         self.pane_width = within(self.pane_width, 240.0, 520.0, d.pane_width);
