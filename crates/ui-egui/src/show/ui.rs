@@ -539,6 +539,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         app.media.stop_owned(crate::media::Owner::Show);
         // The caption belongs to this show: end the stream and take the text away with it.
         app.subtitles.stop();
+        app.session.subtitle_status = app.subtitles.status();
         app.subtitles.caption = None;
         if show.rehearse {
             show.timings.push((show.state.slide, now - show.slide_start));
