@@ -4,6 +4,12 @@
 //! limits and logs, operators, matrices). Tiles and button pictures are rendered by the math
 //! engine itself.
 
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, ToggleButton};
+use craft::ui::contract::{Bind, Gap, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
+use craft::ui::layout_components::Stack;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::commands::{self, CommandRef};
 use deckcraft_engine::math_gallery::{BUILT_INS, STRUCTURES, SYMBOL_SETS, Template};
 use deckcraft_model::math::parse_linear;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -12,7 +18,8 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::icons::Icon;
 use crate::theme::{self, Tokens};
-use crate::widgets::{RIBBON_H, big_button_ex, group, rows, small_button, small_button_ex, split_menu};
+
+const RIBBON_H: f32 = 66.0;
 
 /// What each structure button shows.
 pub(crate) fn button_picture(id: &str) -> &'static str {
@@ -46,7 +53,7 @@ struct MathPreview<'a> {
 fn paint_math(app: &mut SlideApp, ui: &Ui, preview: MathPreview<'_>) {
     let MathPreview { rect: r, key, linear, nodes, display, points: pt } = preview;
     let nodes = nodes.unwrap_or_else(|| parse_linear(linear));
-    match app.textures.math_preview(ui.ctx(), key, &nodes, display, pt, r.size()) {
+    match app.math_atlas.preview(ui.ctx(), key, &nodes, display, pt, r.size()) {
         Some((tex, uv)) => {
             ui.painter().image(tex, r, uv, Tokens::get(ui.ctx()).text);
         }
@@ -108,7 +115,13 @@ fn math_menu_button(ui: &mut Ui, app: &mut SlideApp, picture: &str, label: &str,
         let x = r.center().x - (lw + if is_last { 8.0 } else { 0.0 }) / 2.0;
         ui.painter().text(pos2(x, y), Align2::LEFT_TOP, l, font.clone(), t.text);
         if is_last {
-            crate::widgets::chevron(ui.painter(), pos2(x + lw + 5.0, y + 6.5), 2.8, t.text_dim);
+            let cx = x + lw + 5.0;
+            let cy = y + 6.5;
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![pos2(cx - 2.8, cy - 1.4), pos2(cx + 2.8, cy - 1.4), pos2(cx, cy + 1.8)],
+                t.text_dim,
+                Stroke::NONE,
+            ));
         }
         y += 12.5;
     }
@@ -203,19 +216,17 @@ pub fn builtin_menu(ui: &mut Ui, app: &mut SlideApp) {
     }
 }
 
-/// Insert › Symbols › Equation: a split button (insert a new equation, or pick a ready-made one).
+/// Insert › Symbols › Equation: opens the built-in equation gallery or inserts a new equation.
 pub fn insert_button(app: &mut SlideApp, ui: &mut Ui) {
-    let en = super::enabled(app, "insert.equation");
-    let (main, arrow) = big_button_ex(ui, Icon::Equation, "Equation", en, true, false);
-    let main = main.on_hover_text(super::tip("insert.equation", "Equation"));
-    if main.clicked() {
-        let _ = app.run("insert.equation", json!({}));
-        app.ui.tab = "Equation".into();
-    }
-    if let Some(a) = arrow {
-        egui::Popup::menu(&a).show(|ui| builtin_menu(ui, app));
-    }
-    crate::qat::ribbon_menu(app, &main, Icon::Equation, "Equation", "insert.equation", &json!({}));
+    let en = commands::resolve(ui.ctx(), "insert.equation").enabled;
+    let out = Button::new(tl!("Equation"))
+        .icon(Icon::Equation.id())
+        .arrangement(Arrangement::Stacked)
+        .popup(PopupKind::Menu)
+        .enabled(en)
+        .tooltip(TooltipSpec::new(tl!("Insert Equation (Alt+=)")))
+        .show(ui);
+    egui::Popup::menu(&out.response).show(|ui| builtin_menu(ui, app));
 }
 
 /// The Symbols group: a strip of the current set's symbols, and a menu with every set.
@@ -312,89 +323,124 @@ fn symbol_tooltip(c: char, display: &str) -> String {
 }
 
 /// The Equation tab.
-pub fn show(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
+pub fn show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("equation.tools", tl!("Tools"), Icon::Equation.id().into()), |ui| {
         math_menu_button(ui, app, EQUATION_PICTURE, "Equation", builtin_menu);
-        rows(ui, |ui| {
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
             let latex = app.session.math_latex;
-            let en = super::enabled(app, "equation.inputFormat");
-            if small_button(ui, Icon::Equation, "Unicode", en, !latex).on_hover_text("Type equations in the linear format (UnicodeMath)").clicked() {
+            let en = commands::resolve(ui.ctx(), "equation.inputFormat").enabled;
+            if ToggleButton::new(tl!("Unicode"), Bind::given(!latex))
+                .icon(Icon::Equation.id())
+                .enabled(en)
+                .tooltip(TooltipSpec::new(tl!("Type equations in the linear format (UnicodeMath)")))
+                .show(ui)
+                .response
+                .clicked()
+            {
                 let _ = app.run("equation.inputFormat", json!({"format": "unicode"}));
             }
-            if small_button(ui, Icon::InkToMath, "LaTeX", en, latex).on_hover_text("Type equations in LaTeX").clicked() {
+            if ToggleButton::new(tl!("LaTeX"), Bind::given(latex))
+                .icon(Icon::InkToMath.id())
+                .enabled(en)
+                .tooltip(TooltipSpec::new(tl!("Type equations in LaTeX")))
+                .show(ui)
+                .response
+                .clicked()
+            {
                 let _ = app.run("equation.inputFormat", json!({"format": "latex"}));
             }
-            let conv_en = super::enabled(app, "equation.convert");
-            let (main, arrow) = small_button_ex(ui, Icon::ResetSlide, "Convert", conv_en, false, true);
-            let main = main.on_hover_text("Convert between built-up and linear form");
-            if let Some(a) = arrow {
-                split_menu(&main, &a, |ui| {
-                    for (label, to, all) in [
-                        ("Current - Professional", "professional", false),
-                        ("Current - Linear", "linear", false),
-                        ("All - Professional", "professional", true),
-                        ("All - Linear", "linear", true),
-                    ] {
-                        if ui.button(label).clicked() {
-                            let _ = app.run("equation.convert", json!({"to": to, "all": all}));
-                            ui.close();
-                        }
-                    }
-                });
-            }
+            let conv_en = commands::resolve(ui.ctx(), "equation.convert").enabled;
+            let conv = Button::new(tl!("Convert"))
+                .icon(Icon::ResetSlide.id())
+                .popup(PopupKind::Menu)
+                .enabled(conv_en)
+                .tooltip(TooltipSpec::new(tl!("Convert between built-up and linear form")))
+                .show(ui);
+            Menu::new("Convert equation").opened_by(&conv.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, to, all) in [
+                    ("Current - Professional", "professional", false),
+                    ("Current - Linear", "linear", false),
+                    ("All - Professional", "professional", true),
+                    ("All - Linear", "linear", true),
+                ] {
+                    MenuItem::command(CommandRef::with_params("equation.convert", json!({"to": to, "all": all}))).label(tl!(label)).show(ui);
+                }
+            });
         });
-        rows(ui, |ui| {
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
             let normal = app.session.math_normal_text;
-            let en = super::enabled(app, "equation.normalText");
-            if small_button(ui, Icon::ChangeCase, "Normal Text", en, normal).on_hover_text("Type normal (non-math) text in the equation").clicked() {
+            let en = commands::resolve(ui.ctx(), "equation.normalText").enabled;
+            if ToggleButton::new(tl!("Normal Text"), Bind::given(normal))
+                .icon(Icon::ChangeCase.id())
+                .enabled(en)
+                .tooltip(TooltipSpec::new(tl!("Type normal (non-math) text in the equation")))
+                .show(ui)
+                .response
+                .clicked()
+            {
                 let _ = app.run("equation.normalText", json!({}));
             }
         });
     });
-    group(ui, |ui| symbols(ui, app));
-    group(ui, |ui| {
+    row.group(RibbonGroup::new("equation.symbols", tl!("Symbols"), Icon::Symbol.id().into()), |ui| symbols(ui, app));
+    row.group(RibbonGroup::new("equation.structures", tl!("Structures"), Icon::Equation.id().into()), |ui| {
         for g in STRUCTURES {
             let id = g.id;
             math_menu_button(ui, app, button_picture(id), g.label, |ui, app| structure_menu(ui, app, id));
         }
     });
-    group(ui, |ui| {
-        rows(ui, |ui| {
+    row.group(RibbonGroup::new("equation.format", tl!("Layout"), Icon::AlignCenter.id().into()), |ui| {
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
             let info = app.session.execute("equation.get", &json!({})).ok();
             let display = info.as_ref().and_then(|v| v.get("display")).and_then(|v| v.as_bool()).unwrap_or(false);
-            let numbered = info.as_ref().and_then(|v| v.get("linear")).and_then(|v| v.as_str()).is_some_and(|l| l.contains('#'));
-            let en_disp = super::enabled(app, "equation.display");
-            if small_button(ui, Icon::AlignCenter, "Display", en_disp, display).on_hover_text("Show the equation on a line of its own").clicked() {
+            let numbered = info.as_ref().and_then(|v| v.get("numbered")).and_then(|v| v.as_bool()).unwrap_or(false);
+            let en_disp = commands::resolve(ui.ctx(), "equation.display").enabled;
+            if ToggleButton::new(tl!("Display"), Bind::given(display))
+                .icon(Icon::AlignCenter.id())
+                .enabled(en_disp)
+                .tooltip(TooltipSpec::new(tl!("Show the equation on a line of its own")))
+                .show(ui)
+                .response
+                .clicked()
+            {
                 let _ = app.run("equation.display", json!({"value": true}));
             }
-            if small_button(ui, Icon::AlignLeft, "Inline", en_disp, !display).on_hover_text("Show the equation in the line of text").clicked() {
+            if ToggleButton::new(tl!("Inline"), Bind::given(!display))
+                .icon(Icon::AlignLeft.id())
+                .enabled(en_disp)
+                .tooltip(TooltipSpec::new(tl!("Show the equation in the line of text")))
+                .show(ui)
+                .response
+                .clicked()
+            {
                 let _ = app.run("equation.display", json!({"value": false}));
             }
-            let en_num = super::enabled(app, "equation.number");
-            if small_button(ui, Icon::Numbering, "Number", en_num, numbered)
-                .on_hover_text("Number the equation; the number sits at the right margin (or type # then the number)")
+            let en_num = commands::resolve(ui.ctx(), "equation.number").enabled;
+            if ToggleButton::new(tl!("Number"), Bind::given(numbered))
+                .icon(Icon::Numbering.id())
+                .enabled(en_num)
+                .tooltip(TooltipSpec::new(tl!("Number the equation; the number sits at the right margin (or type # then the number)")))
+                .show(ui)
+                .response
                 .clicked()
             {
                 let _ = app.run("equation.number", json!({}));
             }
         });
-        rows(ui, |ui| {
-            let en_jc = super::enabled(app, "equation.justify");
-            let (main, arrow) = small_button_ex(ui, Icon::Justify, "Justification", en_jc, false, true);
-            let main = main.on_hover_text("Justification of a display equation");
-            if let Some(a) = arrow {
-                split_menu(&main, &a, |ui| {
-                    for (label, jc) in [("Left", "left"), ("Right", "right"), ("Centered", "center"), ("Centered as Group", "centerGroup")] {
-                        if ui.button(label).clicked() {
-                            let _ = app.run("equation.justify", json!({"jc": jc}));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if ui.button("Close Equation").on_hover_text("Leave the equation (Esc)").clicked() {
-                let _ = app.run("equation.exit", json!({}));
-            }
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            let en_jc = commands::resolve(ui.ctx(), "equation.justify").enabled;
+            let jc_btn = Button::new(tl!("Justification"))
+                .icon(Icon::Justify.id())
+                .popup(PopupKind::Menu)
+                .enabled(en_jc)
+                .tooltip(TooltipSpec::new(tl!("Justification of a display equation")))
+                .show(ui);
+            Menu::new("Equation justification").opened_by(&jc_btn.response, Trigger::Click).show(ui, |ui, _| {
+                for (label, jc) in [("Left", "left"), ("Right", "right"), ("Centered", "center"), ("Centered as Group", "centerGroup")] {
+                    MenuItem::command(CommandRef::with_params("equation.justify", json!({"jc": jc}))).label(tl!(label)).show(ui);
+                }
+            });
+            Button::command("equation.exit").label(tl!("Close Equation")).tooltip(TooltipSpec::new(tl!("Leave the equation (Esc)"))).show(ui);
         });
     });
 }

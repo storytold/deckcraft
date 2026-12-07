@@ -34,7 +34,6 @@ use deckcraft_model::text::{Align, Anchor, AutoFit, BodyProps, Bullet, Caps, Par
 use deckcraft_model::{Fill, Shape};
 use unicode_segmentation::UnicodeSegmentation;
 
-mod autonum;
 mod breaking;
 mod layout;
 pub mod math;
@@ -43,11 +42,9 @@ mod shape;
 mod style;
 mod symbol;
 
-pub use autonum::autonum;
-#[cfg(test)]
-use autonum::chinese_num;
 #[cfg(test)]
 use breaking::{LINE_PITCH, break_opportunities, measure_str};
+pub use craft::text::lists::autonum;
 #[cfg(test)]
 pub(crate) use layout::LAYOUT_PASSES;
 pub use layout::layout;

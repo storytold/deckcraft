@@ -677,49 +677,96 @@ fn delete(s: &mut Session, back: bool) -> Result<Value> {
     result(s)
 }
 
+/// Converts UTF-8 byte counts around `pos` in the active math argument into unit counts.
+fn byte_counts_to_units(nodes: &Arg, pos: &MathPos, before_bytes: usize, after_bytes: usize) -> (usize, usize) {
+    let Some(arg) = me::arg_at(nodes, &pos.path) else {
+        return (before_bytes.min(MAX_EQUATION_DELETE_UNITS), after_bytes.min(MAX_EQUATION_DELETE_UNITS));
+    };
+    let mut unit_bytes: Vec<usize> = Vec::new();
+    for n in arg {
+        match n {
+            MNode::Run(r) => unit_bytes.extend(r.text.chars().map(char::len_utf8)),
+            _ => unit_bytes.push(1),
+        }
+    }
+    let off = pos.off.min(unit_bytes.len());
+    let mut b_units = 0usize;
+    let mut acc = 0usize;
+    for &b in unit_bytes[..off].iter().rev() {
+        if acc >= before_bytes || b_units >= MAX_EQUATION_DELETE_UNITS {
+            break;
+        }
+        acc = acc.saturating_add(b);
+        b_units += 1;
+    }
+    let mut a_units = 0usize;
+    let mut acc = 0usize;
+    for &b in &unit_bytes[off..] {
+        if acc >= after_bytes || a_units >= MAX_EQUATION_DELETE_UNITS {
+            break;
+        }
+        acc = acc.saturating_add(b);
+        a_units += 1;
+    }
+    (b_units, a_units)
+}
+
 fn delete_surrounding(s: &mut Session, v: &Value) -> Result<Value> {
     let m = current(s)?;
     let before = usize_param(v, "before").unwrap_or(usize::MAX);
     let after = usize_param(v, "after").unwrap_or(usize::MAX);
+    let bytes = bool_or(v, "bytes", false);
     if before.saturating_add(after) == 0 {
         return Err(bad("equation.deleteSurrounding", "nothing to delete"));
     }
-    if before > MAX_EQUATION_DELETE_UNITS || after > MAX_EQUATION_DELETE_UNITS {
+    if !bytes && (before > MAX_EQUATION_DELETE_UNITS || after > MAX_EQUATION_DELETE_UNITS) {
         return Err(bad("equation.deleteSurrounding", format!("at most {MAX_EQUATION_DELETE_UNITS} units on each side")));
+    }
+    if bytes && (before > MAX_EQUATION_DELETE_UNITS * 4 || after > MAX_EQUATION_DELETE_UNITS * 4) {
+        return Err(bad("equation.deleteSurrounding", format!("at most {} bytes on each side", MAX_EQUATION_DELETE_UNITS * 4)));
     }
     let mut nodes = nodes_of(s.doc()?, m.pos).ok_or_else(|| EngineError::Other("no equation there".into()))?;
     let mut pos = m.caret.clone();
-    for _ in 0..before {
+    let (before_units, after_units) = if bytes { byte_counts_to_units(&nodes, &pos, before, after) } else { (before, after) };
+    let mut deleted_before = 0usize;
+    let mut steps = 0usize;
+    let max_before_steps = before_units.saturating_add(64);
+    while deleted_before < before_units && steps < max_before_steps {
+        steps += 1;
         let prev_nodes = nodes.clone();
         let prev_pos = pos.clone();
         pos = me::delete_back(&mut nodes, &pos);
-        if nodes == prev_nodes {
-            return Err(EngineError::Other(if pos == prev_pos {
-                "the equation cannot delete that many units".into()
-            } else {
-                "the equation delete made no progress".into()
-            }));
+        if nodes != prev_nodes {
+            deleted_before += 1;
+        } else if pos == prev_pos {
+            break;
         }
     }
-    for _ in 0..after {
+    let mut deleted_after = 0usize;
+    let mut steps = 0usize;
+    let max_after_steps = after_units.saturating_add(64);
+    while deleted_after < after_units && steps < max_after_steps {
+        steps += 1;
         let prev_nodes = nodes.clone();
         let prev_pos = pos.clone();
         pos = me::delete_forward(&mut nodes, &pos);
-        if nodes == prev_nodes {
-            return Err(EngineError::Other(if pos == prev_pos {
-                "the equation cannot delete that many units".into()
-            } else {
-                "the equation delete made no progress".into()
-            }));
+        if nodes != prev_nodes {
+            deleted_after += 1;
+        } else if pos == prev_pos {
+            break;
         }
     }
-    with_eq(s, m.pos, |math, _| math.nodes = nodes)?;
-    if let Some(st) = s.active_mut()
+    let changed = deleted_before > 0 || deleted_after > 0;
+    if changed {
+        with_eq(s, m.pos, |math, _| math.nodes = nodes)?;
+    }
+    if (changed || pos != m.caret)
+        && let Some(st) = s.active_mut()
         && let Some(me_st) = st.selection.math.as_mut()
     {
         me_st.caret = pos;
     }
-    Ok(json!({"before": before, "after": after, "changed": true}))
+    Ok(json!({"before": deleted_before, "after": deleted_after, "deleted": deleted_before + deleted_after, "changed": changed}))
 }
 
 fn enter(s: &mut Session, _: &Value) -> Result<Value> {
@@ -783,32 +830,63 @@ fn convert_math(math: &mut Math, professional: bool, latex: bool) {
     }
 }
 
+/// Converts every equation run inside `body` between professional and linear form.
+fn convert_body(body: &mut TextBody, professional: bool, latex: bool) -> usize {
+    let mut count = 0usize;
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            if let RunKind::Math { omml, math, .. } = &mut r.kind {
+                if math.nodes.is_empty() && !r.text.is_empty() && !math.linear {
+                    math.nodes = parse_linear(&r.text);
+                }
+                convert_math(math, professional, latex);
+                r.text = if math.linear { plain(&math.nodes) } else { to_linear(&math.nodes) };
+                omml.clear();
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Recursively converts every equation run inside `shapes` (including groups and table cells).
+fn convert_shapes(shapes: &mut [deckcraft_model::Shape], professional: bool, latex: bool) -> usize {
+    let mut count = 0usize;
+    for sh in shapes {
+        if let Some(body) = sh.text.as_mut() {
+            count += convert_body(body, professional, latex);
+        }
+        match &mut sh.kind {
+            ShapeKind::Group { children, .. } => count += convert_shapes(children, professional, latex),
+            ShapeKind::Table(table) => {
+                for row in &mut table.rows {
+                    for cell in &mut row.cells {
+                        count += convert_body(&mut cell.text, professional, latex);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
 fn convert(s: &mut Session, v: &Value) -> Result<Value> {
     let professional = str_param(v, "to").map(|t| !t.eq_ignore_ascii_case("linear")).unwrap_or(true);
     let latex = s.math_latex;
     if bool_or(v, "all", false) {
-        let n = edit_text(s, |body, _| {
-            let mut count = 0usize;
-            for p in &mut body.paragraphs {
-                for r in &mut p.runs {
-                    if let RunKind::Math { omml, math, .. } = &mut r.kind {
-                        if math.nodes.is_empty() && !r.text.is_empty() && !math.linear {
-                            math.nodes = parse_linear(&r.text);
-                        }
-                        convert_math(math, professional, latex);
-                        r.text = if math.linear { plain(&math.nodes) } else { to_linear(&math.nodes) };
-                        omml.clear();
-                        count += 1;
-                    }
-                }
+        let mut n = 0usize;
+        s.edit(|doc, sel| {
+            for slide_arc in &mut doc.slides {
+                let slide = std::sync::Arc::make_mut(slide_arc);
+                n += convert_shapes(&mut slide.shapes, professional, latex);
+                n += convert_body(&mut slide.notes, professional, latex);
             }
-            count
+            if let Some(m) = sel.math.as_mut() {
+                m.caret = MathPos::default();
+            }
+            Ok(())
         })?;
-        if let Some(st) = s.active_mut()
-            && let Some(m) = st.selection.math.as_mut()
-        {
-            m.caret = MathPos::default();
-        }
         return Ok(json!({"converted": n}));
     }
     let at = {
@@ -884,9 +962,17 @@ fn number(s: &mut Session, v: &Value) -> Result<Value> {
         let numbered = matches!(math.nodes.as_slice(), [MNode::EqArr { rows }] if rows.iter().any(|r| has_number_mark(r)));
         let want = bool_param(v, "value").unwrap_or(!numbered);
         if want && !numbered {
-            let mut row = std::mem::take(&mut math.nodes);
-            row.push(MNode::Run(MRun::new("#")));
-            math.nodes = vec![MNode::EqArr { rows: vec![row] }];
+            if let [MNode::EqArr { rows }] = math.nodes.as_mut_slice() {
+                if let Some(last) = rows.last_mut() {
+                    last.push(MNode::Run(MRun::new("#")));
+                } else {
+                    rows.push(vec![MNode::Run(MRun::new("#"))]);
+                }
+            } else {
+                let mut row = std::mem::take(&mut math.nodes);
+                row.push(MNode::Run(MRun::new("#")));
+                math.nodes = vec![MNode::EqArr { rows: vec![row] }];
+            }
             *display = true;
             pos_reset = true;
         } else if !want && numbered {
@@ -942,7 +1028,7 @@ fn get(s: &mut Session, _: &Value) -> Result<Value> {
         "display": *display,
         "jc": math.jc,
         "linearForm": math.linear,
-        "numbered": matches!(math.nodes.as_slice(), [MNode::EqArr { rows }] if rows.iter().any(|r| has_number_mark(r))),
+        "numbered": matches!(nodes.as_slice(), [MNode::EqArr { rows }] if rows.iter().any(|r| has_number_mark(r))),
         "editing": st.selection.math.is_some(),
         "pos": st.selection.math.as_ref().map(|m| serde_json::to_value(&m.caret).unwrap_or(Value::Null)),
         "at": [at.0, at.1],
@@ -1140,10 +1226,14 @@ mod tests {
         s.execute("equation.convert", &json!({"to": "professional"})).unwrap();
         let val = s.execute("equation.get", &json!({})).unwrap();
         assert_eq!(val["linearForm"], false);
-        s.execute("equation.convert", &json!({"to": "linear", "scope": "all"})).unwrap();
+        let conv = s.execute("equation.convert", &json!({"to": "linear", "all": true})).unwrap();
+        assert_eq!(conv["converted"], 1);
         let val = s.execute("equation.get", &json!({})).unwrap();
         assert_eq!(val["linearForm"], true);
-        s.execute("equation.convert", &json!({"to": "professional", "scope": "all"})).unwrap();
+        let conv = s.execute("equation.convert", &json!({"to": "professional", "all": true})).unwrap();
+        assert_eq!(conv["converted"], 1);
+        let val = s.execute("equation.get", &json!({})).unwrap();
+        assert_eq!(val["linearForm"], false);
 
         // equation.structureActions and equation.structure
         let acts = s.execute("equation.structureActions", &json!({})).unwrap();
@@ -1322,5 +1412,47 @@ mod tests {
         assert!(st.selection.math.is_some());
         let t = st.selection.text.as_ref().unwrap();
         assert_eq!(t.anchor, t.caret);
+    }
+
+    #[test]
+    fn test_review_regressions() {
+        let mut s = Session::with_new();
+        // Slide 1: equation in shape 1
+        s.execute("insert.equation", &json!({"linear": "a/b", "edit": true})).unwrap();
+        // Slide 2: equation in another slide
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("insert.equation", &json!({"linear": "█(x=1@y=2)", "edit": true})).unwrap();
+
+        // Numbering an existing multi-row EqArr does not nest EqArr inside EqArr.
+        s.execute("equation.number", &json!({})).unwrap();
+        let m = s.doc().unwrap().selection.math.clone().unwrap();
+        let nodes = nodes_of(s.doc().unwrap(), m.pos).unwrap();
+        assert!(matches!(nodes.as_slice(), [MNode::EqArr { rows }] if rows.len() == 2 && !matches!(rows[0].as_slice(), [MNode::EqArr { .. }])));
+
+        // Convert all converts equations across every slide/shape, not only the active text body.
+        let conv = s.execute("equation.convert", &json!({"to": "linear", "all": true})).unwrap();
+        assert_eq!(conv["converted"], 2);
+        let slide0_linear = s.doc().unwrap().doc.slides[0]
+            .shapes
+            .iter()
+            .filter_map(|sh| sh.text.as_ref())
+            .flat_map(|b| &b.paragraphs)
+            .flat_map(|p| &p.runs)
+            .any(|r| matches!(&r.kind, RunKind::Math { math, .. } if math.linear));
+        assert!(slide0_linear);
+
+        // Byte-based deleteSurrounding deletes multi-byte UTF-8 symbols (`α` = 2 bytes) and keeps progress on boundaries.
+        s.execute("equation.exit", &json!({})).unwrap();
+        s.execute("insert.equation", &json!({"linear": "x+α", "edit": true})).unwrap();
+        let del = s.delete_surrounding(2, 0, true).unwrap();
+        assert_eq!(del["deleted"], 1);
+        let val = s.execute("equation.get", &json!({})).unwrap();
+        assert_eq!(val["linear"], "x+");
+
+        // Empty explicit text paste in math does not re-insert stale internal clipboard.
+        s.execute("edit.copy", &json!({})).unwrap();
+        let before = s.execute("equation.get", &json!({})).unwrap()["linear"].clone();
+        s.execute("edit.paste", &json!({"text": ""})).unwrap();
+        assert_eq!(s.execute("equation.get", &json!({})).unwrap()["linear"], before);
     }
 }

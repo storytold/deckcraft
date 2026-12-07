@@ -346,8 +346,14 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let in_math = s.doc()?.selection.math.is_some();
     if in_math {
         let ext_text = str_param(p, "text");
-        let is_external = ext_text.is_some_and(|t| t != s.clipboard.plain);
-        if !is_external && let Some(body) = &s.clipboard.text {
+        if ext_text == Some("") {
+            return ok();
+        }
+        let internal_math = match ext_text {
+            None => true,
+            Some(t) => !s.clipboard.plain.is_empty() && t == s.clipboard.plain,
+        };
+        if internal_math && let Some(body) = &s.clipboard.text {
             let math_nodes = body.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| match &r.kind {
                 deckcraft_model::text::RunKind::Math { math, .. } if !math.nodes.is_empty() => Some(math.nodes.clone()),
                 _ => None,
@@ -375,8 +381,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return paste_plain(s, t);
     }
-    let editing = s.doc()?.selection.text.is_some();
-    if editing {
+    let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
+    // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
+    if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
         if let Some(body) = s.clipboard.text.clone() {
             return super::text::paste_body(s, &body);
         }

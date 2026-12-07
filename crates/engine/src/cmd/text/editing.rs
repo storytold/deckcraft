@@ -76,7 +76,6 @@ fn typed(s: &Session, body: &TextBody, at: Pos, text: &str) -> String {
 }
 
 pub(crate) fn insert_text(s: &mut Session, text: &str, props: Option<RunProps>) -> Result<Value> {
-    let inherited = inherited_aligns_for_edit(s);
     let text = {
         let st = s.doc()?;
         match &st.selection.text {
@@ -87,11 +86,21 @@ pub(crate) fn insert_text(s: &mut Session, text: &str, props: Option<RunProps>) 
             None => text.to_string(),
         }
     };
-    let pos = edit_text(s, |body, t| {
+    let pos = replace_selection(s, &text, props)?;
+    autocorrect(s, text.chars().count() == 1)?;
+    // AutoCorrect can move the caret: a replaced word, or a list lead it removed.
+    let pos = s.doc()?.selection.text.as_ref().map_or(pos, |t| t.caret);
+    Ok(json!({"caret": [pos.0, pos.1]}))
+}
+
+/// Shares insertion styling and paragraph direction rules across typing, pasting and deletion.
+pub(super) fn replace_selection(s: &mut Session, text: &str, props: Option<RunProps>) -> Result<Pos> {
+    let inherited = inherited_aligns_for_edit(s);
+    edit_text(s, |body, t| {
         let (a, b) = t.ordered();
         let at = ed::delete(body, a, b);
         let props = props.clone().or_else(|| if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) });
-        let c = ed::insert(body, at, &text, props);
+        let c = ed::insert(body, at, text, props);
         t.anchor = c;
         t.caret = c;
         let last = body.paragraphs.len().saturating_sub(1);
@@ -101,11 +110,7 @@ pub(crate) fn insert_text(s: &mut Session, text: &str, props: Option<RunProps>) 
             }
         }
         c
-    })?;
-    autocorrect(s, text.chars().count() == 1)?;
-    // AutoCorrect can move the caret: a replaced word, or a list lead it removed.
-    let pos = s.doc()?.selection.text.as_ref().map_or(pos, |t| t.caret);
-    Ok(json!({"caret": [pos.0, pos.1]}))
+    })
 }
 
 /// Per outline level (0..=8), whether shape `id` on the current slide already resolves an

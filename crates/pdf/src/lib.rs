@@ -658,7 +658,10 @@ impl Exporter<'_> {
                             .collect();
                         (text.clone(), ranges)
                     } else if !text.is_empty() {
-                        let ranges = vec![0..text.len(); glyphs.len()];
+                        let mut ranges = vec![text.len()..text.len(); glyphs.len()];
+                        if let Some(first) = ranges.first_mut() {
+                            *first = 0..text.len();
+                        }
                         (text.clone(), ranges)
                     } else {
                         let cmap = self.cmap(face.get());
