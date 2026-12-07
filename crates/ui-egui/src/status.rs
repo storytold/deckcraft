@@ -91,7 +91,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     // On macOS the empty status bar moves the window, as the title bar does. egui gives a drag to the top widget that
     // senses one, so a surface over the whole bar would take the zoom slider's drag, and one under the bar is covered
     // by the bar's own widget. The surface is split into the stretches where no control lies instead.
-    if app.integrated_titlebar {
+    if app.inset_titlebar {
         // The surfaces of the last pass are in the widget table; they are not controls.
         let memory = ui.scope_id().with("statusdrags");
         let last: Vec<egui::Id> = ui.ctx().data(|d| d.get_temp(memory)).unwrap_or_default();
