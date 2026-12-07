@@ -99,6 +99,8 @@ pub(super) fn slide_media_bars(
 ) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
     crate::media::slide_media(doc, slide)
         .into_iter()
+        // A recorded Cameo plays as the picture it is: PowerPoint gives it no media bar.
+        .filter(|(id, ..)| !crate::media::is_recorded_cameo(doc, slide, *id))
         .map(|(id, x, clip)| {
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
             let bar = media_bar_rect(r, bar_height);
@@ -127,12 +129,34 @@ pub(super) fn media_bar_target(
     Some((*id, clip.clone(), *bar))
 }
 
-/// The media shape under the pointer on the shown slide.
-pub(super) fn media_hit(doc: &Presentation, slide: usize, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
-    crate::media::slide_media(doc, slide)
-        .into_iter()
-        .rev()
-        .find_map(|(id, x, clip)| (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip)))
+/// The media shape under the pointer on the shown slide: a media shape, or a recorded Cameo that
+/// waits for a click. `under` is this pass's hit test (`shapes_under_pointer`): a waiting Cameo
+/// takes the click only where it is the topmost shown shape, so a picture or a text box over it
+/// keeps its own click.
+pub(super) fn media_hit(show: &mut Show, doc: &Presentation, at: Point, under: Option<&Under>) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
+    let slide = show.state.slide;
+    for (id, x, clip) in crate::media::slide_media(doc, slide).into_iter().rev() {
+        // A click on an autoplaying recorded Cameo keeps advancing the show, as on any picture; one
+        // that waits for a click plays its recording.
+        let cameo = crate::media::is_recorded_cameo(doc, slide, id);
+        if !crate::media::click_plays(cameo, &clip) {
+            continue;
+        }
+        if !(at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h) {
+            continue;
+        }
+        if !cameo {
+            return Some((id, clip));
+        }
+        let Some(under) = under else { continue };
+        let Some((_, tl)) = &show.timeline else { continue };
+        let shown = |id: ShapeId| under.visible(id);
+        let top = show.state.top(doc, tl, &under.shapes, &shown);
+        if top.and_then(|i| under.shapes.get(i)).is_some_and(|h| h.id == id) {
+            return Some((id, clip));
+        }
+    }
+    None
 }
 
 /// What a click on the pointer's spot acts on.

@@ -27,7 +27,7 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let mut shapes = Vec::new();
     for (id, x, clip) in crate::media::slide_media(&d.doc, d.selection.slide) {
         if clip.video {
-            crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
+            crate::media::paint_clip(&mut shapes, &app.media, &d.doc, d.selection.slide, id, screen_rect(space, &x), &clip);
         }
     }
     space.paint_picture(ui.ctx(), shapes);
@@ -40,7 +40,12 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
         return;
     }
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    let media = crate::media::slide_media(&d.doc, d.selection.slide);
+    // A recorded Cameo plays in its picture frame but has no media bar of its own: it is edited
+    // through the Camera Format tab, not the media control bar.
+    let media: Vec<_> = crate::media::slide_media(&d.doc, d.selection.slide)
+        .into_iter()
+        .filter(|(id, ..)| !crate::media::is_recorded_cameo(&d.doc, d.selection.slide, *id))
+        .collect();
     let pick = media.iter().find(|(id, _, _)| d.selection.shapes.len() == 1 && d.selection.shapes[0] == *id).or_else(|| {
         media.iter().find(|(id, x, _)| {
             let r = screen_rect(space, x);

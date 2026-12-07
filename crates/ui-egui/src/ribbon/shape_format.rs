@@ -1,5 +1,5 @@
 use super::arrange::{arrange_group, size_group};
-use super::galleries::{apply_fill, apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
+use super::galleries::{apply_fill, apply_line_answer, cref_param, effects_menu, outline_menu, preset_gallery, quick_styles, shapes_gallery};
 use super::{Icon, SlideApp, Ui, json};
 use crate::panels::color_row::{color_menu, take_color_answer};
 use craft::behavior::{Selection, SelectionChange};
@@ -106,7 +106,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         Menu::new(crate::i18n::t_flat("Edit Shape")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
             MenuItem::heading(tl!("Change Shape")).show(ui);
-            if let Some(preset) = shapes_gallery(ui, cx) {
+            if let Some(preset) = preset_gallery(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset}));
             }
             Divider::horizontal().show(ui);

@@ -200,7 +200,7 @@ impl CanvasTool for ShowTool<'_> {
         // Canvas controls own their initiating presses before the background tool. Media shape
         // clicks are independent of the visibility of their playback controls.
         if self.on_slide()
-            && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at)
+            && let Some((id, _)) = media_hit(self.show, self.doc, at, self.under.as_ref())
         {
             self.show.media_cues.push((id, "pause".into()));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {

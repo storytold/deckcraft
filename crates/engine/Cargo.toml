@@ -35,6 +35,7 @@ chrono = { workspace = true }
 deckcraft-anim = { workspace = true }
 memory-stats = "1.2.0"
 zip = { workspace = true }
+web-time = { workspace = true }
 craft-metafile = { workspace = true, features = ["write"] }
 
 # The browser clock for comment timestamps (wasm has no std::time::SystemTime).
