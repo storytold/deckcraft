@@ -14,6 +14,9 @@ pub struct Platform {
     pub audio_out: Option<Box<dyn deckcraft_media::AudioOut>>,
     /// Microphone and camera devices supplied by the host for Record and Camera Format.
     pub services: crate::Services,
+    /// Camera-background segmentation: model state, install/download and the cached-matte
+    /// processor. The desktop app supplies the RTen service; the web build leaves it `None`.
+    pub matte: Option<Box<dyn deckcraft_matte::MatteService>>,
     /// The automation control channel.
     pub control: Option<craft::automation::control::ControlChannel>,
     /// The platform window frame policy.

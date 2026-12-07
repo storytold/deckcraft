@@ -83,6 +83,7 @@ pub fn start() {
                         intake: Some(intake),
                         audio_out: None,
                         services: Default::default(),
+                        matte: None,
                         control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
                         frame: Frame::Native,
                         at_exit: None,

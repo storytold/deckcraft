@@ -37,6 +37,8 @@ pub const TABLE: &[(&str, Class)] = &[
     // `media` (probe, decode, playback mixer) at L2. Containers, the Opus decoder and the video
     // decoders come from craft-libs (craft-media, craft-audio, craft-video).
     ("media", Class::Layer(2)),
+    // Camera-background manifest, pre/post-processing and compositing (pure, wasm-clean).
+    ("matte", Class::Layer(2)),
     ("color", Class::Layer(0)),
     ("model", Class::Layer(1)),
     ("fonts", Class::Layer(1)),
@@ -48,6 +50,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("ppt", Class::Layer(3)),
     ("pdf", Class::Layer(4)),
     ("engine", Class::Layer(5)),
+    // Camera-background inference (RTen). Native only, like the UI.
+    ("matte-rten", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),

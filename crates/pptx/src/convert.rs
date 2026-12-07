@@ -2116,6 +2116,33 @@ fn media_item_to(m: &deckcraft_model::MediaItem) -> craft_pptx::MediaItem {
     }
 }
 
+/// A Cameo's embedded SVG placeholder rides as `asvg:svgBlip`: PowerPoint keeps the camera's
+/// placeholder in the blip's extension list, so mark it for the writer. A linked SVG stays an
+/// ordinary `r:link` blip (`r:embed` may only name a part inside the package), and an ordinary
+/// picture keeps its direct embed — only a Cameo's own art changes shape.
+pub(crate) fn mark_cameo_svg(p: &deckcraft_model::Presentation, c: &mut craft_pptx::Presentation) {
+    for (slide, cslide) in p.slides.iter().zip(c.slides.iter_mut()) {
+        mark_cameo_svg_shapes(&slide.shapes, &mut std::sync::Arc::make_mut(cslide).shapes, p);
+    }
+}
+
+fn mark_cameo_svg_shapes(ds: &[deckcraft_model::Shape], cs: &mut [craft_pptx::Shape], p: &deckcraft_model::Presentation) {
+    for (d, s) in ds.iter().zip(cs.iter_mut()) {
+        if let (deckcraft_model::ShapeKind::Picture { fill }, craft_pptx::ShapeKind::Picture { fill: cf }) = (&d.kind, &mut s.kind)
+            && d.cameo.is_some()
+            && p.media(fill.media).is_some_and(|m| {
+                let picture = m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg");
+                picture && !(m.data.is_empty() && m.link.is_some())
+            })
+        {
+            cf.svg = Some(media_id_to(fill.media));
+        }
+        if let (deckcraft_model::ShapeKind::Group { children, .. }, craft_pptx::ShapeKind::Group { children: cc, .. }) = (&d.kind, &mut s.kind) {
+            mark_cameo_svg_shapes(children, cc, p);
+        }
+    }
+}
+
 pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Presentation {
     craft_pptx::Presentation {
         slide_size: p.slide_size,

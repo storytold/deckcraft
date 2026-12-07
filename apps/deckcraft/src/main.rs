@@ -113,7 +113,25 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
             .then(|| Box::new(camera::SystemCamera::default()) as Box<dyn deckcraft_media::camera::CameraIn>),
         ..Default::default()
     };
-    (Platform { install, host, settings, intake: None, audio_out: None, services, control: None, frame, at_exit }, panels)
+    (
+        Platform {
+            install,
+            host,
+            settings,
+            intake: None,
+            audio_out: None,
+            services,
+            // Camera backgrounds: discover the user-installed model (no network, no load until a
+            // frame asks for a matte). `DECKCRAFT_NO_MATTE` keeps the service out.
+            matte: std::env::var_os("DECKCRAFT_NO_MATTE")
+                .is_none()
+                .then(|| Box::new(deckcraft_matte_rten::Service::default()) as Box<dyn deckcraft_matte::MatteService>),
+            control: None,
+            frame,
+            at_exit,
+        },
+        panels,
+    )
 }
 
 /// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a
@@ -485,6 +503,16 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Control-channel and MCP calls run `cameo.backgroundPreview` on this session; the
+            // model the panel installs is the one it must use. `DECKCRAFT_NO_MATTE` keeps it out.
+            if std::env::var_os("DECKCRAFT_NO_MATTE").is_none() {
+                app.session.set_segmenter_loader(deckcraft_engine::SegmenterLoader {
+                    name: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_name),
+                    load: Box::new(|| {
+                        deckcraft_matte_rten::RtenSegmenter::load_installed().map(|s| Box::new(s) as Box<dyn deckcraft_matte::Segmenter>)
+                    }),
+                });
+            }
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));

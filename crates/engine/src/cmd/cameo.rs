@@ -120,7 +120,7 @@ mod tests {
     fn state_reports_what_the_host_last_saw() {
         let mut s = Session::with_new();
         assert_eq!(s.execute("cameo.preview.state", &json!({})).expect("state"), json!({"state": "off", "device": null}));
-        s.camera_status = deckcraft_media::camera::CameraStatus::Live;
+        s.camera_status = deckcraft_media::camera::CameraStatus::Live(Default::default());
         s.camera_device = Some("Integrated Camera".into());
         assert_eq!(s.execute("cameo.preview.state", &json!({})).expect("state"), json!({"state": "live", "device": "Integrated Camera"}));
     }
