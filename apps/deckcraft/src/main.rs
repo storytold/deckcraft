@@ -16,6 +16,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod agent_settings;
 mod app_dirs;
 mod audio;
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod build_flavor;
 mod display;
 mod launch_profile;
 mod nightly_session;
+mod platform_dir;
 mod process_identity;
 mod profile_root;
 
@@ -93,7 +95,8 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
         version: env!("CARGO_PKG_VERSION"),
     })
     .icon_png(ICON_128)
-    .files(Arc::new(service))
+    // An agent's request in the open window reaches only the agent folders, also through the window's own reads and writes.
+    .files(Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(service))))
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
@@ -116,6 +119,40 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
         },
         panels,
     )
+}
+
+/// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a
+/// `deckcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
+fn write_agent_settings(dir: &std::path::Path, settings: &craft::automation::agents::AgentSettings) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let partial = dir.join(format!("{}.{}.tmp", agent_settings::SETTINGS_FILE, std::process::id()));
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, dir.join(agent_settings::SETTINGS_FILE)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })
+}
+
+/// Agents in the open window (`deckcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
+/// names DeckCraft, the window serves agents on loopback and publishes the connection in its
+/// settings folder `dir`, where `deckcraft-cli mcp` finds it. A connection file a crashed run left
+/// is removed first. With `--control` (`launched`, the server it started, or `None` when it
+/// couldn't listen) that channel serves the whole run and the link stays off.
+fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, control: bool, launched: Option<&Listening>) -> deckcraft_ui_egui::agents::Agents {
+    use craft::automation::agents::{AgentSwitch, remove_stale_connection};
+    use deckcraft_ui_egui::agents::{Agents, LAUNCHER_APP_ID, SaveFn};
+    remove_stale_connection(&dir);
+    let switch = AgentSwitch::watch(LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let save_dir = dir.clone();
+    let save: SaveFn = Box::new(move |settings| {
+        write_agent_settings(&save_dir, settings).map_err(|e| format!("couldn't save the agent settings in {}: {e}", save_dir.display()))
+    });
+    let version = format!("DeckCraft {}", deckcraft_ui_egui::flavor::version());
+    let agents = Agents::new(Some(dir.clone()), version, switch, agent_settings::read_settings(&dir), save);
+    if control { agents.launched_with_control(launched.map(|l| l.addr.port())) } else { agents }
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
@@ -429,6 +466,7 @@ fn main() -> eframe::Result {
             } else {
                 app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
             };
+            let settings_location = settings.clone();
             let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
             platform.intake = Some(intake);
             // The output device clocks media; disabling audio leaves playback silent.
@@ -464,6 +502,10 @@ fn main() -> eframe::Result {
                         deckcraft_matte_rten::RtenSegmenter::load_installed().map(|s| Box::new(s) as Box<dyn deckcraft_matte::Segmenter>)
                     }),
                 });
+            }
+            // A nightly and a run without preferences let no agents into the window.
+            if !nightly && let Location::Dir(dir) = &settings_location {
+                app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
             }
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.

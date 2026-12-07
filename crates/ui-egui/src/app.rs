@@ -26,6 +26,7 @@ mod keys;
 mod playback;
 
 pub(crate) use commands::GRID_SPACING_RANGE;
+pub(crate) use control::AgentInput;
 pub(crate) use files::FileOperation;
 #[cfg(test)]
 pub(crate) use files::web_image_files;
@@ -140,6 +141,10 @@ impl SlideApp {
         let mut app = Self {
             host,
             control,
+            control_roots: None,
+            agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
             autosave: None,
             notices,
             palette_open: false,
@@ -323,6 +328,12 @@ impl SlideApp {
     /// Supplies commands and root values once before the frame's first input pass.
     /// Additional layout passes read that input and apply only their own events.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Commands the keys and clicks an agent queued fire here, held to its folders.
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.input_pass(ctx, raw));
+    }
+
+    fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
@@ -374,6 +385,11 @@ impl SlideApp {
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.logic_pass(ctx));
+    }
+
+    fn logic_pass(&mut self, ctx: &egui::Context) {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
@@ -385,7 +401,8 @@ impl SlideApp {
             updates_ui::tick(self, ctx);
             self.take_file_answers();
         }
-        self.autosave_if_due(ctx);
+        // AutoRecover writes the app's own folder, also while an agent's input is handled.
+        deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
@@ -399,6 +416,12 @@ impl SlideApp {
 
     /// Lays out the title, ribbon, status and document, or the one active full-window page.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
+        self.settle_agent_input(ui.ctx());
+    }
+
+    fn ui_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             return;

@@ -394,6 +394,16 @@ impl SlideApp {
         if fired.source == FireSource::Palette {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
+        // Ctrl+= and Ctrl+Shift+= are also Subscript and Superscript: the key formats while text or shapes are
+        // selected and zooms only with nothing to format. Buttons keep zooming.
+        let id = if id == "view.zoomIn"
+            && fired.source == FireSource::Key
+            && self.session.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty())
+        {
+            if fired.mods.shift || ctx.input(|i| i.modifiers.shift) { "format.superscript" } else { "format.subscript" }
+        } else {
+            id
+        };
         match id {
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
