@@ -98,6 +98,12 @@ Other file panels, including Save, retain main's shared host implementation. Par
 are unchanged. Earlier November native evidence predates this host migration and is not
 fresh evidence for the migrated implementation.
 
+Picture Corrections commit typed percentages on submission, not on each keystroke. Mixed
+picture selections show an empty mixed field; submitting a value applies it to every selected
+picture, even when it matches one picture's previous value. Resubmitting an unchanged value
+for a uniform selection does not add an undo step, including after fraction/percentage
+round trips introduce floating-point noise.
+
 ## Direct manipulation
 
 | Behaviour | PowerPoint | DeckCraft |
