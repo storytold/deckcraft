@@ -18,7 +18,7 @@ struct LineAction {
 /// Shift+Tab demote and promote, Backspace in an empty line removes it.
 pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let Some((gid, d)) = app.session.active().and_then(deckcraft_engine::cmd::smartart::selected) else {
-        Text::new("Select a Diagram graphic to edit its text.").show(ui);
+        Text::new(tl!("Select a Diagram graphic to edit its text.")).show(ui);
         return;
     };
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
@@ -29,14 +29,14 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             .sizing(Sizing::FillWidth)
             .gap(Gap::Tight)
             .show(ui, |ui, _| {
-                Text::new("Type your text here").shade(Shade::Muted).show(ui);
+                Text::new(tl!("Type your text here")).shade(Shade::Muted).show(ui);
                 let mut rows = Vec::with_capacity(d.nodes.len());
                 for (i, node) in d.nodes.iter().enumerate() {
                     let line = Row::new().indent(node.level).id_salt((gid.0, i)).show(ui, |ui, _| {
                         Text::new("•").show(ui);
-                        let mut field = TextField::new("Diagram text", Bind::given(node.text.clone()))
+                        let mut field = TextField::new(tl!("Diagram text"), Bind::given(node.text.clone()))
                             .id_salt((gid.0, i))
-                            .placeholder("Diagram text")
+                            .placeholder(tl!("Diagram text"))
                             .sizing(Sizing::FillWidth)
                             .submits()
                             .tab_reports()
@@ -60,8 +60,8 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
         let index = focused_row.unwrap_or(active_row).min(d.nodes.len().saturating_sub(1));
         let buttons = Row::new()
             .show(ui, |ui, _| {
-                let add = Button::new("+ Add").show(ui).clicked();
-                let remove = Button::new("Remove").show(ui).clicked();
+                let add = Button::new(tl!("+ Add")).show(ui).clicked();
+                let remove = Button::new(tl!("Remove")).show(ui).clicked();
                 if remove && !d.nodes.is_empty() {
                     Some(("smartArt.removeNode", index.saturating_sub(1)))
                 } else if add {
