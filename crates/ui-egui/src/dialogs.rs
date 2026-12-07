@@ -353,6 +353,9 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
                 Some(_) => return Err("fields must be an object".into()),
                 None => Vec::new(),
             };
+            if id == "subtitles" && !fields.is_empty() {
+                return Err("subtitles takes no fields".into());
+            }
             let opener = protocol_fields::opener(id, params.get("params").unwrap_or(&Value::Null), &mut fields);
             let opened = open_now(app, ctx, host, id, &opener)?;
             if let Some(opened) = opened {
