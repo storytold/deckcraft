@@ -205,7 +205,9 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
         // The window's close box keeps the settings: only Cancel undoes them.
         closed = true;
     }
-    close(app, cancel || closed);
+    if cancel || closed {
+        close(app, cancel);
+    }
 }
 
 /// Close the window; Cancel restores the settings it opened with, Close keeps them.
@@ -218,6 +220,7 @@ pub(super) fn close(app: &mut SlideApp, restore: bool) {
     }
     app.subtitles.dialog_baseline = None;
     app.subtitles.dialog_open = false;
+    app.dialogs.model_pick = None;
 }
 
 /// The model: what it is, what it costs, where it goes, and how to get it.

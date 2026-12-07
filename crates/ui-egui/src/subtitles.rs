@@ -89,6 +89,8 @@ pub struct Subtitles {
     pub dialog_open: bool,
     /// The settings the dialog opened with, so Cancel can put them back.
     pub dialog_baseline: Option<String>,
+    /// An explicit Check Again must show its own hash result, not the provider's earlier one.
+    explicit_check: bool,
 }
 
 impl Default for Subtitles {
@@ -111,6 +113,7 @@ impl Default for Subtitles {
             caption_cache: RefCell::new(CaptionCache::default()),
             dialog_open: false,
             dialog_baseline: None,
+            explicit_check: false,
         }
     }
 }
@@ -195,12 +198,14 @@ impl Subtitles {
         self.ensure_checked();
         let dir = if self.model_dir.as_os_str().is_empty() { self.install_dir.clone() } else { self.model_dir.clone() };
         self.verify_off_thread(dir);
+        self.explicit_check = true;
     }
 
     /// Report `dir` by presence now and run the full hash check on a worker thread; the result
     /// replaces [`Self::model`] when it arrives.
     fn verify_off_thread(&mut self, dir: PathBuf) {
         self.cancel_verification();
+        self.explicit_check = false;
         self.model = model::check_dir_files(&dir, &whisper_tiny());
         self.model_dir = dir.clone();
         self.checked = true;
@@ -257,12 +262,13 @@ impl Subtitles {
                 // A start that failed for a missing or damaged model is retried once the check
                 // says the model is now usable. A healthy running stream is not restarted: the
                 // check finishing must not drop the audio and reload the model mid-show.
-                if self.provider.is_none() {
+                if self.provider.is_none() && status.state == ModelState::Ready {
                     self.applied = None;
                 }
                 if let Some(handle) = job.handle.take() {
                     let _ = handle.join();
                 }
+                self.explicit_check = false;
             }
             Err(TryRecvError::Empty) => self.verify = Some(job),
             Err(TryRecvError::Disconnected) => {
@@ -513,7 +519,13 @@ impl Subtitles {
         if let Some(provider) = &self.provider {
             self.status = provider.status();
         }
-        if let Some(verified) = self.provider.as_ref().and_then(|provider| provider.model_status()) {
+        let provider_model = self.provider.as_ref().and_then(|provider| provider.model_status());
+        // A running provider keeps publishing the folder it loaded at start: ignore that status
+        // after the user adopts another folder, and while an explicit recheck is in flight.
+        let current = |status: &ModelStatus| status.dir.as_deref().map_or(true, |dir| dir == self.model_dir.as_path());
+        if !self.explicit_check
+            && let Some(verified) = provider_model.filter(current)
+        {
             // The provider hashed the files it loaded. A separate host check of the same folder
             // would read and hash 151 MB a second time on a cold show start.
             let same_dir = verified.dir.as_ref().is_some_and(|dir| self.verify.as_ref().is_some_and(|job| &job.dir == dir));
@@ -549,6 +561,12 @@ impl Subtitles {
     #[cfg(not(target_arch = "wasm32"))]
     fn start_native(&mut self, settings: &SubtitleSettings) -> Result<(), String> {
         let manifest = whisper_tiny();
+        // A caption turned on through the control interface can start before the ribbon or
+        // dialog has discovered a model. Presence-only discovery is cheap; the provider hashes
+        // the files it loads, so this adds no second full read.
+        if self.model_dir.as_os_str().is_empty() {
+            self.locate();
+        }
         let found = model::check_dir_files(&self.model_dir, &manifest);
         if found.state != ModelState::Ready {
             return Err(format!("{} ({})", found.summary(), self.model_dir.display()));

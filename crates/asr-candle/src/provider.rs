@@ -334,7 +334,10 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         }
         // The caller folds in the audio that arrived during the decode first: speech heard
         // meanwhile refreshes `last_voice`, so this only fires after a real pause.
-        if let Some(text) = finalize(&mut pending, last_voice) {
+        // Speech absorbed after the decode snapshot has not been transcribed yet: keep the
+        // pending line until the next decode covers that audio instead of clearing the ring.
+        let final_line = if voiced_since_final { None } else { finalize(&mut pending, last_voice) };
+        if let Some(text) = final_line {
             let _ = tx.send(Event::final_line(text));
             // The finalized speech is in the window: drop it, so the next partial covers only
             // what has been said since instead of sending the same line again.
