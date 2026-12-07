@@ -117,6 +117,7 @@ fn every_page_renders() {
         (Page::Print, "Print Hidden Slides"),
         (Page::Export, "Create PDF Document"),
         (Page::About, "Credits"),
+        (Page::Options, "Your name (comments)"),
     ];
     for (shown, marker) in checks {
         h.state_mut().run("app.backstage", json!({"page": shown.id()})).unwrap();
@@ -567,7 +568,7 @@ fn start_screen_ignores_document_shortcuts() {
         match command {
             "app.openDialog" => assert!(files.requests().iter().any(|request| request.kind == PickKind::Open)),
             "app.palette" => assert!(h.state().palette_open),
-            "app.preferences" => assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "preferences")),
+            "app.preferences" => assert_eq!(page(&h), Some(Page::Options)),
             "app.backstage" => assert!(navigation(&h).get_by_role_and_label(Role::Button, Page::Home.label()).is_focused()),
             _ => {
                 assert!(files.requests().is_empty());

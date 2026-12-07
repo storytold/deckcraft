@@ -32,7 +32,7 @@ mod insert_forms;
 mod language;
 mod paragraph;
 mod photo_album;
-/// Preferences drafts and their nested AutoCorrect transaction.
+/// Shared preferences snapshot/writer and AutoCorrect Options dialog.
 pub(crate) mod preferences;
 mod protocol_fields;
 mod replace_fonts;
@@ -93,11 +93,6 @@ pub(crate) struct DialogState {
     pub find: find::FindProgress,
     /// The document closing transaction.
     pub closing: Option<closing::Closing>,
-    /// Settings restored when Preferences closes with Cancel.
-    pub preferences_opening: Option<preferences::PrefDraft>,
-    /// The agent settings restored when Preferences closes with Cancel.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub agents_opening: Option<craft::automation::agents::AgentSettings>,
 }
 
 /// An opener's dialog key and seed parameters.
@@ -235,7 +230,6 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
         "quit" => closing::open(app, ctx, host, craft::quit::CloseScope::Quit),
         "close" => closing::open(app, ctx, host, craft::quit::CloseScope::Close),
         "about" => about::open(app, ctx, host, params),
-        "preferences" => preferences::open(app, ctx, host, params),
         "autocorrect" => preferences::open_autocorrect(app, ctx, host, params),
         _ => Err(format!("no dialog {id}")),
     }

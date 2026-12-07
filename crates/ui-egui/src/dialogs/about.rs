@@ -18,13 +18,13 @@ fn about_info() -> AboutInfo {
     )
     .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
     .community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
-    .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new("Source on GitHub", links::GITHUB)])
+    .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new(tl!("Source on GitHub"), links::GITHUB)])
     .built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
 }
 
 /// "Version X.Y.Z", with the build of [`build_version`].
 pub fn version_line() -> String {
-    format!("Version {}", build_version())
+    crate::i18n::fmt(tl!("Version {version}"), &[("version", &build_version())])
 }
 
 /// "X.Y.Z" plus, for release builds, the short commit and build date. The version comes from

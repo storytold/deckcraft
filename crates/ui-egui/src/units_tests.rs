@@ -166,15 +166,17 @@ fn a_slide_size_preset_gives_its_exact_size() {
 #[test]
 fn preferences_choose_the_units_and_cancel_puts_them_back() {
     let mut h = app_with_shape(Unit::Inches);
-    h.state_mut().open_dialog("preferences", serde_json::Value::Null);
+    h.state_mut().run("app.preferences", serde_json::Value::Null).unwrap();
     h.run_steps(3);
-    dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "units", "value": Unit::Centimeters}));
+    h.get_by_role_and_label(Role::ComboBox, "Measurement units").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Centimeters").click();
     h.run_steps(2);
     assert_eq!(h.state().session.prefs.units, Unit::Centimeters);
-    dialog_method(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(2);
     assert_eq!(h.state().session.prefs.units, Unit::Inches);
-    assert!(crate::dialogs::open_keys(&h.ctx).is_empty());
+    assert!(!h.state().backstage_open());
 }
 
 fn type_into(h: &mut Harness<'_, SlideApp>, name: &str, text: &str) {

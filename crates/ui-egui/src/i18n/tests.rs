@@ -65,13 +65,15 @@ fn the_language_setting_is_auto_or_an_offered_code() {
         assert_eq!(UiState { language: bad.into(), ..Default::default() }.sanitized().language, AUTO, "{bad:?}");
     }
     assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
-    // A code this build doesn't offer (German saved by a release, read by a build without the
-    // catalogs) is kept, and the interface follows the system meanwhile.
-    for kept in ["fr", "PT-br", "zh_Hans"] {
+    // A code this build doesn't offer (saved by a newer version) is kept, and the interface
+    // follows the system meanwhile.
+    for kept in ["ko", "nl-BE", "zh_Hans"] {
         let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
     }
+    assert_eq!(UiState { language: "PT-br".into(), ..Default::default() }.sanitized().language, "pt-BR");
+    assert_eq!(UiState { language: "zh-cn".into(), ..Default::default() }.sanitized().language, "zh-CN");
 }
 
 /// A Quick Access Toolbar label a caller supplies through `app.qat` is its own text: it stays as
@@ -121,7 +123,7 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "de"]);
+    assert_eq!(codes, ["en", "es", "pt-BR", "fr", "ar", "de", "it", "ja", "zh-CN"]);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -166,7 +168,7 @@ fn switching_to_german_translates_the_interface_and_back() {
     h.get_by_value("Slide 1 of 1");
 }
 
-/// Cancel in Preferences puts the language back, like the other settings there.
+/// Cancel in Options puts the language back, like the other settings there.
 #[test]
 fn preferences_cancel_restores_the_language() {
     use_fixture("de", DE);
@@ -177,25 +179,23 @@ fn preferences_cancel_restores_the_language() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
-    assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "Cancel closes Preferences");
+    assert!(!h.state().backstage_open(), "Cancel closes Options");
     assert_eq!(h.state().ui.language, AUTO);
 }
 
-/// The catalogs `build.rs` embedded parse without a problem. `build.rs` embeds every locale
-/// craft-i18n has a DeckCraft catalog for; one [`LANGUAGES`] doesn't list (yet) is embedded but
-/// not offered, so a new catalog there never fails a pin bump here.
-/// Skipped in a build without craft-i18n (`CRAFT_I18N_DIR`), which is English only.
+/// Arabic is detected as RTL, while LTR languages are not; all 9 built-in catalogs parse cleanly.
 #[test]
 fn embedded_catalogs_parse_cleanly() {
-    if CRAFT_I18N.is_empty() {
-        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
-        return;
-    }
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    let source = if CRAFT_I18N.is_empty() { BUILTIN_LOCALES } else { CRAFT_I18N };
+    let (i18n, problems) = I18n::new(source, &LANGUAGES);
     assert!(problems.is_empty(), "{problems:?}");
     let rows = i18n.check_all();
     assert!(rows.is_empty(), "{rows:#?}");
-    for (code, ..) in CRAFT_I18N {
+    assert!(is_rtl(Lang::from_code("ar").unwrap()), "Arabic is RTL");
+    assert!(!is_rtl(Lang::EN), "English is LTR");
+    assert!(!is_rtl(Lang::from_code("es").unwrap()), "Spanish is LTR");
+    assert!(!is_rtl(Lang::from_code("pt-BR").unwrap()), "Portuguese (Brazil) is LTR");
+    for (code, ..) in source {
         if !LANGUAGES.contains(code) {
             assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
             assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");

@@ -1,0 +1,158 @@
+# DeckCraft interface strings — Japanese (ja)
+@id	language.name	日本語
+@id	backstage.back	戻る
+@id	backstage.view	ファイルビュー
+@id	backstage.navigation	ファイルナビゲーション
+@id	status.slideCount	スライド {slide} / {count}
+@id	status.languageUnchecked	{language} (未チェック)
+
+	File	ファイル
+	Home	ホーム
+	New	新規
+	Open	開く
+	Info	情報
+	Save	上書き保存
+	Save As	名前を付けて保存
+	Print	印刷
+	Export	エクスポート
+	Close	閉じる
+	About	バージョン情報
+	Options	オプション
+	Preferences…	環境設定…
+	Preferences	環境設定
+
+	Light/Dark appearance	ライト/ダーク外観
+	Comments	コメント
+	Present	発表
+	Search commands	コマンドを検索
+	Command Palette	コマンドパレット
+	Remove from Quick Access Toolbar	クイック アクセス ツールバーから削除
+	Add to Quick Access Toolbar	クイック アクセス ツールバーに追加
+
+	Status Bar	ステータス バー
+	Slide Master	スライド マスター
+	Language	言語
+	Notes	ノート
+	Presentation Views	プレゼンテーションの表示
+	Normal	標準
+	Slide Sorter	スライド一覧
+	Reading View	閲覧表示
+	Slide Show	スライド ショー
+	Zoom Out	縮小
+	Zoom	ズーム
+	Zoom In	拡大
+	Zoom level	ズーム レベル
+	Fit slide to current window	スライドを現在のウィンドウに合わせる
+
+	Recent	最近使ったファイル
+	Blank Presentation	新しいプレゼンテーション
+	Search for themes and templates	テーマとテンプレートの検索
+	Search	検索
+	Browse	参照
+	Sample deck: Northern Lights	サンプル: オーロラ
+
+	Not saved yet	未保存
+	Copy path	パスのコピー
+	Open file location	ファイルの場所を開く
+	Properties	プロパティ
+	Title	タイトル
+	Subject	サブタイトル
+	Tags	タグ
+	Categories	分類
+	Company	会社名
+	Author	作成者
+	Size	サイズ
+	Slides	スライド
+	Hidden slides	非表示スライド
+	Location	場所
+	Save as type	ファイルの種類
+	Download	ダウンロード
+
+	Product Information	製品情報
+	DeckCraft	DeckCraft
+	Version {version}	バージョン {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	MIT OR Apache-2.0 ライセンスのオープンソース。Microsoft とは提携していません。
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	純粋な Rust でゼロから再構築されたプレゼンテーションとスライドショー。
+	An open-source, clean-room project. Not affiliated with Microsoft.	クリーンルーム方式のオープンソースプロジェクト。Microsoft とは提携していません。
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 ArtCraft チームおよび DeckCraft 貢献者
+	Credits	クレジット
+	The people and models who built DeckCraft.	DeckCraft を開発した人々とモデル。
+	Join our community on Discord	Discord コミュニティに参加
+	Source on GitHub	GitHub のソースコード
+	Appearance	外観
+	Light	ライト
+	Dark	ダーク
+
+	General	全般
+	Editing & Proofing	編集と文章校正
+	AI Integrations	AI 連携
+
+	User Information	ユーザー情報
+	Your name (comments)	名前 (コメント)
+	Used as the author name on new comments and document metadata.	新しいコメントやドキュメントメタデータの作成者名として使用されます。
+	Units & Grid	単位とグリッド
+	Measurement units	測定単位
+	Inches	インチ
+	Centimeters	センチメートル
+	Controls the units shown in rulers, the Format pane, and size dialogs.	ルーラー、書式ペイン、サイズダイアログに表示される単位を指定します。
+
+	Theme	テーマ
+	Dark appearance	ダーク外観
+	Synchronized with the appearance toggle in the title bar and About view.	タイトルバーおよびバージョン情報画面の外観切り替えと連動します。
+	Scaling	スケーリング
+	Interface size	インターフェースのサイズ
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	ツールバー、パネル、メニューの拡大率を調整します (既定値 1.00)。
+
+	Display Language	表示言語
+	Interface language	インターフェースの言語
+	System language	システム言語
+	Changes apply immediately across the interface without restarting.	変更は再起動せずにインターフェース全体へ即座に反映されます。
+	Active language	現在の言語
+	Text direction	文字方向
+	Left-to-right (LTR)	左から右 (LTR)
+	Right-to-left (RTL)	右から左 (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	OS ネイティブのメニューやダイアログは OS の言語設定に従う場合があります。
+
+	Guides & Snapping	ガイドとスナップ
+	Show smart guides	スマートガイドを表示する
+	Display alignment guides automatically when moving or resizing objects.	オブジェクトの移動やサイズ変更時に配置ガイドを自動的に表示します。
+	Snap objects to grid	オブジェクトをグリッドに合わせる
+	Align objects to the slide grid when dragging or resizing.	ドラッグやサイズ変更時にオブジェクトをスライドのグリッドに揃えます。
+	Typing & AutoCorrect	入力とオートコレクト
+	Replace straight quotes with smart quotes	直線引用符をスマート引用符に置換する
+	Automatically convert straight quotation marks into typographic quotes while typing.	入力時に直線引用符を自動的に体裁の良い引用符に変換します。
+	AutoCorrect as you type	入力中にオートコレクトを実行する
+	Automatically fix common spelling mistakes and symbols as you type.	入力中によくあるスペルミスや記号を自動的に修正します。
+	AutoCorrect Options…	オートコレクトのオプション…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	自動大文字変換、分数、箇条書き、ユーザー定義の置換を設定します。
+
+	Reset to defaults	既定値に戻す
+	Cancel	キャンセル
+	Save	保存
+	Done	完了
+	OK	OK
+	Apply	適用
+
+	AutoCorrect	オートコレクト
+	Correct TWo INitial CApitals	2文字目を小文字にする
+	Capitalize first letter of sentences	文の先頭文字を大文字にする
+	Capitalize names of days	曜日を大文字で始める
+	Correct accidental use of cAPS LOCK key	CapsLock キーの誤用を修正する
+	Replace fractions (1/2) with fraction characters (½)	分数 (1/2) を組み文字の分数 (½) に変更する
+	Ordinals (1st) with superscript	序数 (1st) を上付き文字にする
+	Automatic bulleted and numbered lists	箇条書きと段落番号を自動的に設定する
+	Replace text as you type	入力中に自動修正する
+	Replace	修正前
+	With	修正後
+	Add	追加
+	Replacements	置換リスト
+	Delete	削除
+
+	Insert	挿入
+	Draw	描画
+	Design	デザイン
+	Transitions	画面切り替え
+	Animations	アニメーション
+	Record	記録
+	Review	校閲
+	View	表示

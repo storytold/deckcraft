@@ -1,0 +1,158 @@
+# DeckCraft interface strings — German (de)
+@id	language.name	Deutsch
+@id	backstage.back	Zurück
+@id	backstage.view	Dateiansicht
+@id	backstage.navigation	Dateinavigation
+@id	status.slideCount	Folie {slide} von {count}
+@id	status.languageUnchecked	{language} (nicht geprüft)
+
+	File	Datei
+	Home	Start
+	New	Neu
+	Open	Öffnen
+	Info	Informationen
+	Save	Speichern
+	Save As	Speichern unter
+	Print	Drucken
+	Export	Exportieren
+	Close	Schließen
+	About	Über
+	Options	Optionen
+	Preferences…	Einstellungen…
+	Preferences	Einstellungen
+
+	Light/Dark appearance	Helles/Dunkles Erscheinungsbild
+	Comments	Kommentare
+	Present	Präsentieren
+	Search commands	Befehle suchen
+	Command Palette	Befehlspalette
+	Remove from Quick Access Toolbar	Aus Symbolleiste für den Schnellzugriff entfernen
+	Add to Quick Access Toolbar	Zur Symbolleiste für den Schnellzugriff hinzufügen
+
+	Status Bar	Statusleiste
+	Slide Master	Folienmaster
+	Language	Sprache
+	Notes	Notizen
+	Presentation Views	Präsentationsansichten
+	Normal	Normal
+	Slide Sorter	Foliensortierung
+	Reading View	Leseansicht
+	Slide Show	Bildschirmpräsentation
+	Zoom Out	Verkleinern
+	Zoom	Zoom
+	Zoom In	Vergrößern
+	Zoom level	Zoomstufe
+	Fit slide to current window	Folie an aktuelles Fenster anpassen
+
+	Recent	Zuletzt verwendet
+	Blank Presentation	Leere Präsentation
+	Search for themes and templates	Nach Designs und Vorlagen suchen
+	Search	Suchen
+	Browse	Durchsuchen
+	Sample deck: Northern Lights	Beispielpräsentation: Polarlichter
+
+	Not saved yet	Noch nicht gespeichert
+	Copy path	Pfad kopieren
+	Open file location	Dateispeicherort öffnen
+	Properties	Eigenschaften
+	Title	Titel
+	Subject	Betreff
+	Tags	Markierungen
+	Categories	Kategorien
+	Company	Firma
+	Author	Autor
+	Size	Größe
+	Slides	Folien
+	Hidden slides	Ausgeblendete Folien
+	Location	Speicherort
+	Save as type	Dateityp
+	Download	Herunterladen
+
+	Product Information	Produktinformationen
+	DeckCraft	DeckCraft
+	Version {version}	Version {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	Open Source unter MIT OR Apache-2.0. Nicht mit Microsoft verbunden.
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	Präsentationen und Diashows, von Grund auf in reinem Rust neu entwickelt.
+	An open-source, clean-room project. Not affiliated with Microsoft.	Ein Open-Source-Clean-Room-Projekt. Nicht mit Microsoft verbunden.
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 ArtCraft-Team und die DeckCraft-Mitwirkenden
+	Credits	Mitwirkende
+	The people and models who built DeckCraft.	Die Menschen und Modelle, die DeckCraft entwickelt haben.
+	Join our community on Discord	Tritt unserer Community auf Discord bei
+	Source on GitHub	Quellcode auf GitHub
+	Appearance	Erscheinungsbild
+	Light	Hell
+	Dark	Dunkel
+
+	General	Allgemein
+	Editing & Proofing	Bearbeitung & Korrektur
+	AI Integrations	KI-Integrationen
+
+	User Information	Benutzerinformationen
+	Your name (comments)	Ihr Name (Kommentare)
+	Used as the author name on new comments and document metadata.	Wird als Autorenname für neue Kommentare und Dokumentmetadaten verwendet.
+	Units & Grid	Einheiten & Raster
+	Measurement units	Maßeinheiten
+	Inches	Zoll
+	Centimeters	Zentimeter
+	Controls the units shown in rulers, the Format pane, and size dialogs.	Legt die Einheiten für Lineale, den Formatbereich und Größendialoge fest.
+
+	Theme	Design
+	Dark appearance	Dunkles Erscheinungsbild
+	Synchronized with the appearance toggle in the title bar and About view.	Synchronisiert mit dem Erscheinungsbild-Schalter in der Titelleiste und unter Über.
+	Scaling	Skalierung
+	Interface size	Größe der Benutzeroberfläche
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	Passt die Skalierung von Symbolleisten, Bereichen und Menüs an (Standard 1.00).
+
+	Display Language	Anzeigesprache
+	Interface language	Sprache der Benutzeroberfläche
+	System language	Systemsprache
+	Changes apply immediately across the interface without restarting.	Änderungen werden sofort ohne Neustart auf die gesamte Oberfläche angewendet.
+	Active language	Aktive Sprache
+	Text direction	Textrichtung
+	Left-to-right (LTR)	Von links nach rechts (LTR)
+	Right-to-left (RTL)	Von rechts nach links (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	Systemeigene Menüs und Dialoge können weiterhin der Sprache des Betriebssystems folgen.
+
+	Guides & Snapping	Führungslinien & Ausrichten
+	Show smart guides	Intelligente Führungslinien anzeigen
+	Display alignment guides automatically when moving or resizing objects.	Zeigt beim Verschieben oder Ändern der Größe automatisch Ausrichtungslinien an.
+	Snap objects to grid	Objekte am Raster ausrichten
+	Align objects to the slide grid when dragging or resizing.	Richtet Objekte beim Ziehen oder Ändern der Größe am Folienraster aus.
+	Typing & AutoCorrect	Eingabe & AutoKorrektur
+	Replace straight quotes with smart quotes	Gerade Anführungszeichen durch typografische ersetzen
+	Automatically convert straight quotation marks into typographic quotes while typing.	Wandelt gerade Anführungszeichen während der Eingabe automatisch in typografische um.
+	AutoCorrect as you type	Während der Eingabe automatisch korrigieren
+	Automatically fix common spelling mistakes and symbols as you type.	Korrigiert häufige Tippfehler und Symbole automatisch während der Eingabe.
+	AutoCorrect Options…	AutoKorrektur-Optionen…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	Automatische Großschreibung, Brüche, Listen und eigene Ersetzungen konfigurieren.
+
+	Reset to defaults	Auf Standardwerte zurücksetzen
+	Cancel	Abbrechen
+	Save	Speichern
+	Done	Fertig
+	OK	OK
+	Apply	Anwenden
+
+	AutoCorrect	AutoKorrektur
+	Correct TWo INitial CApitals	ZWei GRoßbuchstaben am Wortanfang korrigieren
+	Capitalize first letter of sentences	Jeden Satz mit einem Großbuchstaben beginnen
+	Capitalize names of days	Namen von Wochentagen großschreiben
+	Correct accidental use of cAPS LOCK key	Unbeabsichtigtes Drücken der fESTSTELLTASTE korrigieren
+	Replace fractions (1/2) with fraction characters (½)	Brüche (1/2) durch Bruchzeichen (½) ersetzen
+	Ordinals (1st) with superscript	Ordnungszahlen (1st) hochstellen
+	Automatic bulleted and numbered lists	Automatische Aufzählungen und nummerierte Listen
+	Replace text as you type	Text während der Eingabe ersetzen
+	Replace	Ersetzen
+	With	Durch
+	Add	Hinzufügen
+	Replacements	Ersetzungen
+	Delete	Löschen
+
+	Insert	Einfügen
+	Draw	Zeichnen
+	Design	Entwurf
+	Transitions	Übergänge
+	Animations	Animationen
+	Record	Aufzeichnen
+	Review	Überprüfen
+	View	Ansicht

@@ -294,7 +294,12 @@ impl SlideApp {
                 }
                 self.palette_open = true;
             }
-            "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.preferences" => {
+                self.open_backstage(backstage::Page::Options);
+                if let Some(bs) = &mut self.backstage {
+                    bs.options.opened_from_command = true;
+                }
+            }
             "app.language" => {
                 if let Some(v) = p.get("language") {
                     let code = v.as_str().and_then(i18n::normalize_pref).ok_or_else(|| {

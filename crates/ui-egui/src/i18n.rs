@@ -44,10 +44,24 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
+/// Built-in interface catalogs shipped with DeckCraft for all supported languages.
+pub static BUILTIN_LOCALES: &craft_i18n::Embedded = &[
+    ("en", "", include_str!("../locales/en.tsv")),
+    ("es", "", include_str!("../locales/es.tsv")),
+    ("pt-BR", "", include_str!("../locales/pt-BR.tsv")),
+    ("fr", "", include_str!("../locales/fr.tsv")),
+    ("ar", "", include_str!("../locales/ar.tsv")),
+    ("de", "", include_str!("../locales/de.tsv")),
+    ("it", "", include_str!("../locales/it.tsv")),
+    ("ja", "", include_str!("../locales/ja.tsv")),
+    ("zh-CN", "", include_str!("../locales/zh-CN.tsv")),
+];
+
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
 /// a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    let source = if CRAFT_I18N.is_empty() { BUILTIN_LOCALES } else { CRAFT_I18N };
+    let (i18n, problems) = I18n::new(source, &LANGUAGES);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
     Arc::new(i18n)
 });
@@ -66,11 +80,9 @@ pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
 /// The `language` setting that follows the system.
 pub const AUTO: &str = "auto";
 
-/// The languages DeckCraft offers, as lowercase BCP 47 codes (also the `language` setting's value
-/// and the craft-i18n locale), when their catalogs are embedded. English first: it is the source
-/// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
-/// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it.
-pub static LANGUAGES: [&str; 2] = ["en", "de"];
+/// The languages DeckCraft offers, as BCP 47 codes (also the `language` setting's value
+/// and the catalog locale). English first: it is the source language and the fallback.
+pub static LANGUAGES: [&str; 9] = ["en", "es", "pt-BR", "fr", "ar", "de", "it", "ja", "zh-CN"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
@@ -186,6 +198,11 @@ pub fn set_current(lang: Lang) {
 /// The language the UI is drawn in.
 pub fn current() -> Lang {
     CURRENT.get()
+}
+
+/// Whether `lang` is written right-to-left (such as Arabic).
+pub fn is_rtl(lang: Lang) -> bool {
+    lang.i18n().rtl(lang.lang)
 }
 
 /// Does `lang` have a translation for this string? (English never does: it is the source.)

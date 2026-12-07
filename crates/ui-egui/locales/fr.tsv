@@ -1,0 +1,158 @@
+# DeckCraft interface strings — French (fr)
+@id	language.name	Français
+@id	backstage.back	Retour
+@id	backstage.view	Vue Fichier
+@id	backstage.navigation	Navigation Fichier
+@id	status.slideCount	Diapositive {slide} sur {count}
+@id	status.languageUnchecked	{language} (non vérifié)
+
+	File	Fichier
+	Home	Accueil
+	New	Nouveau
+	Open	Ouvrir
+	Info	Informations
+	Save	Enregistrer
+	Save As	Enregistrer sous
+	Print	Imprimer
+	Export	Exporter
+	Close	Fermer
+	About	À propos
+	Options	Options
+	Preferences…	Préférences…
+	Preferences	Préférences
+
+	Light/Dark appearance	Apparence claire/sombre
+	Comments	Commentaires
+	Present	Présenter
+	Search commands	Rechercher des commandes
+	Command Palette	Palette de commandes
+	Remove from Quick Access Toolbar	Supprimer de la barre d'outils Accès rapide
+	Add to Quick Access Toolbar	Ajouter à la barre d'outils Accès rapide
+
+	Status Bar	Barre d'état
+	Slide Master	Masque des diapositives
+	Language	Langue
+	Notes	Notes
+	Presentation Views	Modes d'affichage
+	Normal	Normal
+	Slide Sorter	Trieuse de diapositives
+	Reading View	Mode Lecture
+	Slide Show	Diaporama
+	Zoom Out	Zoom arrière
+	Zoom	Zoom
+	Zoom In	Zoom avant
+	Zoom level	Niveau de zoom
+	Fit slide to current window	Ajuster la diapositive à la fenêtre actuelle
+
+	Recent	Récents
+	Blank Presentation	Nouvelle présentation
+	Search for themes and templates	Rechercher des thèmes et des modèles
+	Search	Rechercher
+	Browse	Parcourir
+	Sample deck: Northern Lights	Exemple : Aurores boréales
+
+	Not saved yet	Pas encore enregistré
+	Copy path	Copier le chemin
+	Open file location	Ouvrir l'emplacement du fichier
+	Properties	Propriétés
+	Title	Titre
+	Subject	Objet
+	Tags	Mots-clés
+	Categories	Catégories
+	Company	Société
+	Author	Auteur
+	Size	Taille
+	Slides	Diapositives
+	Hidden slides	Diapositives masquées
+	Location	Emplacement
+	Save as type	Type
+	Download	Télécharger
+
+	Product Information	Informations sur le produit
+	DeckCraft	DeckCraft
+	Version {version}	Version {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	Logiciel libre sous licence MIT OR Apache-2.0. Non affilié à Microsoft.
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	Présentations et diaporamas, recréés de zéro en Rust pur.
+	An open-source, clean-room project. Not affiliated with Microsoft.	Un projet open source en chambre propre. Non affilié à Microsoft.
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 L'équipe ArtCraft et les contributeurs de DeckCraft
+	Credits	Crédits
+	The people and models who built DeckCraft.	Les personnes et les modèles qui ont conçu DeckCraft.
+	Join our community on Discord	Rejoindre notre communauté sur Discord
+	Source on GitHub	Code source sur GitHub
+	Appearance	Apparence
+	Light	Clair
+	Dark	Sombre
+
+	General	Général
+	Editing & Proofing	Édition et vérification
+	AI Integrations	Intégrations IA
+
+	User Information	Informations utilisateur
+	Your name (comments)	Votre nom (commentaires)
+	Used as the author name on new comments and document metadata.	Utilisé comme nom d'auteur pour les nouveaux commentaires et les métadonnées du document.
+	Units & Grid	Unités et grille
+	Measurement units	Unités de mesure
+	Inches	Pouces
+	Centimeters	Centimètres
+	Controls the units shown in rulers, the Format pane, and size dialogs.	Contrôle les unités affichées dans les règles, le volet Format et les boîtes de dialogue de taille.
+
+	Theme	Thème
+	Dark appearance	Apparence sombre
+	Synchronized with the appearance toggle in the title bar and About view.	Synchronisé avec le sélecteur d'apparence dans la barre de titre et la vue À propos.
+	Scaling	Mise à l'échelle
+	Interface size	Taille de l'interface
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	Ajuste l'échelle des barres d'outils, des panneaux et des menus (1.00 par défaut).
+
+	Display Language	Langue d'affichage
+	Interface language	Langue de l'interface
+	System language	Langue du système
+	Changes apply immediately across the interface without restarting.	Les modifications s'appliquent immédiatement à toute l'interface sans redémarrage.
+	Active language	Langue active
+	Text direction	Direction du texte
+	Left-to-right (LTR)	De gauche à droite (LTR)
+	Right-to-left (RTL)	De droite à gauche (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	Les menus et boîtes de dialogue natifs du système peuvent conserver la langue du système d'exploitation.
+
+	Guides & Snapping	Repères et alignement
+	Show smart guides	Afficher les repères intelligents
+	Display alignment guides automatically when moving or resizing objects.	Affiche automatiquement les repères d'alignement lors du déplacement ou du redimensionnement d'objets.
+	Snap objects to grid	Aligner les objets sur la grille
+	Align objects to the slide grid when dragging or resizing.	Aligne les objets sur la grille de la diapositive lors du glissement ou du redimensionnement.
+	Typing & AutoCorrect	Saisie et correction automatique
+	Replace straight quotes with smart quotes	Remplacer les guillemets droits par des guillemets typographiques
+	Automatically convert straight quotation marks into typographic quotes while typing.	Convertit automatiquement les guillemets droits en guillemets typographiques lors de la saisie.
+	AutoCorrect as you type	Correction automatique lors de la frappe
+	Automatically fix common spelling mistakes and symbols as you type.	Corrige automatiquement les fautes de frappe courantes et les symboles lors de la saisie.
+	AutoCorrect Options…	Options de correction automatique…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	Configure les majuscules automatiques, les fractions, les listes et les remplacements personnalisés.
+
+	Reset to defaults	Réinitialiser par défaut
+	Cancel	Annuler
+	Save	Enregistrer
+	Done	Terminé
+	OK	OK
+	Apply	Appliquer
+
+	AutoCorrect	Correction automatique
+	Correct TWo INitial CApitals	Corriger DEux MAjuscules EN début de mot
+	Capitalize first letter of sentences	Mettre une majuscule en début de phrase
+	Capitalize names of days	Mettre une majuscule aux noms des jours
+	Correct accidental use of cAPS LOCK key	Corriger l'utilisation accidentelle de la touche vERR. mAJ
+	Replace fractions (1/2) with fraction characters (½)	Remplacer les fractions (1/2) par des caractères de fraction (½)
+	Ordinals (1st) with superscript	Ordinaux (1st) en exposant
+	Automatic bulleted and numbered lists	Listes à puces et numérotées automatiques
+	Replace text as you type	Remplacer le texte lors de la frappe
+	Replace	Remplacer
+	With	Par
+	Add	Ajouter
+	Replacements	Remplacements
+	Delete	Supprimer
+
+	Insert	Insertion
+	Draw	Dessin
+	Design	Création
+	Transitions	Transitions
+	Animations	Animations
+	Record	Enregistrer
+	Review	Révision
+	View	Affichage
