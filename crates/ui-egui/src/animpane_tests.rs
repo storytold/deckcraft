@@ -330,6 +330,63 @@ fn delete_event(key: egui::Key, pressed: bool, repeat: bool) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
 }
 
+/// A fast tap may arrive as a press and release in one input pass, with no later release event.
+#[test]
+fn batched_delete_taps_do_not_keep_ownership_after_leaving_the_pane() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut h = harness();
+        click_row(&mut h, 1, egui::PointerButton::Primary);
+        let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.len();
+        h.event(delete_event(key, true, false));
+        h.event(delete_event(key, false, false));
+        h.run_steps(2);
+        let slide = h.state().session.active().unwrap().current_slide().unwrap();
+        assert_eq!(slide.animations.len(), 1, "the tap removes one effect");
+        assert_eq!(slide.shapes.len(), shapes, "the tap keeps the object");
+        h.state_mut().run("view.pane", json!({"pane": "selection"})).unwrap();
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes - 1, "{key:?}: a fresh press reaches the slide");
+    }
+}
+
+/// App-scope commands can share a pass with a different deletion key's press or repeat.
+#[test]
+fn fired_delete_latches_only_its_own_key() {
+    use craft::ui::runtime::commands::{CommandRef, FirePhase, FireSource, Fired};
+
+    for (key, other) in [(egui::Key::Delete, egui::Key::Backspace), (egui::Key::Backspace, egui::Key::Delete), (egui::Key::K, egui::Key::Backspace)] {
+        let mut h = harness();
+        click_row(&mut h, 1, egui::PointerButton::Primary);
+        let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.len();
+        let ctx = egui::Context::default();
+        let mut fired = Fired::new(CommandRef::new("edit.delete"), FireSource::Key, FirePhase::Press, 0.0);
+        fired.place = Some(0);
+        let _ =
+            ctx.run(egui::RawInput { events: vec![delete_event(key, true, false), delete_event(other, true, true)], ..Default::default() }, |ctx| {
+                // The runtime withdraws consumed shortcuts from egui's mutable event list.
+                ctx.input_mut(|input| input.events.clear());
+                h.state_mut().fire(ctx, &fired);
+            });
+        assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().animations.len(), 1, "the command removes an effect");
+        h.state_mut().run("view.pane", json!({"pane": "selection"})).unwrap();
+        if key != egui::Key::K {
+            fired.phase = FirePhase::Repeat;
+            let _ = ctx.run(egui::RawInput { events: vec![delete_event(key, true, true)], ..Default::default() }, |ctx| {
+                ctx.input_mut(|input| input.events.clear());
+                h.state_mut().fire(ctx, &fired);
+            });
+            assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes, "{key:?}: its repeat stays with the pane");
+        }
+        fired.phase = FirePhase::Press;
+        let _ = ctx.run(egui::RawInput { events: vec![delete_event(other, true, false)], ..Default::default() }, |ctx| {
+            ctx.input_mut(|input| input.events.clear());
+            h.state_mut().fire(ctx, &fired);
+        });
+        assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes - 1, "{key:?}: the other key was not latched");
+    }
+}
+
 /// A release belongs to the held key even when a different UI surface owns input.
 #[test]
 fn routed_away_releases_allow_fresh_delete_presses() {

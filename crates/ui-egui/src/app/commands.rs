@@ -400,7 +400,12 @@ impl SlideApp {
         }
         if id == "edit.delete"
             && fired.source == FireSource::Key
-            && self.delete_pane_effect(ctx.input(|input| input.key_pressed(egui::Key::Backspace)))
+            && self.delete_pane_effect(ctx.input(|input| {
+                fired.place.and_then(|place| match input.raw.events.get(place) {
+                    Some(egui::Event::Key { key, .. }) => Some(*key),
+                    _ => None,
+                })
+            }))
         {
             return;
         }

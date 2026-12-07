@@ -35,18 +35,27 @@ impl AnimPaneState {
         self.owner = None;
     }
 
-    pub(crate) fn release(&mut self, key: egui::Key) {
-        if matches!(key, egui::Key::Delete | egui::Key::Backspace) {
-            self.held_delete[usize::from(key == egui::Key::Backspace)] = false;
+    pub(crate) fn retire_released(&mut self, ctx: &egui::Context) {
+        if !self.held_delete.iter().any(|held| *held) {
+            return;
+        }
+        let down = craft::ui::runtime::keys::held(ctx);
+        for (held, key) in self.held_delete.iter_mut().zip([craft::keymap::Key::Delete, craft::keymap::Key::Backspace]) {
+            *held &= down.contains(&key);
         }
     }
 }
 
 impl SlideApp {
     /// Both framework command and canvas-tool deletion routes share this owner.
-    pub(crate) fn delete_pane_effect(&mut self, backward: bool) -> bool {
-        let held = usize::from(backward);
-        if !self.anim_pane.held_delete[held] && self.anim_pane.owner.is_none() {
+    pub(crate) fn delete_pane_effect(&mut self, key: Option<egui::Key>) -> bool {
+        let held = match key {
+            Some(egui::Key::Delete) => Some(0),
+            Some(egui::Key::Backspace) => Some(1),
+            _ => None,
+        };
+        let was_held = held.is_some_and(|held| self.anim_pane.held_delete[held]);
+        if !was_held && self.anim_pane.owner.is_none() {
             return false;
         }
         let owned = self.ui.pane.as_deref() == Some("animation")
@@ -59,7 +68,7 @@ impl SlideApp {
             });
         if !owned {
             self.anim_pane.clear_selection();
-            return self.anim_pane.held_delete[held];
+            return was_held;
         }
         let pick = self.anim_pane.picked.and_then(|(uid, slide, i)| {
             let st = self.session.active()?;
@@ -67,7 +76,9 @@ impl SlideApp {
                 .then(|| st.current_slide()?.animations.get(i).filter(|a| st.selection.shapes.contains(&a.shape)).map(|_| i))
                 .flatten()
         });
-        self.anim_pane.held_delete[held] = true;
+        if let Some(held) = held {
+            self.anim_pane.held_delete[held] = true;
+        }
         if let Some(i) = pick {
             if self.run("animation.remove", json!({"index": i})).is_err() {
                 return true;

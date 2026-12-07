@@ -1,6 +1,6 @@
 # Transitions and animations: parity with PowerPoint
 
-> **Last reviewed:** 2026-12-06 · **Last updated:** 2026-12-06 · **Change:** minor (Animation Pane ownership survives removal of its last effect and fresh Delete/Backspace presses; migrated to the framework command and canvas routes; scores unchanged)
+> **Last reviewed:** 2026-12-07 · **Last updated:** 2026-12-07 · **Change:** trivial (batched Delete/Backspace taps retire their held-key ownership after press handling; framework commands latch only the firing deletion key; scores unchanged)
 
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-09 · **Change:** minor (Animation Pane Delete/Backspace retains held-key ownership across stale picks and input-route changes, #1725; previous: trivial, animation Effect Options translate stored codes into readable labels) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -73,7 +73,7 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 | Triggers (on click of a shape) | yes | yes; played in the show: a step per click, the sequence starts over after its last step, a click completes a playing step. Separate click steps, mixed starts and paragraph builds survive PPTX save (`trigger_steps.rs`) |
 | Triggers on a media bookmark | yes | no |
 | Animation Painter | yes | yes (#54) |
-| Animation Pane: list, reorder, remove | yes | yes; Delete/Backspace removes the picked effect, not its shape. Pane ownership survives removal of the last effect, including release followed by a fresh Delete or Backspace. Clicking the canvas (even the same shape), choosing another selection surface, changing slides/documents or entering text editing returns deletion to that surface; stale picks never swallow a fresh canvas press. Held pane-key repeats stay with the pane until release, including releases routed to a text field, modal, palette or File tab. The gallery's None item clears only the selected shapes' animations |
+| Animation Pane: list, reorder, remove | yes | yes; Delete/Backspace removes the picked effect, not its shape. Pane ownership survives removal of the last effect, including release followed by a fresh Delete or Backspace. Clicking the canvas (even the same shape), choosing another selection surface, changing slides/documents or entering text editing returns deletion to that surface; stale picks never swallow a fresh canvas press. Held pane-key repeats stay with the pane until release, including releases routed to a text field, modal, palette or File tab. Press/release taps batched into one input pass do not leave a held-key latch; simultaneous Delete/Backspace commands latch only their own firing key. The gallery's None item clears only the selected shapes' animations |
 | Animation Pane: advanced timeline (bars you drag) | yes | yes: bars from the show schedule, drag the body for delay, the right edge for duration, seconds ruler (`animpane_tests`) |
 | Preview on the editor canvas (the current slide) | yes | yes |
 | Preview from the selected effect | yes | yes: Play From starts at the picked playable effect, or the selected shape's first playable effect; the accent outline marks that start target, not a stale or triggered pick (`animpane_tests`) |
@@ -96,6 +96,7 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-07 | trivial | Retire held pane keys after their input pass's presses, including batched taps and releases routed away from the slide. App commands use the firing event rather than the frame's global Backspace state; rebinding deletion to another key does not latch either deletion key. Regression coverage in `animpane_tests`; scores unchanged |
 | 2026-11-30 | trivial | Canvas clicks clear Animation Pane deletion ownership even for the same shape; stale picks allow a fresh shape Delete. Held-key and text editing protections remain. Accent outline again identifies the Play From target; scores unchanged |
 | 2026-11-09 | minor | Animation Pane deletion arms its held-key latch even for a stale pick; Delete and Backspace release independently across input routes so fresh presses regain normal slide behavior (#1725). Scores unchanged |
 | 2026-10-30 | trivial | Animation Effect Options show readable, effect-aware labels for all gallery option codes; stored values and command parameters stay unchanged |

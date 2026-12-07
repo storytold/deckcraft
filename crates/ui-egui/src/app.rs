@@ -336,12 +336,6 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
-        // Releases retire held pane keys even when a field, dialog, palette or File owns input.
-        for event in &raw.events {
-            if let egui::Event::Key { key, pressed: false, .. } = event {
-                self.anim_pane.release(*key);
-            }
-        }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
@@ -363,6 +357,9 @@ impl SlideApp {
             for fired in &output.fired {
                 self.fire(ctx, fired);
             }
+            // Framework-held keys include shortcuts consumed before egui sees them. Retire
+            // releases after this pass's fired presses, including batched taps and routed releases.
+            self.anim_pane.retire_released(ctx);
             let states = Tracked::new(catalog::command_states(self));
             let commands = CommandInput::new()
                 .catalog(self.catalog.clone())

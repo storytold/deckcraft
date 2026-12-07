@@ -294,7 +294,7 @@ impl CanvasTool for EngineTool<'_> {
         }
         if let ToolKey::Delete { forward, .. } = key
             && claims.deletes
-            && self.app.delete_pane_effect(!forward)
+            && self.app.delete_pane_effect(Some(if *forward { egui::Key::Delete } else { egui::Key::Backspace }))
         {
             return true;
         }
