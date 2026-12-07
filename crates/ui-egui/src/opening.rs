@@ -32,10 +32,23 @@ impl Opening {
     }
 }
 
+/// A path as compared for "the same file": resolved on disk where it exists (so `a/../deck.pptx`
+/// and a different case on Windows match), else as given.
+fn same_file_key(path: &str) -> std::path::PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    std::path::PathBuf::from(path)
+}
+
 impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
     /// The browser opens through its host bytes immediately.
     pub fn open_path_in_background(&mut self, path: &str) {
+        if self.show_if_open(path) {
+            return;
+        }
         if let Some(o) = &self.opening {
             let name = o.name();
             self.set_status(format!("Still opening {name}"));
@@ -54,6 +67,21 @@ impl SlideApp {
             }
             Err(error) => self.notify(error),
         }
+    }
+
+    /// When the presentation at `path` is already open, bring it forward instead of reading the
+    /// file again, as PowerPoint does: a second copy from disk would show none of the unsaved
+    /// edits, which look lost (#2191). Returns whether it was open.
+    pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
+        let wanted = same_file_key(path);
+        let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| same_file_key(p) == wanted)) else {
+            return false;
+        };
+        self.session.set_active(i);
+        let title = self.session.active().map(|d| d.title()).unwrap_or_default();
+        self.note_recent(path);
+        self.set_status(format!("{title} is already open"));
+        true
     }
 
     /// Stop waiting for the file being opened; the presentation stays as it is.
@@ -205,6 +233,33 @@ mod tests {
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts + 1);
     }
 
+    /// #2191: opening the file that is already open shows it, unsaved edits and all, instead of
+    /// a fresh copy from disk.
+    #[test]
+    fn opening_an_open_file_shows_it_with_its_edits() {
+        let (path, bytes) = saved_as("reopen.deckcraft", 2);
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        h.state_mut().open_path_in_background(&path);
+        finish(&mut h);
+        h.state_mut().run("slide.new", serde_json::json!({})).unwrap();
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        assert_eq!(h.state().session.active_index(), Some(1));
+        h.state_mut().open_path_in_background(&path);
+        assert!(h.state().opening.is_none(), "nothing is read from disk");
+        assert_eq!(h.state().session.documents().len(), 2, "no second copy");
+        assert_eq!(h.state().session.active_index(), Some(0), "the open copy comes forward");
+        let st = h.state().session.active().unwrap();
+        assert!(st.is_dirty());
+        assert_eq!(st.doc.slides.len(), 3, "with its unsaved slide");
+        assert!(h.state().fresh_status().is_some_and(|m| m.ends_with("is already open")));
+        // The synchronous path does the same.
+        h.state_mut().session.set_active(1);
+        h.state_mut().open_path(&path).unwrap();
+        assert_eq!((h.state().session.documents().len(), h.state().session.active_index()), (2, Some(0)));
+    }
+
     #[test]
     fn cancel_drops_the_result() {
         let (path, bytes) = saved_as("cancel.deckcraft", 2);
@@ -294,7 +349,9 @@ mod tests {
         assert!(h.state_mut().open_from_system(std::slice::from_ref(&pptx)).is_empty());
         assert!(h.state().show.is_none());
         assert!(h.state_mut().open_from_system(&[ppsx.clone(), pptx.clone()]).is_empty());
-        assert_eq!(h.state().session.documents().len(), 3);
+        // The .pptx is already open, so it comes forward instead of opening twice (#2191).
+        assert_eq!(h.state().session.documents().len(), 2);
+        assert!(h.state().session.active().is_some_and(|d| d.path.as_deref() == Some(pptx.as_str())));
         assert!(h.state().show.is_none(), "the last file is a .pptx");
     }
 
