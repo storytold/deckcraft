@@ -58,6 +58,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("pptx", Class::Layer(3)),
     ("pdf", Class::Layer(4)),
     ("engine", Class::Layer(5)),
+    // The RFC-0020 adapter: above the engine, not wired into the app yet.
+    ("collab-adapter", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),

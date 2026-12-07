@@ -1,0 +1,190 @@
+//! The RFC-0020 seam in the contract's own vocabulary.
+//!
+//! [`Class`], [`Scope`], [`Role`]/[`RoleGate`] and [`Commit`] are the application-side answer to
+//! the shared session contract: today they are implemented here so the adapter has a stable
+//! surface, and when the `craft-libs` trait lands it wraps this seam instead of re-cutting it.
+//! Nothing here is on the wire: a wire change needs the contract, not a local type.
+
+use serde::{Deserialize, Serialize};
+
+use crate::keys::{ShapeKey, SlideKey};
+
+/// The RFC's per-operation classification. A command may apply on any base; a structural step
+/// needs the head its author wrote against, because its place in the slide list is part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Class {
+    Command,
+    Structural,
+}
+
+impl Class {
+    pub fn is_structural(self) -> bool {
+        self == Class::Structural
+    }
+}
+
+/// What a lock in the session's lock table keys on. The session contract owns the table; the
+/// adapter only names the object, so the string stays opaque here.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Scope(String);
+
+impl Scope {
+    /// A step on the slide list itself (insert at an index, reorder).
+    pub fn presentation() -> Self {
+        Scope("presentation".into())
+    }
+
+    /// A step that changes one slide's own content.
+    pub fn slide(key: SlideKey) -> Self {
+        Scope(format!("slide:{}", key.0))
+    }
+
+    /// A step on one object inside a slide.
+    pub fn shape(key: ShapeKey) -> Self {
+        Scope(format!("shape:{}.{}", key.slide, key.shape))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a participant may do. The backend enforces it; the UI may mirror it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Owner,
+    Editor,
+    Viewer,
+}
+
+impl Role {
+    pub fn may_write(self) -> bool {
+        matches!(self, Role::Owner | Role::Editor)
+    }
+
+    pub fn may_close(self) -> bool {
+        self == Role::Owner
+    }
+
+    /// The host contract names `commenter`; DeckCraft has no comment permission, so a commenter
+    /// is a viewer, never an editor (adapters.md, surface 2).
+    pub fn from_host(role: &str) -> Role {
+        match role {
+            "owner" => Role::Owner,
+            "editor" => Role::Editor,
+            _ => Role::Viewer,
+        }
+    }
+}
+
+/// The check a hub runs before an operation reaches the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleGate(Role);
+
+impl RoleGate {
+    pub fn new(role: Role) -> Self {
+        RoleGate(role)
+    }
+
+    pub fn role(self) -> Role {
+        self.0
+    }
+
+    pub fn check_write(self) -> Result<(), Reject> {
+        if self.0.may_write() { Ok(()) } else { Err(Reject::forbidden("a viewer cannot edit the deck")) }
+    }
+}
+
+impl From<Role> for RoleGate {
+    fn from(role: Role) -> Self {
+        RoleGate::new(role)
+    }
+}
+
+/// Why a change set was refused. `hint` is the head the author should retry against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RejectCode {
+    Forbidden,
+    Stale,
+    Invalid,
+    Dead,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reject {
+    pub code: RejectCode,
+    pub message: String,
+    pub retryable: bool,
+    pub hint: Option<u64>,
+}
+
+impl Reject {
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Reject { code: RejectCode::Forbidden, message: message.into(), retryable: false, hint: None }
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Reject { code: RejectCode::Invalid, message: message.into(), retryable: false, hint: None }
+    }
+
+    /// The step was authored against another head; refetch and retry against `hint`.
+    pub fn stale(message: impl Into<String>, hint: u64) -> Self {
+        Reject { code: RejectCode::Stale, message: message.into(), retryable: true, hint: Some(hint) }
+    }
+
+    /// The addressed object is gone for good; a retry cannot help.
+    pub fn dead(message: impl Into<String>) -> Self {
+        Reject { code: RejectCode::Dead, message: message.into(), retryable: false, hint: None }
+    }
+}
+
+/// The cabinet handshake: the etag this session last accepted from the file store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    etag: Option<String>,
+}
+
+/// The `.pptx` the cabinet accepts, with the version it was built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    pub bytes: Vec<u8>,
+    pub version: u64,
+    pub etag: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CommitError {
+    /// The file changed outside the session (`409`): offer a copy, never an overwrite.
+    #[error("the file changed outside the session (409): expected {expected:?}, current {current:?}")]
+    Conflict { expected: Option<String>, current: Option<String> },
+    #[error("could not build the .pptx: {0}")]
+    Build(String),
+}
+
+impl Commit {
+    pub fn new(etag: Option<String>) -> Self {
+        Commit { etag }
+    }
+
+    pub fn etag(&self) -> Option<&str> {
+        self.etag.as_deref()
+    }
+
+    /// A commit with an expected etag is a compare-and-set; `None` means "the session is the only
+    /// writer", which is the case when the file was opened for a live session.
+    pub fn check(&self, expected: Option<&str>) -> Result<(), CommitError> {
+        if expected == self.etag() {
+            Ok(())
+        } else {
+            Err(CommitError::Conflict { expected: expected.map(str::to_string), current: self.etag.clone() })
+        }
+    }
+
+    pub fn accept(&mut self, etag: impl Into<String>) {
+        self.etag = Some(etag.into());
+    }
+}
