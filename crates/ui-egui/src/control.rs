@@ -291,6 +291,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             wrap(crate::updates_ui::offer(app, tag).map(|()| Value::Null))
         }
         "ui.prefs" => wrap(set_prefs(app, p)),
+        "ui.options" => wrap(handle_options(app, ctx, p)),
         #[cfg(not(target_arch = "wasm32"))]
         "app.agents" => wrap(crate::agents::command(app, p)),
         #[cfg(target_arch = "wasm32")]
@@ -606,6 +607,90 @@ fn set_prefs(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
     draft.units = units;
     crate::dialogs::preferences::write(app, &draft);
     Ok(json!({"units": name}))
+}
+
+/// Automation control for the Backstage Options transaction (`open`, `fields`, `action`: save/cancel/reset).
+fn handle_options(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+    if params.get("open").and_then(Value::as_bool) == Some(true) {
+        let _ = app.run("app.preferences", json!({}));
+    }
+    if let Some(mut bs) = app.backstage.take() {
+        if bs.page == crate::backstage::Page::Options {
+            bs.options.ensure_entered(app);
+        }
+        app.backstage = Some(bs);
+    }
+    if let Some(fields) = params.get("fields") {
+        apply_option_fields(app, fields)?;
+    }
+    if let Some(action) = params.get("action").and_then(Value::as_str) {
+        run_options_action(app, action)?;
+    }
+    ctx.request_repaint();
+    let open = app.backstage.as_ref().is_some_and(|bs| bs.page == crate::backstage::Page::Options);
+    let fields = serde_json::to_value(crate::dialogs::preferences::of(app)).unwrap_or(Value::Null);
+    Ok(json!({ "open": open, "fields": fields }))
+}
+
+fn apply_option_fields(app: &mut SlideApp, fields: &Value) -> Result<(), String> {
+    let Some(map) = fields.as_object() else {
+        return Err("`fields` must be an object".into());
+    };
+    let mut draft = crate::dialogs::preferences::of(app);
+    for (field, value) in map {
+        let value = if field == "language" {
+            let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| format!("invalid `language`: {value}"))?;
+            json!(code)
+        } else {
+            value.clone()
+        };
+        craft::ui::dialog::set_serde_field(&mut draft, field, value)?;
+    }
+    crate::dialogs::preferences::write(app, &draft);
+    Ok(())
+}
+
+fn run_options_action(app: &mut SlideApp, action: &str) -> Result<(), String> {
+    let Some(mut bs) = app.backstage.take() else {
+        return Err("Options is not open".into());
+    };
+    if bs.page != crate::backstage::Page::Options {
+        app.backstage = Some(bs);
+        return Err("Options is not open".into());
+    }
+    let has_doc = app.session.active().is_some();
+    match action {
+        "reset" => {
+            bs.options.reset_defaults(app);
+            app.backstage = Some(bs);
+        }
+        "cancel" => {
+            bs.options.cancel(app);
+            let close = has_doc && bs.options.opened_from_command;
+            bs.options.opened_from_command = false;
+            if !close {
+                bs.go(crate::backstage::Page::Home);
+                app.backstage = Some(bs);
+            }
+        }
+        "save" => {
+            if !bs.options.save(app) {
+                app.backstage = Some(bs);
+                return Err("failed to save Options".into());
+            }
+            let close = has_doc && bs.options.opened_from_command;
+            bs.options.opened_from_command = false;
+            if !close {
+                bs.go(crate::backstage::Page::Home);
+                app.backstage = Some(bs);
+            }
+        }
+        _ => {
+            app.backstage = Some(bs);
+            return Err(format!("unknown Options action `{action}` (use `save`, `cancel`, or `reset`)"));
+        }
+    }
+    Ok(())
 }
 
 fn icon_sheet(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {

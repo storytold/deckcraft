@@ -176,8 +176,7 @@ fn typed_id<D: StackDialog>(host: &DialogHost) -> Option<DialogId> {
     host.get::<D>().map(StackDialog::id)
 }
 
-// PreferencesDialog and AccessibilityDialog publish their routing keys through StackDialog::key.
-// AutoCorrect belongs to Preferences; opening it must preserve the parent's transaction.
+// AutoCorrectDialog and AccessibilityDialog publish their routing keys through StackDialog::key.
 fn matching_dialog(host: &DialogHost, key: &str) -> Option<DialogId> {
     match key {
         "paragraph" => typed_id::<craft::text::ui::character::ParagraphDialog>(host),

@@ -615,7 +615,18 @@ fn grid_options_sets_spacing_and_display_or_opens_the_dialog() {
 /// changed while it was open; OK keeps it.
 #[test]
 fn preferences_cancel_restores_the_settings_done_keeps_them() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let in_file_nav = |node: &egui_kittest::Node<'_>| {
+        let mut parent = node.parent();
+        while let Some(node) = parent {
+            let access = node.accesskit_node();
+            if access.role() == egui::accesskit::Role::Group && access.label().as_deref() == Some("File navigation") {
+                return true;
+            }
+            parent = node.parent();
+        }
+        false
+    };
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
     let before = harness.state().session.prefs.clone();
@@ -655,7 +666,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     change(&mut harness);
     harness
         .query_all_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
-        .next()
+        .find(|node| !in_file_nav(node))
         .unwrap_or_else(|| panic!("no Cancel button"))
         .click_accesskit();
     harness.run_steps(2);
@@ -667,7 +678,11 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     unchanged(&harness, "Esc");
 
     change(&mut harness);
-    harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "Save").next().unwrap_or_else(|| panic!("no Save button")).click_accesskit();
+    harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|node| !in_file_nav(node))
+        .unwrap_or_else(|| panic!("no Save button"))
+        .click_accesskit();
     harness.run_steps(2);
     let s = harness.state();
     assert!(!s.backstage_open(), "Save closes Options");

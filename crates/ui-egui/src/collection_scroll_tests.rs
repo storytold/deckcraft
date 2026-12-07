@@ -137,7 +137,7 @@ fn no_collection_shares_a_scrolling_body() {
     close_dialogs(&mut h);
     drop(opening);
     select(&mut h, shapes[0]);
-    for id in ["paragraph", "tabs", "hyperlink", "customShow", "spelling", "accessibility", "find", "about", "preferences", "autocorrect"] {
+    for id in ["paragraph", "tabs", "hyperlink", "customShow", "spelling", "accessibility", "find", "about", "autocorrect"] {
         let _opening = Opening(format!("the {id} dialog"));
         dialog(&mut h, "ui.dialog.open", json!({"id": id})).unwrap_or_else(|error| panic!("{id}: {error}"));
         h.run_steps(3);

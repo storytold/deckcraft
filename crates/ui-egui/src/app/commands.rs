@@ -298,6 +298,7 @@ impl SlideApp {
                 self.open_backstage(backstage::Page::Options);
                 if let Some(bs) = &mut self.backstage {
                     bs.options.opened_from_command = true;
+                    bs.focus_shown = true;
                 }
             }
             "app.language" => {

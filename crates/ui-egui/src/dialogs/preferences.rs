@@ -4,7 +4,7 @@ use craft::behavior::{ColumnKey, ColumnWidth, keyed};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields};
+use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
@@ -241,12 +241,13 @@ impl StackDialog for AutoCorrectDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        let mut draft = PrefDraft::default();
-        draft.set_flags(self.flags);
-        let mut fields = serde_fields(&draft)?;
-        fields["from"] = json!(self.from);
-        fields["to"] = json!(self.to);
-        Some(fields)
+        let mut fields = serde_json::Map::new();
+        for ((key, _), &value) in FLAG_FIELDS.iter().zip(self.flags.iter()) {
+            fields.insert((*key).to_string(), json!(value));
+        }
+        fields.insert("from".into(), json!(self.from));
+        fields.insert("to".into(), json!(self.to));
+        Some(Value::Object(fields))
     }
 
     fn set_json_field(&mut self, _ctx: &Context, field: &str, value: Value) -> Result<(), String> {

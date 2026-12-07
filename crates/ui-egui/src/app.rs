@@ -299,6 +299,16 @@ impl SlideApp {
     /// Opens the File view on `page`, retaining its state across page navigation.
     pub fn open_backstage(&mut self, page: backstage::Page) {
         let key = self.docs_key();
+        if page != backstage::Page::Options
+            && let Some(mut bs) = self.backstage.take()
+        {
+            if bs.page == backstage::Page::Options {
+                bs.options.cancel(self);
+            }
+            bs.go(page);
+            self.backstage = Some(bs);
+            return;
+        }
         match &mut self.backstage {
             Some(b) => b.go(page),
             None => self.backstage = Some(backstage::Backstage::new(page, key)),
@@ -307,8 +317,11 @@ impl SlideApp {
 
     /// Returns to the presentation; the start page stays when nothing is open.
     pub fn close_backstage(&mut self) {
-        if self.session.active().is_some() {
-            self.backstage = None;
+        if self.session.active().is_some()
+            && let Some(mut bs) = self.backstage.take()
+            && bs.page == backstage::Page::Options
+        {
+            bs.options.cancel(self);
         }
     }
 

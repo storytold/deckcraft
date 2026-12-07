@@ -44,17 +44,16 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// Built-in interface catalogs shipped with DeckCraft for all supported languages.
+/// Built-in interface catalogs shipped with DeckCraft (English is built into `craft-i18n` as the source/fallback).
 pub static BUILTIN_LOCALES: &craft_i18n::Embedded = &[
-    ("en", "", include_str!("../locales/en.tsv")),
     ("es", "", include_str!("../locales/es.tsv")),
-    ("pt-BR", "", include_str!("../locales/pt-BR.tsv")),
+    ("pt-br", "", include_str!("../locales/pt-BR.tsv")),
     ("fr", "", include_str!("../locales/fr.tsv")),
     ("ar", "", include_str!("../locales/ar.tsv")),
     ("de", "", include_str!("../locales/de.tsv")),
     ("it", "", include_str!("../locales/it.tsv")),
     ("ja", "", include_str!("../locales/ja.tsv")),
-    ("zh-CN", "", include_str!("../locales/zh-CN.tsv")),
+    ("zh-cn", "", include_str!("../locales/zh-CN.tsv")),
 ];
 
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
@@ -80,9 +79,9 @@ pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
 /// The `language` setting that follows the system.
 pub const AUTO: &str = "auto";
 
-/// The languages DeckCraft offers, as BCP 47 codes (also the `language` setting's value
+/// The languages DeckCraft offers, as lowercase BCP 47 codes (also the `language` setting's value
 /// and the catalog locale). English first: it is the source language and the fallback.
-pub static LANGUAGES: [&str; 9] = ["en", "es", "pt-BR", "fr", "ar", "de", "it", "ja", "zh-CN"];
+pub static LANGUAGES: [&str; 9] = ["en", "es", "pt-br", "fr", "ar", "de", "it", "ja", "zh-cn"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]

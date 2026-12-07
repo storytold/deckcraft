@@ -66,6 +66,8 @@ pub struct OptionsState {
     pub(crate) opening: Option<PrefDraft>,
     /// Live slider value for Interface size (`0.75..=1.75`, default `1.00`).
     pub scale_shown: f64,
+    /// Last `ui_scale` value synchronized with `app.ui.ui_scale` so external changes resync without breaking drag-release.
+    last_scale_written: f32,
     /// Whether Options was opened via `app.preferences` command while a document is open.
     pub opened_from_command: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -82,6 +84,7 @@ impl OptionsState {
         if self.opening.is_none() {
             self.opening = Some(snapshot_prefs(app));
             self.scale_shown = f64::from(app.ui.ui_scale);
+            self.last_scale_written = app.ui.ui_scale;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents_opening.is_none()
@@ -98,23 +101,36 @@ impl OptionsState {
         if let Some(opening) = self.opening.take() {
             apply_prefs(app, &opening);
             self.scale_shown = opening.ui_scale;
+            self.last_scale_written = opening.ui_scale as f32;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(opening) = self.agents_opening.take() {
-            save_agents_if_changed(app, &opening);
+            let _ = save_agents_if_changed(app, &opening);
             self.agents_saved = None;
         }
     }
 
-    /// Commits current edits as the new baseline snapshot.
-    pub(crate) fn save(&mut self, app: &mut SlideApp) {
-        self.opening = Some(snapshot_prefs(app));
-        self.scale_shown = f64::from(app.ui.ui_scale);
+    /// Commits current edits and clears the pending transaction. Returns `false` if saving agents failed.
+    pub(crate) fn save(&mut self, app: &mut SlideApp) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((settings, _, _)) = crate::agents::page_state(app) {
-            self.agents_opening = Some(settings.clone());
-            self.agents_saved = Some(settings);
+        if let Some((persisted, _, _)) = crate::agents::page_state(app)
+            && let Some(edited) = self.agents_draft.get::<craft::automation::agents::AgentSettings>(crate::agents::PAGE)
+            && edited != persisted
+            && !save_agents_if_changed(app, &edited)
+        {
+            self.agents_saved = Some(persisted.clone());
+            self.agents_draft.set(crate::agents::PAGE, &persisted);
+            return false;
         }
+        self.opening = None;
+        self.scale_shown = f64::from(app.ui.ui_scale);
+        self.last_scale_written = app.ui.ui_scale;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.agents_opening = None;
+            self.agents_saved = crate::agents::page_state(app).map(|(settings, _, _)| settings);
+        }
+        true
     }
 
     /// Resets all preferences to their factory defaults (still cancelable until Save).
@@ -122,18 +138,18 @@ impl OptionsState {
         let defaults = PrefDraft::default();
         apply_prefs(app, &defaults);
         self.scale_shown = defaults.ui_scale;
+        self.last_scale_written = defaults.ui_scale as f32;
     }
 }
 
 /// Renders the two-column PowerPoint-style Options view.
 pub(super) fn show(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, state: &mut OptionsState, out: &mut Outcome) {
     state.ensure_entered(app);
-    // Keep slider readout synchronized when scale changes externally (e.g. control channel / Reset).
-    if ui.ctx().input(|i| !i.pointer.any_down()) {
-        let current_scale = f64::from(app.ui.ui_scale);
-        if (state.scale_shown - current_scale).abs() > 1e-4 {
-            state.scale_shown = current_scale;
-        }
+    // Resync slider readout only when `app.ui.ui_scale` changed externally (e.g. Reset or control channel),
+    // never overwriting a pending drag-release value before `SliderField` commits it.
+    if (app.ui.ui_scale - state.last_scale_written).abs() > 1e-4 {
+        state.last_scale_written = app.ui.ui_scale;
+        state.scale_shown = f64::from(app.ui.ui_scale);
     }
 
     let mut categories = vec![OptionsCategory::General, OptionsCategory::Appearance, OptionsCategory::Language, OptionsCategory::Editing];
@@ -187,19 +203,19 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, state:
             state.cancel(app);
             finish_options(app, state, out);
         }
-        if Button::new(tl!("Save")).variant(Variant::PRIMARY).show(ui).clicked() {
-            state.save(app);
+        if Button::new(tl!("Save")).variant(Variant::PRIMARY).show(ui).clicked() && state.save(app) {
             finish_options(app, state, out);
         }
     });
 }
 
-fn finish_options(app: &SlideApp, state: &mut OptionsState, out: &mut Outcome) {
+pub(super) fn finish_options(app: &SlideApp, state: &mut OptionsState, out: &mut Outcome) {
     let has_doc = app.session.active().is_some();
     if has_doc && state.opened_from_command {
         state.opened_from_command = false;
         out.close = true;
     } else {
+        state.opened_from_command = false;
         out.page = Some(Page::Home);
     }
 }
@@ -219,12 +235,8 @@ fn show_general(app: &mut SlideApp, ui: &mut Ui) {
 
     Text::new(tl!("Units & Grid")).role(TypeRole::Heading).show(ui);
     let unit_entries = [Entry::new(Unit::Inches, tl!("Inches")), Entry::new(Unit::Centimeters, tl!("Centimeters"))];
-    let current_unit = match app.session.prefs.units {
-        Unit::Centimeters => Unit::Centimeters,
-        _ => Unit::Inches,
-    };
     Field::new(tl!("Measurement units")).show(ui, |ui, _| {
-        if let Some(unit) = Select::new(tl!("Measurement units"), Bind::given(current_unit), &unit_entries).show(ui).value() {
+        if let Some(unit) = Select::new(tl!("Measurement units"), Bind::given(app.session.prefs.units), &unit_entries).show(ui).value() {
             app.session.prefs.units = *unit;
         }
     });
@@ -249,7 +261,9 @@ fn show_appearance(app: &mut SlideApp, ui: &mut Ui, state: &mut OptionsState) {
         .field_decimals(FieldDecimals::Fixed(2))
         .show(ui);
     if let Some(value) = response.events.committed() {
-        app.ui.ui_scale = *value as f32;
+        let scale = *value as f32;
+        app.ui.ui_scale = scale;
+        state.last_scale_written = scale;
     }
     Text::new(tl!("Adjusts the scale of toolbars, panels, and menus (default 1.00).")).shade(Shade::Muted).show(ui);
 }
@@ -339,19 +353,22 @@ fn show_agents(app: &mut SlideApp, ui: &mut Ui, state: &mut OptionsState) {
     }
     if craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut state.agents_draft, &status).mcp_flag(true).show(ui).changed
         && let Some(edited) = state.agents_draft.get::<craft::automation::agents::AgentSettings>(crate::agents::PAGE)
+        && !save_agents_if_changed(app, &edited)
     {
-        save_agents_if_changed(app, &edited);
+        state.agents_draft.set(crate::agents::PAGE, &settings);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_agents_if_changed(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) {
+fn save_agents_if_changed(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) -> bool {
     if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
-        return;
+        return true;
     }
     let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     given.remove("allowAgentControl");
     if let Err(error) = crate::agents::command(app, &serde_json::Value::Object(given)) {
         app.set_status(error);
+        return false;
     }
+    true
 }

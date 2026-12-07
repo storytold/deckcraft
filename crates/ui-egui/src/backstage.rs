@@ -260,6 +260,10 @@ impl Backstage {
             self.preview_page = 0;
             if page == Page::Options {
                 self.options.opening = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.options.agents_opening = None;
+                }
             } else if self.page == Page::Options {
                 self.options.opened_from_command = false;
             }
@@ -326,7 +330,7 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // Measuring does not consume the request: the real pass takes it once.
     let focus_shown = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut bs.focus_shown);
     let mut view = BackstageView::new(Nav::Page(bs.page))
-        .back(has_doc)
+        .back(has_doc || bs.page == Page::Options)
         .back_look(BackLook::Glyph)
         .group(&first)
         .group(&document)
@@ -359,7 +363,12 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         }
     });
     match shown.event {
-        Some(BackstageEvent::Show(Nav::Page(page))) => bs.go(page),
+        Some(BackstageEvent::Show(Nav::Page(page))) => {
+            if bs.page == Page::Options && page != Page::Options {
+                bs.options.cancel(app);
+            }
+            bs.go(page);
+        }
         Some(BackstageEvent::Act(nav)) => {
             commit_props(app, &bs);
             match act(app, nav, bs.page) {
@@ -368,11 +377,12 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             }
         }
         Some(BackstageEvent::Back) => {
-            if bs.page == Page::Options && bs.options.opened_from_command {
+            if bs.page == Page::Options {
                 bs.options.cancel(app);
-                bs.options.opened_from_command = false;
+                options::finish_options(app, &mut bs.options, &mut out);
+            } else {
+                out.close = has_doc;
             }
-            out.close = has_doc;
         }
         _ => {}
     }

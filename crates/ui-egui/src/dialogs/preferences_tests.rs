@@ -1,7 +1,8 @@
 //! Options applies live in Backstage and restores its opening settings on Cancel / Escape.
 
 use deckcraft_engine::Session;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::{Harness, Node};
 use serde_json::{Value, json};
 
@@ -18,6 +19,23 @@ fn interface_size<'a>(h: &'a Harness<'_, SlideApp>) -> Node<'a> {
     let slider = sliders.next().expect("the slider is there");
     assert!(sliders.next().is_none(), "exactly one Interface size slider");
     slider
+}
+
+fn in_file_navigation(node: &Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(node) = parent {
+        let access = node.accesskit_node();
+        if access.role() == Role::Group && access.label().as_deref() == Some("File navigation") {
+            return true;
+        }
+        parent = node.parent();
+    }
+    false
+}
+
+/// Finds a button in the Options body/footer, excluding the Backstage File navigation sidebar.
+fn options_button<'a>(h: &'a Harness<'_, SlideApp>, label: &'a str) -> Node<'a> {
+    h.query_all_by_role_and_label(Role::Button, label).find(|node| !in_file_navigation(node)).unwrap_or_else(|| panic!("no Options button {label:?}"))
 }
 
 fn open_options(h: &mut Harness<'_, SlideApp>) {
@@ -61,7 +79,7 @@ fn options_cancel_undoes_every_editing_setting_and_save_keeps_them() {
         assert_ne!(h.state().session.prefs.autocorrect, before.autocorrect);
 
         let button = if save { "Save" } else { "Cancel" };
-        h.get_by_role_and_label(egui::accesskit::Role::Button, button).click_accesskit();
+        options_button(&h, button).click_accesskit();
         h.run_steps(2);
         assert!(!h.state().backstage_open(), "{button} closes Options");
         if save {
@@ -94,7 +112,7 @@ fn options_cancel_puts_the_appearance_and_scale_back() {
         assert!((h.state().ui.ui_scale - scale_committed).abs() < f32::EPSILON, "scale applies with Options open");
 
         if confirm {
-            h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click_accesskit();
+            options_button(&h, "Save").click_accesskit();
         } else {
             h.key_press(egui::Key::Escape);
         }
@@ -114,13 +132,13 @@ fn options_reset_to_defaults_restores_defaults_and_remains_cancelable() {
     h.state_mut().ui.ui_scale = 1.5;
     h.state_mut().session.prefs.smart_guides = false;
     open_options(&mut h);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset to defaults").click_accesskit();
+    options_button(&h, "Reset to defaults").click_accesskit();
     h.run_steps(2);
     assert_eq!(h.state().ui.brightness, Brightness::Light);
     assert!((h.state().ui.ui_scale - 1.0).abs() < f32::EPSILON);
     assert!(h.state().session.prefs.smart_guides);
 
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click_accesskit();
+    options_button(&h, "Cancel").click_accesskit();
     h.run_steps(2);
     assert_eq!(h.state().ui.brightness, Brightness::Dark, "Cancel restores pre-reset state");
     assert!((h.state().ui.ui_scale - 1.5).abs() < f32::EPSILON);
@@ -174,4 +192,76 @@ fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
     h.run_steps(2);
     assert_eq!(h.state().ui.language, "ko", "Esc restores the saved code");
     assert!(!h.state().backstage_open(), "and Options closes");
+}
+
+/// Automation edits preferences via `ui.options` and confirms or cancels the transaction.
+#[test]
+fn automation_ui_options_edits_and_settles_transaction() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let before = crate::dialogs::preferences::of(h.state());
+    let edited_author = format!("{} Auto", before.author);
+    let edited_units =
+        if before.units == deckcraft_geom::Unit::Centimeters { deckcraft_geom::Unit::Inches } else { deckcraft_geom::Unit::Centimeters };
+
+    for action in ["cancel", "save"] {
+        request(
+            &mut h,
+            "ui.options",
+            json!({
+                "open": true,
+                "fields": {
+                    "dark": !before.dark,
+                    "smartGuides": !before.smart_guides,
+                    "author": edited_author,
+                    "units": edited_units,
+                }
+            }),
+        );
+        h.run_steps(2);
+        assert_eq!(h.state().session.prefs.author, edited_author, "edits apply live");
+        assert_eq!(h.state().session.prefs.units, edited_units);
+
+        request(&mut h, "ui.options", json!({ "action": action }));
+        h.run_steps(2);
+        assert!(!h.state().backstage_open(), "{action} settles Options");
+        if action == "cancel" {
+            assert_eq!(crate::dialogs::preferences::of(h.state()), before, "cancel restores snapshot");
+        } else {
+            assert_eq!(h.state().session.prefs.author, edited_author, "save keeps edits");
+            assert_eq!(h.state().session.prefs.units, edited_units);
+        }
+    }
+}
+
+/// Closing Backstage via automation (`app.backstage {on: false}`) rolls back unsaved Options edits.
+#[test]
+fn automation_closing_backstage_rolls_back_unsaved_options() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let before = h.state().session.prefs.smart_guides;
+    open_options(&mut h);
+    request(&mut h, "ui.options", json!({ "fields": { "smartGuides": !before } }));
+    h.run_steps(1);
+    assert_ne!(h.state().session.prefs.smart_guides, before);
+
+    h.state_mut().run("app.backstage", json!({ "on": false })).unwrap();
+    h.run_steps(2);
+    assert!(!h.state().backstage_open());
+    assert_eq!(h.state().session.prefs.smart_guides, before, "closing Backstage rolls back Options");
+}
+
+/// Pressing Escape on Options from the start screen (no open document) cancels and returns to Home.
+#[test]
+fn options_escape_on_start_screen_cancels_and_returns_to_home() {
+    let mut h = harness(Session::default(), Services::default());
+    let before = h.state().session.prefs.smart_guides;
+    h.state_mut().open_backstage(Page::Options);
+    h.run_steps(3);
+    request(&mut h, "ui.options", json!({ "fields": { "smartGuides": !before } }));
+    h.run_steps(1);
+    assert_ne!(h.state().session.prefs.smart_guides, before);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().backstage.as_ref().map(|b| b.page), Some(Page::Home));
+    assert_eq!(h.state().session.prefs.smart_guides, before, "Esc restores snapshot on start screen");
 }

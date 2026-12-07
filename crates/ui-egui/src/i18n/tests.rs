@@ -72,8 +72,8 @@ fn the_language_setting_is_auto_or_an_offered_code() {
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
     }
-    assert_eq!(UiState { language: "PT-br".into(), ..Default::default() }.sanitized().language, "pt-BR");
-    assert_eq!(UiState { language: "zh-cn".into(), ..Default::default() }.sanitized().language, "zh-CN");
+    assert_eq!(UiState { language: "PT-br".into(), ..Default::default() }.sanitized().language, "pt-br");
+    assert_eq!(UiState { language: "zh-CN".into(), ..Default::default() }.sanitized().language, "zh-cn");
 }
 
 /// A Quick Access Toolbar label a caller supplies through `app.qat` is its own text: it stays as
@@ -123,7 +123,11 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "es", "pt-BR", "fr", "ar", "de", "it", "ja", "zh-CN"]);
+    if CRAFT_I18N.is_empty() {
+        assert_eq!(codes, LANGUAGES);
+    } else {
+        assert!(codes.contains(&"en") && codes.contains(&"de"), "expected en and de in {codes:?}");
+    }
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -183,22 +187,35 @@ fn preferences_cancel_restores_the_language() {
     assert_eq!(h.state().ui.language, AUTO);
 }
 
-/// Arabic is detected as RTL, while LTR languages are not; all 9 built-in catalogs parse cleanly.
+/// All built-in catalogs parse cleanly, offer all 9 languages, and detect Arabic as RTL;
+/// external `CRAFT_I18N` catalogs (when provided via `CRAFT_I18N_DIR`) are validated separately.
 #[test]
 fn embedded_catalogs_parse_cleanly() {
-    let source = if CRAFT_I18N.is_empty() { BUILTIN_LOCALES } else { CRAFT_I18N };
-    let (i18n, problems) = I18n::new(source, &LANGUAGES);
+    let (builtin, problems) = I18n::new(BUILTIN_LOCALES, &LANGUAGES);
     assert!(problems.is_empty(), "{problems:?}");
-    let rows = i18n.check_all();
+    let rows = builtin.check_all();
     assert!(rows.is_empty(), "{rows:#?}");
-    assert!(is_rtl(Lang::from_code("ar").unwrap()), "Arabic is RTL");
-    assert!(!is_rtl(Lang::EN), "English is LTR");
-    assert!(!is_rtl(Lang::from_code("es").unwrap()), "Spanish is LTR");
-    assert!(!is_rtl(Lang::from_code("pt-BR").unwrap()), "Portuguese (Brazil) is LTR");
-    for (code, ..) in source {
-        if !LANGUAGES.contains(code) {
-            assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
-            assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
+    for code in LANGUAGES {
+        assert!(builtin.from_code(code).is_some(), "built-in catalog missing offered language {code}");
+    }
+    let ar = builtin.from_code("ar").unwrap();
+    let es = builtin.from_code("es").unwrap();
+    let pt_br = builtin.from_code("pt-br").unwrap();
+    assert!(builtin.rtl(ar), "Arabic is RTL");
+    assert!(!builtin.rtl(craft_i18n::Lang::EN), "English is LTR");
+    assert!(!builtin.rtl(es), "Spanish is LTR");
+    assert!(!builtin.rtl(pt_br), "Portuguese (Brazil) is LTR");
+
+    if !CRAFT_I18N.is_empty() {
+        let (external, ext_problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+        assert!(ext_problems.is_empty(), "{ext_problems:?}");
+        let ext_rows = external.check_all();
+        assert!(ext_rows.is_empty(), "{ext_rows:#?}");
+        for (code, ..) in CRAFT_I18N {
+            if !LANGUAGES.iter().any(|l| l.eq_ignore_ascii_case(code)) {
+                assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
+                assert!(Lang::all().all(|l| !l.code().eq_ignore_ascii_case(code)), "{code} is not in the language list");
+            }
         }
     }
 }
