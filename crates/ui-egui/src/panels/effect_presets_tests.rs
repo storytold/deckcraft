@@ -218,6 +218,35 @@ fn text_options_scan_later_runs_and_only_the_selected_span() {
 }
 
 #[test]
+fn text_shadow_at_a_run_boundary_uses_the_preceding_run() {
+    use deckcraft_model::text::{Paragraph, Run, TextBody};
+    for shadow_first in [false, true] {
+        let mut h = harness();
+        h.state_mut().session.execute("shape.effects", &json!({"shadow": "outer"})).unwrap();
+        let shadow = effects(&h).outer_shadow.unwrap();
+        h.state_mut()
+            .session
+            .edit(|doc, sel| {
+                let shape = std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.iter_mut().find(|shape| sel.shapes.contains(&shape.id)).unwrap();
+                let mut first = Run::new("first ");
+                let mut second = Run::new("second ");
+                if shadow_first {
+                    first.props.shadow = Some(shadow.clone());
+                } else {
+                    second.props.shadow = Some(shadow.clone());
+                }
+                shape.text = Some(TextBody { paragraphs: vec![Paragraph { runs: vec![first, second], ..Default::default() }], ..Default::default() });
+                sel.text = Some(deckcraft_engine::TextSel { shape: shape.id, anchor: (0, 6), caret: (0, 6), ..Default::default() });
+                Ok(())
+            })
+            .unwrap();
+        h.state_mut().ui.format_tab = "text".into();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Text shadow").accesskit_node().toggled(), Some(if shadow_first { Toggled::True } else { Toggled::False }));
+    }
+}
+
+#[test]
 fn layout_owned_shape_effects_remain_read_only() {
     let mut h = harness();
     h.state_mut()

@@ -85,11 +85,17 @@ only effects supplied by layout/master placeholders are read-only. Reset clears 
 back to that shape's theme style. Text Options is separate: it checks every run when a shape is
 selected, or the selected formatting span during text editing, so later-paragraph/run shadows
 are shown. Inherited text-style shadows remain read-only; mixed spans show a representative
-shadow and retain read-only controls if any displayed shadow is inherited.
+shadow and retain read-only controls if any displayed shadow is inherited. At a collapsed
+caret on a run boundary, the preceding run supplies the shadow, matching insertion formatting.
 Shape and text effects resolve in the page being edited, including the selected layout/master
 rather than the current slide. Turning off an explicit text shadow clears both outer and inner
 run shadows.
 
+Picture Corrections commit typed percentages on submission, not on each keystroke. Mixed
+picture selections show an empty mixed field; submitting a value applies it to every selected
+picture, even when it matches one picture's previous value. Resubmitting an unchanged value
+for a uniform selection does not add an undo step, including after fraction/percentage
+round trips introduce floating-point noise.
 
 ## Direct manipulation
 
