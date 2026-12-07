@@ -178,12 +178,13 @@ fn ui_key_escape_closes_the_font_dialog_over_editing_text() {
     assert!(!font_open(&h), "ui.key Escape closes the font dialog over editing text");
 }
 
-/// An Escape through the control channel's `engine.key` over editing text (#2775).
+/// An Escape through the control channel's `engine.key` over editing text (#2775). The lowercase
+/// name is the session path's spelling, and the window-input parser takes it too.
 #[test]
 fn engine_key_escape_closes_the_font_dialog_over_editing_text() {
     let mut h = editing_font_open();
     let ctx = h.ctx.clone();
-    let (request, _reply) = ControlRequest::new("engine.key", json!({"key": "Escape"}));
+    let (request, _reply) = ControlRequest::new("engine.key", json!({"key": "escape"}));
     let _ = crate::control::handle(h.state_mut(), &ctx, &request);
     for _ in 0..12 {
         h.run_steps(1);
