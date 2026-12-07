@@ -299,6 +299,16 @@ impl SlideApp {
     /// Opens the File view on `page`, retaining its state across page navigation.
     pub fn open_backstage(&mut self, page: backstage::Page) {
         let key = self.docs_key();
+        if page != backstage::Page::Options
+            && let Some(mut bs) = self.backstage.take()
+        {
+            if bs.page == backstage::Page::Options {
+                bs.options.cancel(self);
+            }
+            bs.go(page);
+            self.backstage = Some(bs);
+            return;
+        }
         match &mut self.backstage {
             Some(b) => b.go(page),
             None => self.backstage = Some(backstage::Backstage::new(page, key)),
@@ -307,8 +317,11 @@ impl SlideApp {
 
     /// Returns to the presentation; the start page stays when nothing is open.
     pub fn close_backstage(&mut self) {
-        if self.session.active().is_some() {
-            self.backstage = None;
+        if self.session.active().is_some()
+            && let Some(mut bs) = self.backstage.take()
+            && bs.page == backstage::Page::Options
+        {
+            bs.options.cancel(self);
         }
     }
 
@@ -317,8 +330,18 @@ impl SlideApp {
         let has_doc = self.session.active().is_some();
         let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
         if has_doc && stale {
-            self.backstage = None;
+            if let Some(mut bs) = self.backstage.take()
+                && bs.page == backstage::Page::Options
+            {
+                bs.options.cancel(self);
+            }
         } else if !has_doc && (stale || self.backstage.is_none()) {
+            if stale
+                && let Some(mut bs) = self.backstage.take()
+                && bs.page == backstage::Page::Options
+            {
+                bs.options.cancel(self);
+            }
             self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));
         }
     }
@@ -329,6 +352,18 @@ impl SlideApp {
         // Commands the keys and clicks an agent queued fire here, held to its folders.
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.input_pass(ctx, raw));
+    }
+
+    /// Synchronizes the thread-local translation language and the `craft::host::Host` language with `self.ui.language`.
+    fn sync_language(&mut self, ctx: &egui::Context) -> crate::i18n::Lang {
+        let lang = crate::i18n::Lang::from_pref(&self.ui.language);
+        crate::i18n::set_current(lang);
+        let host_lang = crate::i18n::host_lang(lang);
+        if self.host.i18n().is_some() && self.host.lang() != host_lang {
+            self.host = self.host.with_lang(host_lang);
+            self.host.clone().install(ctx);
+        }
+        lang
     }
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -368,7 +403,9 @@ impl SlideApp {
                 }))
                 .paste_reads_clipboard(true);
             // PLAN: plan error: InterfaceScale::apply is absent; runtime::frame::set_input applies this root Scale.
+            let lang = self.sync_language(ctx);
             let mut root = self.root.clone().scale(Scale::new(self.ui.ui_scale));
+            root.direction = crate::i18n::direction(lang);
             root.mode = match self.ui.brightness {
                 crate::Brightness::Light => craft::theme::ModeChoice::Light,
                 crate::Brightness::Dark => craft::theme::ModeChoice::Dark,
@@ -424,15 +461,8 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
-        // The language every label this pass draws is looked up in (Preferences › Language).
-        let lang = crate::i18n::Lang::from_pref(&self.ui.language);
-        crate::i18n::set_current(lang);
-        // craft-ui draws its own words and `Word` labels in the host's language: a new host on a switch.
-        let host_lang = crate::i18n::host_lang(lang);
-        if self.host.i18n().is_some() && self.host.lang() != host_lang {
-            self.host = self.host.with_lang(host_lang);
-            self.host.clone().install(&ctx);
-        }
+        // The language every label this pass draws is looked up in (Options › Language).
+        let _ = self.sync_language(&ctx);
         let started = craft::platform::clock::monotonic_ms();
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();

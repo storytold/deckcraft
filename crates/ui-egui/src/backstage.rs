@@ -18,6 +18,7 @@ use crate::icons::Icon;
 
 mod files;
 mod info;
+pub(crate) mod options;
 pub(crate) mod print;
 
 pub use files::split_path;
@@ -46,11 +47,13 @@ pub enum Page {
     Export,
     /// Product information and appearance settings.
     About,
+    /// Application preferences and configuration.
+    Options,
 }
 
 impl Page {
     /// Every File page accepted by the automation command.
-    pub const ALL: [Page; 8] = [Page::Home, Page::New, Page::Open, Page::Info, Page::SaveAs, Page::Print, Page::Export, Page::About];
+    pub const ALL: [Page; 9] = [Page::Home, Page::New, Page::Open, Page::Info, Page::SaveAs, Page::Print, Page::Export, Page::About, Page::Options];
 
     /// The id `app.backstage {page}` takes.
     pub fn id(self) -> &'static str {
@@ -63,15 +66,19 @@ impl Page {
             Page::Print => "print",
             Page::Export => "export",
             Page::About => "about",
+            Page::Options => "options",
         }
     }
 
     /// Resolve a File page id, including its compatibility alias.
     pub fn parse(id: &str) -> Option<Page> {
         let id = id.trim();
-        // The compatibility alias keeps saved automation requests valid.
+        // Compatibility aliases keep saved automation requests valid.
         if id.eq_ignore_ascii_case("account") {
             return Some(Page::About);
+        }
+        if id.eq_ignore_ascii_case("preferences") {
+            return Some(Page::Options);
         }
         Page::ALL.into_iter().find(|p| p.id().eq_ignore_ascii_case(id))
     }
@@ -87,6 +94,7 @@ impl Page {
             Page::Print => "Print",
             Page::Export => "Export",
             Page::About => "About",
+            Page::Options => "Options",
         }
     }
 
@@ -100,6 +108,7 @@ impl Page {
             Page::Print => Icon::Print,
             Page::Export => Icon::Export,
             Page::About => Icon::Help,
+            Page::Options => Icon::Settings,
         }
     }
 
@@ -118,8 +127,6 @@ pub enum Nav {
     Save,
     /// Requests closing the active presentation.
     Close,
-    /// Opens preferences above the File view.
-    Options,
 }
 
 impl Nav {
@@ -128,7 +135,6 @@ impl Nav {
             Nav::Page(p) => p.label(),
             Nav::Save => "Save",
             Nav::Close => "Close",
-            Nav::Options => "Options",
         }
     }
 
@@ -137,7 +143,6 @@ impl Nav {
             Nav::Page(p) => p.icon(),
             Nav::Save => Icon::Save,
             Nav::Close => Icon::File,
-            Nav::Options => Icon::Settings,
         }
     }
 }
@@ -150,7 +155,7 @@ pub fn entries(has_doc: bool) -> (Vec<Nav>, Vec<Nav>, Vec<Nav>) {
     } else {
         Vec::new()
     };
-    (first, document, vec![Nav::Page(Page::About), Nav::Options])
+    (first, document, vec![Nav::Page(Page::About), Nav::Page(Page::Options)])
 }
 
 /// Print page: which slides.
@@ -216,6 +221,8 @@ pub struct Backstage {
     pub pdf_hidden: bool,
     /// Export › Change File Type › PNG: leave the slide background out (#784).
     pub png_transparent: bool,
+    /// Options page state and cancel snapshot.
+    pub options: options::OptionsState,
 }
 
 impl Backstage {
@@ -242,6 +249,7 @@ impl Backstage {
             handouts_per_page: 3,
             pdf_hidden: false,
             png_transparent: false,
+            options: options::OptionsState::default(),
         }
     }
 
@@ -250,6 +258,17 @@ impl Backstage {
         if self.page != page {
             self.query.clear();
             self.preview_page = 0;
+            if page == Page::Options {
+                self.options.opening = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.options.agents_opening = None;
+                    self.options.agents_dirty = false;
+                    self.options.agents_touched = false;
+                }
+            } else if self.page == Page::Options {
+                self.options.opened_from_command = false;
+            }
         }
         self.page = page;
     }
@@ -283,10 +302,6 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
             app.close_presentation();
             Some(current)
         }
-        Nav::Options => {
-            let _ = app.run("app.preferences", json!({}));
-            Some(current)
-        }
     }
 }
 
@@ -317,7 +332,7 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // Measuring does not consume the request: the real pass takes it once.
     let focus_shown = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut bs.focus_shown);
     let mut view = BackstageView::new(Nav::Page(bs.page))
-        .back(has_doc)
+        .back(has_doc || bs.page == Page::Options)
         .back_look(BackLook::Glyph)
         .group(&first)
         .group(&document)
@@ -346,18 +361,35 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             Page::Export => export(app, ui, cx, &mut bs),
             // PLAN: assumed about(app, ui, cx) (shell-w8)
             Page::About => about(app, ui, cx),
+            Page::Options => options::show(app, ui, cx, &mut bs.options, &mut out),
         }
     });
     match shown.event {
-        Some(BackstageEvent::Show(Nav::Page(page))) => bs.go(page),
+        Some(BackstageEvent::Show(Nav::Page(page))) => {
+            if bs.page == Page::Options && page != Page::Options {
+                bs.options.cancel(app);
+            }
+            bs.go(page);
+        }
         Some(BackstageEvent::Act(nav)) => {
             commit_props(app, &bs);
             match act(app, nav, bs.page) {
                 Some(page) => out.page = Some(page),
                 None => out.close = true,
             }
+            let leaves_options = bs.page == Page::Options && (out.close || out.page.is_some_and(|p| p != Page::Options) || app.docs_key() != bs.docs);
+            if leaves_options {
+                bs.options.cancel(app);
+            }
         }
-        Some(BackstageEvent::Back) => out.close = has_doc,
+        Some(BackstageEvent::Back) => {
+            if bs.page == Page::Options {
+                bs.options.cancel(app);
+                options::finish_options(app, &mut bs.options, &mut out);
+            } else {
+                out.close = has_doc;
+            }
+        }
         _ => {}
     }
     if let Some(page) = out.page {

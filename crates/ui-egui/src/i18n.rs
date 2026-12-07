@@ -36,6 +36,7 @@
 //! - [`fmt`]: fill `{name}` placeholders after a lookup; translators may reorder them.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use craft_i18n::I18n;
@@ -44,10 +45,74 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
+/// Built-in interface catalogs shipped with DeckCraft (English is built into `craft-i18n` as the source/fallback).
+pub static BUILTIN_LOCALES: &craft_i18n::Embedded = &[
+    ("es", "", include_str!("../locales/es.tsv")),
+    ("pt-br", "", include_str!("../locales/pt-BR.tsv")),
+    ("fr", "", include_str!("../locales/fr.tsv")),
+    ("ar", "", include_str!("../locales/ar.tsv")),
+    ("de", "", include_str!("../locales/de.tsv")),
+    ("it", "", include_str!("../locales/it.tsv")),
+    ("ja", "", include_str!("../locales/ja.tsv")),
+    ("zh-cn", "", include_str!("../locales/zh-CN.tsv")),
+];
+
+/// Combines external `CRAFT_I18N` catalogs with [`BUILTIN_LOCALES`] per locale so all built-in
+/// languages stay available when `CRAFT_I18N_DIR` is set. When a locale exists in both sources,
+/// external `common.tsv` and `deckcraft.tsv` translations are preserved and missing built-in rows
+/// are appended without duplicating `(context, source)` pairs.
+pub(crate) fn merged_embedded_locales(external: &craft_i18n::Embedded, builtin: &craft_i18n::Embedded) -> Vec<(String, String, String)> {
+    let mut merged: Vec<(String, String, String)> =
+        external.iter().map(|&(code, shared, app)| (code.to_ascii_lowercase(), shared.to_owned(), app.to_owned())).collect();
+    for &(code, builtin_shared, builtin_app) in builtin {
+        let lower = code.to_ascii_lowercase();
+        if let Some((_, ext_shared, ext_app)) = merged.iter_mut().find(|(c, _, _)| *c == lower) {
+            if !builtin_shared.is_empty() {
+                *ext_shared = merge_catalog_rows(&lower, ext_shared, "", builtin_shared);
+            }
+            if !builtin_app.is_empty() {
+                *ext_app = merge_catalog_rows(&lower, ext_app, ext_shared, builtin_app);
+            }
+        } else {
+            merged.push((lower, builtin_shared.to_owned(), builtin_app.to_owned()));
+        }
+    }
+    merged
+}
+
+/// Appends rows from `fallback` whose `(context, source)` pair is absent from both `primary` and
+/// `also_present`, preserving `primary` verbatim and escaping appended rows per `craft_i18n::catalog`.
+fn merge_catalog_rows(locale: &str, primary: &str, also_present: &str, fallback: &str) -> String {
+    let forms = craft_i18n::plural_forms(locale);
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for text in [also_present, primary] {
+        let (rows, _) = craft_i18n::catalog::parse(text, forms);
+        for row in rows {
+            seen.insert((row.context, row.source));
+        }
+    }
+    let (extra, _) = craft_i18n::catalog::parse(fallback, forms);
+    let mut out = primary.to_owned();
+    for row in extra {
+        if seen.insert((row.context.clone(), row.source.clone())) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&craft_i18n::catalog::escape(&row.context));
+            out.push('\t');
+            out.push_str(&craft_i18n::catalog::escape(&row.source));
+            out.push('\t');
+            out.push_str(&craft_i18n::catalog::escape(&row.translation));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
 /// a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    let (i18n, problems) = I18n::from_owned(merged_embedded_locales(CRAFT_I18N, BUILTIN_LOCALES), &LANGUAGES);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
     Arc::new(i18n)
 });
@@ -67,10 +132,8 @@ pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
 pub const AUTO: &str = "auto";
 
 /// The languages DeckCraft offers, as lowercase BCP 47 codes (also the `language` setting's value
-/// and the craft-i18n locale), when their catalogs are embedded. English first: it is the source
-/// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
-/// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it.
-pub static LANGUAGES: [&str; 2] = ["en", "de"];
+/// and the catalog locale). English first: it is the source language and the fallback.
+pub static LANGUAGES: [&str; 9] = ["en", "es", "pt-br", "fr", "ar", "de", "it", "ja", "zh-cn"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
@@ -120,10 +183,12 @@ impl Lang {
         I18N.from_code(code).map(|lang| Lang { lang, catalogs: None })
     }
 
-    /// Resolve the `language` setting: a language code, or [`AUTO`] (and anything unknown, e.g. a
-    /// code from a newer version) to follow the system.
+    /// Resolve the `language` setting: a language code (including Simplified Chinese aliases),
+    /// or [`AUTO`] (and anything unknown, e.g. a code from a newer version) to follow the system.
     pub fn from_pref(pref: &str) -> Lang {
-        Lang::from_code(pref).unwrap_or_else(system_lang)
+        Lang::from_code(pref)
+            .or_else(|| (well_formed_code(pref.trim()) && is_simplified_chinese_tag(pref)).then(|| Lang::from_code("zh-cn")).flatten())
+            .unwrap_or_else(system_lang)
     }
 
     /// Every language the interface can be shown in: [`LANGUAGES`] in order, those with embedded
@@ -136,16 +201,42 @@ impl Lang {
 /// The canonical `language` setting for user input: [`AUTO`] or an offered code (any case).
 /// `None` for anything else, so callers keep the current setting.
 pub fn normalize_pref(pref: &str) -> Option<&'static str> {
-    if pref.trim().eq_ignore_ascii_case(AUTO) {
+    let trimmed = pref.trim();
+    if trimmed.eq_ignore_ascii_case(AUTO) {
         return Some(AUTO);
     }
-    Lang::from_code(pref).map(Lang::code)
+    if let Some(code) = Lang::from_code(trimmed).map(Lang::code) {
+        return Some(code);
+    }
+    if well_formed_code(trimmed) && is_simplified_chinese_tag(trimmed) {
+        return Lang::from_code("zh-cn").map(Lang::code);
+    }
+    None
+}
+
+/// Whether `tag` names Simplified Chinese (`zh-hans`, `zh-hans-*`, `zh-sg`, `zh-cn`), ignoring
+/// POSIX encoding/modifier suffixes such as `.UTF-8` and never matching Traditional Chinese
+/// (`zh-hant`, `zh-tw`, `zh-hk`, `zh-mo`).
+fn is_simplified_chinese_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    let base = lower.split(['.', '@']).next().unwrap_or("");
+    let mut parts = base.split(['-', '_']).filter(|p| !p.is_empty());
+    if parts.next() != Some("zh") {
+        return false;
+    }
+    matches!(parts.next(), Some("hans" | "sg" | "cn"))
 }
 
 /// The offered language for a locale tag such as `de_DE.UTF-8` or `de-AT`; `None` when there is
 /// no catalog for it. `C`/`POSIX` mean English.
 pub fn lang_from_tag(tag: &str) -> Option<Lang> {
-    I18N.match_tag(tag).and_then(|lang| Lang::from_code(I18N.code(lang)))
+    if let Some(lang) = I18N.match_tag(tag).and_then(|lang| Lang::from_code(I18N.code(lang))) {
+        return Some(lang);
+    }
+    if is_simplified_chinese_tag(tag) {
+        return Lang::from_code("zh-cn");
+    }
+    None
 }
 
 /// The first of the system's preferred languages DeckCraft has, in the user's order: someone
@@ -186,6 +277,16 @@ pub fn set_current(lang: Lang) {
 /// The language the UI is drawn in.
 pub fn current() -> Lang {
     CURRENT.get()
+}
+
+/// Whether `lang` is written right-to-left (such as Arabic).
+pub fn is_rtl(lang: Lang) -> bool {
+    lang.i18n().rtl(lang.lang)
+}
+
+/// The interface layout direction for `lang` (`Rtl` for Arabic, `Ltr` otherwise).
+pub fn direction(lang: Lang) -> craft_i18n::Direction {
+    if is_rtl(lang) { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr }
 }
 
 /// Does `lang` have a translation for this string? (English never does: it is the source.)

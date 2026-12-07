@@ -1,0 +1,157 @@
+# DeckCraft interface strings — Brazilian Portuguese (pt-BR)
+@id	language.name	Português (Brasil)
+@id	backstage.back	Voltar
+@id	backstage.view	Exibição Arquivo
+@id	backstage.navigation	Navegação de Arquivo
+@id	status.slideCount	Slide {slide} de {count}
+@id	status.languageUnchecked	{language} (não verificado)
+
+	File	Arquivo
+	Home	Página Inicial
+	New	Novo
+	Open	Abrir
+	Info	Informações
+	Save	Salvar
+	Save As	Salvar como
+	Print	Imprimir
+	Export	Exportar
+	Close	Fechar
+	About	Sobre
+	Options	Opções
+	Preferences…	Preferências…
+	Preferences	Preferências
+
+	Light/Dark appearance	Aparência clara/escura
+	Comments	Comentários
+	Present	Apresentar
+	Search commands	Pesquisar comandos
+	Command Palette	Paleta de comandos
+	Remove from Quick Access Toolbar	Remover da Barra de Ferramentas de Acesso Rápido
+	Add to Quick Access Toolbar	Adicionar à Barra de Ferramentas de Acesso Rápido
+
+	Status Bar	Barra de status
+	Slide Master	Slide Mestre
+	Language	Idioma
+	Notes	Anotações
+	Presentation Views	Modos de exibição de apresentação
+	Normal	Normal
+	Slide Sorter	Classificação de Slides
+	Reading View	Modo de Exibição de Leitura
+	Slide Show	Apresentação de Slides
+	Zoom Out	Menos zoom
+	Zoom	Zoom
+	Zoom In	Mais zoom
+	Zoom level	Nível de zoom
+	Fit slide to current window	Ajustar slide à janela atual
+
+	Recent	Recentes
+	Blank Presentation	Apresentação em branco
+	Search for themes and templates	Pesquisar temas e modelos
+	Search	Pesquisar
+	Browse	Procurar
+	Sample deck: Northern Lights	Apresentação de exemplo: Aurora Boreal
+
+	Not saved yet	Ainda não salvo
+	Copy path	Copiar caminho
+	Open file location	Abrir local do arquivo
+	Properties	Propriedades
+	Title	Título
+	Subject	Assunto
+	Tags	Marcadores
+	Categories	Categorias
+	Company	Empresa
+	Author	Autor
+	Size	Tamanho
+	Slides	Slides
+	Hidden slides	Slides ocultos
+	Location	Local
+	Save as type	Salvar como tipo
+	Download	Baixar
+
+	Product Information	Informações do Produto
+	DeckCraft	DeckCraft
+	Version {version}	Versão {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	Código aberto sob licença MIT OR Apache-2.0. Sem afiliação com a Microsoft.
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	Apresentações e slides, reconstruídos do zero em Rust puro.
+	An open-source, clean-room project. Not affiliated with Microsoft.	Um projeto de código aberto em sala limpa. Sem afiliação com a Microsoft.
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 Equipe ArtCraft e colaboradores do DeckCraft
+	Credits	Créditos
+	The people and models who built DeckCraft.	As pessoas e modelos que construíram o DeckCraft.
+	Join our community on Discord	Entre na nossa comunidade no Discord
+	Source on GitHub	Código-fonte no GitHub
+	Appearance	Aparência
+	Light	Claro
+	Dark	Escuro
+
+	General	Geral
+	Editing & Proofing	Edição e Revisão
+	AI Integrations	Integrações de IA
+
+	User Information	Informações do Usuário
+	Your name (comments)	Seu nome (comentários)
+	Used as the author name on new comments and document metadata.	Usado como nome do autor em novos comentários e metadados do documento.
+	Units & Grid	Unidades e Grade
+	Measurement units	Unidades de medida
+	Inches	Polegadas
+	Centimeters	Centímetros
+	Controls the units shown in rulers, the Format pane, and size dialogs.	Controla as unidades exibidas nas réguas, no painel Formatar e nas caixas de tamanho.
+
+	Theme	Tema
+	Dark appearance	Aparência escura
+	Synchronized with the appearance toggle in the title bar and About view.	Sincronizado com o alternador de aparência na barra de título e na exibição Sobre.
+	Scaling	Escala
+	Interface size	Tamanho da interface
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	Ajusta a escala de barras de ferramentas, painéis e menus (padrão 1.00).
+
+	Display Language	Idioma de Exibição
+	Interface language	Idioma da interface
+	System language	Idioma do sistema
+	Changes apply immediately across the interface without restarting.	As alterações são aplicadas imediatamente em toda a interface sem reiniciar.
+	Active language	Idioma ativo
+	Text direction	Direção do texto
+	Left-to-right (LTR)	Esquerda para a direita (LTR)
+	Right-to-left (RTL)	Direita para a esquerda (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	Menus e caixas de diálogo nativos do sistema operacional podem continuar no idioma do sistema.
+
+	Guides & Snapping	Guias e Alinhamento
+	Show smart guides	Mostrar guias inteligentes
+	Display alignment guides automatically when moving or resizing objects.	Exibe guias de alinhamento automaticamente ao mover ou redimensionar objetos.
+	Snap objects to grid	Alinhar objetos à grade
+	Align objects to the slide grid when dragging or resizing.	Alinha objetos à grade do slide ao arrastar ou redimensionar.
+	Typing & AutoCorrect	Digitação e Autocorreção
+	Replace straight quotes with smart quotes	Substituir aspas retas por aspas curvas
+	Automatically convert straight quotation marks into typographic quotes while typing.	Converte automaticamente aspas retas em aspas tipográficas durante a digitação.
+	AutoCorrect as you type	AutoCorrigir ao digitar
+	Automatically fix common spelling mistakes and symbols as you type.	Corrige automaticamente erros comuns de digitação e símbolos enquanto você digita.
+	AutoCorrect Options…	Opções de AutoCorreção…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	Configure maiúsculas automáticas, frações, listas e substituições personalizadas.
+
+	Reset to defaults	Restaurar padrões
+	Cancel	Cancelar
+	Done	Concluído
+	OK	OK
+	Apply	Aplicar
+
+	AutoCorrect	AutoCorreção
+	Correct TWo INitial CApitals	Corrigir DUas INiciais MAiúsculas
+	Capitalize first letter of sentences	Colocar a primeira letra das frases em maiúscula
+	Capitalize names of days	Colocar os nomes dos dias em maiúscula
+	Correct accidental use of cAPS LOCK key	Corrigir uso acidental da tecla cAPS LOCK
+	Replace fractions (1/2) with fraction characters (½)	Substituir frações (1/2) por caracteres de fração (½)
+	Ordinals (1st) with superscript	Ordinais (1st) com sobrescrito
+	Automatic bulleted and numbered lists	Listas com marcadores e numeração automáticas
+	Replace text as you type	Substituir texto ao digitar
+	Replace	Substituir
+	With	Por
+	Add	Adicionar
+	Replacements	Substituições
+	Delete	Excluir
+
+	Insert	Inserir
+	Draw	Desenhar
+	Design	Design
+	Transitions	Transições
+	Animations	Animações
+	Record	Gravar
+	Review	Revisão
+	View	Exibição

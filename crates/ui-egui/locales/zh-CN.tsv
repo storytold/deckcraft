@@ -1,0 +1,157 @@
+# DeckCraft interface strings — Simplified Chinese (zh-CN)
+@id	language.name	简体中文
+@id	backstage.back	返回
+@id	backstage.view	文件视图
+@id	backstage.navigation	文件导航
+@id	status.slideCount	第 {slide} 张幻灯片，共 {count} 张
+@id	status.languageUnchecked	{language} (未检查)
+
+	File	文件
+	Home	开始
+	New	新建
+	Open	打开
+	Info	信息
+	Save	保存
+	Save As	另存为
+	Print	打印
+	Export	导出
+	Close	关闭
+	About	关于
+	Options	选项
+	Preferences…	偏好设置…
+	Preferences	偏好设置
+
+	Light/Dark appearance	浅色/深色外观
+	Comments	批注
+	Present	演示
+	Search commands	搜索命令
+	Command Palette	命令面板
+	Remove from Quick Access Toolbar	从快速访问工具栏中删除
+	Add to Quick Access Toolbar	添加到快速访问工具栏
+
+	Status Bar	状态栏
+	Slide Master	幻灯片母版
+	Language	语言
+	Notes	备注
+	Presentation Views	演示文稿视图
+	Normal	普通
+	Slide Sorter	幻灯片浏览
+	Reading View	阅读视图
+	Slide Show	幻灯片放映
+	Zoom Out	缩小
+	Zoom	缩放
+	Zoom In	放大
+	Zoom level	缩放比例
+	Fit slide to current window	使幻灯片适合当前窗口
+
+	Recent	最近使用
+	Blank Presentation	空白演示文稿
+	Search for themes and templates	搜索主题和模板
+	Search	搜索
+	Browse	浏览
+	Sample deck: Northern Lights	示例演示文稿：极光
+
+	Not saved yet	尚未保存
+	Copy path	复制路径
+	Open file location	打开文件位置
+	Properties	属性
+	Title	标题
+	Subject	主题
+	Tags	标记
+	Categories	类别
+	Company	公司
+	Author	作者
+	Size	大小
+	Slides	幻灯片
+	Hidden slides	隐藏的幻灯片
+	Location	位置
+	Save as type	保存类型
+	Download	下载
+
+	Product Information	产品信息
+	DeckCraft	DeckCraft
+	Version {version}	版本 {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	基于 MIT OR Apache-2.0 协议开源。与 Microsoft 无关。
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	使用纯 Rust 从零构建的演示文稿与幻灯片应用。
+	An open-source, clean-room project. Not affiliated with Microsoft.	开源洁净室项目。与 Microsoft 无关。
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 ArtCraft 团队及 DeckCraft 贡献者
+	Credits	致谢
+	The people and models who built DeckCraft.	构建 DeckCraft 的开发者与模型。
+	Join our community on Discord	加入我们的 Discord 社区
+	Source on GitHub	GitHub 源代码
+	Appearance	外观
+	Light	浅色
+	Dark	深色
+
+	General	常规
+	Editing & Proofing	编辑与校对
+	AI Integrations	AI 集成
+
+	User Information	用户信息
+	Your name (comments)	您的姓名 (批注)
+	Used as the author name on new comments and document metadata.	用作新建批注和文档元数据中的作者姓名。
+	Units & Grid	单位与网格
+	Measurement units	度量单位
+	Inches	英寸
+	Centimeters	厘米
+	Controls the units shown in rulers, the Format pane, and size dialogs.	控制标尺、格式窗格和大小对话框中显示的单位。
+
+	Theme	主题
+	Dark appearance	深色外观
+	Synchronized with the appearance toggle in the title bar and About view.	与标题栏和关于视图中的外观切换保持同步。
+	Scaling	缩放
+	Interface size	界面大小
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	调整工具栏、面板和菜单的缩放比例（默认 1.00）。
+
+	Display Language	显示语言
+	Interface language	界面语言
+	System language	系统语言
+	Changes apply immediately across the interface without restarting.	更改会立即应用到整个界面，无需重启应用。
+	Active language	当前语言
+	Text direction	文本方向
+	Left-to-right (LTR)	从左到右 (LTR)
+	Right-to-left (RTL)	从右到左 (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	原生系统菜单和对话框仍可能遵循您的操作系统语言。
+
+	Guides & Snapping	参考线与对齐
+	Show smart guides	显示智能参考线
+	Display alignment guides automatically when moving or resizing objects.	移动或调整对象大小时自动显示对齐参考线。
+	Snap objects to grid	将对象对齐到网格
+	Align objects to the slide grid when dragging or resizing.	拖动或调整大小时将对象对齐到幻灯片网格。
+	Typing & AutoCorrect	键入与自动更正
+	Replace straight quotes with smart quotes	将直引号替换为智能引号
+	Automatically convert straight quotation marks into typographic quotes while typing.	键入时自动将直引号转换为排版引号。
+	AutoCorrect as you type	键入时自动更正
+	Automatically fix common spelling mistakes and symbols as you type.	键入时自动修复常见拼写错误和符号。
+	AutoCorrect Options…	自动更正选项…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	配置自动大写、分数、列表和自定义替换。
+
+	Reset to defaults	恢复默认值
+	Cancel	取消
+	Done	完成
+	OK	确定
+	Apply	应用
+
+	AutoCorrect	自动更正
+	Correct TWo INitial CApitals	更正前两个字母连续大写
+	Capitalize first letter of sentences	句首字母大写
+	Capitalize names of days	星期名称首字母大写
+	Correct accidental use of cAPS LOCK key	更正误按 Caps Lock 键产生的大小写错误
+	Replace fractions (1/2) with fraction characters (½)	将分数 (1/2) 替换为分数字符 (½)
+	Ordinals (1st) with superscript	序数词 (1st) 改为上标
+	Automatic bulleted and numbered lists	自动项目符号和编号列表
+	Replace text as you type	键入时自动替换文本
+	Replace	替换
+	With	替换为
+	Add	添加
+	Replacements	替换列表
+	Delete	删除
+
+	Insert	插入
+	Draw	绘图
+	Design	设计
+	Transitions	切换
+	Animations	动画
+	Record	录制
+	Review	审阅
+	View	视图

@@ -47,9 +47,9 @@ pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'st
     Row::new()
         .gap(Gap::Section)
         .show(ui, |ui, _| {
-            let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
+            let pressed = Button::new(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
-                Text::new(title).role(TypeRole::Heading).show(ui);
+                Text::new(tl!(title)).role(TypeRole::Heading).show(ui);
                 Text::new(tl!(detail)).shade(Shade::Muted).show(ui);
             });
             pressed
@@ -232,7 +232,7 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
             Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
             let dark = app.ui.brightness == crate::state::Brightness::Dark;
-            let entries = [Entry::new(false, "Light"), Entry::new(true, "Dark")];
+            let entries = [Entry::new(false, tl!("Light")), Entry::new(true, tl!("Dark"))];
             if let Some(on) = Select::new(tl!("Appearance"), Bind::given(dark), &entries).show(ui).value() {
                 let _ = app.run("view.dark", json!({"on": on}));
             }

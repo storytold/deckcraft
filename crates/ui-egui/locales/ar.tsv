@@ -1,0 +1,157 @@
+# DeckCraft interface strings — Arabic (ar)
+@id	language.name	العربية
+@id	backstage.back	رجوع
+@id	backstage.view	عرض الملف
+@id	backstage.navigation	التنقل في الملف
+@id	status.slideCount	الشريحة {slide} من {count}
+@id	status.languageUnchecked	{language} (غير مدقق)
+
+	File	ملف
+	Home	الشريط الرئيسي
+	New	جديد
+	Open	فتح
+	Info	معلومات
+	Save	حفظ
+	Save As	حفظ باسم
+	Print	طباعة
+	Export	تصدير
+	Close	إغلاق
+	About	حول
+	Options	خيارات
+	Preferences…	التفضيلات…
+	Preferences	التفضيلات
+
+	Light/Dark appearance	المظهر الفاتح/الداكن
+	Comments	التعليقات
+	Present	بدء العرض
+	Search commands	البحث عن الأوامر
+	Command Palette	لوحة الأوامر
+	Remove from Quick Access Toolbar	إزالة من شريط أدوات الوصول السريع
+	Add to Quick Access Toolbar	إضافة إلى شريط أدوات الوصول السريع
+
+	Status Bar	شريط الحالة
+	Slide Master	الشريحة الرئيسية
+	Language	اللغة
+	Notes	الملاحظات
+	Presentation Views	طرق عرض العرض التقديمي
+	Normal	عادي
+	Slide Sorter	فارز الشرائح
+	Reading View	طريقة عرض القراءة
+	Slide Show	عرض الشرائح
+	Zoom Out	تصغير
+	Zoom	تكبير/تصغير
+	Zoom In	تكبير
+	Zoom level	مستوى التكبير/التصغير
+	Fit slide to current window	ملاءمة الشريحة للنافذة الحالية
+
+	Recent	الأخيرة
+	Blank Presentation	عرض تقديمي فارغ
+	Search for themes and templates	البحث عن النسق والقوالب
+	Search	بحث
+	Browse	استعراض
+	Sample deck: Northern Lights	عرض تجريبي: الشفق القطبي
+
+	Not saved yet	لم يتم الحفظ بعد
+	Copy path	نسخ المسار
+	Open file location	فتح موقع الملف
+	Properties	الخصائص
+	Title	العنوان
+	Subject	الموضوع
+	Tags	العلامات
+	Categories	الفئات
+	Company	الشركة
+	Author	الكاتب
+	Size	الحجم
+	Slides	الشرائح
+	Hidden slides	الشرائح المخفية
+	Location	الموقع
+	Save as type	حفظ بنوع
+	Download	تنزيل
+
+	Product Information	معلومات المنتج
+	DeckCraft	DeckCraft
+	Version {version}	الإصدار {version}
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	مفتوح المصدر بموجب ترخيص MIT OR Apache-2.0. غير تابع لشركة Microsoft.
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	عروض تقديمية وشرائح أُعيد بناؤها من الصفر بلغة Rust الخالصة.
+	An open-source, clean-room project. Not affiliated with Microsoft.	مشروع مفتوح المصدر نقي. غير تابع لشركة Microsoft.
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 فريق ArtCraft والمساهمون في DeckCraft
+	Credits	المساهمون
+	The people and models who built DeckCraft.	الأشخاص والنماذج الذين بنوا DeckCraft.
+	Join our community on Discord	انضم إلى مجتمعنا على Discord
+	Source on GitHub	المصدر على GitHub
+	Appearance	المظهر
+	Light	فاتح
+	Dark	داكن
+
+	General	عام
+	Editing & Proofing	التحرير والتدقيق
+	AI Integrations	تكاملات الذكاء الاصطناعي
+
+	User Information	معلومات المستخدم
+	Your name (comments)	اسمك (التعليقات)
+	Used as the author name on new comments and document metadata.	يُستخدم كاسم الكاتب في التعليقات الجديدة وبيانات المستند التعريفية.
+	Units & Grid	الوحدات والشبكة
+	Measurement units	وحدات القياس
+	Inches	بوصة
+	Centimeters	سنتيمتر
+	Controls the units shown in rulers, the Format pane, and size dialogs.	يتحكم في الوحدات المعروضة في المساطر وجزء التنسيق ومربعات حوار الحجم.
+
+	Theme	السمة
+	Dark appearance	المظهر الداكن
+	Synchronized with the appearance toggle in the title bar and About view.	متزامن مع مبدّل المظهر في شريط العنوان وعرض حول.
+	Scaling	التحجيم
+	Interface size	حجم الواجهة
+	Adjusts the scale of toolbars, panels, and menus (default 1.00).	يضبط مقياس أشرطة الأدوات والأجزاء والقوائم (الافتراضي 1.00).
+
+	Display Language	لغة العرض
+	Interface language	لغة الواجهة
+	System language	لغة النظام
+	Changes apply immediately across the interface without restarting.	تُطبّق التغييرات فوراً عبر الواجهة دون الحاجة لإعادة التشغيل.
+	Active language	اللغة النشطة
+	Text direction	اتجاه النص
+	Left-to-right (LTR)	من اليسار إلى اليمين (LTR)
+	Right-to-left (RTL)	من اليمين إلى اليسار (RTL)
+	Native OS menus and dialogs may still follow your operating system language.	قد تظل قوائم ومربعات حوار نظام التشغيل الأصلية تتبع لغة نظامك.
+
+	Guides & Snapping	الأدلة والمحاذاة
+	Show smart guides	إظهار الأدلة الذكية
+	Display alignment guides automatically when moving or resizing objects.	عرض أدلة المحاذاة تلقائياً عند نقل الكائنات أو تغيير حجمها.
+	Snap objects to grid	محاذاة الكائنات إلى الشبكة
+	Align objects to the slide grid when dragging or resizing.	محاذاة الكائنات إلى شبكة الشريحة عند السحب أو تغيير الحجم.
+	Typing & AutoCorrect	الكتابة والتصحيح التلقائي
+	Replace straight quotes with smart quotes	استبدال علامات الاقتباس المستقيمة بعلامات اقتباس ذكية
+	Automatically convert straight quotation marks into typographic quotes while typing.	تحويل علامات الاقتباس المستقيمة تلقائياً إلى علامات اقتباس مطبعية أثناء الكتابة.
+	AutoCorrect as you type	التصحيح التلقائي أثناء الكتابة
+	Automatically fix common spelling mistakes and symbols as you type.	إصلاح الأخطاء الإملائية الشائعة والرموز تلقائياً أثناء الكتابة.
+	AutoCorrect Options…	خيارات التصحيح التلقائي…
+	Configure automatic capitalization, fractions, lists, and custom replacements.	تكوين الأحرف الكبيرة التلقائية والكسور والقوائم والاستبدالات المخصصة.
+
+	Reset to defaults	استعادة الافتراضيات
+	Cancel	إلغاء الأمر
+	Done	تم
+	OK	موافق
+	Apply	تطبيق
+
+	AutoCorrect	التصحيح التلقائي
+	Correct TWo INitial CApitals	تصحيح الحرفين الاستهلاليين الكبيرين
+	Capitalize first letter of sentences	تكبير الحرف الأول من الجمل
+	Capitalize names of days	تكبير أسماء الأيام
+	Correct accidental use of cAPS LOCK key	تصحيح الاستخدام غير المقصود لمفتاح Caps Lock
+	Replace fractions (1/2) with fraction characters (½)	استبدال الكسور (1/2) برموز الكسور (½)
+	Ordinals (1st) with superscript	الأعداد الترتيبية (1st) كمرتفع
+	Automatic bulleted and numbered lists	قوائم نقطية ورقمية تلقائية
+	Replace text as you type	استبدال النص أثناء الكتابة
+	Replace	استبدال
+	With	بـ
+	Add	إضافة
+	Replacements	الاستبدالات
+	Delete	حذف
+
+	Insert	إدراج
+	Draw	رسم
+	Design	تصميم
+	Transitions	انتقالات
+	Animations	حركات
+	Record	تسجيل
+	Review	مراجعة
+	View	عرض

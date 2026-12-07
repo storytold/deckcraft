@@ -615,7 +615,18 @@ fn grid_options_sets_spacing_and_display_or_opens_the_dialog() {
 /// changed while it was open; OK keeps it.
 #[test]
 fn preferences_cancel_restores_the_settings_done_keeps_them() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let in_file_nav = |node: &egui_kittest::Node<'_>| {
+        let mut parent = node.parent();
+        while let Some(node) = parent {
+            let access = node.accesskit_node();
+            if access.role() == egui::accesskit::Role::Group && access.label().as_deref() == Some("File navigation") {
+                return true;
+            }
+            parent = node.parent();
+        }
+        false
+    };
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
     let before = harness.state().session.prefs.clone();
@@ -623,7 +634,17 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     let change = |harness: &mut egui_kittest::Harness<'static, SlideApp>| {
         harness.state_mut().run("app.preferences", json!({})).unwrap();
         harness.run_steps(2);
-        for label in ["Dark appearance", "Show smart guides", "Snap objects to grid"] {
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Appearance").click_accesskit();
+        harness.run_steps(2);
+        harness
+            .query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Dark appearance")
+            .next()
+            .unwrap_or_else(|| panic!("no Dark appearance checkbox"))
+            .click_accesskit();
+        harness.run_steps(2);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Editing & Proofing").click_accesskit();
+        harness.run_steps(2);
+        for label in ["Show smart guides", "Snap objects to grid"] {
             harness
                 .query_all_by_role_and_label(egui::accesskit::Role::CheckBox, label)
                 .next()
@@ -631,12 +652,12 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
                 .click_accesskit();
             harness.run_steps(2);
         }
-        assert_ne!(harness.state().ui.brightness, dark_before, "the dialog previews the appearance");
+        assert_ne!(harness.state().ui.brightness, dark_before, "Options previews the appearance");
         assert_ne!(harness.state().session.prefs.smart_guides, before.smart_guides);
     };
     let unchanged = |harness: &egui_kittest::Harness<'static, SlideApp>, how: &str| {
         let s = harness.state();
-        assert!(!crate::dialogs::modal_open(&harness.ctx), "{how} closes Preferences");
+        assert!(!s.backstage_open(), "{how} closes Options");
         assert_eq!(s.ui.brightness, dark_before, "{how} restores the appearance");
         assert_eq!(s.session.prefs.smart_guides, before.smart_guides, "{how} restores smart guides");
         assert_eq!(s.session.prefs.snap_to_grid, before.snap_to_grid, "{how} restores snap to grid");
@@ -645,7 +666,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     change(&mut harness);
     harness
         .query_all_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
-        .next()
+        .find(|node| !in_file_nav(node))
         .unwrap_or_else(|| panic!("no Cancel button"))
         .click_accesskit();
     harness.run_steps(2);
@@ -657,13 +678,17 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     unchanged(&harness, "Esc");
 
     change(&mut harness);
-    harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "OK").next().unwrap_or_else(|| panic!("no OK button")).click_accesskit();
+    harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|node| !in_file_nav(node))
+        .unwrap_or_else(|| panic!("no Save button"))
+        .click_accesskit();
     harness.run_steps(2);
     let s = harness.state();
-    assert!(!crate::dialogs::modal_open(&harness.ctx), "Done closes Preferences");
-    assert_ne!(s.ui.brightness, dark_before, "Done keeps the appearance");
-    assert_ne!(s.session.prefs.smart_guides, before.smart_guides, "Done keeps smart guides");
-    assert_ne!(s.session.prefs.snap_to_grid, before.snap_to_grid, "Done keeps snap to grid");
+    assert!(!s.backstage_open(), "Save closes Options");
+    assert_ne!(s.ui.brightness, dark_before, "Save keeps the appearance");
+    assert_ne!(s.session.prefs.smart_guides, before.smart_guides, "Save keeps smart guides");
+    assert_ne!(s.session.prefs.snap_to_grid, before.snap_to_grid, "Save keeps snap to grid");
 }
 
 fn canvas_harness() -> egui_kittest::Harness<'static, SlideApp> {
@@ -1320,7 +1345,9 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
     harness.state_mut().run("app.preferences", json!({})).unwrap();
-    harness.run_steps(4);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Appearance").click_accesskit();
+    harness.run_steps(3);
     let before = harness.state().ui.ui_scale;
     let rect = harness.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Interface size").next().expect("the Interface size slider").rect();
     let (from, to) = (rect.left_center() + egui::vec2(4.0, 0.0), rect.right_center() - egui::vec2(4.0, 0.0));
@@ -1337,7 +1364,7 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     harness.run_steps(2);
     let after = harness.state().ui.ui_scale;
     assert!(after > before + 0.3, "letting go applies the size dragged to: {before} -> {after}");
-    assert!(crate::dialogs::modal_open(&harness.ctx), "Preferences stays open");
+    assert!(harness.state().backstage_open(), "Options stays open");
 }
 
 /// The Format Shape fill page exposes one named Transparency slider.
@@ -1493,7 +1520,7 @@ fn input_target_changes_retract_a_queued_click() {
             }
             "palette query" => h.state_mut().palette_state.query.push_str("open"),
             "palette selected" => h.state_mut().palette_state.selected = Some(1),
-            "dialog" => h.state_mut().open_dialog("preferences", json!({})),
+            "dialog" => h.state_mut().open_dialog("autocorrect", json!({})),
             "ribbon tab" => h.state_mut().ui.tab = "Insert".into(),
             "collapse" => h.state_mut().ui.ribbon_collapsed = true,
             "scroll" => {

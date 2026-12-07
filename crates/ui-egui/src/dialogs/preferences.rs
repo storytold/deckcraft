@@ -1,20 +1,16 @@
-//! The app's live preferences transaction and its nested AutoCorrect form.
+//! Shared preferences snapshot/writer and the AutoCorrect Options dialog.
 
 use craft::behavior::{ColumnKey, ColumnWidth, keyed};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field};
-use craft::ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
-use craft::ui::patterns::preferences::{
-    Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
-    PreferencesWindow, RowKind, RowSpec,
-};
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
+use deckcraft_engine::Prefs;
 use deckcraft_geom::Unit;
 use egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -23,29 +19,53 @@ use serde_json::{Value, json};
 use crate::SlideApp;
 use crate::state::Brightness;
 
-/// The settings restored together when Preferences is cancelled.
+/// The settings restored together when Options is cancelled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrefDraft {
-    dark: bool,
-    ui_scale: f64,
+    pub(crate) dark: bool,
+    pub(crate) ui_scale: f64,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
-    smart_guides: bool,
-    snap_to_grid: bool,
-    smart_quotes: bool,
-    autocorrect: bool,
-    author: String,
-    ac_two_initials: bool,
-    ac_sentence_caps: bool,
-    ac_days: bool,
-    ac_caps_lock: bool,
-    ac_fractions: bool,
-    ac_ordinals: bool,
-    ac_lists: bool,
+    pub(crate) smart_guides: bool,
+    pub(crate) snap_to_grid: bool,
+    pub(crate) smart_quotes: bool,
+    pub(crate) autocorrect: bool,
+    pub(crate) author: String,
+    pub(crate) ac_two_initials: bool,
+    pub(crate) ac_sentence_caps: bool,
+    pub(crate) ac_days: bool,
+    pub(crate) ac_caps_lock: bool,
+    pub(crate) ac_fractions: bool,
+    pub(crate) ac_ordinals: bool,
+    pub(crate) ac_lists: bool,
     /// Interface language: [`crate::i18n::AUTO`] or a language code. Cancel writes back the saved
     /// value as it was, even a code this build doesn't offer (`UiState::sanitized` keeps it).
-    language: String,
+    pub(crate) language: String,
+}
+
+impl Default for PrefDraft {
+    fn default() -> Self {
+        let prefs = Prefs::default();
+        Self {
+            dark: false,
+            ui_scale: 1.0,
+            units: prefs.units,
+            smart_guides: prefs.smart_guides,
+            snap_to_grid: prefs.snap_to_grid,
+            smart_quotes: prefs.smart_quotes,
+            autocorrect: prefs.autocorrect,
+            author: prefs.author,
+            ac_two_initials: prefs.ac_two_initials,
+            ac_sentence_caps: prefs.ac_sentence_caps,
+            ac_days: prefs.ac_days,
+            ac_caps_lock: prefs.ac_caps_lock,
+            ac_fractions: prefs.ac_fractions,
+            ac_ordinals: prefs.ac_ordinals,
+            ac_lists: prefs.ac_lists,
+            language: crate::i18n::AUTO.into(),
+        }
+    }
 }
 
 // One order serves the form, automation and both directions of the flags transaction.
@@ -77,7 +97,7 @@ autocorrect_flags! {
     autocorrect => ("autocorrect", "Replace text as you type"),
 }
 
-/// Copies the settings that Preferences owns, excluding immediate replacement-list edits.
+/// Copies the settings that Options owns, excluding immediate replacement-list edits.
 pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     let prefs = &app.session.prefs;
     PrefDraft {
@@ -143,23 +163,35 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     }
 }
 
-struct AutoCorrectForm {
-    /// Each opening of the form is its own: the dialog's session open state would keep the last close.
+/// Modal dialog for AutoCorrect flags and custom replacement entries.
+pub(crate) struct AutoCorrectDialog {
     open: bool,
     flags: [bool; 8],
     from: String,
     to: String,
     entries: Vec<(String, String)>,
+    actions: Vec<Value>,
 }
 
-impl AutoCorrectForm {
-    fn new(draft: &PrefDraft, actions: &mut Vec<Value>) -> Self {
-        actions.push(json!({}));
-        Self { open: true, flags: draft.flags(), from: String::new(), to: String::new(), entries: Vec::new() }
+impl AutoCorrectDialog {
+    fn new(draft: &PrefDraft) -> Self {
+        Self { open: true, flags: draft.flags(), from: String::new(), to: String::new(), entries: Vec::new(), actions: vec![json!({})] }
+    }
+}
+
+impl StackDialog for AutoCorrectDialog {
+    type Result = [bool; 8];
+
+    fn id(&self) -> DialogId {
+        dialog_id("autocorrect")
     }
 
-    fn show(&mut self, ui: &mut Ui, actions: &mut Vec<Value>) -> Option<Option<[bool; 8]>> {
-        let Self { open, flags, from, to, entries } = self;
+    fn key(&self) -> Option<&str> {
+        Some("autocorrect")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let Self { open, flags, from, to, entries, actions } = self;
         let form = FormDialog::new(tl!("AutoCorrect"), Bind::bound(flags)).opened(Bind::bound(open)).buttons(FormButtons::OkCancel);
         let shown = form.show(ui, |ui, _, flags| {
             for ((_, label), flag) in FLAG_FIELDS.iter().zip(flags.iter_mut()) {
@@ -182,7 +214,6 @@ impl AutoCorrectForm {
             const TO: ColumnKey = ColumnKey::new("to");
             let columns = vec![ColumnSpec::new(FROM, tl!("Replace"), ColumnWidth::Content), ColumnSpec::new(TO, tl!("With"), ColumnWidth::fill(1.0))];
             const DELETE: TrailingPart = TrailingPart::new(0);
-            // The replacement is the row's label, in the last column, so Delete ends the row after Replace and With.
             let shown = Table::new(tl!("Replacements"), columns).striped(true).max_rows(8).show_items(ui, &source, &mut |key, cx| {
                 let replacement = entries.iter().find(|(from, _)| from == key).map(|(_, to)| to.clone()).unwrap_or_default();
                 ListRow::new(replacement).cells(cx.cells()).striped(cx.row.striped).cell(FROM, key.clone()).trailing_part(
@@ -198,274 +229,11 @@ impl AutoCorrectForm {
             }
             true
         });
-        if let Some(flags) = shown.accepted { Some(Some(flags)) } else { shown.closed.map(|_| None) }
-    }
-}
-
-/// Preferences › AI Integrations: the agent settings, saved apart from the preferences where
-/// `deckcraft-cli mcp` reads them (`app.agents`), and the link's state the page shows.
-#[cfg(not(target_arch = "wasm32"))]
-struct AgentsPart {
-    /// The settings as the page edits them, under [`crate::agents::PAGE`].
-    draft: craft::ui::patterns::preferences::SettingsDraft,
-    /// The settings last applied.
-    saved: craft::automation::agents::AgentSettings,
-    /// The settings when Preferences opened, which Cancel puts back.
-    opening: craft::automation::agents::AgentSettings,
-    /// Applied and not yet saved by [`pump`].
-    applied: Option<craft::automation::agents::AgentSettings>,
-    status: craft::automation::agents::AgentLinkStatus,
-    mcp_flag: bool,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl AgentsPart {
-    fn new(settings: craft::automation::agents::AgentSettings, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
-        let mut part = Self { draft: Default::default(), saved: settings.clone(), opening: settings, applied: None, status, mcp_flag };
-        part.reset();
-        part
-    }
-
-    /// The draft back to the settings last applied.
-    fn reset(&mut self) {
-        self.draft.set(crate::agents::PAGE, &self.saved);
-    }
-
-    /// The settings the draft holds.
-    fn edited(&self) -> craft::automation::agents::AgentSettings {
-        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
-    }
-
-    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
-    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
-    /// says so, as DeckCraft had no agent settings before the switch. Returns whether the draft changed.
-    fn show(&mut self, ui: &mut Ui) -> bool {
-        if !self.mcp_flag {
-            craft::ui::display::Text::new(tl!(
-                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
-            ))
-            .shade(craft::ui::display::Shade::Muted)
-            .show(ui);
-            return false;
-        }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
-    }
-}
-
-/// What OK hands to [`pump`]: the preferences and, as the dialog leaves the host before `pump`
-/// sees it again, the agent settings the AI Integrations page holds at that moment.
-struct PreferencesOk {
-    draft: PrefDraft,
-    #[cfg(not(target_arch = "wasm32"))]
-    agents: Option<craft::automation::agents::AgentSettings>,
-}
-
-struct PreferencesDialog {
-    state: PreferencesState,
-    draft: PrefDraft,
-    saved: PrefDraft,
-    applied: Option<PrefDraft>,
-    scale_shown: f64,
-    autocorrect: Option<AutoCorrectForm>,
-    actions: Vec<Value>,
-    /// The AI Integrations page, where agents may use the window.
-    #[cfg(not(target_arch = "wasm32"))]
-    agents: Option<AgentsPart>,
-}
-
-impl PreferencesModel for PreferencesDialog {
-    fn pages(&self) -> Vec<PageSpec<'_>> {
-        let d = &self.draft;
-        // The setting's code, or System language for `auto` and a code this build doesn't offer.
-        let language = crate::i18n::Lang::from_code(&d.language).map_or(crate::i18n::AUTO, crate::i18n::Lang::code);
-        let languages: Vec<Entry<&str>> = std::iter::once(Entry::new(crate::i18n::AUTO, tl!("System language")))
-            .chain(crate::i18n::Lang::all().map(|lang| Entry::new(lang.code(), lang.name())))
-            .collect();
-        let general = GroupSpec::new(
-            Some(tl!("General")),
-            vec![
-                RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
-                RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
-                RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
-                RowSpec::new(
-                    "units",
-                    tl!("Measurement units"),
-                    RowKind::choice(
-                        match d.units {
-                            Unit::Inches => "inches",
-                            Unit::Centimeters => "centimeters",
-                            Unit::Points => "points",
-                            Unit::Pixels => "pixels",
-                        },
-                        vec![Entry::new("inches", tl!("Inches")), Entry::new("centimeters", tl!("Centimeters"))],
-                    ),
-                )
-                .pills(true),
-            ],
-        );
-        let editing = GroupSpec::new(
-            Some(tl!("Editing")),
-            vec![
-                RowSpec::new("smartGuides", tl!("Show smart guides"), RowKind::Bool(d.smart_guides)),
-                RowSpec::new("snapToGrid", tl!("Snap objects to grid"), RowKind::Bool(d.snap_to_grid)),
-                RowSpec::new("smartQuotes", tl!("Replace straight quotes with smart quotes"), RowKind::Bool(d.smart_quotes)),
-                RowSpec::new("autocorrect", tl!("AutoCorrect as you type"), RowKind::CustomRows).keywords("AutoCorrect Options"),
-                RowSpec::new("author", tl!("Your name (comments)"), RowKind::Text(&d.author)),
-            ],
-        );
-        let mut page = PageSpec::new("preferences", tl!("Preferences"), Vec::new()).resettable(false);
-        page.groups = vec![general, editing];
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut pages = vec![page];
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.agents.is_some() {
-            let keywords = "agents AI MCP ArtCraft Launcher control port folders";
-            pages.push(PageSpec::custom(crate::agents::PAGE, crate::agents::PAGE_TITLE).keywords(keywords).resettable(false));
-        }
-        pages
-    }
-
-    fn set(&mut self, key: &str, value: PrefValue) {
-        let json = match value {
-            PrefValue::Bool(value) => json!(value),
-            PrefValue::Text(value) | PrefValue::Choice(value) => json!(value),
-            PrefValue::Float(value) => json!(value),
-            _ => return,
-        };
-        if set_serde_field(&mut self.draft, key, json).is_ok() && key == "uiScale" {
-            self.scale_shown = self.draft.ui_scale;
-        }
-    }
-
-    fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
-        match key {
-            "uiScale" => {
-                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
-                    .layout(SliderFieldLayout::Inline)
-                    .field_decimals(FieldDecimals::Fixed(2))
-                    .show(ui);
-                // Applying Update would resize the track under the pointer.
-                if let Some(value) = response.events.committed() {
-                    let changed = self.draft.ui_scale != *value;
-                    self.draft.ui_scale = *value;
-                    changed
-                } else {
-                    false
-                }
-            }
-            "autocorrect" => {
-                let before = self.draft.autocorrect;
-                Row::new().show(ui, |ui, _| {
-                    Checkbox::new(Bind::bound(&mut self.draft.autocorrect)).label(tl!("AutoCorrect as you type")).show(ui);
-                    if Button::new(tl!("AutoCorrect Options…")).show(ui).clicks > 0 {
-                        self.autocorrect = Some(AutoCorrectForm::new(&self.draft, &mut self.actions));
-                    }
-                });
-                before != self.draft.autocorrect
-            }
-            _ => false,
-        }
-    }
-
-    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if page == crate::agents::PAGE
-            && let Some(agents) = self.agents.as_mut()
-        {
-            return agents.show(ui);
-        }
-        let _ = (ui, page);
-        false
-    }
-
-    fn reset_page(&mut self, _page: &str) {}
-
-    fn nested(&mut self, ui: &mut Ui) {
-        let answer = self.autocorrect.as_mut().and_then(|form| form.show(ui, &mut self.actions));
-        if let Some(answer) = answer {
-            if let Some(flags) = answer {
-                self.draft.set_flags(flags);
-            }
-            self.autocorrect = None;
-        }
-    }
-
-    fn nested_open(&self) -> bool {
-        self.autocorrect.is_some()
-    }
-}
-
-impl PreferencesDraft for PreferencesDialog {
-    fn differs(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.agents.as_ref().is_some_and(|agents| agents.edited() != agents.saved) {
-            return true;
-        }
-        self.draft != self.saved
-    }
-
-    fn apply(&mut self) -> Result<(), String> {
-        self.applied = Some(self.draft.clone());
-        self.saved = self.draft.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(agents) = self.agents.as_mut() {
-            let edited = agents.edited();
-            if edited != agents.saved {
-                agents.saved = edited.clone();
-                agents.applied = Some(edited);
-            }
-        }
-        Ok(())
-    }
-
-    fn cancel(&mut self) {
-        self.draft = self.saved.clone();
-        self.scale_shown = self.draft.ui_scale;
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(agents) = self.agents.as_mut() {
-            agents.reset();
-        }
-    }
-}
-
-impl PreferencesDialog {
-    fn ok_result(&self) -> PreferencesOk {
-        PreferencesOk {
-            draft: self.draft.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            agents: self.agents.as_ref().map(AgentsPart::edited),
-        }
-    }
-}
-
-impl StackDialog for PreferencesDialog {
-    type Result = PreferencesOk;
-
-    fn id(&self) -> DialogId {
-        dialog_id("preferences")
-    }
-
-    fn key(&self) -> Option<&str> {
-        Some("preferences")
-    }
-
-    fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let mut state = std::mem::take(&mut self.state);
-        let output = PreferencesWindow::new(Bind::bound(&mut state))
-            .embedded()
-            .layout(PreferencesLayout::Cards)
-            .mode(PreferencesMode::LiveCancel)
-            .show(ui, self);
-        self.state = state;
-        match output.closed {
-            Some(Closed::Ok) => Some(DialogResult::Ok(self.ok_result())),
-            Some(Closed::Cancel) => Some(DialogResult::Cancel),
-            _ => None,
-        }
+        if let Some(flags) = shown.accepted { Some(DialogResult::Ok(flags)) } else { shown.closed.map(|_| DialogResult::Cancel) }
     }
 
     fn confirm(&mut self, _ctx: &Context) -> Option<Self::Result> {
-        (!self.nested_open()).then(|| self.ok_result())
+        Some(self.flags)
     }
 
     fn take_actions(&mut self) -> Vec<Value> {
@@ -473,215 +241,59 @@ impl StackDialog for PreferencesDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        let mut draft = self.draft.clone();
-        if let Some(form) = &self.autocorrect {
-            draft.set_flags(form.flags);
+        let mut fields = serde_json::Map::new();
+        for ((key, _), &value) in FLAG_FIELDS.iter().zip(self.flags.iter()) {
+            fields.insert((*key).to_string(), json!(value));
         }
-        let mut fields = serde_fields(&draft)?;
-        if let Some(form) = &self.autocorrect {
-            fields["from"] = json!(form.from);
-            fields["to"] = json!(form.to);
-        }
-        Some(fields)
+        fields.insert("from".into(), json!(self.from));
+        fields.insert("to".into(), json!(self.to));
+        Some(Value::Object(fields))
     }
 
     fn set_json_field(&mut self, _ctx: &Context, field: &str, value: Value) -> Result<(), String> {
-        if let Some(form) = &mut self.autocorrect {
-            if let Some(index) = FLAG_FIELDS.iter().position(|(key, _)| *key == field) {
-                form.flags[index] = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                return Ok(());
-            }
-            let text = match field {
-                "from" => Some(&mut form.from),
-                "to" => Some(&mut form.to),
-                _ => None,
-            };
-            if let Some(text) = text {
-                *text = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.to_owned();
-                return Ok(());
-            }
+        if let Some(index) = FLAG_FIELDS.iter().position(|(key, _)| *key == field) {
+            self.flags[index] = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            return Ok(());
         }
-        // Only `auto` and the languages this build offers, as `app.language` takes them.
-        let value = if field == "language" {
-            let code = value.as_str().and_then(crate::i18n::normalize_pref).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-            json!(code)
-        } else {
-            value
+        let text = match field {
+            "from" => Some(&mut self.from),
+            "to" => Some(&mut self.to),
+            _ => None,
         };
-        set_serde_field(&mut self.draft, field, value)?;
-        if field == "uiScale" {
-            self.scale_shown = self.draft.ui_scale;
+        if let Some(text) = text {
+            *text = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.to_owned();
+            return Ok(());
         }
-        // A setting set through automation applies live, as one changed in the window does.
-        self.apply()
+        Err(format!("unknown field `{field}`"))
     }
 }
 
-/// Opens Preferences, retaining an already-open transaction.
-pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _params: &Value) -> Result<Option<DialogId>, String> {
+/// Opens the AutoCorrect Options dialog.
+pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _params: &Value) -> Result<Option<DialogId>, String> {
     pump(app, ctx, host);
-    if host.get_mut::<PreferencesDialog>().is_none() {
+    if host.get_mut::<AutoCorrectDialog>().is_none() {
         let draft = of(app);
-        app.dialogs.preferences_opening = Some(draft.clone());
-        host.open(PreferencesDialog {
-            state: PreferencesState::default(),
-            saved: draft.clone(),
-            applied: None,
-            scale_shown: draft.ui_scale,
-            draft,
-            autocorrect: None,
-            actions: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            agents: crate::agents::page_state(app).map(|(settings, status, mcp_flag)| AgentsPart::new(settings, status, mcp_flag)),
-        });
-    }
-    Ok(Some(dialog_id("preferences")))
-}
-
-/// Opens AutoCorrect over the current Preferences draft, creating its parent when needed.
-pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
-    let id = open(app, ctx, host, params)?;
-    if let Some(dialog) = host.get_mut::<PreferencesDialog>()
-        && dialog.autocorrect.is_none()
-    {
-        dialog.autocorrect = Some(AutoCorrectForm::new(&dialog.draft, &mut dialog.actions));
+        host.open(AutoCorrectDialog::new(&draft));
     }
     pump(app, ctx, host);
-    Ok(id)
+    Ok(Some(dialog_id("autocorrect")))
 }
 
-/// Applies live settings and restores opening values for every external or window Cancel path.
+/// Applies AutoCorrect replacement-list actions and flag changes.
 pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
-    for action in host.take_actions(dialog_id("preferences")) {
+    for action in host.take_actions(dialog_id("autocorrect")) {
         match app.run("text.autocorrect", action) {
             Ok(reply) => {
-                if let Some(form) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.autocorrect.as_mut()) {
-                    form.entries = reply.get("entries").cloned().and_then(|entries| serde_json::from_value(entries).ok()).unwrap_or_default();
+                if let Some(dialog) = host.get_mut::<AutoCorrectDialog>() {
+                    dialog.entries = reply.get("entries").cloned().and_then(|entries| serde_json::from_value(entries).ok()).unwrap_or_default();
                 }
             }
             Err(error) => app.set_status(error),
         }
     }
-    let applied = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.applied.take());
-    if let Some(draft) = applied {
+    if let Some(DialogResult::Ok(flags)) = host.take_by_id::<AutoCorrectDialog>(dialog_id("autocorrect")) {
+        let mut draft = of(app);
+        draft.set_flags(flags);
         write(app, &draft);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    pump_agents(app, host);
-    if let Some(result) = host.take_by_id::<PreferencesDialog>(dialog_id("preferences")) {
-        match result {
-            DialogResult::Ok(ok) => {
-                write(app, &ok.draft);
-                app.dialogs.preferences_opening = None;
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    // An edit applied in the closing pass never reached `pump_agents`.
-                    if let Some(agents) = &ok.agents {
-                        save_agents(app, agents);
-                    }
-                    app.dialogs.agents_opening = None;
-                }
-            }
-            DialogResult::Cancel => {
-                if let Some(opening) = app.dialogs.preferences_opening.take() {
-                    write(app, &opening);
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(opening) = app.dialogs.agents_opening.take() {
-                    save_agents(app, &opening);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Saves the agent settings the AI Integrations page applied, and shows the link's state as it is
-/// now. A refused save (an agent's input clicked it) puts the page back to the saved settings.
-#[cfg(not(target_arch = "wasm32"))]
-fn pump_agents(app: &mut SlideApp, host: &mut DialogHost) {
-    let Some(agents) = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_mut()) else { return };
-    if app.dialogs.agents_opening.is_none() {
-        app.dialogs.agents_opening = Some(agents.opening.clone());
-    }
-    if let Some(applied) = agents.applied.take() {
-        save_agents(app, &applied);
-    }
-    if let Some((settings, status, mcp_flag)) = crate::agents::page_state(app) {
-        if settings != agents.saved {
-            agents.saved = settings;
-            agents.reset();
-        }
-        agents.status = status;
-        agents.mcp_flag = mcp_flag;
-    }
-}
-
-/// Saves `settings` as the agent settings (`app.agents`), unless they are saved already; a refusal
-/// shows in the status bar.
-#[cfg(not(target_arch = "wasm32"))]
-fn save_agents(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) {
-    if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
-        return;
-    }
-    // Allow Agent Control belongs to the time before the launcher's switch; the page never sets it.
-    let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    given.remove("allowAgentControl");
-    if let Err(error) = crate::agents::command(app, &Value::Object(given)) {
-        app.set_status(error);
-    }
-}
-
-// OK takes the dialog off the host before `pump` sees it again, so an agent edit that was not
-// applied in an earlier pass reaches the agent settings only through the OK result.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod agents_ok_tests {
-    use std::sync::{Arc, Mutex};
-
-    use craft::automation::agents::{AgentSettings, AgentSwitch, WhenAppClosed};
-    use craft::ui::runtime::env::WindowKey;
-    use craft::ui::shell::WindowDialogs;
-    use serde_json::json;
-
-    use super::PreferencesDialog;
-    use crate::test_harness::harness;
-
-    #[test]
-    fn ok_saves_the_agent_settings_the_page_holds() {
-        let base = std::env::temp_dir().join(format!("dc-ui-prefs-agents-ok-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("settings")).unwrap();
-        let mut h = harness(deckcraft_engine::Session::with_new(), crate::Services::default());
-        let saved = Arc::new(Mutex::new(Vec::<AgentSettings>::new()));
-        let into = saved.clone();
-        let save: crate::agents::SaveFn = Box::new(move |settings| {
-            into.lock().unwrap().push(settings.clone());
-            Ok(())
-        });
-        let agents = crate::agents::Agents::new(
-            Some(base.join("settings")),
-            "DeckCraft test".into(),
-            AgentSwitch::fixed(true, false),
-            AgentSettings::default(),
-            save,
-        )
-        .with_default_folder(None);
-        h.state_mut().with_agents(agents);
-        h.run_steps(2);
-        h.state_mut().open_dialog("preferences", json!({}));
-        h.run_steps(3);
-
-        let ctx = h.ctx.clone();
-        let edited = WindowDialogs::of(&ctx, &WindowKey::main()).with(|host| {
-            let part = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_mut()).expect("the AI Integrations page is there");
-            let mut edited = part.edited();
-            edited.when_app_closed = if edited.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
-            part.draft.set(crate::agents::PAGE, &edited);
-            assert!(host.confirm::<PreferencesDialog>(&ctx), "OK closes the dialog");
-            edited
-        });
-        h.run_steps(1);
-        assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.when_app_closed), "the edit is saved");
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -65,13 +65,16 @@ fn the_language_setting_is_auto_or_an_offered_code() {
         assert_eq!(UiState { language: bad.into(), ..Default::default() }.sanitized().language, AUTO, "{bad:?}");
     }
     assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
-    // A code this build doesn't offer (German saved by a release, read by a build without the
-    // catalogs) is kept, and the interface follows the system meanwhile.
-    for kept in ["fr", "PT-br", "zh_Hans"] {
+    // A code this build doesn't offer (saved by a newer version) is kept, and the interface
+    // follows the system meanwhile.
+    for kept in ["ko", "nl-BE", "zh_Hant"] {
         let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
     }
+    assert_eq!(UiState { language: "PT-br".into(), ..Default::default() }.sanitized().language, "pt-br");
+    assert_eq!(UiState { language: "zh-CN".into(), ..Default::default() }.sanitized().language, "zh-cn");
+    assert_eq!(UiState { language: "zh-Hans-CN".into(), ..Default::default() }.sanitized().language, "zh-cn");
 }
 
 /// A Quick Access Toolbar label a caller supplies through `app.qat` is its own text: it stays as
@@ -121,7 +124,7 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "de"]);
+    assert_eq!(codes, LANGUAGES);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -166,7 +169,7 @@ fn switching_to_german_translates_the_interface_and_back() {
     h.get_by_value("Slide 1 of 1");
 }
 
-/// Cancel in Preferences puts the language back, like the other settings there.
+/// Cancel in Options puts the language back, like the other settings there.
 #[test]
 fn preferences_cancel_restores_the_language() {
     use_fixture("de", DE);
@@ -177,28 +180,88 @@ fn preferences_cancel_restores_the_language() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
-    assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "Cancel closes Preferences");
+    assert!(!h.state().backstage_open(), "Cancel closes Options");
     assert_eq!(h.state().ui.language, AUTO);
 }
 
-/// The catalogs `build.rs` embedded parse without a problem. `build.rs` embeds every locale
-/// craft-i18n has a DeckCraft catalog for; one [`LANGUAGES`] doesn't list (yet) is embedded but
-/// not offered, so a new catalog there never fails a pin bump here.
-/// Skipped in a build without craft-i18n (`CRAFT_I18N_DIR`), which is English only.
+/// All built-in catalogs parse cleanly, offer all 9 languages, and detect Arabic as RTL;
+/// external `CRAFT_I18N` catalogs (when provided via `CRAFT_I18N_DIR`) are validated separately.
 #[test]
 fn embedded_catalogs_parse_cleanly() {
-    if CRAFT_I18N.is_empty() {
-        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
-        return;
-    }
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    let (builtin, problems) = I18n::new(BUILTIN_LOCALES, &LANGUAGES);
     assert!(problems.is_empty(), "{problems:?}");
-    let rows = i18n.check_all();
+    let rows = builtin.check_all();
     assert!(rows.is_empty(), "{rows:#?}");
-    for (code, ..) in CRAFT_I18N {
-        if !LANGUAGES.contains(code) {
-            assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
-            assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
+    for code in LANGUAGES {
+        assert!(builtin.from_code(code).is_some(), "built-in catalog missing offered language {code}");
+    }
+    let ar = builtin.from_code("ar").unwrap();
+    let es = builtin.from_code("es").unwrap();
+    let pt_br = builtin.from_code("pt-br").unwrap();
+    assert!(builtin.rtl(ar), "Arabic is RTL");
+    assert!(!builtin.rtl(craft_i18n::Lang::EN), "English is LTR");
+    assert!(!builtin.rtl(es), "Spanish is LTR");
+    assert!(!builtin.rtl(pt_br), "Portuguese (Brazil) is LTR");
+
+    if !CRAFT_I18N.is_empty() {
+        let (merged, merged_problems) = I18n::from_owned(merged_embedded_locales(CRAFT_I18N, BUILTIN_LOCALES), &LANGUAGES);
+        assert!(merged_problems.is_empty(), "{merged_problems:?}");
+        let merged_rows = merged.check_all();
+        assert!(merged_rows.is_empty(), "{merged_rows:#?}");
+        for code in LANGUAGES {
+            assert!(merged.from_code(code).is_some(), "merged catalog missing offered language {code}");
+        }
+        for (code, ..) in CRAFT_I18N {
+            if !LANGUAGES.iter().any(|l| l.eq_ignore_ascii_case(code)) {
+                assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
+                assert!(Lang::all().all(|l| !l.code().eq_ignore_ascii_case(code)), "{code} is not in the language list");
+            }
         }
     }
+}
+
+/// Merging external `CRAFT_I18N` catalogs with `BUILTIN_LOCALES` keeps all 9 offered languages,
+/// preserves external shared/app translations, adds missing built-in rows, and produces zero
+/// duplicate locale or `(context, source)` errors in `check_all()`.
+#[test]
+fn merging_external_and_builtin_catalogs_keeps_all_languages_without_duplicates() {
+    let (builtin_only, problems) = I18n::from_owned(merged_embedded_locales(&[], BUILTIN_LOCALES), &LANGUAGES);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(builtin_only.check_all().is_empty());
+    for code in LANGUAGES {
+        assert!(builtin_only.from_code(code).is_some(), "missing {code}");
+    }
+
+    let external: &craft_i18n::Embedded = &[("de", "@id\tlanguage.name\tDeutsch\n\tCancel\tExternes Abbrechen\n", "\tHome\tExterner Start\n")];
+    let (merged, problems) = I18n::from_owned(merged_embedded_locales(external, BUILTIN_LOCALES), &LANGUAGES);
+    assert!(problems.is_empty(), "{problems:?}");
+    let rows = merged.check_all();
+    assert!(rows.is_empty(), "{rows:#?}");
+    for code in LANGUAGES {
+        assert!(merged.from_code(code).is_some(), "merged catalog lost offered language {code}");
+    }
+    let de = merged.from_code("de").unwrap();
+    assert_eq!(merged.t(de, "Cancel"), "Externes Abbrechen", "external shared translation is preserved");
+    assert_eq!(merged.t(de, "Home"), "Externer Start", "external app translation is preserved");
+    assert_eq!(merged.t(de, "Reset to defaults"), "Auf Standardwerte zurücksetzen", "missing built-in row is added");
+}
+
+/// Simplified Chinese system and preference tags resolve to `zh-cn`, while Traditional Chinese tags
+/// do not falsely map to Simplified Chinese.
+#[test]
+fn simplified_chinese_tags_resolve_to_zh_cn_without_matching_traditional() {
+    let zh_cn = Lang::from_code("zh-cn").expect("zh-cn is offered");
+    for tag in ["zh-Hans-CN", "zh-Hans", "zh-Hans-SG", "zh_Hans_CN.UTF-8", "zh-SG", "zh-CN", "zh_CN.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(zh_cn), "expected {tag:?} to resolve to zh-cn");
+    }
+    for pref in ["zh-Hans-CN", "zh-Hans", "zh-Hans-SG", "zh-SG", "zh-CN"] {
+        assert_eq!(normalize_pref(pref), Some("zh-cn"), "expected pref {pref:?} to normalize to zh-cn");
+        assert_eq!(Lang::from_pref(pref), zh_cn, "expected from_pref({pref:?}) to resolve to zh-cn");
+    }
+    for trad in ["zh-Hant-TW", "zh-Hant", "zh-TW", "zh-HK", "zh-MO"] {
+        assert_eq!(lang_from_tag(trad), None, "{trad:?} must not map to zh-cn");
+        assert_eq!(normalize_pref(trad), None, "{trad:?} must not normalize to zh-cn");
+    }
+    assert_eq!(first_supported(["zh-Hant-TW", "zh-Hans-SG"]), Some(zh_cn));
+    assert_eq!(first_supported(["zh-Hant-TW", "fr-FR"]), Lang::from_code("fr"));
 }
