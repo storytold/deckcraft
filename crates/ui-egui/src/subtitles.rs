@@ -257,12 +257,13 @@ impl Subtitles {
         let Some(mut job) = self.verify.take() else { return };
         match job.rx.try_recv() {
             Ok(status) => {
+                let usable = status.state == ModelState::Ready;
                 self.model = status;
                 self.verify_error = None;
                 // A start that failed for a missing or damaged model is retried once the check
                 // says the model is now usable. A healthy running stream is not restarted: the
                 // check finishing must not drop the audio and reload the model mid-show.
-                if self.provider.is_none() && status.state == ModelState::Ready {
+                if self.provider.is_none() && usable {
                     self.applied = None;
                 }
                 if let Some(handle) = job.handle.take() {
