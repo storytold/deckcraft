@@ -25,6 +25,7 @@ mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;
+mod models;
 mod nightly_session;
 mod platform_dir;
 mod process_identity;
@@ -472,6 +473,8 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Live subtitles: the desktop host supplies the HTTPS model download.
+            app.services.download_model = Some(std::sync::Arc::new(models::download));
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
