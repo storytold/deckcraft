@@ -6282,6 +6282,8 @@ fn table_resize_rejects_a_row_or_column_past_the_table() {
         let (undo, redo) = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
         let e = s.execute(cmd, &params).expect_err(&format!("{cmd} {params} should be rejected"));
         assert!(e.to_string().contains(cmd), "the error should name {cmd}: {e}");
+        let key = if params.get("row").is_some() { "row" } else { "col" };
+        assert!(e.to_string().contains(&format!("`{key}`")), "the error should name the explicit parameter: {e}");
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "{cmd} {params} must leave the presentation unchanged");
         assert_eq!(s.doc().unwrap().history.undo.len(), undo, "{cmd} {params} must not add an undo step");
         assert_eq!(s.doc().unwrap().history.redo.len(), redo, "{cmd} {params} must keep the redo step");
@@ -6289,6 +6291,40 @@ fn table_resize_rejects_a_row_or_column_past_the_table() {
     // The history behaves as if they never ran: redo still brings back the row height.
     s.execute("edit.redo", &json!({})).unwrap();
     assert_eq!(table_of(&s, id).rows.first().map(|r| r.height), Some(30.0), "the redo step is still the row height");
+}
+
+#[test]
+fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let target = table_at(&mut s, &[100.0], json!([["e"]]));
+    let check = |s: &mut Session, row_error: &str, column_error: &str| {
+        let before = s.doc().unwrap();
+        let doc = before.doc.clone();
+        let history = (before.history.undo.len(), before.history.redo.len());
+        for (cmd, params, expected) in [
+            ("table.rowHeight", json!({"id": target.0, "height": 50.0}), row_error),
+            ("table.columnWidth", json!({"id": target.0, "width": 50.0}), column_error),
+        ] {
+            let err = s.execute(cmd, &params).unwrap_err().to_string();
+            assert!(err.contains(expected), "{cmd}: {err}");
+            let after = s.doc().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "{cmd} must leave the presentation unchanged");
+            assert_eq!((after.history.undo.len(), after.history.redo.len()), history);
+        }
+    };
+
+    s.execute("table.selectCells", &json!({"id": source.0, "from": [1, 1]})).unwrap();
+    check(&mut s, "the selected cell's row 1 is out of range", "the selected cell's column 1 is out of range");
+
+    s.execute("edit.deselect", &json!({})).unwrap();
+    // A table without rows or columns has no index zero to fall back to.
+    let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let deckcraft_model::ShapeKind::Table(table) = &mut slide.shape_mut(target).unwrap().kind else { panic!("not a table") };
+    table.rows.clear();
+    table.cols.clear();
+    check(&mut s, "the default row 0 is out of range", "the default column 0 is out of range");
 }
 
 #[test]

@@ -110,6 +110,9 @@ pub struct Show {
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
+    /// When an input cut the slide's transition short (#2084): timed advancement waits until a
+    /// later pass, so the revealed slide is drawn before an elapsed After timing moves on.
+    trans_cut: Option<f64>,
     remote_preview: Option<crate::presenter::Preview>,
     /// All slides thumbnails sent to the web presenter window while its grid is open (#1866).
     remote_grid: Vec<crate::presenter::Preview>,
@@ -302,6 +305,7 @@ impl Show {
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
+            trans_cut: None,
             remote_preview: None,
             remote_grid: vec![],
             remote_sent: f64::NEG_INFINITY,
@@ -454,7 +458,8 @@ impl Show {
             let cur_step = self.state.step;
             let n_steps = self.timeline(doc).steps();
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
-            let holding = self.clock_navigation_held();
+            // The pass whose input cut the transition short draws the revealed slide first.
+            let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 actions.push(self.state.next(doc));
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
@@ -462,6 +467,19 @@ impl Show {
             }
         }
         true
+    }
+
+    /// A click, a forward key, the wheel or a Next button while the slide's transition is still
+    /// playing finishes the transition instead of going on, as PowerPoint does (#2084): the slide
+    /// shows in full and the next animation waits for another input. Returns whether a transition
+    /// was cut short.
+    pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
+        let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
+        if playing {
+            self.trans = None;
+            self.trans_cut = Some(now);
+        }
+        playing
     }
 
     /// The clock origins used by the show, for deterministic hidden/resume regressions.
@@ -829,21 +847,8 @@ impl Show {
 fn state_for(tl: &Timeline, id: ShapeId, step: usize, t: f64, plays: &[TriggerPlay], stamps: &[StepStamp]) -> ShapeState {
     let a = tl.state_ordered(id, None, step, t, plays, stamps);
     ShapeState {
-        visible: a.visible,
-        opacity: a.opacity,
-        offset: deckcraft_geom::Vec2::new(a.offset_x, a.offset_y),
-        scale: (a.scale_x, a.scale_y),
-        rotate: a.rotate,
-        clip: a.clip,
-        tint: a.tint,
-        paras: tl
-            .paragraph_targets(id)
-            .into_iter()
-            .map(|p| {
-                let a = tl.state(id, Some(p), step, t);
-                (p, ParaState { visible: a.visible, opacity: a.opacity, offset: deckcraft_geom::Vec2::new(a.offset_x, a.offset_y) })
-            })
-            .collect(),
+        paras: tl.paragraph_targets(id).into_iter().map(|p| (p, ParaState::from(tl.state_ordered(id, Some(p), step, t, plays, stamps)))).collect(),
+        ..ShapeState::from(a)
     }
 }
 
