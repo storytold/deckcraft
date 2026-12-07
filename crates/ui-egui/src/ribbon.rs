@@ -59,7 +59,6 @@ use transitions::transitions;
 pub(crate) use view::ZoomPick;
 use view::view;
 
-
 /// Which contextual tabs apply to the selection.
 fn contextual(app: &SlideApp) -> Vec<&'static str> {
     let mut v = vec![];
