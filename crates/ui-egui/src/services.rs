@@ -9,4 +9,6 @@ pub struct Services {
     /// Live camera source for the Camera Format tab's preview. Without one the preview reports
     /// that capture is unsupported.
     pub camera: Option<Box<dyn deckcraft_media::camera::CameraSource>>,
+    /// Screen capture device (scap on desktop); without one screen recording is unavailable.
+    pub screen_in: Option<Box<dyn deckcraft_screen::ScreenIn>>,
 }

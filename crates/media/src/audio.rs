@@ -90,6 +90,10 @@ pub fn decode(bytes: &Bytes) -> Result<Pcm> {
 
 /// 16-bit mono PCM WAV. Samples outside −1..1 are clamped; non-finite samples are silence.
 /// At most ten minutes are written, whatever the rate.
+/// The most samples [`wav_mono`] writes at 48 kHz: ten minutes. Narration is resampled to this
+/// rate before it is written, so this is the largest WAV a take produces.
+pub const MAX_WAV_SAMPLES: usize = 48_000 * 60 * 10;
+
 pub fn wav_mono(rate: u32, samples: &[f32]) -> std::result::Result<Vec<u8>, String> {
     if !(8_000..=192_000).contains(&rate) {
         return Err(format!("sample rate {rate} is out of range"));

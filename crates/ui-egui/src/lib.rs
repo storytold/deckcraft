@@ -45,6 +45,7 @@ pub mod presenter;
 /// Presenter content shared with the browser popup.
 pub mod presenter_view;
 pub mod ribbon;
+pub mod screen;
 pub mod settings;
 pub mod show;
 pub mod sorter;
@@ -234,6 +235,8 @@ pub struct SlideApp {
     pub camera_preview: camera::Preview,
     /// Record ▸ Audio: the take in progress and its elapsed time.
     pub(crate) record: record::Recorder,
+    /// The screen recorder's own window state (the picker and the capture controls).
+    pub(crate) screen: screen::ScreenUi,
     /// A transient status message and its monotonic timestamp in milliseconds.
     pub status: Option<(String, f64)>,
     /// A brief notice over the bottom of the window (e.g. a microphone that stopped).
