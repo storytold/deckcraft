@@ -94,7 +94,6 @@ impl SlideApp {
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
         let Platform { mut install, host, settings: location, intake, audio_out, mut services, control, frame, at_exit } = platform;
-        let camera = services.camera.take().unwrap_or_else(|| Box::new(deckcraft_media::camera::NoCamera));
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -190,7 +189,7 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
-            camera_preview: camera::Preview::new(camera),
+            camera: camera::CameraHost::new(services.camera_in.take()),
             record: crate::record::Recorder::default(),
             status: None,
             toast: None,
@@ -388,6 +387,15 @@ impl SlideApp {
     }
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
+    /// Apply a `cameo.preview` request from the engine to the live camera host.
+    fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
+        if device.is_some() {
+            self.camera.set_device(device);
+        }
+        let on = on.unwrap_or_else(|| !self.camera.preview_on());
+        self.camera.set_preview(on);
+    }
+
     pub fn logic(&mut self, ctx: &egui::Context) {
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.logic_pass(ctx));
@@ -408,7 +416,7 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
-        self.poll_camera(ctx);
+        self.tick_camera(ctx);
         self.tick_audio_recording();
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {

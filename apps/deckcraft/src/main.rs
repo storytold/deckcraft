@@ -22,6 +22,8 @@ mod audio;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod camera;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 mod launch_profile;
@@ -102,6 +104,13 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
     let services = Services {
         mic: std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalIn::default()) as Box<dyn deckcraft_media::MicIn>),
+        // The Cameo preview opens a camera only when the user asks for it. `DECKCRAFT_NO_CAMERA`
+        // keeps the backend out (headless runs, stores that prohibit camera access); off the
+        // desktop OSes there is no backend at all.
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        camera_in: std::env::var_os("DECKCRAFT_NO_CAMERA")
+            .is_none()
+            .then(|| Box::new(camera::SystemCamera::default()) as Box<dyn deckcraft_media::camera::CameraIn>),
         ..Default::default()
     };
     (Platform { install, host, settings, intake: None, audio_out: None, services, control: None, frame, at_exit }, panels)

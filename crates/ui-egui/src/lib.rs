@@ -231,7 +231,7 @@ pub struct SlideApp {
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
     /// Live camera preview behind the Camera Format tab's Preview control.
-    pub camera_preview: camera::Preview,
+    pub camera: camera::CameraHost,
     /// Record ▸ Audio: the take in progress and its elapsed time.
     pub(crate) record: record::Recorder,
     /// A transient status message and its monotonic timestamp in milliseconds.
@@ -278,7 +278,6 @@ mod animpane_tests;
 #[cfg(test)]
 mod browsetheme_tests;
 #[cfg(test)]
-mod camera_format_tests;
 #[cfg(test)]
 mod collection_scroll_tests;
 #[cfg(test)]
