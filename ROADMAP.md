@@ -153,13 +153,14 @@ app's JSON control channel (`deckcraft --control PORT`).
 ## Pending dependency integration
 
 Linux X11 startup hardening (#2086, PR #2119) is **not landed**. The W28 setter fix in
-[storytold/winit#39](https://github.com/storytold/winit/pull/39) is being carried onto the current
+[storytold/winit#39](https://github.com/storytold/winit/pull/39) has been carried onto the current
 `craft/0.30.13` line, preserving the Windows Alt-code and Wayland pinch fixes. Adoption still
 requires that PR to be merged on the fork branch, followed by a coherent `Cargo.toml` and
 `Cargo.lock` update to the merged revision; an unmerged PR revision is not an adoption candidate.
 Main currently pins `0dfcec0eb62fda5904137a63a6dd0c3d83295f45`. The old `88e6f97a`
-candidate in this PR diverges before those input fixes and must not be used to resolve the
-dependency conflicts. The manifest and lockfile conflicts remain blocked rather than dropping W28.
+candidate remains pinned in both dependency files on this PR branch and predates those input
+fixes. It must be replaced in both files before merge, without dropping W28. This note documents
+the prerequisite; it does not enforce the adoption gate or itself fix the dependency graph.
 
 ## Progress log
 
