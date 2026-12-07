@@ -529,7 +529,6 @@ impl SlideApp {
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
-
     }
 
     fn sync_settings(&mut self) {
