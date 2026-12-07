@@ -42,6 +42,56 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert!(below_playing_video(&doc, 0, &[]).is_empty());
 }
 
+/// #1668: live video inside nested groups must not cover its later siblings or a caption above
+/// the group. The overlay must keep group transforms and inherited fills, but not redraw lower siblings.
+#[test]
+fn grouped_video_preserves_caption_and_sibling_pixels() {
+    use deckcraft_color::Rgba;
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::style::{ColorRef, Fill};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let rect = |id, x, y, w, h, fill| Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(x, y, w, h)), fill: Some(fill), ..Default::default() };
+    let solid = |r, g, b| Fill::solid(ColorRef::rgb(Rgba::rgb(r, g, b)));
+    let below = rect(7000, 0.0, 0.0, 80.0, 40.0, solid(220, 0, 0));
+    let video = Shape {
+        id: ShapeId(7001),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() }),
+        ..Default::default()
+    };
+    let sibling = rect(7002, 10.0, 10.0, 10.0, 10.0, Fill::Group);
+    let inner = Shape {
+        id: ShapeId(7003),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Group { children: vec![below, video, sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let outer_sibling = rect(7004, 30.0, 10.0, 10.0, 10.0, solid(0, 0, 220));
+    let outer = Shape {
+        id: ShapeId(7005),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 160.0, 80.0)),
+        fill: Some(solid(0, 180, 0)),
+        kind: ShapeKind::Group { children: vec![inner, outer_sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let caption = rect(7006, 120.0, 40.0, 20.0, 20.0, solid(220, 180, 0));
+    let mut doc = Presentation { slide_size: deckcraft_geom::Size::new(200.0, 120.0), ..Default::default() };
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![outer, caption];
+    let skip = below_playing_video(&doc, 0, &[ShapeId(7001)]);
+    assert!(skip.contains(&ShapeId(7000)) && skip.contains(&ShapeId(7001)), "lower sibling and video stay below the overlay");
+    assert!(!skip.contains(&ShapeId(7003)) && !skip.contains(&ShapeId(7005)), "ancestors must retain their later descendants");
+    let overlay = super::render::render_overlay(&doc, 0, Timeline::default(), 0, 0.0, (200, 120), vec![], &skip, &[], 0, &[], &[]);
+    let pixel = |x, y| overlay.pixels[y * overlay.size[0] + x];
+    assert_eq!(pixel(30, 30).a(), 0, "the lower sibling must not be redrawn over the video");
+    let green = pixel(50, 50);
+    assert!(green.g() > green.r() && green.g() > green.b() && green.a() > 0, "inner sibling retains the group's fill and scale: {green:?}");
+    let blue = pixel(90, 50);
+    assert!(blue.b() > blue.r() && blue.b() > blue.g() && blue.a() > 0, "outer sibling stays above the video: {blue:?}");
+    let caption = pixel(130, 50);
+    assert!(caption.r() > caption.b() && caption.g() > caption.b() && caption.a() > 0, "caption above the group stays visible: {caption:?}");
+}
+
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
 #[test]
 fn a_still_cursor_hides_over_a_clickable_shape() {
@@ -267,7 +317,7 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
     let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
-    let bar = slide_media_bars(view, &doc, 0, height)[0].3;
+    let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }
@@ -1711,6 +1761,165 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.kind, "fade");
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
+}
+
+/// #1659: an audio clip with "Hide during show" is hidden during the presentation,
+/// does not show a playback bar on hover, and stays hidden in presenter view previews.
+#[test]
+fn audio_with_hide_during_show_stays_hidden_in_presentation_mode() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(5000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("audio.wav", "audio/wav", silent_wav(5)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: false,
+                hide_while_not_playing: true,
+                autoplay: true,
+                loop_play: true,
+                volume: 1.0,
+                duration_ms: 5000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.4, h * 0.4, 48.0, 48.0);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(deckcraft_model::Shape { id, xfrm: Some(xfrm), kind: deckcraft_model::ShapeKind::Media(clip), ..Default::default() });
+            let grouped = deckcraft_model::Shape {
+                id: ShapeId(5001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0)),
+                kind: slide.shapes.last().unwrap().kind.clone(),
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(5002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![grouped], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).expect("frame rendered");
+    assert!(hidden.contains(&id), "audio clip must be hidden in the frame key");
+    assert!(hidden.contains(&ShapeId(5001)), "grouped audio must be hidden too");
+    assert!(harness.state().media.is_playing(id), "autoplay audio is playing while hidden");
+    assert!(harness.state().media.is_playing(ShapeId(5001)), "grouped autoplay audio is playing while hidden");
+
+    let shape_pos = pos2(size.x * 0.4 + 24.0, size.y * 0.4 + 24.0);
+    harness.hover_at(shape_pos);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    let at = show.view.to_doc(shape_pos);
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    assert!(super::media::media_bar_target(&doc, show, show.view, at, height).is_none(), "hidden audio has no active media bar under the cursor");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "hidden audio cannot intercept media clicks");
+    let now = harness.ctx.input(|input| input.time);
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let under = super::media::shapes_under_pointer(show, &doc, at, now).unwrap();
+    assert!(!under.visible(id) && !under.visible(ShapeId(5001)), "hidden audio must not be visible in ordinary shape hit-testing");
+    let preview = super::render::preview_job(doc.clone(), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.size, [480, 270]);
+    let mut without_audio = (*doc).clone();
+    std::sync::Arc::make_mut(&mut without_audio.slides[0]).shapes.retain(|shape| shape.id != id && shape.id != ShapeId(5002));
+    let no_audio_preview = super::render::preview_job(Arc::new(without_audio), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, no_audio_preview.pixels, "hidden audio must not paint the presenter preview");
+}
+
+/// Paused video with "hide while not playing" stays visible and targetable so it can be resumed.
+#[test]
+fn paused_video_with_hide_stays_targetable() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(6000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("clip.wav", "audio/wav", silent_wav(10)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: true,
+                hide_while_not_playing: true,
+                volume: 1.0,
+                duration_ms: 10_000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let video = deckcraft_model::Shape {
+                id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 30.0, 30.0)),
+                kind: deckcraft_model::ShapeKind::Media(clip),
+                ..Default::default()
+            };
+            let inner = deckcraft_model::Shape {
+                id: ShapeId(6001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![video], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(6002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    // Unstarted: video is hidden.
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id));
+
+    // Simulate paused state (mid-playback).
+    let doc_uid = harness.state().session.active().unwrap().uid;
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let clip = crate::media::find_clip(&doc, id, Some(0)).unwrap();
+    harness.state_mut().media.play(doc_uid, &doc, id, &clip, Some(2.0), crate::media::Owner::Show);
+    harness.state_mut().media.pause(id);
+    harness.hover_at(pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+
+    // Paused: video is not hidden, can be targeted and resumed.
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).unwrap();
+    assert!(!hidden.contains(&id));
+    let at = show.view.to_doc(pos2(size.x * 0.5, size.y * 0.5));
+    assert!(
+        super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id),
+        "paused video must remain targetable to resume playback"
+    );
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let bars = slide_media_bars(show.view, &doc, 0, height, hidden);
+    assert!(
+        bars.iter().any(|(bar_id, _, shape, _)| *bar_id == id && shape.contains(pos2(size.x * 0.5, size.y * 0.5))),
+        "paused grouped video keeps its playback bar in slide coordinates"
+    );
+    click_at(&mut harness, pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "clicking the paused grouped video resumes playback");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "resume must not advance the slide");
+    harness.state_mut().media.stop(id);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id), "stopped grouped video is hidden again");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
 }
 
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
