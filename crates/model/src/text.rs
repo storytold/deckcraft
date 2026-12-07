@@ -519,7 +519,8 @@ pub struct RunProps {
     pub soft_edge: Option<f64>,
     /// The run carries its own (possibly empty) `a:effectLst`, which replaces the list styles' one:
     /// no shadow, inner shadow, glow, reflection or soft edge is inherited. How text turns off an
-    /// inherited shadow.
+    /// inherited shadow. Left out of the saved JSON when unset, so a deck without it saves as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub own_effects: Option<bool>,
     /// Spelling/grammar errors are not flagged.
     pub no_proof: Option<bool>,
