@@ -18,13 +18,13 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("media.playback", "Playback", Icon::Play.id().into()), |ui| {
         Button::command("media.toggle")
             .icon(if playing { Icon::Pause } else { Icon::Play }.id())
-            .label(if playing { "Pause" } else { "Play" })
+            .label(if playing { tl!("Pause") } else { tl!("Play") })
             .arrangement(Arrangement::Stacked)
             .enabled(m.is_some())
             .show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "trim"})))
             .icon(Icon::TrimMedia.id())
-            .label("Trim")
+            .label(tl!("Trim"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
@@ -43,7 +43,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ] {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for (label, key, on) in column {
-                    if let Some(value) = Checkbox::new(Bind::given(on)).label(label).enabled(m.is_some()).show(ui).value() {
+                    if let Some(value) = Checkbox::new(Bind::given(on)).label(tl!(label)).enabled(m.is_some()).show(ui).value() {
                         let _ = app.run("media.options", json!({key: *value}));
                     }
                 }
@@ -51,13 +51,13 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         }
     });
     row.group(RibbonGroup::new("media.volume", "Volume", Icon::Volume.id().into()), |ui| {
-        let opener = Button::new("Volume")
+        let opener = Button::new(tl!("Volume"))
             .icon(Icon::Volume.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
             .enabled(m.is_some())
             .show(ui);
-        Menu::new("Volume").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+        Menu::new(tl!("Volume")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             for (label, volume) in [("Low", 0.25), ("Medium", 0.5), ("High", 1.0), ("Mute", 0.0)] {
                 if MenuItem::command(CommandRef::with_params("media.options", json!({"volume": volume}))).label(label).show(ui).ran {
                     cx.request_close();

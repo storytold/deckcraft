@@ -74,8 +74,8 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
     });
     let Some((chart, id)) = selected else {
         return HostedParamDialog::new(ctx, "chartData", DialogFields::new(), |fields| {
-            let note = Param::read_only_text("note", "", Word::plain("Select a chart first.")).full_width();
-            ParamDialog::new("chartData", Word::plain("Chart Data"), vec![note])
+            let note = Param::read_only_text("note", "", Word::plain(tl!("Select a chart first."))).full_width();
+            ParamDialog::new("chartData", Word::plain(tl!("Chart Data")), vec![note])
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
@@ -108,11 +108,11 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                     *cell = edit.text;
                 }
                 Row::new().show(ui, |ui, _| {
-                    if clicked(&Button::new(Word::plain("+ Row")).show(ui)) {
+                    if clicked(&Button::new(Word::plain(tl!("+ Row"))).show(ui)) {
                         model.cells.push(vec![String::new(); model.columns.count() as usize]);
                         changed = true;
                     }
-                    if clicked(&Button::new(Word::plain("+ Series")).show(ui)) {
+                    if clicked(&Button::new(Word::plain(tl!("+ Series"))).show(ui)) {
                         changed |= !model.cells.is_empty();
                         for row in &mut model.cells {
                             row.push(String::new());
@@ -126,13 +126,14 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
             .output
     })
     .full_width();
-    let rows = vec![
-        Param::new("id", "", ParamKind::int(None, None, i64::from(id.0))).shown(false),
-        Param::read_only_text("hint", "", Word::plain("Edit the data: first row = series names, first column = categories.")).full_width(),
-        grid,
-    ];
+    // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "chartData", fields, move |fields| {
-        ParamDialog::new("chartData", Word::plain("Chart Data"), rows.clone())
+        let rows = vec![
+            Param::new("id", "", ParamKind::int(None, None, i64::from(id.0))).shown(false),
+            Param::read_only_text("hint", "", Word::plain(tl!("Edit the data: first row = series names, first column = categories."))).full_width(),
+            grid.clone(),
+        ];
+        ParamDialog::new("chartData", Word::plain(tl!("Chart Data")), rows)
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)

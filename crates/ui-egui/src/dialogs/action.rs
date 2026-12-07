@@ -28,12 +28,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     }
     fields.set("opening", FieldValue::Json(json!({"click": tab_values(&fields, "click"), "hover": tab_values(&fields, "hover")})));
     let tabs = vec![
-        ParamTab::new("Mouse Click", rows("click", "Action on click", &slides, &shows)),
-        ParamTab::new("Mouse Over", rows("hover", "Action on mouse over", &slides, &shows)),
+        ParamTab::new(tl!("Mouse Click"), rows("click", tl!("Action on click"), &slides, &shows)),
+        ParamTab::new(tl!("Mouse Over"), rows("hover", tl!("Action on mouse over"), &slides, &shows)),
     ];
     let opening = Param::custom("opening", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false);
     HostedParamDialog::new(ctx, "action", fields, move |fields| {
-        ParamDialog::new("action", "Action Settings", vec![opening.clone()])
+        ParamDialog::new("action", tl!("Action Settings"), vec![opening.clone()])
             .tabs(tabs.clone())
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
@@ -83,7 +83,7 @@ fn seed(fields: &mut DialogFields, on: &str, link: Option<&Hyperlink>, slides: &
 }
 
 fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, craft::ui::runtime::env::Label)> {
-    values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
+    values.into_iter().map(|(key, label)| (key.into(), crate::i18n::t(label).into())).collect()
 }
 
 fn rows(on: &str, caption: &str, slides: &[(deckcraft_model::SlideId, String)], shows: &[String]) -> Vec<Param> {
@@ -118,15 +118,15 @@ fn rows(on: &str, caption: &str, slides: &[(deckcraft_model::SlideId, String)], 
         )
         .under_option("link")
         .enabled_when(key("kind"), "link"),
-        linked(pick_list(key("slide"), "Slide", slides.iter().map(|(_, label)| label.clone()).collect(), true), "slide"),
-        linked(Param::new(key("url"), "Address:", ParamKind::text("https://")), "url"),
-        linked(pick_list(key("show"), "Custom show", shows.to_vec(), false), "customShow"),
+        linked(pick_list(key("slide"), tl!("Slide"), slides.iter().map(|(_, label)| label.clone()).collect(), true), "slide"),
+        linked(Param::new(key("url"), tl!("Address:"), ParamKind::text("https://")), "url"),
+        linked(pick_list(key("show"), tl!("Custom show"), shows.to_vec(), false), "customShow"),
         linked(
-            Param::read_only_text(key("noShows"), "", "This presentation has no custom shows.").full_width().shown(shows.is_empty()),
+            Param::read_only_text(key("noShows"), "", tl!("This presentation has no custom shows.")).full_width().shown(shows.is_empty()),
             "customShow",
         ),
-        Param::new(key("path"), "Program:", ParamKind::text("")).visible_when(key("kind"), "program"),
-        Param::new(key("highlight"), "Highlight click", ParamKind::bool(true)),
+        Param::new(key("path"), tl!("Program:"), ParamKind::text("")).visible_when(key("kind"), "program"),
+        Param::new(key("highlight"), tl!("Highlight click"), ParamKind::bool(true)),
     ]
 }
 
