@@ -7,8 +7,9 @@ use deckcraft_render::RenderOpts;
 use kurbo::Rect;
 
 use super::{
-    MAX_RASTER_PIXELS, PAPERS, PageLayout, PdfError, PdfOptions, Presentation, export, fill_clear, glyph_text_ranges, handout_boxes,
-    master_text_pieces, master_texts, notes_frames, notes_slide_box, opaque, paper_size, raster_scale, straight,
+    BASE_RASTER_PIXELS, BackdropPixels, IN_FLIGHT_PIXEL_BUDGET, PAPERS, PageLayout, PdfError, PdfOptions, Presentation, export, glyph_text_ranges,
+    handout_boxes, master_text_pieces, master_texts, notes_frames, notes_slide_box, opaque, paper_size, raster_batch_sizes, raster_pixel_cap,
+    raster_scale, split_content_over_backdrop,
 };
 use deckcraft_model::text::TextBody;
 
@@ -672,6 +673,107 @@ fn slides_share_one_backdrop_raster_and_keep_their_pixels() {
     }
 }
 
+// A full-bleed fill with no edge partially covered by antialiasing.
+fn full_bleed(p: &Presentation, color: deckcraft_model::Rgba) -> deckcraft_model::Shape {
+    use deckcraft_model::{ColorRef, Fill, Shape, ShapeId, Xfrm};
+    Shape {
+        id: ShapeId(9001),
+        xfrm: Some(Xfrm::new(-1.0, -1.0, p.slide_size.width + 2.0, p.slide_size.height + 2.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(color))),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn fully_covered_backdrops_are_never_materialized_as_writer_images() {
+    use crate::{Backdrops, Exporter, Metadata, PageSettings, Size, Writer, prepare_slides};
+    use deckcraft_model::{Background, ColorRef, Fill, Rgba, Shape, ShapeId, Xfrm};
+
+    let mut p = deck(3);
+    // A master shape makes the backgrounds non-solid, with slides 0 and 2 sharing one backdrop.
+    Arc::make_mut(&mut p.masters[0]).shapes.push(Shape {
+        id: ShapeId(9002),
+        xfrm: Some(Xfrm::new(50.0, 50.0, 50.0, 50.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
+        ..Default::default()
+    });
+    let front = full_bleed(&p, Rgba::rgb(20, 40, 60));
+    for (i, slide) in p.slides.iter_mut().enumerate() {
+        let slide = Arc::make_mut(slide);
+        let color = if i == 1 { Rgba::rgb(245, 170, 30) } else { Rgba::WHITE };
+        slide.background = Some(Background::Fill { fill: Fill::solid(ColorRef::rgb(color)) });
+        slide.shapes = if i < 2 { vec![front.clone()] } else { vec![] };
+    }
+    let o = opts(PageLayout::Slides);
+    let mut ex = Exporter { pres: &p, opts: &o, fonts: HashMap::new(), backdrops: Backdrops::default(), images: HashMap::new() };
+    let b = Rect::new(0.0, 0.0, 96.0, 54.0);
+    let ready = prepare_slides(&p, &o, [(0, b), (1, b), (2, b)].iter(), (p.slide_size.width, p.slide_size.height), None, &mut ex.backdrops);
+    assert_eq!(ex.backdrops.by_key.len(), 2, "both photographic-style backdrops are available for transparency processing");
+    assert!(ex.backdrops.by_key.values().all(|raster| matches!(raster.pixels, BackdropPixels::Rgb(_))));
+
+    let mut writer = Writer::new(Default::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::new(Size::from_wh(96.0, 54.0).unwrap()));
+    let mut surface = page.surface();
+    for slide in &ready[..2] {
+        ex.draw_prepared_slide(&mut surface, b, slide).unwrap();
+    }
+    assert_eq!(ex.images.len(), 1, "only the shared opaque content was sent for compression");
+    assert!(ex.backdrops.by_key.values().all(|raster| raster.key.get().is_none()), "hidden backdrops were not prepared as writer images");
+    ex.draw_prepared_slide(&mut surface, b, &ready[2]).unwrap();
+    assert_eq!(ex.images.len(), 2, "the shared backdrop is materialized only once it is visible");
+    assert_eq!(ex.backdrops.by_key.values().filter(|raster| raster.key.get().is_some()).count(), 1);
+    surface.finish();
+    page.finish();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn repeated_content_shares_pdf_images_but_different_alpha_does_not() {
+    use deckcraft_model::Rgba;
+    use hayro_syntax::object::{Dict, Stream};
+
+    let mut p = deck(6);
+    // The transparent black foregrounds have identical straight RGB but different alpha.
+    // Each repeated opacity must reuse its XObject across batches, including the opaque photo case.
+    let front = [255, 96, 192].map(|a| full_bleed(&p, Rgba { a, ..Rgba::BLACK }));
+    for (i, slide) in p.slides.iter_mut().enumerate() {
+        Arc::make_mut(slide).shapes = vec![front[i % front.len()].clone()];
+    }
+    let mut o = opts(PageLayout::Slides);
+    o.text_layer = false;
+    let bytes = crate::export_inner(&p, &o, 640 * 360).expect("export one raster per batch");
+    let pdf = hayro_syntax::Pdf::new(bytes).expect("pdf");
+    let images: Vec<_> = pdf
+        .pages()
+        .iter()
+        .zip([255, 96, 192].into_iter().cycle())
+        .map(|(page, alpha)| {
+            let resources = page.raw().get::<Dict>(b"Resources").expect("resources");
+            let xobjects = resources.get::<Dict>(b"XObject").expect("xobjects");
+            let mut matches = xobjects.keys().filter_map(|key| {
+                let stream = xobjects.get::<Stream>(key).expect("image");
+                let mask = stream.dict().get::<Stream>(b"SMask");
+                let rgb = stream.decoded().expect("RGB samples");
+                if rgb.iter().any(|&v| v != 0) {
+                    return None; // Not the black foreground.
+                }
+                if alpha == 255 {
+                    assert!(mask.is_none());
+                } else {
+                    assert!(mask.expect("alpha mask").decoded().expect("alpha samples").iter().all(|&v| v == alpha));
+                }
+                Some(stream.obj_id())
+            });
+            let id = matches.next().expect("black foreground XObject");
+            assert!(matches.next().is_none());
+            id
+        })
+        .collect();
+    assert_eq!(images.len(), 6);
+    assert_eq!(images[..3], images[3..], "identical foregrounds share the same PDF image object");
+    assert_ne!(images[1], images[2], "different alpha masks must not alias");
+}
+
 /// The block-skipping pixel conversions give exactly the per-pixel formulas, in blocks that skip
 /// and blocks that don't, and in a tail shorter than a block.
 #[test]
@@ -685,27 +787,34 @@ fn backdrop_and_content_pixels_convert_per_pixel() {
     px.extend([0, 0, 0, 0].repeat(32));
     px.extend([9, 8, 7, 255].repeat(32));
     px.extend([1, 2, 3, 128, 4, 5, 6, 0]);
-    let (mut o, mut s) = (px.clone(), px.clone());
-    opaque(&mut o);
-    straight(&mut s);
-    for ((p, o), s) in px.chunks(4).zip(o.chunks(4)).zip(s.chunks(4)) {
+    let mut opaque_pixels = px.clone();
+    opaque(&mut opaque_pixels);
+    let (rgb, alpha) = split_content_over_backdrop(&px, &BackdropPixels::Solid([255; 3])).unwrap();
+    let alpha = alpha.unwrap();
+    let pixels = px.as_chunks::<4>().0.iter().zip(opaque_pixels.as_chunks::<4>().0);
+    for (((p, o), s), straight_alpha) in pixels.zip(rgb.as_chunks::<3>().0).zip(alpha) {
         let a = p[3] as u32;
         for k in 0..3 {
             assert_eq!(o[k] as u32, (p[k] as u32 + 255 - a).min(255), "{p:?}");
-            let want = if a == 0 || a == 255 { p[k] as u32 } else { ((p[k] as u32 * 255 + a / 2) / a).min(255) };
+            let want = match a {
+                0 => 255,
+                255 => p[k] as u32,
+                _ => ((p[k] as u32 * 255 + a / 2) / a).min(255),
+            };
             assert_eq!(s[k] as u32, want, "{p:?}");
         }
-        assert_eq!((o[3], s[3]), (255, p[3]));
+        assert_eq!((o[3], straight_alpha), (255, p[3]));
     }
 }
 
-/// Fully transparent content pixels take the backdrop colour (not black) so a smoothing viewer
-/// draws no hairline at the edge of a picture; every other pixel is untouched (#1455).
+/// Fully transparent content pixels take the local backdrop colour, not black (#1455).
 #[test]
 fn transparent_content_pixels_take_the_backdrop_colour() {
-    let mut front = vec![0, 0, 0, 0, 10, 20, 30, 255, 5, 5, 5, 1, 0, 0, 0, 0];
-    fill_clear(&mut front, &[255, 250, 240, 255].repeat(4));
-    assert_eq!(front, [255, 250, 240, 0, 10, 20, 30, 255, 5, 5, 5, 1, 255, 250, 240, 0]);
+    let front = [0, 0, 0, 0, 10, 20, 30, 255, 0, 0, 0, 0];
+    let back = BackdropPixels::Rgb(Arc::new(vec![255, 250, 240, 100, 110, 120, 40, 50, 60]));
+    let (rgb, alpha) = split_content_over_backdrop(&front, &back).unwrap();
+    assert_eq!(rgb, [255, 250, 240, 10, 20, 30, 40, 50, 60]);
+    assert_eq!(alpha.unwrap(), [0, 255, 0]);
 }
 
 #[test]
@@ -720,10 +829,10 @@ fn glyph_ranges_follow_shaping_clusters() {
 
 #[test]
 fn raster_scale_caps_total_pixels_not_each_side() {
-    // A huge square slide at 600 dpi would be 16,000 x 16,000 px (~1 GB RGBA) without the cap.
+    // A huge square slide at 600 dpi would be 166,667 x 166,667 px without the cap.
     let s = raster_scale(20_000.0, (20_000.0, 20_000.0), 600.0);
     let px = 20_000.0 * s * 20_000.0 * s;
-    assert!(px <= MAX_RASTER_PIXELS * 1.0001, "{px}");
+    assert!(px <= raster_pixel_cap(600.0) * 1.0001, "{px}");
     // A normal slide keeps the requested dpi.
     let s = raster_scale(720.0, (960.0, 540.0), 200.0);
     assert!((s - 720.0 / 72.0 * 200.0 / 960.0).abs() < 1e-12);
@@ -741,4 +850,114 @@ fn huge_paper_and_long_notes_export_in_bounded_work() {
     Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"ab ".repeat(20_000));
     let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
     assert!(bytes.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn backdrop_key_reuses_shared_layout_and_distinguishes_slidenum_fields() {
+    use crate::backdrop_key;
+    use deckcraft_model::text::{Paragraph, Run, RunKind, RunProps};
+    use deckcraft_model::{Shape, ShapeId, Xfrm};
+
+    let p = deck(3);
+    assert_eq!(backdrop_key(&p, 0, 1.0), backdrop_key(&p, 1, 1.0));
+    assert_eq!(backdrop_key(&p, 1, 1.0), backdrop_key(&p, 2, 1.0));
+
+    // A non-placeholder master shape containing a slidenum field must give each slide its own key.
+    let mut p_num = deck(2);
+    let mut tb = TextBody::default();
+    tb.paragraphs.push(Paragraph {
+        runs: vec![Run { kind: RunKind::Field { field: "slidenum".into() }, text: "#".into(), props: RunProps::default() }],
+        ..Default::default()
+    });
+    Arc::make_mut(&mut p_num.masters[0]).shapes.push(Shape {
+        id: ShapeId(9901),
+        xfrm: Some(Xfrm::new(10.0, 10.0, 40.0, 20.0)),
+        text: Some(tb),
+        ..Default::default()
+    });
+    assert_ne!(backdrop_key(&p_num, 0, 1.0), backdrop_key(&p_num, 1, 1.0));
+}
+
+#[test]
+fn split_content_over_backdrop_handles_transparent_partial_and_opaque() {
+    // All-transparent front produces None (pure backdrop slide).
+    assert!(split_content_over_backdrop(&[0, 0, 0, 0, 0, 0, 0, 0], &BackdropPixels::Solid([240, 245, 250])).is_none());
+
+    // Mixed transparency fills a==0 with backdrop RGB and unpremultiplies partial alpha.
+    let front = [0, 0, 0, 0, 10, 20, 30, 255, 64, 32, 0, 128];
+    let (rgb, alpha) = split_content_over_backdrop(&front, &BackdropPixels::Solid([200, 210, 220])).expect("mixed");
+    assert_eq!(alpha, Some(vec![0, 255, 128]));
+    assert_eq!(&rgb[0..3], &[200, 210, 220]);
+    assert_eq!(&rgb[3..6], &[10, 20, 30]);
+    assert_eq!(&rgb[6..9], &[128, 64, 0]);
+
+    // Fully opaque front omits alpha channel (no SMask needed).
+    let opaque_front = [10, 20, 30, 255, 40, 50, 60, 255];
+    let (rgb, alpha) = split_content_over_backdrop(&opaque_front, &BackdropPixels::Solid([0, 0, 0])).expect("opaque");
+    assert_eq!(alpha, None);
+    assert_eq!(rgb, vec![10, 20, 30, 40, 50, 60]);
+}
+#[test]
+fn raster_scale_honors_600dpi_and_caps_stage_decks_with_dynamic_chunks() {
+    // Standard 16:9 at 300 dpi (9M px) stays uncapped.
+    let s_16x9_300 = raster_scale(960.0, (960.0, 540.0), 300.0);
+    assert!((s_16x9_300 - 300.0 / 72.0).abs() < 1e-12);
+
+    // Standard 16:9 (960x540 pt) at 600 dpi produces full 8000x4500 (36M px).
+    let s_16x9_600 = raster_scale(960.0, (960.0, 540.0), 600.0);
+    assert!((s_16x9_600 - 600.0 / 72.0).abs() < 1e-12);
+    assert_eq!(((960.0 * s_16x9_600).round() as u32, (540.0 * s_16x9_600).round() as u32), (8000, 4500));
+
+    // 4:3 (720x540 pt) at 400 dpi produces full 4000x3000 (12M px).
+    let s_4x3_400 = raster_scale(720.0, (720.0, 540.0), 400.0);
+    assert!((s_4x3_400 - 400.0 / 72.0).abs() < 1e-12);
+    assert_eq!(((720.0 * s_4x3_400).round() as u32, (540.0 * s_4x3_400).round() as u32), (4000, 3000));
+
+    // Wide stage deck (4032x1296 pt = 56"x18") at 150 and 300 dpi stays capped at <= 9M px.
+    for dpi in [150.0, 200.0, 300.0] {
+        let s_stage = raster_scale(4032.0, (4032.0, 1296.0), dpi);
+        let px = 4032.0 * s_stage * 1296.0 * s_stage;
+        assert!(px <= BASE_RASTER_PIXELS * 1.0001, "dpi={dpi}: {px}");
+        assert!(px >= BASE_RASTER_PIXELS * 0.99, "dpi={dpi}: {px}");
+    }
+
+    let slides = [(0, Rect::new(0.0, 0.0, 960.0, 540.0))];
+    assert_eq!(raster_batch_sizes(&slides, (960.0, 540.0), 600.0, IN_FLIGHT_PIXEL_BUDGET, true).0, 2);
+    assert_eq!(raster_batch_sizes(&slides, (960.0, 540.0), 300.0, IN_FLIGHT_PIXEL_BUDGET, true).0, 8);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sequential_raster_batches_hold_one_slide_even_when_more_fit() {
+    let slide_size = (960.0, 540.0);
+    let slides = [(0, Rect::new(0.0, 0.0, slide_size.0, slide_size.1))];
+    let handout: Vec<_> = handout_boxes(9, (612.0, 792.0), slide_size.0 / slide_size.1).into_iter().enumerate().collect();
+    for page in [slides.as_slice(), handout.as_slice()] {
+        assert_eq!(raster_batch_sizes(page, slide_size, 300.0, IN_FLIGHT_PIXEL_BUDGET, false), (1, 1));
+    }
+}
+
+#[test]
+fn large_handout_pages_batch_rasters_without_splitting_the_page() {
+    use hayro_syntax::object::Dict;
+
+    // The reported 600 dpi nine-up page has nine 36M-pixel slides; prepare at most two at a time.
+    let boxes: Vec<_> = handout_boxes(9, (3600.0, 3600.0), 1.0).into_iter().enumerate().collect();
+    assert_eq!(boxes.len(), 9);
+    assert_eq!(raster_batch_sizes(&boxes, (720.0, 720.0), 600.0, IN_FLIGHT_PIXEL_BUDGET, true), (1, 2));
+
+    // Force the same split using small rasters so the test does not allocate hundreds of MB.
+    let p = deck(10);
+    let o = opts(PageLayout::Handouts { per_page: 9 });
+    let boxes: Vec<_> = handout_boxes(9, o.paper, 16.0 / 9.0).into_iter().enumerate().collect();
+    let budget = 13_000;
+    assert_eq!(raster_batch_sizes(&boxes, (960.0, 540.0), o.dpi, budget, true), (1, 2));
+    let bytes = crate::export_inner(&p, &o, budget).expect("export");
+    let pdf = hayro_syntax::Pdf::new(bytes).expect("pdf");
+    assert_eq!(pdf.pages().len(), 2, "nine slides stay on the first sheet");
+    for (page, slides) in pdf.pages().iter().zip([9, 1]) {
+        let resources = page.raw().get::<Dict>(b"Resources").expect("resources");
+        let xobjects = resources.get::<Dict>(b"XObject").expect("xobjects");
+        assert_eq!(xobjects.keys().count(), slides + 1, "all slide titles and their backdrop were drawn");
+    }
 }

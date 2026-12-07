@@ -9,6 +9,7 @@
 
 mod cfb;
 mod convert;
+mod svg_blips;
 mod xml;
 
 pub use craft_pptx::MAX_TAG_BYTES;
@@ -622,7 +623,8 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    let normalized = svg_blips::normalize(bytes);
+    let mut pres = craft_pptx::import(&normalized, &DeckDefaults).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
@@ -639,7 +641,8 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let normalized = svg_blips::normalize(bytes);
+    let (p, lost, warnings) = craft_pptx::import_report(&normalized, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
@@ -651,7 +654,8 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    let normalized = svg_blips::normalize(bytes);
+    let mut pres = craft_pptx::import_with_chart_budget(&normalized, &DeckDefaults, points).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
