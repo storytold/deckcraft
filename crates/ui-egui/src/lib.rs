@@ -214,6 +214,12 @@ pub struct SlideApp {
     pub session: Session,
     /// The browser presenter connection.
     pub services: Services,
+    /// Camera-background model and processor (desktop); `None` in the web build.
+    pub matte: Option<Box<dyn deckcraft_matte::MatteService>>,
+    /// When the Camera Background panel last re-probed the model directory, as egui's input clock
+    /// in seconds (`Instant::now` panics on wasm). The probe touches several roots, so it runs when
+    /// the tab opens and then on a throttle, not on every ribbon draw.
+    pub(crate) camera_background_checked: Option<f64>,
     /// Persisted window preferences.
     pub ui: UiState,
     /// Spelling marks checked through the installed host's job service.

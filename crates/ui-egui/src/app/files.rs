@@ -29,8 +29,21 @@ pub(crate) enum FileOperation {
         /// Whether inserted slides retain their source formatting.
         keep: bool,
     },
+    /// Camera Background: the chosen picture goes inline with `cameo.background`, or the chosen
+    /// file is installed as the segmentation model.
+    Camera(CameraPick),
     /// Finish a document save or an exported copy.
     Save(SaveTransfer),
+}
+
+/// What a Camera Background file pick does with its answer.
+#[derive(Clone)]
+pub(crate) enum CameraPick {
+    /// Check the picture and send it inline as the Cameo's replacement background; `params`
+    /// holds the mode and the target ids captured when the picker opened.
+    Replacement { params: Value },
+    /// Install the chosen file as the camera-background model.
+    Model,
 }
 
 /// Serialized files and the completion shared by every copy in an export.
@@ -82,6 +95,7 @@ fn open_request(purpose: &str) -> PickRequest {
             .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
+        "model" => request.filter("ONNX model", &["onnx"]),
         _ => request
             .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
             .filter("DeckCraft", &["deckcraft"])
@@ -431,7 +445,7 @@ impl SlideApp {
         self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params });
     }
 
-    fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
+    pub(crate) fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
         let target = self.capture_file_target();
         let ticket = self.host.files().pick(open_request(purpose));
         self.pending_files.push(PendingFile { ticket, operation, target });
@@ -627,6 +641,7 @@ impl SlideApp {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
             }
+            FileOperation::Camera(_) => return,
             FileOperation::Save(_) => return,
         };
         if cmd == "picture.change"
@@ -797,6 +812,13 @@ impl SlideApp {
             Picked::Paths(paths) => {
                 for path in paths {
                     let name = path.to_string_lossy().to_string();
+                    if let FileOperation::Camera(pick) = &pending.operation {
+                        match pick {
+                            CameraPick::Model => self.camera_model_pick(Some(&path.to_string_lossy())),
+                            CameraPick::Replacement { params } => self.camera_replacement_pick(params, &name, Some(&path), None),
+                        }
+                        continue;
+                    }
                     if matches!(pending.operation, FileOperation::Apply(FilePurpose::Open)) && open_command(&name) == Some("file.openBytes") {
                         self.open_path_in_background(&name);
                     } else {
@@ -809,6 +831,13 @@ impl SlideApp {
             }
             Picked::Contents(files) => {
                 for (name, bytes) in files {
+                    if let FileOperation::Camera(pick) = &pending.operation {
+                        match pick {
+                            CameraPick::Model => self.camera_model_pick(None),
+                            CameraPick::Replacement { params } => self.camera_replacement_pick(params, &name, None, Some(&bytes)),
+                        }
+                        continue;
+                    }
                     self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes);
                 }
             }

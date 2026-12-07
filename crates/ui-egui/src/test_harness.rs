@@ -72,6 +72,7 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
             settings: craft::settings::Location::Memory,
             intake: None,
             audio_out: None,
+            matte: None,
             control: None,
             frame: craft::window::policy::Frame::Native,
             at_exit: None,

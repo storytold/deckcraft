@@ -100,7 +100,25 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    (
+        Platform {
+            install,
+            host,
+            settings,
+            intake: None,
+            audio_out: None,
+            // Camera backgrounds: discover the user-installed model (no network, no load until a
+            // frame asks for a matte). `DECKCRAFT_NO_MATTE` keeps the service, and with it the
+            // session's segmenter loader, out of the desktop app.
+            matte: std::env::var_os("DECKCRAFT_NO_MATTE")
+                .is_none()
+                .then(|| Box::new(deckcraft_matte_rten::Service::default()) as Box<dyn deckcraft_matte::MatteService>),
+            control: None,
+            frame,
+            at_exit,
+        },
+        panels,
+    )
 }
 
 /// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a
@@ -472,6 +490,19 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // Control-channel and MCP calls run `cameo.backgroundPreview` on this session; the
+            // model the panel installs is the one it must use. Loaded on first need, and the
+            // panel's model state clears it again when a model appears or goes away.
+            // `DECKCRAFT_NO_MATTE` keeps the service, and with it this loader, out of the session.
+            if std::env::var_os("DECKCRAFT_NO_MATTE").is_none() {
+                app.session.set_segmenter_loader(deckcraft_engine::SegmenterLoader {
+                    // `cameo.background.state` asks this from the control channel: a stat, no hash.
+                    name: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_name),
+                    load: Box::new(|| {
+                        deckcraft_matte_rten::RtenSegmenter::load_installed().map(|s| Box::new(s) as Box<dyn deckcraft_matte::Segmenter>)
+                    }),
+                });
+            }
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));

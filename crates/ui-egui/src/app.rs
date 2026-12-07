@@ -92,7 +92,7 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit, matte } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -181,6 +181,8 @@ impl SlideApp {
             table_pen: json!({"width": 1.0}),
             session,
             services: Services::default(),
+            matte,
+            camera_background_checked: None,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
