@@ -1020,6 +1020,30 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
     check(&s.active().unwrap().doc.slides[0].notes);
 }
 
+/// The notes field fills its pane whatever the notes' length: one line leaves no gap under the field, and many lines
+/// scroll inside it instead of making the field taller than the pane.
+#[test]
+fn the_notes_field_fills_its_pane_and_scrolls_inside() {
+    let field = |text: &str| {
+        let mut session = Session::with_new();
+        session.execute("slide.notes", &json!({"index": 0, "text": text})).unwrap();
+        let mut h = crate::test_harness::harness(session, Services::default());
+        h.run_steps(3);
+        let rect = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").rect();
+        if let (Ok(dir), Ok(img)) = (std::env::var("NOTES_SHOT_DIR"), h.render()) {
+            let lines = text.lines().count();
+            img.save(format!("{dir}/notes-{lines}.png")).unwrap();
+        }
+        (rect, h.state().canvas_rect().unwrap())
+    };
+    let (short, canvas) = field("One line");
+    let long_text: Vec<String> = (1..=30).map(|i| format!("Line {i} of the speaker notes")).collect();
+    let (long, _) = field(&long_text.join("\n"));
+    eprintln!("short {short:?} long {long:?} canvas {canvas:?}");
+    assert!(short.min.y >= canvas.max.y, "the field is under the canvas: {short:?} {canvas:?}");
+    assert!((long.min.y - short.min.y).abs() < 1.0 && (long.width() - short.width()).abs() < 1.0, "{short:?} {long:?}");
+}
+
 fn step_app(services: Services) -> egui_kittest::Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness(Session::with_new(), services);
     h.run_steps(2);
