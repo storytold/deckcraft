@@ -3,11 +3,12 @@
 mod effects;
 mod size;
 
+use craft::behavior::Mixed;
 use std::collections::HashMap;
 
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Mixed, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -109,7 +110,7 @@ fn slider(
     unit: UnitKind,
     decimals: FieldDecimals,
 ) -> Option<f64> {
-    slider_field(ui, label, Mixed::Same(value), range, unit, decimals).filter(|shown| *shown != value)
+    slider_field(ui, label, Mixed::Same(value), range, unit, decimals)
 }
 
 fn slider_field(
@@ -128,7 +129,8 @@ fn slider_field(
             .show(ui)
     });
     field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| match value {
-        Mixed::Same(current) => *shown != current,
+        // Percent/fraction round trips can differ below the field's displayed precision.
+        Mixed::Same(current) => (*shown - current).abs() > 1e-9,
         Mixed::Mixed => true,
     })
 }

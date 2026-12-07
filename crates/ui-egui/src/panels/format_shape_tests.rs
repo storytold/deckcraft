@@ -312,7 +312,7 @@ fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
     let mut h = pane(session);
     h.state_mut().ui.format_tab = "picture".into();
     h.run_steps(3);
-    for label in ["Brightness", "Contrast", "Saturation", "Transparency"] {
+    for (label, key) in [("Brightness", "brightness"), ("Contrast", "contrast"), ("Saturation", "saturation"), ("Transparency", "transparency")] {
         let before = undo_len(&h)?;
         h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
         h.run_steps(1);
@@ -320,15 +320,34 @@ fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(undo_len(&h)?, before + 1, "one submitted value is one edit for {label}");
+        for shape in h.state().session.active().ok_or("no document")?.selected_shapes() {
+            let ShapeKind::Picture { fill } = &shape.kind else { return Err("selection is not a picture".into()) };
+            let value = match key {
+                "brightness" => fill.adjust.brightness,
+                "contrast" => fill.adjust.contrast,
+                "saturation" => fill.adjust.saturation.unwrap_or(1.0),
+                "transparency" => 1.0 - fill.alpha.unwrap_or(1.0),
+                _ => return Err("unknown picture adjustment".into()),
+            };
+            assert!((value - 0.2).abs() < 0.000_001, "the same-as-first value must reach every picture for {label}");
+        }
         h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(undo_len(&h)?, before + 1, "resubmitting the now-uniform value must not add an undo step for {label}");
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 2, "a changed uniform value must still apply for {label}");
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 2, "fraction roundoff must not add an undo step for {label}");
     }
     for shape in h.state().session.active().ok_or("no document")?.selected_shapes() {
         let ShapeKind::Picture { fill } = &shape.kind else { return Err("selection is not a picture".into()) };
         for value in [fill.adjust.brightness, fill.adjust.contrast, fill.adjust.saturation.unwrap_or(1.0), 1.0 - fill.alpha.unwrap_or(1.0)] {
-            assert!((value - 0.2).abs() < 0.000_001, "the same-as-first value must reach the other picture");
+            assert!((value - 0.07).abs() < 0.000_001, "the changed uniform value must reach every picture");
         }
     }
     Ok(())
