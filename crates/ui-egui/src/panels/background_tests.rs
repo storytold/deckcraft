@@ -127,6 +127,28 @@ fn format_background_command_clears_shape_selection() {
     assert!(h.query_all_by_label("Format Background").next().is_some());
 }
 
+/// Toggling an already-open background pane off via view.pane must not clear shape selection.
+#[test]
+fn toggling_background_pane_off_preserves_shape_selection() {
+    let mut s = Session::with_new();
+    let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
+    let id = r.get("id").and_then(|v| v.as_u64()).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+
+    let mut h = harness(s);
+    assert_eq!(h.state().ui.pane.as_deref(), Some("background"));
+
+    // Select a shape before the next frame runs, then toggle the background pane off.
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.state_mut().run("view.pane", json!({"pane": "background", "toggle": true})).unwrap();
+    assert!(h.state().ui.pane.is_none());
+    assert_eq!(h.state().session.active().unwrap().selected_shapes().len(), 1);
+
+    h.run_steps(3);
+    assert!(h.state().ui.pane.is_none());
+    assert_eq!(h.state().session.active().unwrap().selected_shapes().len(), 1);
+}
+
 /// Panes unrelated to shape formatting (such as the Animation Pane) keep their state
 /// when selection changes.
 #[test]
