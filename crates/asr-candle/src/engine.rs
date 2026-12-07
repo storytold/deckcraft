@@ -50,7 +50,8 @@ impl WhisperEngine {
         validate_config(&config)?;
         let weights_path = dir.join("model.safetensors");
         let tokenizer_path = dir.join("tokenizer.json");
-        let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(|e| AsrError::new(format!("cannot read the tokenizer: {e}")))?;
+        let tokenizer_bytes = bounded_read(&tokenizer_path, limit("tokenizer.json"))?;
+        let tokenizer = Tokenizer::from_bytes(&tokenizer_bytes).map_err(|e| AsrError::new(format!("cannot read the tokenizer: {e}")))?;
         let weights = bounded_read(&weights_path, limit("model.safetensors"))?;
         if weights.is_empty() {
             return Err(AsrError::new("the weights file is empty"));
