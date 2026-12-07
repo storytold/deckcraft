@@ -2540,6 +2540,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
  "zip 3.0.0",
 ]
 
@@ -2660,6 +2661,7 @@ dependencies = [
  "deckcraft-color",
  "deckcraft-engine",
  "deckcraft-geom",
+ "deckcraft-media",
  "deckcraft-model",
  "image",
  "quick-xml 0.41.0",

@@ -1786,7 +1786,7 @@ fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
         width: m.width,
         height: m.height,
         narration: false,
-        start_delay_ms: Some(0),
+        start_delay_ms: None,
     }
 }
 
@@ -1893,8 +1893,6 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         name: s.name,
         xfrm: s.xfrm,
         kind: shape_kind_from(s.kind),
-        // `craft-pptx` models neither extension list: `import`/`export` read and write the
-        // Cameo marker in `lib.rs` and set this after conversion.
         cameo: None,
         geom: geom_from(s.geom),
         ph: s.ph.map(|p| deckcraft_model::Placeholder {

@@ -280,9 +280,24 @@ pub struct Cameo {
     /// camera background set in PowerPoint survives a save. `None` writes a plain live feed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// A recorded clip plays when the slide appears (`p:video` in the timing tree).
+    pub autoplay: bool,
+    /// How much of the recording plays, in milliseconds: the length `show.cameo` accepted, clamped
+    /// to the clip and to ten minutes. `None` plays the whole clip (`p:cTn/@dur` in the file).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    /// Volume of a recording (0–1, from the timing node's `vol`/`mute`). `None` is a take this app
+    /// recorded, which has no audio track; an imported Cameo keeps its own level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
 }
 
 impl Cameo {
+    /// A recorded clip in the cameo's frame, played from the slide's start.
+    pub fn recorded(media: MediaId) -> Self {
+        Cameo { live: false, recorded: Some(media), autoplay: true, ..Default::default() }
+    }
+
     /// A live feed from the default camera.
     pub fn live() -> Self {
         Cameo { live: true, ..Default::default() }
@@ -1182,6 +1197,15 @@ impl Presentation {
         }
         let id = MediaId(self.alloc_id()?);
         self.media.push(MediaItem { id, name: name.into(), content_type: content_type.into(), data: Arc::new(data), link: None });
+        Some(id)
+    }
+    /// Add media whose bytes the caller already shares (a recorded clip), deduplicating by content.
+    pub fn add_media_shared(&mut self, name: &str, content_type: &str, data: Arc<Vec<u8>>) -> Option<MediaId> {
+        if let Some(m) = self.media.iter().find(|m| m.data.len() == data.len() && *m.data == *data) {
+            return Some(m.id);
+        }
+        let id = MediaId(self.alloc_id()?);
+        self.media.push(MediaItem { id, name: name.into(), content_type: content_type.into(), data, link: None });
         Some(id)
     }
     /// Section index containing a slide (by position), when sections exist.

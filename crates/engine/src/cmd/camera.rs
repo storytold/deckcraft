@@ -5,6 +5,7 @@
 //! Live capture and background effects are separate layers; this module owns the model-side object
 //! and its drawing styles only.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use deckcraft_color::Rgba;
@@ -35,6 +36,25 @@ pub fn specs() -> Vec<CommandSpec> {
             has_cameo,
             style
         ),
+        // Not journaled: the clip arrives as base64 and would sit in the session journal for the
+        // whole run. Nothing replays journal entries to rebuild a document; undo keeps the edit,
+        // and the engine's own recorder commits through `commit_recorded` without base64.
+        CommandSpec {
+            id: "show.cameo",
+            label: "Record Cameo",
+            menu: &["Slide Show", "Record"],
+            shortcut: None,
+            params: "{slide?: index, data: base64 MP4, name?: string, durationMs?: number, rect?: [x,y,w,h] pt, staged?: bool (engine recorder: the clip handed over with Session::stage_cameo)} → {slide, id, media, poster, durationMs, width, height}. \
+                     `data` is a base64 MP4 (or QuickTime) with a video track, at most 64 MB; `path` is not accepted. \
+                     `durationMs` may shorten the playback timing but is clamped to the clip's probed length and to 10 minutes. \
+                     The poster is the first frame, or a PNG camera placeholder when no frame decodes. \
+                     The slide's existing Cameo is replaced (keeping its placement, crop and camera background), otherwise a Cameo is created. \
+                     Adds media up to the 512 MB total the deck may hold. One undo step. Not journaled: media is kept in the document, not the journal.",
+            enabled: has_slide,
+            run: record_cameo,
+            journal: false,
+            undoable: true,
+        },
         cmd!(
             "camera.applyToAll",
             "Apply to All Slides",
@@ -222,9 +242,12 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
             None => sel.slide.min(n - 1),
         };
         let size = doc.slide_size;
-        let media = doc
-            .add_media("cameo-placeholder.svg", "image/svg+xml", PLACEHOLDER_SVG.as_bytes().to_vec())
-            .ok_or_else(|| bad("insert.cameo", NO_ID_SPACE))?;
+        // Our own cameo placeholder: a camera body and lens, no vendor artwork. It is the PNG the
+        // PPTX reader also uses for a Cameo whose poster cannot be read, so every renderer draws it
+        // (the SVG art of the same camera is not renderable); PowerPoint shows it and the capture
+        // layer swaps it for the live feed.
+        let media =
+            doc.add_media("cameo-placeholder.png", "image/png", deckcraft_pptx::cameo_poster()).ok_or_else(|| bad("insert.cameo", NO_ID_SPACE))?;
         let box_ = rect.unwrap_or_else(|| default_rect(size));
         let mut ids = Vec::new();
         let mut on_target = None;
@@ -252,6 +275,215 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
         Ok((target, ids, first))
     })?;
     Ok(json!({"id": id, "ids": ids, "slide": target}))
+}
+
+/// Largest recorded clip one slide's Cameo may hold.
+const MAX_CAMEO_BYTES: usize = deckcraft_media::MAX_CLIP_BYTES;
+
+/// A finished recording ready to commit: the recorder hands over its bytes, so the in-process
+/// path never base64-encodes a 64 MB clip into JSON and decodes it again.
+pub(crate) struct Recorded {
+    pub name: String,
+    /// The clip bytes, already shared with the caller so a failed commit does not copy them.
+    pub bytes: deckcraft_media::Bytes,
+    /// The slide; `None` commits to the selected one.
+    pub slide: Option<usize>,
+    /// The clip length to time the playback node with; clamped to the probed length.
+    pub duration_ms: Option<u32>,
+    pub rect: Option<Xfrm>,
+}
+
+/// Does `add` more media keep the deck inside [`crate::cameo::MAX_TOTAL_BYTES`]?
+fn media_fits(held: usize, add: usize) -> bool {
+    held.saturating_add(add) <= crate::cameo::MAX_TOTAL_BYTES
+}
+
+/// Commit recorded clip bytes as the slide's Cameo: the picture keeps its frame and format, its
+/// fill becomes the poster (first frame), and the MP4 plays from the slide's start.
+///
+/// The command and [`crate::cameo::CameoRun::commit`] share this; the command is the base64 entry
+/// point, the recorder calls it with the bytes it already holds.
+pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> {
+    let Recorded { name, bytes, slide, duration_ms: wanted_ms, rect } = clip;
+    if bytes.len() > MAX_CAMEO_BYTES {
+        return Err(bad("show.cameo", format!("{name} is larger than the {} MB a Cameo may hold", MAX_CAMEO_BYTES >> 20)));
+    }
+    let info = deckcraft_media::probe(&bytes).map_err(|e| bad("show.cameo", format!("{name}: {e}")))?;
+    let ct = super::insert::content_type(&name, &bytes);
+    if !matches!(ct, "video/mp4" | "video/quicktime") {
+        return Err(bad("show.cameo", format!("{name} is not an MP4 video ({ct})")));
+    }
+    let Some(video) = info.video.as_ref() else {
+        return Err(bad("show.cameo", format!("{name} has no video")));
+    };
+    let (width, height) = (video.width, video.height);
+    // The caller may time the node itself, but never longer than the clip really is or than a
+    // Cameo clip may last: a wrong `durationMs` would leave the video playing over black.
+    let probed = u32::try_from(info.duration_ms).unwrap_or(u32::MAX).min(deckcraft_media::MAX_CLIP_MS);
+    let duration_ms = match (wanted_ms, probed) {
+        (Some(ms), 0) => ms.clamp(1, deckcraft_media::MAX_CLIP_MS),
+        (Some(ms), probed) => ms.min(probed),
+        (None, probed) => probed,
+    };
+    if duration_ms == 0 {
+        return Err(bad("show.cameo", format!("{name} has no duration")));
+    }
+    let (poster, poster_ct) = match crate::cmd::media::poster_png(&bytes, 0) {
+        Some(png) => (png, "image/png"),
+        // A clip we cannot decode still plays in PowerPoint; its Cameo shows the raster camera
+        // placeholder (the renderer decodes rasters, not SVG).
+        None => (deckcraft_pptx::cameo_poster(), "image/png"),
+    };
+    let data = bytes.clone();
+    let (target, id, media, poster_id) = s.edit(move |doc, sel| {
+        let n = doc.slides.len();
+        if n == 0 {
+            return Err(bad("show.cameo", "no slides"));
+        }
+        let target = match slide {
+            Some(i) if i < n => i,
+            Some(i) => return Err(bad("show.cameo", format!("no slide {}", i + 1))),
+            None => sel.slide.min(n - 1),
+        };
+        let size = doc.slide_size;
+        // The Cameo this take replaces, and the clip and poster only it points at: those are freed
+        // with the replacement (undo keeps the previous document), so a replaced take does not
+        // count against the cap and the deck does not grow with every retake.
+        let mut existing = None;
+        let mut superseded: Vec<deckcraft_model::MediaId> = Vec::new();
+        deckcraft_model::walk(&doc.slides[target].shapes, &mut |sh, _| {
+            if existing.is_some() || !sh.is_cameo() {
+                return;
+            }
+            existing = Some(sh.id);
+            if let ShapeKind::Picture { fill } = &sh.kind {
+                superseded.push(fill.media);
+            }
+            if let Some(recorded) = sh.cameo.as_ref().and_then(|c| c.recorded) {
+                superseded.push(recorded);
+            }
+        });
+        // An id is only the replaced take's when every reference to it is on that Cameo (`media_refs`
+        // is the walker paste and reuse trust for exactly this question). Anything another shape,
+        // slide, note, background or theme also points at is kept and still counts.
+        let free: Vec<deckcraft_model::MediaId> = if superseded.is_empty() {
+            Vec::new()
+        } else {
+            let mut counts: HashMap<deckcraft_model::MediaId, usize> = HashMap::new();
+            {
+                let f: &mut crate::media_refs::visit::F = &mut |id: &deckcraft_model::MediaId| {
+                    *counts.entry(*id).or_default() += 1;
+                };
+                crate::media_refs::visit_presentation(doc, f);
+            }
+            // Only the references the replacement actually removes count as its own: the shape keeps
+            // its line, effects and text, so a picture they also use stays.
+            let mut removed: HashMap<deckcraft_model::MediaId, usize> = HashMap::new();
+            for m in &superseded {
+                *removed.entry(*m).or_default() += 1;
+            }
+            superseded.into_iter().filter(|m| counts.get(m) == removed.get(m)).collect()
+        };
+        // Drop them before the new parts are added: identical bytes would otherwise be deduplicated
+        // onto a part that is about to go, leaving the new Cameo pointing at nothing.
+        doc.media.retain(|m| !free.contains(&m.id));
+        // The show's copies of every part, not just camera clips, may not pass the cap: a deck
+        // that keeps every recording in memory must not grow without bound. The parts this take
+        // replaces are already its own, so they do not count.
+        let held: usize = doc.media.iter().map(|m| m.data.len()).sum();
+        if !media_fits(held, data.len().saturating_add(poster.len())) {
+            return Err(bad(
+                "show.cameo",
+                format!(
+                    "the deck already holds {} MB of media; the {} MB camera cap leaves no room",
+                    held >> 20,
+                    crate::cameo::MAX_TOTAL_BYTES >> 20
+                ),
+            ));
+        }
+        let media = doc.add_media_shared(&name, ct, data).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+        let poster_media = doc.add_media(&format!("{name}-poster.png"), poster_ct, poster).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+        // Allocate an id only when a shape is really going to be added.
+        let new_id = match existing {
+            Some(_) => None,
+            None => Some(ShapeId(doc.alloc_id().ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?)),
+        };
+        let slide = Arc::make_mut(&mut doc.slides[target]);
+        let id = match existing {
+            Some(id) => {
+                let Some(sh) = slide.shape_mut(id) else {
+                    return Err(bad("show.cameo", "the Cameo is missing"));
+                };
+                let crop = match &sh.kind {
+                    ShapeKind::Picture { fill } => fill.crop,
+                    _ => [0.0; 4],
+                };
+                sh.kind = ShapeKind::Picture { fill: PictureFill { media: poster_media, crop, ..Default::default() } };
+                // Keep the imported feed (background in `raw`, device) with the new recording.
+                let kept = sh.cameo.take().unwrap_or_default();
+                sh.cameo = Some(Cameo { raw: kept.raw, device: kept.device, duration_ms: Some(duration_ms), ..Cameo::recorded(media) });
+                if let Some(r) = rect {
+                    sh.xfrm = Some(r);
+                }
+                id
+            }
+            None => {
+                let next_id = new_id.ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+                let (taken, count) = slide_names(&slide.shapes);
+                let name = first_free_name("Camera", &taken, count);
+                let box_ = rect.unwrap_or_else(|| default_rect(size));
+                let mut shape = cameo(next_id, name, box_, poster_media);
+                shape.cameo = Some(Cameo { duration_ms: Some(duration_ms), ..Cameo::recorded(media) });
+                shape.descr = "Recorded camera clip".into();
+                slide.shapes.push(shape);
+                next_id
+            }
+        };
+        sel.target = crate::Target::Slides;
+        sel.slide = target;
+        sel.text = None;
+        sel.shapes = vec![id];
+        Ok((target, id, media, poster_media))
+    })?;
+    Ok(json!({
+        "slide": target,
+        "id": id,
+        "media": media.0,
+        "poster": poster_id.0,
+        "durationMs": duration_ms,
+        "width": width,
+        "height": height,
+    }))
+}
+
+/// `show.cameo` for the command line and the web bridge: base64 `data` only, with the clip's name.
+/// A filesystem `path` is not accepted here — a 64 MB recording would travel as an ~85 MB string,
+/// and an arbitrary path is not something a show command should read.
+fn record_cameo(s: &mut Session, p: &Value) -> Result<Value> {
+    // The engine's own camera recorder hands its clip over directly (`staged`): the same command
+    // path a UI caller takes — one undo step, composition settled, the guards run — without a
+    // base64 copy of the clip in the parameters.
+    if bool_or(p, "staged", false) {
+        let clip = s.take_staged_cameo().ok_or_else(|| bad("show.cameo", "no clip was staged for this run"))?;
+        return commit_recorded(s, clip);
+    }
+    if p.get("path").is_some() {
+        return Err(bad("show.cameo", "show.cameo takes base64 `data`, not `path`"));
+    }
+    let name = str_param(p, "name").unwrap_or("cameo.mp4").to_string();
+    let data = str_param(p, "data").ok_or_else(|| bad("show.cameo", "missing base64 `data`"))?;
+    let bytes = super::base64_decode(data).ok_or_else(|| bad("show.cameo", "invalid base64 `data`"))?;
+    let ct = super::insert::content_type(&name, &bytes);
+    if !matches!(ct, "video/mp4" | "video/quicktime") {
+        return Err(bad("show.cameo", format!("{name} is not an MP4 video ({ct})")));
+    }
+    let rect = rect_param(p, "rect");
+    if rect.is_some_and(|r| r.w < 1.0 || r.h < 1.0) {
+        return Err(bad("show.cameo", "rect needs a positive width and height"));
+    }
+    let slide = opt_usize_param(p, "slide", "show.cameo")?;
+    let duration_ms = p.get("durationMs").and_then(Value::as_u64).map(|v| u32::try_from(v).unwrap_or(u32::MAX));
+    commit_recorded(s, Recorded { name, bytes: Arc::new(bytes), slide, duration_ms, rect })
 }
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {

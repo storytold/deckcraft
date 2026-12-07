@@ -17,7 +17,7 @@ test-util = []
 # Containers (MP4/MOV, Matroska/WebM, Ogg), the Opus decoder and the video decoders, shared with the other Craft apps.
 craft-media = { workspace = true, features = ["isobmff", "matroska", "ogg"] }
 craft-audio = { workspace = true }
-craft-video = { workspace = true }
+craft-video = { workspace = true, features = ["h264-encode"] }
 thiserror = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }

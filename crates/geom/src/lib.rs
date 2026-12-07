@@ -129,6 +129,12 @@ pub fn preset_flatten(path: &BezPath, f: &mut dyn FnMut(PathEl)) {
     kurbo::flatten(path.iter(), 0.2, f);
 }
 
+/// Does this preset enclose an area, so it can mask a picture? Lines, connectors, arcs and
+/// brackets only stroke, so a picture clipped to them would vanish.
+pub fn fills_area(name: &str) -> bool {
+    preset::build(name, 26.0, 26.0, &[]).is_some_and(|g| !g.is_open())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +203,23 @@ mod tests {
     fn segment_distance() {
         assert!((dist_to_segment(Point::new(5.0, 5.0), Point::new(0.0, 0.0), Point::new(10.0, 0.0)) - 5.0).abs() < 1e-9);
         assert!((dist_to_segment(Point::new(0.0, 3.0), Point::new(0.0, 0.0), Point::new(0.0, 0.0)) - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_presets_that_enclose_an_area_can_mask_a_picture() {
+        assert!(fills_area("ellipse"));
+        assert!(fills_area("roundRect"));
+        assert!(!fills_area("line"));
+        assert!(!fills_area("straightConnector1"));
+        let mut open: Vec<&str> = preset::CATALOG.iter().map(|p| p.name).filter(|n| !fills_area(n)).collect();
+        open.sort_unstable();
+        // Exactly the presets drawn as bare strokes are excluded from masking: a picture clipped to
+        // one would vanish. (`arc` builds a closed outline here, so it can mask.)
+        assert_eq!(
+            open,
+            ["bentConnector2", "bentConnector3", "curvedConnector3", "line", "lineInv", "straightConnector1"],
+            "the open set is exactly the stroke-only presets"
+        );
+        assert!(open.len() < preset::CATALOG.len());
     }
 }

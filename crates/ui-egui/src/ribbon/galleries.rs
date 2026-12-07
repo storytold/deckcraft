@@ -170,21 +170,34 @@ static FREEFORM_GLYPHS: LazyLock<Vec<FreeformGlyph>> =
 
 /// Shows preset categories and freeform tools as glyph tiles, returning the chosen tool.
 pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
-    shape_gallery(ui, cx, true)
+    shape_gallery(ui, cx, true, false)
 }
 
 /// [`shapes_gallery`] without the drawing tools: `shape.change` takes a preset, so a menu that
 /// applies a shape (Camera Shape, Crop to Shape) must not offer Scribble and friends.
 pub fn shapes_gallery_presets(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
-    shape_gallery(ui, cx, false)
+    shape_gallery(ui, cx, false, false)
 }
 
-fn shape_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>, tools: bool) -> Option<&'static str> {
+/// Preset-only shapes gallery (Edit Shape ▸ Change Shape): the freeform entries are not presets.
+pub fn preset_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+    shape_gallery(ui, cx, false, false)
+}
+
+/// Picture-mask gallery (Crop to Shape, Camera Shape): only presets that enclose an area.
+pub fn mask_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
+    shape_gallery(ui, cx, false, true)
+}
+
+fn shape_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>, tools: bool, mask: bool) -> Option<&'static str> {
     let mut tiles = Vec::new();
     let mut groups = Vec::new();
     for cat in deckcraft_geom::preset::Category::ALL {
         let start = tiles.len();
         for (preset, glyph) in deckcraft_geom::preset::CATALOG.iter().zip(PRESET_GLYPHS.iter()).filter(|(preset, _)| preset.category == cat) {
+            if mask && !deckcraft_geom::fills_area(preset.name) {
+                continue;
+            }
             tiles.push((preset.name, preset.label, IconSpec::glyph(glyph)));
         }
         if tools && cat == deckcraft_geom::preset::Category::Lines {
