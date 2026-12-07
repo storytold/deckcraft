@@ -39,6 +39,22 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
     }
 }
 
+/// Capture the baseline when the dialog opens, and normalize persisted tags the `show.subtitles`
+/// command would reject. A hand-edited `pt-br` cannot otherwise block every later dialog edit.
+pub(super) fn open(app: &mut SlideApp) -> String {
+    let mut settings = app.session.prefs.subtitles.clone();
+    let normalize = |list: &[(&str, &str)], tag: &str, fallback: &str| {
+        list.iter().any(|(known, _)| *known == tag).then(|| tag.to_string()).unwrap_or_else(|| fallback.to_string())
+    };
+    settings.spoken = normalize(SPOKEN_LANGUAGES, &settings.spoken, "auto");
+    settings.subtitle = normalize(SUBTITLE_LANGUAGES, &settings.subtitle, "en");
+    let baseline = serde_json::to_string(&settings).unwrap_or_default();
+    if settings != app.session.prefs.subtitles {
+        apply(app, &settings);
+    }
+    baseline
+}
+
 /// The Subtitle Settings window. Changes apply as they are made (through `show.subtitles`), so
 /// the show and the status line follow without an OK step; Cancel restores the settings the
 /// dialog opened with, and Close keeps them.
@@ -58,9 +74,6 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             Some(Picked::Unavailable(error) | Picked::Failed(error)) => app.set_status(error),
             _ => app.dialogs.model_pick = Some(ticket),
         }
-    }
-    if app.subtitles.dialog_baseline.is_none() {
-        app.subtitles.dialog_baseline = Some(serde_json::to_string(&app.session.prefs.subtitles).unwrap_or_default());
     }
     let ctx = ui.ctx().clone();
     let mut open = true;
@@ -220,7 +233,9 @@ pub(super) fn close(app: &mut SlideApp, restore: bool) {
     }
     app.subtitles.dialog_baseline = None;
     app.subtitles.dialog_open = false;
-    app.dialogs.model_pick = None;
+    if let Some(ticket) = app.dialogs.model_pick.take() {
+        app.host.files().forget(ticket);
+    }
 }
 
 /// The model: what it is, what it costs, where it goes, and how to get it.

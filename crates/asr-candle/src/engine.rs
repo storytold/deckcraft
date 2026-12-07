@@ -10,7 +10,7 @@ use candle_core::{Device, IndexOp, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::whisper::{self, Config, N_FRAMES, N_SAMPLES, audio, model::Whisper};
 use deckcraft_asr::settings::LANGUAGE_CODES;
-use deckcraft_asr::{AsrError, model, whisper_tiny};
+use deckcraft_asr::{AsrError, ModelManifest, model, whisper_tiny};
 use tokenizers::Tokenizer;
 
 use crate::mel;
@@ -41,18 +41,14 @@ impl WhisperEngine {
     pub fn load(dir: &Path) -> Result<WhisperEngine, AsrError> {
         let manifest = whisper_tiny();
         manifest.validate().map_err(|e| AsrError::new(format!("the model manifest is damaged: {e}")))?;
-        for file in &manifest.files {
-            model::verify_file(dir, file).map_err(|e| AsrError::new(format!("the model files do not match the manifest: {e}")))?;
-        }
-        let limit = |name: &str| manifest.file(name).map_or(0, |f| f.bytes);
-        let config_bytes = bounded_read(&dir.join("config.json"), limit("config.json"))?;
+        // Read and hash the same bytes the parsers will see: a separate verify-then-reopen
+        // would let a file change in between and hand the parser unverified content.
+        let config_bytes = verified_read(dir, &manifest, "config.json")?;
         let config: Config = serde_json::from_slice(&config_bytes).map_err(|e| AsrError::new(format!("the model config is damaged: {e}")))?;
         validate_config(&config)?;
-        let weights_path = dir.join("model.safetensors");
-        let tokenizer_path = dir.join("tokenizer.json");
-        let tokenizer_bytes = bounded_read(&tokenizer_path, limit("tokenizer.json"))?;
+        let tokenizer_bytes = verified_read(dir, &manifest, "tokenizer.json")?;
         let tokenizer = Tokenizer::from_bytes(&tokenizer_bytes).map_err(|e| AsrError::new(format!("cannot read the tokenizer: {e}")))?;
-        let weights = bounded_read(&weights_path, limit("model.safetensors"))?;
+        let weights = verified_read(dir, &manifest, "model.safetensors")?;
         if weights.is_empty() {
             return Err(AsrError::new("the weights file is empty"));
         }
@@ -228,6 +224,22 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
         return Err(AsrError::new(format!("{} is larger than the manifest says", path.display())));
     }
     Ok(out)
+}
+
+/// Read exactly one manifest file and verify the bytes that are returned, not just the path.
+fn verified_read(dir: &Path, manifest: &ModelManifest, name: &str) -> Result<Vec<u8>, AsrError> {
+    let Some(file) = manifest.file(name) else {
+        return Err(AsrError::new(format!("{name} is not part of the model manifest")));
+    };
+    let bytes = bounded_read(&dir.join(name), file.bytes)?;
+    if bytes.len() as u64 != file.bytes {
+        return Err(AsrError::new(format!("{name} changed while it was being read")));
+    }
+    let hash = model::sha256_hex(&bytes);
+    if hash != file.sha256 {
+        return Err(AsrError::new(format!("{name} does not match the manifest hash")));
+    }
+    Ok(bytes)
 }
 
 /// Check the dimensions `config.json` asks for before they reach an allocation or a tensor shape.

@@ -91,6 +91,8 @@ pub struct Subtitles {
     pub dialog_baseline: Option<String>,
     /// An explicit Check Again must show its own hash result, not the provider's earlier one.
     explicit_check: bool,
+    /// The show instance this stream belongs to; a restarted show must not inherit its caption.
+    pub(crate) show_instance: Option<u64>,
 }
 
 impl Default for Subtitles {
@@ -114,6 +116,7 @@ impl Default for Subtitles {
             dialog_open: false,
             dialog_baseline: None,
             explicit_check: false,
+            show_instance: None,
         }
     }
 }
@@ -269,7 +272,6 @@ impl Subtitles {
                 if let Some(handle) = job.handle.take() {
                     let _ = handle.join();
                 }
-                self.explicit_check = false;
             }
             Err(TryRecvError::Empty) => self.verify = Some(job),
             Err(TryRecvError::Disconnected) => {
@@ -336,7 +338,14 @@ impl Subtitles {
         }
         self.ensure_checked();
         let manifest = whisper_tiny();
-        let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
+        if self.install_dir.as_os_str().is_empty() {
+            self.install_dir = model::install_dir(&model::default_roots(), &manifest);
+        }
+        if self.install_dir.as_os_str().is_empty() {
+            self.download_error = Some("no install root is available for the model download".into());
+            return;
+        }
+        let dir = self.install_dir.clone();
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -499,10 +508,20 @@ impl Subtitles {
             Some(provider) => provider.poll(),
             None => vec![],
         };
+        let current = |status: &ModelStatus| status.dir.as_deref().is_none_or(|dir| dir == self.model_dir.as_path());
         for event in events {
             match event {
                 Event::Partial { text } | Event::Final { text } => self.caption = Some(text),
                 Event::Error { message: why } => {
+                    // Read the provider's own model diagnosis before dropping it: a damaged file
+                    // must not stay labelled Ready in the settings dialog.
+                    if !self.explicit_check
+                        && let Some(status) = self.provider.as_ref().and_then(|provider| provider.model_status()).filter(&current)
+                    {
+                        self.model = status;
+                        self.checked = true;
+                        self.verify_error = None;
+                    }
                     self.stop();
                     self.caption = None;
                     self.status = ProviderStatus::failed(why.clone());
@@ -523,9 +542,8 @@ impl Subtitles {
         let provider_model = self.provider.as_ref().and_then(|provider| provider.model_status());
         // A running provider keeps publishing the folder it loaded at start: ignore that status
         // after the user adopts another folder, and while an explicit recheck is in flight.
-        let current = |status: &ModelStatus| status.dir.as_deref().is_none_or(|dir| dir == self.model_dir.as_path());
         if !self.explicit_check
-            && let Some(verified) = provider_model.filter(current)
+            && let Some(verified) = provider_model.filter(&current)
         {
             // The provider hashed the files it loaded. A separate host check of the same folder
             // would read and hash 151 MB a second time on a cold show start.
@@ -573,6 +591,7 @@ impl Subtitles {
             return Err(format!("{} ({})", found.summary(), self.model_dir.display()));
         }
         let mut provider = deckcraft_asr_candle::WhisperTranscriber::new(self.model_dir.clone(), settings.clone());
+        self.explicit_check = false;
         provider.start().map_err(|e| e.message().to_string())?;
         self.status = provider.status();
         self.provider = Some(Box::new(provider));
@@ -592,13 +611,19 @@ impl SlideApp {
         let settings = self.session.prefs.subtitles.clone();
         // A preview from the Transitions or Animations tab is not a presentation: it must not
         // open the microphone or start the model.
-        let show_active = self.show.as_ref().is_some_and(|show| !show.preview_only);
+        let instance = self.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
+        if instance.is_some_and(|id| self.subtitles.show_instance.is_some_and(|old| old != id)) {
+            self.subtitles.stop();
+            self.subtitles.caption = None;
+        }
+        self.subtitles.show_instance = instance;
+        let show_active = instance.is_some() && !self.show.as_ref().is_some_and(|show| show.ended);
         let message = self.subtitles.sync(&settings, show_active);
         if let Some(text) = message {
             self.set_status(text);
         }
         let status = self.subtitles.status();
-        if status.state.is_active() || self.subtitles.download.is_some() || self.subtitles.is_verifying() {
+        if status.state.is_active() || self.subtitles.caption.is_some() || self.subtitles.download.is_some() || self.subtitles.is_verifying() {
             // Partial lines, download progress and the hash result must appear without waiting for
             // the pointer.
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
