@@ -1479,6 +1479,18 @@ fn negative_zero_content_still_pairs() {
 }
 
 #[test]
+fn shape_hash_distinguishes_negative_small_decimals() {
+    let pic = |alpha| Shape {
+        kind: deckcraft_model::ShapeKind::Picture {
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(1), alpha: Some(alpha), ..Default::default() },
+        },
+        ..shape(1, "Picture 1")
+    };
+    assert_ne!(crate::morph::shape_hash(&pic(-0.05)), crate::morph::shape_hash(&pic(0.05)), "-0.05 must not hash equal to 0.05");
+    assert_ne!(crate::morph::shape_hash(&pic(-0.001)), crate::morph::shape_hash(&pic(0.001)), "-0.001 must not hash equal to 0.001");
+}
+
+#[test]
 fn many_same_name_pictures_with_distinct_alpha_stay_linear() {
     let n = 20_000u32;
     let pic = |id, alpha, x| Shape {
