@@ -46,6 +46,10 @@ channel (`deckcraft --control PORT`, [control-protocol.md](control-protocol.md))
 Programmatic calls never open dialogs. Pointer gestures go through `Session::pointer`, keys through
 `Session::key`.
 
+Clipboard copies with no selected text, shapes or slides leave the internal and system clipboards unchanged.
+An external HTML fragment with visible text is pasted even when its plain-text flavor is empty
+or absent; an empty plain-text-only offer may still use the local internal object clipboard.
+
 ## Rendering and the show
 
 The renderer draws a slide to an RGBA pixmap on the CPU; the UI uploads it as an egui texture.

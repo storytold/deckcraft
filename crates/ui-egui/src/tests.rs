@@ -1885,3 +1885,50 @@ fn caret_copy_keeps_the_previous_identity_and_html_offers_keep_the_marker() {
     h.state_mut().paste(&ctx, None);
     assert_eq!(h.state().session.doc().unwrap().doc.slides[0].shapes.len(), before + 1, "caret Copy never retires the actual object copy");
 }
+
+#[test]
+fn empty_selection_copy_and_cut_preserve_the_system_clipboard() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let copied = h.state().session.clipboard.shapes.clone();
+    h.state_mut().session.doc_mut().unwrap().selection.shapes.clear();
+    h.state_mut().session.doc_mut().unwrap().selection.slides.clear();
+    let ctx = h.ctx.clone();
+    let clipboard = ClipboardHandle::of(&ctx);
+    assert_eq!(clipboard.offer(&[ClipItem::Text("keep these words".into())]).unwrap(), Written::Written);
+    let before = h.state().session.doc().unwrap().doc.clone();
+    for command in ["edit.copy", "edit.cut"] {
+        let reply = h.state_mut().run(command, json!({})).unwrap();
+        assert_eq!(reply["copied"], false, "{command}");
+        h.state_mut().offer_clipboard(&ctx, &reply);
+        assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("keep these words"));
+        assert_eq!(h.state().session.doc().unwrap().doc, before);
+        assert_eq!(h.state().session.clipboard.shapes, copied);
+    }
+}
+
+#[test]
+fn html_only_clipboard_paste_uses_external_content_not_the_local_shape() {
+    for text in [None, Some("")] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+        h.state_mut().run("edit.copy", json!({})).unwrap();
+        let before = h.state().session.doc().unwrap().current_slide().unwrap().shapes.len();
+        let ctx = h.ctx.clone();
+        let clipboard = ClipboardHandle::of(&ctx);
+        let mut items = vec![ClipItem::Html("<p><b>External HTML</b></p>".into())];
+        if let Some(text) = text {
+            items.push(ClipItem::Text(text.into()));
+        }
+        assert_eq!(clipboard.offer(&items).unwrap(), Written::Written);
+        h.state_mut().paste(&ctx, None);
+        let shapes = &h.state().session.doc().unwrap().current_slide().unwrap().shapes;
+        assert_eq!(shapes.len(), before + 1);
+        let body = shapes.last().unwrap().text.as_ref().unwrap();
+        assert_eq!(body.text(), "External HTML");
+        assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold == Some(true)));
+    }
+}
