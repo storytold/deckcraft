@@ -314,6 +314,8 @@ fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
     h.run_steps(3);
     for (label, key) in [("Brightness", "brightness"), ("Contrast", "contrast"), ("Saturation", "saturation"), ("Transparency", "transparency")] {
         let before = undo_len(&h)?;
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
         h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
         h.run_steps(1);
         assert_eq!(undo_len(&h)?, before, "partial typing must not commit");
@@ -331,14 +333,17 @@ fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
             };
             assert!((value - 0.2).abs() < 0.000_001, "the same-as-first value must reach every picture for {label}");
         }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(undo_len(&h)?, before + 1, "resubmitting the now-uniform value must not add an undo step for {label}");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(undo_len(&h)?, before + 2, "a changed uniform value must still apply for {label}");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
