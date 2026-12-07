@@ -298,8 +298,8 @@ impl SlideApp {
 
     /// Opens the File view on `page`, retaining its state across page navigation.
     pub fn open_backstage(&mut self, page: backstage::Page) {
-        // `?chrome=none|nofiletab` (web, #1897): no File tab, so no shortcut opens Backstage either;
-        // a host that embeds the editor would otherwise receive saves for files it never sent.
+        // `?chrome=none|nofiletab` (web, #1897): hidden File chrome also disables Backstage.
+        // This is a presentation policy, not a restriction on file or document commands.
         if self.ui.hide_filetab {
             return;
         }
@@ -321,11 +321,9 @@ impl SlideApp {
         let key = self.docs_key();
         let has_doc = self.session.active().is_some();
         let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
-        if has_doc && stale {
-            self.backstage = None;
-        } else if !has_doc && self.ui.hide_filetab {
-            // `?chrome=none|nofiletab` (#1897): no start screen either, so a host that opens the
-            // editor without a presentation can't be handed one it never asked for.
+        if self.ui.hide_filetab || (has_doc && stale) {
+            // Hidden File chrome also closes an already-open view, including the start screen.
+            // A host must not be handed a presentation it never asked for.
             self.backstage = None;
         } else if !has_doc && (stale || self.backstage.is_none()) {
             self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));

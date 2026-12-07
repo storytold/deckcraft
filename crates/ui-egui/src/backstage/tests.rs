@@ -109,6 +109,9 @@ fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
 #[test]
 fn without_the_file_tab_nothing_opens_the_backstage() {
     let mut h = new_app();
+    h.state_mut().open_backstage(Page::Open);
+    h.run_steps(3);
+    assert!(h.state().backstage_open());
     h.state_mut().ui.hide_filetab = true;
     h.run_steps(3);
     assert!(h.query_by_label("File").is_none());
@@ -116,6 +119,7 @@ fn without_the_file_tab_nothing_opens_the_backstage() {
     h.key_press_modifiers(Modifiers::ALT, Key::F);
     h.run_steps(3);
     assert!(!h.state().backstage_open());
+    assert!(h.query_by_role_and_label(Role::Group, "File view").is_none(), "hiding File closes an existing view too");
     for command in ["app.home", "app.backstage"] {
         assert!(h.state_mut().run(command, json!({"on": true})).unwrap_err().contains("File tab"));
         assert!(!h.state().backstage_open());
