@@ -11,6 +11,7 @@ use crate::theme::{self, Tokens};
 const SHOW_MS: f64 = 8000.0;
 
 pub struct Toast {
+    pub doc_uid: u64,
     pub text: String,
     pub at: f64,
     pub(crate) focus_copy: bool,
@@ -40,7 +41,7 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
         return;
     }
     if let Some(text) = missing_fonts_message(&d.missing_fonts) {
-        app.font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
+        app.font_warning = Some(Toast { doc_uid: d.uid, text, at: crate::now_ms(), focus_copy: false });
     }
 }
 
@@ -49,7 +50,7 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
     let doc = app.session.active().ok_or("No presentation is open.")?;
     let text = missing_fonts_message(&deckcraft_engine::fonts::missing_fonts(&doc.doc));
     if let Some(text) = text {
-        app.font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: true });
+        app.font_warning = Some(Toast { doc_uid: doc.uid, text, at: crate::now_ms(), focus_copy: true });
     } else {
         app.font_warning = None;
         app.set_status("No missing fonts in this presentation.");
@@ -60,7 +61,7 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
 /// Render and dismiss the active transient toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = app.font_warning.as_mut() else { return };
-    if crate::now_ms() - toast.at > SHOW_MS {
+    if app.session.active().map(|doc| doc.uid) != Some(toast.doc_uid) || crate::now_ms() - toast.at > SHOW_MS {
         app.font_warning = None;
         return;
     }
@@ -147,7 +148,8 @@ mod tests {
             crate::test_harness::harness_framed(Session::with_new(), crate::Services::default(), Harness::builder().with_size(size), |app, ui| {
                 show(app, ui.ctx())
             });
-        h.state_mut().font_warning = Some(Toast { text, at: crate::now_ms(), focus_copy: false });
+        let doc_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().font_warning = Some(Toast { doc_uid, text, at: crate::now_ms(), focus_copy: false });
         h.run_steps(3);
         h
     }
@@ -197,6 +199,50 @@ mod tests {
         h.get_by_role_and_label(egui::Role::Button, "Close").click();
         h.run_steps(1);
         assert!(h.state().font_warning.is_none());
+    }
+
+    #[test]
+    fn document_changes_clear_warnings_even_while_copy_has_focus() {
+        for reopen in [false, true] {
+            for destination in ["new", "already noted", "closed"] {
+                let mut h = harness(vec2(400.0, 300.0), String::new());
+                h.state_mut().font_warning = None;
+                note_missing_fonts(h.state_mut());
+                h.state_mut().session.execute("file.new", &serde_json::json!({})).unwrap();
+                let fonts = vec!["PreviousDocumentFont".into()];
+                set_document_fonts(&mut h.state_mut().session, &fonts);
+                h.state_mut().session.active_mut().unwrap().missing_fonts = fonts;
+                note_missing_fonts(h.state_mut());
+                if reopen {
+                    reopen_missing_fonts(h.state_mut()).unwrap();
+                } else {
+                    h.key_press(egui::Key::Tab);
+                }
+                h.run_steps(2);
+                assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+                match destination {
+                    "new" => {
+                        h.state_mut().session.execute("file.new", &serde_json::json!({})).unwrap();
+                    }
+                    "already noted" => h.state_mut().session.set_active(0),
+                    "closed" => {
+                        h.state_mut().session.close_document(1);
+                        h.state_mut().session.close_document(0);
+                    }
+                    _ => unreachable!(),
+                }
+                note_missing_fonts(h.state_mut());
+                h.run_steps(2);
+                assert!(h.state().font_warning.is_none(), "{destination}: a different document must clear the previous warning");
+                assert!(h.query_by_role_and_label(egui::Role::Button, "Copy").is_none());
+                if destination != "closed" {
+                    h.state_mut().session.set_active(1);
+                    note_missing_fonts(h.state_mut());
+                    h.run_steps(2);
+                    assert!(h.state().font_warning.is_none(), "returning to a document must not repeat its automatic warning");
+                }
+            }
+        }
     }
 
     #[test]

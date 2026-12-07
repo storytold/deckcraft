@@ -2,6 +2,8 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
+> **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-07 · **Change:** trivial (missing-font warnings clear when their presentation is no longer active, including while Copy has focus; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-30 · **Change:** minor (File › Missing Fonts and the command palette reopen the full warning after it expires, with keyboard focus on Copy; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-20 · **Change:** trivial (progress log: WMF scale and offset mapping records place sub-pictures, #2069; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -166,6 +168,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 
 | Date | What landed |
 |---|---|
+| 2026-12-07 | Missing-font warnings are scoped to their presentation's identity and clear on opening or switching to another presentation, or closing the last one, before stale text can be copied. This also applies to reopened warnings and does not repeat automatic warnings when returning to an already-noted presentation (#1829) |
 | 2026-11-30 | File › Missing Fonts and the command palette reopen the active presentation's complete warning after its automatic toast expires. Reopening recomputes fonts from the current document and installed-font database. Copy receives keyboard focus; Copy and Close work without closing the document. General notifications retain the shared notice center; font warnings retain their bounded scroll area and separate Copy/Close row (#1829; font mapping from #1827 remains outside this change) |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
@@ -364,6 +367,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-07 | trivial | Clear the previous presentation's missing-font warning on document changes, including while Copy has focus; parity scores unchanged |
 | 2026-11-30 | minor | Persistent File-menu missing-font warning and keyboard Copy focus; viewport bounds and complete clipboard message retained; parity scores unchanged |
 | 2026-11-20 | trivial | Progress log: WMF scale and offset mapping records (#2069); scores unchanged |
 | 2026-11-16 | trivial | Progress log: export all slides as PNG or JPEG from the File tab (#2019); scores unchanged |
