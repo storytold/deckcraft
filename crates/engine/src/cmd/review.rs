@@ -506,7 +506,7 @@ fn spelling(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let dict = dicts.entry(w.lang.clone()).or_insert_with(|| crate::spell::dictionary(&w.lang)).clone();
             let bad = match &dict {
-                Some(d) => !crate::spell::is_correct(d, &w.text),
+                Some(d) => !crate::spell::word_is_correct(d, &w),
                 None => COMMON.contains(&w.text.to_lowercase().as_str()),
             };
             if bad {
