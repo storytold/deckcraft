@@ -72,12 +72,7 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
         let _ = app.run(command, json!({}));
     }
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
-        let slides = app.session.active().is_some_and(|d| {
-            d.selection.target == deckcraft_engine::Target::Slides
-                && d.selection.shapes.is_empty()
-                && d.selection.text.is_none()
-                && !d.selection.slides.is_empty()
-        });
+        let slides = app.has_slide_only_selection();
         let params = if slides { json!({"scope": "slides"}) } else { json!({}) };
         Button::command(CommandRef::with_params("edit.cut", params.clone())).label(Word::plain(tl!("Cut"))).icon(Icon::Cut.id()).show(ui);
         Button::command(CommandRef::with_params("edit.copy", params)).label(Word::plain(tl!("Copy"))).icon(Icon::Copy.id()).show(ui);

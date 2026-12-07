@@ -841,6 +841,43 @@ fn focused_slide_shortcuts_use_explicit_slide_scope() {
 }
 
 #[test]
+fn focused_slide_shortcuts_do_not_override_shape_text_or_empty_selection() {
+    for event in [egui::Event::Copy, egui::Event::Cut] {
+        for selection in ["empty", "shape", "text"] {
+            let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+            h.run_steps(2);
+            let shape = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+            if selection == "text" {
+                let session = &mut h.state_mut().session;
+                session.execute("text.edit", &json!({"id": shape.0})).unwrap();
+                session.execute("text.insert", &json!({"text": "Selected words"})).unwrap();
+                session.execute("text.selectAll", &json!({})).unwrap();
+            } else {
+                h.state_mut()
+                    .session
+                    .select(|_, sel| {
+                        if selection == "empty" {
+                            sel.slides.clear();
+                        }
+                        sel.shapes = if selection == "shape" { vec![shape] } else { vec![] };
+                        sel.text = None;
+                    })
+                    .unwrap();
+            }
+            assert!(!h.state().has_slide_only_selection());
+            h.event(event.clone());
+            h.run_steps(2);
+            assert!(h.state().session.clipboard.slides.is_empty());
+            assert_eq!(h.state().session.clipboard.shapes.len(), usize::from(selection == "shape"));
+            assert_eq!(h.state().session.clipboard.text.is_some(), selection == "text");
+            assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn master_thumbnail_clipboard_shortcuts_never_copy_or_cut_slides() {
     for params in [json!({"master": 0}), json!({"master": 0, "layout": 0})] {
         let mut session = Session::with_new();
@@ -863,6 +900,7 @@ fn delete_slides_requires_thumbnail_focus_and_plain_delete() {
         (false, egui::Key::Delete, egui::Modifiers::NONE, false),
         (true, egui::Key::Backspace, egui::Modifiers::NONE, false),
         (true, egui::Key::Delete, egui::Modifiers::SHIFT, false),
+        (true, egui::Key::Delete, egui::Modifiers::CTRL, false),
         (true, egui::Key::Delete, egui::Modifiers::NONE, true),
     ] {
         let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());

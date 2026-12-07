@@ -50,6 +50,16 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
+    /// Whether clipboard commands can explicitly target the selected presentation slides.
+    pub(crate) fn has_slide_only_selection(&self) -> bool {
+        self.session.active().is_some_and(|d| {
+            d.selection.target == deckcraft_engine::Target::Slides
+                && d.selection.shapes.is_empty()
+                && d.selection.text.is_none()
+                && !d.selection.slides.is_empty()
+        })
+    }
+
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let command = if cut { "edit.cut" } else { "edit.copy" };

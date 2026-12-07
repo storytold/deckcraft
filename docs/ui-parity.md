@@ -125,7 +125,10 @@ list is focused and no text or shapes are selected; Backspace is unchanged. Engi
 pass `{"scope":"slides"}` explicitly for slide Cut/Copy/Delete: an unscoped call never falls back
 from an empty shape selection to deleting presentation slides (#1845).
 The shared collection command scopes now own these pane shortcuts and forward explicit slide
-parameters; no legacy `slides_focused` flag or global empty-selection fallback is used.
+parameters only for a nonempty slide-only selection; a focused list does not override shape/text
+selection. Plain Delete excludes every modifier, including Control on macOS. No legacy
+`slides_focused` flag or global empty-selection fallback is used.
+Empty Copy/Cut preserves both the internal object clipboard and the installed system clipboard.
 
 ### Text editing keys
 

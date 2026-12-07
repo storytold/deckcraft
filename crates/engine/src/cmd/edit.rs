@@ -74,7 +74,7 @@ fn slides_scope(_s: &Session, p: &Value) -> bool {
     str_param(p, "scope") == Some("slides")
 }
 
-fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
+fn copy_inner(s: &mut Session, p: &Value) -> Result<Option<String>> {
     let st = s.doc()?;
     // Text selection.
     if let Some(t) = &st.selection.text {
@@ -84,14 +84,17 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             let plain = deckcraft_model::edit::text_range(&body, a, b);
             let sliced = deckcraft_model::edit::slice(&body, a, b);
             s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), ..Default::default() };
-            return Ok(plain);
+            return Ok(Some(plain));
         }
-        return Ok(String::new());
+        return Ok(None);
     }
     if slides_scope(s, p) {
         let ids: Vec<SlideId> =
             if st.selection.slides.is_empty() { st.current_slide().map(|x| vec![x.id]).unwrap_or_default() } else { st.selection.slides.clone() };
         let slides: Vec<Slide> = ids.iter().filter_map(|id| st.doc.slide(*id).cloned()).collect();
+        if slides.is_empty() {
+            return Ok(None);
+        }
         let mut mids = vec![];
         for sl in &slides {
             mids.extend(crate::media_refs::slide_media(sl));
@@ -99,12 +102,12 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
         let plain = slides.iter().map(|x| x.title()).collect::<Vec<_>>().join("\n");
         s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), ..Default::default() };
-        return Ok(plain);
+        return Ok(Some(plain));
     }
     // Selected table cells copy as their text: a tab between cells and a paragraph per row.
     if let Some(plain) = super::table::selected_cells_text(st).filter(|_| p.get("id").is_none() && p.get("ids").is_none()) {
         s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), ..Default::default() };
-        return Ok(plain);
+        return Ok(Some(plain));
     }
     let mut shapes: Vec<Shape> = st
         .selection
@@ -119,6 +122,9 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             })
         })
         .collect();
+    if shapes.is_empty() {
+        return Ok(None);
+    }
     // A shape in a group is copied with the box it is drawn in, so it pastes where it was seen.
     for sh in &mut shapes {
         if let Some(x) = sh.xfrm.and_then(|x| box_on_slide(&st.doc, &st.selection, st.shapes(), sh.id, &x)) {
@@ -139,7 +145,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         fonts: ctx.master.theme.fonts.clone(),
     });
     s.clipboard = crate::Clipboard { shapes, placeholders, media, plain: plain.clone(), source_theme, ..Default::default() };
-    Ok(plain)
+    Ok(Some(plain))
 }
 
 /// On a slide, a copy of a placeholder is a regular shape: give `shapes` the look they inherit
@@ -185,16 +191,11 @@ fn box_on_slide(
     rec(doc, sel, shapes, id, x, 0)
 }
 
-fn copying_caret(s: &Session) -> bool {
-    s.active().is_some_and(|d| d.selection.text.as_ref().is_some_and(|t| !t.is_range()))
-}
-
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
-    // A caret copies nothing; the previous clipboard must not leak into this answer.
-    let caret = copying_caret(s);
-    let t = copy_inner(s, p)?;
-    let html = if caret { String::new() } else { copied_html(s) };
-    Ok(json!({"text": t, "html": html}))
+    let Some(t) = copy_inner(s, p)? else {
+        return Ok(json!({"text": "", "html": ""}));
+    };
+    Ok(json!({"text": t, "html": copied_html(s)}))
 }
 
 /// HTML for what was just copied, when it is text (a selection, or the text on the copied shapes).
@@ -215,12 +216,10 @@ fn copied_html(s: &Session) -> String {
 }
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
-    let caret = copying_caret(s);
-    let t = copy_inner(s, p)?;
-    if caret {
-        // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.
-        return Ok(json!({"text": t, "html": ""}));
-    }
+    let Some(t) = copy_inner(s, p)? else {
+        // At a caret, `delete` would remove the next character; an empty selection cuts nothing.
+        return Ok(json!({"text": "", "html": ""}));
+    };
     let html = copied_html(s);
     delete(s, p)?;
     Ok(json!({"text": t, "html": html}))

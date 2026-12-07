@@ -174,7 +174,9 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // The board drains commands once. A Select All with the focus in the pane is delivered to the pane, which
     // declares it, and selects slides; app commands fall through to the same run path the editor root uses.
     while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
-        if fired.target.is_some() && matches!(command, EditCommands::SelectAll | EditCommands::Copy | EditCommands::Cut) {
+        if fired.target.is_some()
+            && (command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()))
+        {
             fired.command.params = json!({"scope": "slides"});
         }
         if command != EditCommands::Delete {

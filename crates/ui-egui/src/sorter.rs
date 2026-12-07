@@ -127,7 +127,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             cx.publish(command, CommandState::new().enabled(enabled));
         }
         while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
-            if matches!(command, EditCommands::SelectAll | EditCommands::Copy | EditCommands::Cut) {
+            if command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()) {
                 fired.command.params = json!({"scope": "slides"});
             }
             if command != EditCommands::Delete {
