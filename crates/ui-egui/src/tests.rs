@@ -1855,7 +1855,8 @@ fn a_drag_on_the_macos_status_bar_moves_the_window() {
     assert!(started, "the status bar starts the window drag");
 }
 
-/// A drag that starts on a status-bar control stays with it: the zoom slider slides and the window keeps its place.
+/// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
+/// window keeps its place.
 #[test]
 fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
@@ -1877,4 +1878,5 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
         started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
     }
     assert!(!started, "a drag on the zoom slider does not move the window");
+    assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
 }
