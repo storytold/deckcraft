@@ -523,7 +523,7 @@ impl Subtitles {
         let provider_model = self.provider.as_ref().and_then(|provider| provider.model_status());
         // A running provider keeps publishing the folder it loaded at start: ignore that status
         // after the user adopts another folder, and while an explicit recheck is in flight.
-        let current = |status: &ModelStatus| status.dir.as_deref().map_or(true, |dir| dir == self.model_dir.as_path());
+        let current = |status: &ModelStatus| status.dir.as_deref().is_none_or(|dir| dir == self.model_dir.as_path());
         if !self.explicit_check
             && let Some(verified) = provider_model.filter(current)
         {
