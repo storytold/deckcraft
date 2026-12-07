@@ -816,3 +816,71 @@ impl Pen {
         self.shape(&pts, K, K);
     }
 }
+fn point_in_tri(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
+    let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+    let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+    let d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
+/// Ear-clipping triangulation of a simple polygon. Consecutive repeated points (and a closing
+/// point equal to the first) are dropped first: a repeated corner blocks every ear that touches
+/// it and can collapse the whole outline to zero-area triangles.
+pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(input.len());
+    for &p in input {
+        if pts.last().is_none_or(|l: &egui::Pos2| (l.x - p.x).abs() > 1e-6 || (l.y - p.y).abs() > 1e-6) {
+            pts.push(p);
+        }
+    }
+    if pts.len() > 2 && (pts[0].x - pts[pts.len() - 1].x).abs() <= 1e-6 && (pts[0].y - pts[pts.len() - 1].y).abs() <= 1e-6 {
+        pts.pop();
+    }
+    let pts = &pts[..];
+    let n = pts.len();
+    let mut tris = Vec::new();
+    if n < 3 {
+        return tris;
+    }
+    let area: f32 = (0..n)
+        .map(|i| {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    let mut idx: Vec<usize> = (0..n).collect();
+    if area < 0.0 {
+        idx.reverse();
+    }
+    while idx.len() > 3 {
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
+            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if cross <= 1e-7 {
+                continue;
+            }
+            let blocked = idx.iter().any(|&j| j != ia && j != ib && j != ic && point_in_tri(pts[j], a, b, c));
+            if blocked {
+                continue;
+            }
+            tris.push([ia as u32, ib as u32, ic as u32]);
+            idx.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            // Degenerate input: drop a vertex and carry on rather than loop forever.
+            idx.remove(0);
+        }
+    }
+    if let [a, b, c] = idx[..] {
+        tris.push([a as u32, b as u32, c as u32]);
+    }
+    tris
+}

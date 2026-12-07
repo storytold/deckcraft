@@ -489,11 +489,11 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     show.frames.run_inline(16);
     let enter = show.state.goto(&doc, 1);
     assert!(show.apply(enter, &doc, 1.0));
-    let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
@@ -575,7 +575,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     let old = *show.frames.current_texture().expect("the slide left is shown");
     let enter = show.state.goto(&doc, 1);
     assert_eq!(enter, ShowAction::Slide(1));
@@ -584,7 +584,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     assert_eq!(tr.from, Some(0));
     assert_eq!(show.frames.current_texture(), Some(&old), "the transition keeps the frame left on screen");
     assert_eq!(show.frames.shown_slide(), Some(0));
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.1, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.1, &[], room);
     let new = show.frames.current_texture().expect("the new slide has a frame");
     // Store pages share texture ids; a picture is its page and its place on it.
     assert_ne!(*new, old, "the new slide cannot overwrite the transition's old picture");
@@ -692,14 +692,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
     let mut show = Show::new(&doc, 0, false, false);
     initialize_inline_frames(&mut show, ctx, &h.state().host);
-    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
     let a = show.state.next(&doc);
     assert_eq!(a, ShowAction::Slide(1));
     assert!(show.apply(a, &doc, 0.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
-    let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
     let a = show.state.prev(&doc);
     assert_eq!(a, ShowAction::Slide(0));
     assert!(show.apply(a, &doc, 1.0));
@@ -707,14 +707,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     assert_eq!((tr.kind.as_str(), tr.reverse, tr.from), ("push", true, Some(1)), "B's push, reversed, not A's fade");
 
     // Forward again: B's own transition, forward.
-    let _ = prepare(&mut show, &doc, &media, ctx, 2.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 2.0, &[], room);
     let a = show.state.next(&doc);
     assert!(show.apply(a, &doc, 2.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
     // A jump to an earlier slide is not Back: the slide's own transition plays.
-    let _ = prepare(&mut show, &doc, &media, ctx, 3.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 3.0, &[], room);
     let a = show.state.goto(&doc, 0);
     assert!(show.apply(a, &doc, 3.0));
     let tr = show.trans.as_ref().expect("A's fade plays");
@@ -1466,7 +1466,7 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))), mic: None, camera: None };
+    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))), mic: None, camera_in: None, ..Default::default() };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);

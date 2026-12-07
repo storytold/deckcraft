@@ -100,10 +100,21 @@ struct WantedPreview {
     size: (u32, u32),
 }
 
+/// The live Cameo frames of this pass: the camera texture and each Cameo's box and animation
+/// state, painted over the slide texture in stack order. `None` while the camera has no frame or
+/// the show's slide has no visible Cameo.
+pub(crate) struct CameraLayer {
+    pub texture: egui::TextureHandle,
+    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)>,
+}
+
 struct PaintFrame {
     key: Key,
     hidden: Vec<ShapeId>,
-    overlay: Option<FrameKey>,
+    live: Option<CameraLayer>,
+    /// One overlay per prefix of the live layers (`overlays[k]` covers the first `k` layers), so
+    /// content between two live frames paints at its stack position.
+    overlays: Vec<Option<FrameKey>>,
     morph: Option<FrameKey>,
     old: Option<FrameKey>,
     parts: [Option<FrameKey>; 4],
@@ -371,10 +382,12 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
 }
 
 /// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
+#[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
 pub(crate) fn prepare(
     show: &mut Show,
     doc: &Arc<Presentation>,
     media: &MediaHost,
+    camera: &crate::camera::CameraHost,
     ctx: &Context,
     now: f64,
     gifs: &[crate::media::Gif],
@@ -446,18 +459,54 @@ pub(crate) fn prepare(
     let framed: Vec<_> =
         clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
-    let skip = if full_screen { vec![] } else { below_playing_video(doc, slide, &framed) };
-    let overlay = if skip.is_empty() {
-        None
+    // Cameos paint their live frame like a playing video: they are live shapes for the overlay
+    // skip list, and the editor paints the same frames (see `crate::camera`).
+    // Only a painted camera frame is a live layer: without one the slide texture already shows
+    // the shape, and adding its id would double-draw everything above it in the overlay.
+    let camera_texture = camera.texture().cloned();
+    let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
+    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
+        vec![]
     } else {
+        crate::camera::cameo_boxes(&doc.slides[slide].shapes)
+            .into_iter()
+            .filter_map(|(shape, x)| {
+                let state = anim(shape.id);
+                crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
+            })
+            .collect()
+    };
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _)| *id)).collect();
+    let top_order = |id: ShapeId| {
+        doc.slides
+            .get(slide)
+            .and_then(|s| {
+                s.shapes.iter().position(|shape| {
+                    let mut found = false;
+                    deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| found |= sh.id == id);
+                    found
+                })
+            })
+            .unwrap_or(usize::MAX)
+    };
+    live_order.sort_by_key(|id| top_order(*id));
+    let mut overlays = Vec::with_capacity(live_order.len() + 1);
+    for k in 0..=live_order.len() {
+        let skip = if full_screen || k == 0 { vec![] } else { below_playing_video(doc, slide, &live_order[..k]) };
+        if skip.is_empty() {
+            overlays.push(None);
+            continue;
+        }
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
             let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
-        Some(overlay)
-    };
-    let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+        overlays.push(Some(overlay));
+    }
+    let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, cameos });
+    let mut prepared =
+        PaintFrame { key: key.clone(), hidden, live, overlays, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
@@ -581,9 +630,20 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     if let Some(texture) = texture(&FrameKey::Frame(frame.key.clone())) {
         image(texture);
     }
-    let mut shapes = vec![];
+    // Live frames paint in slide stack order: a video above a Cameo keeps its frame, and a
+    // Cameo above a video keeps its own.
+    let order = |id: ShapeId| {
+        doc.slides.get(frame.key.slide).and_then(|slide| {
+            slide.shapes.iter().position(|s| {
+                let mut found = false;
+                deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= sh.id == id);
+                found
+            })
+        })
+    };
+    let mut videos: Vec<(usize, ShapeId, Rect, [f64; 4])> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
-        if !clip.video || frame.hidden.contains(&id) {
+        if !clip.video || frame.hidden.contains(&id) || media.texture(id).is_none() {
             continue;
         }
         let rect = if clip.full_screen && media.is_playing(id) {
@@ -591,12 +651,56 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         } else {
             Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
         };
-        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop);
+        videos.push((order(id).unwrap_or(usize::MAX), id, rect, clip.crop));
     }
-    cx.painter.extend(shapes);
-    if let Some(texture) = frame.overlay.as_ref().and_then(texture) {
-        image(texture);
+    let mut layers: Vec<(usize, bool, usize)> = (0..videos.len())
+        .map(|i| (videos[i].0, false, i))
+        .chain((0..frame.live.as_ref().map_or(0, |l| l.cameos.len())).map(|i| {
+            let id = frame.live.as_ref().map_or(ShapeId(0), |l| l.cameos[i].0);
+            (order(id).unwrap_or(usize::MAX), true, i)
+        }))
+        .collect();
+    layers.sort();
+    let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
+    let mut meshes: Vec<egui::Mesh> = Vec::new();
+    let mut rects: Vec<Rect> = Vec::new();
+    // The overlay for the frames painted so far, masked to them: outside their area the base
+    // slide already draws the same shapes, and a second translucent pass would darken it.
+    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+        let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
+        let Some(tex) = texture(key) else { return };
+        if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
+            painter.add(shape);
+        }
+    };
+    for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
+        over(k, &cx.painter, &meshes, &rects);
+        if *is_cameo {
+            let Some(live) = frame.live.as_ref() else { continue };
+            let (id, x, st) = &live.cameos[*i];
+            let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
+            let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
+            let to_screen = |p: deckcraft_geom::Point| {
+                let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
+                view.to_screen(kurbo::Point::new(q.x, q.y))
+            };
+            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
+                meshes.push(mask);
+            }
+            let clipped = cx.painter.with_clip_rect(slide_rect);
+            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
+        } else {
+            // A video stacked below a later Cameo must reach the painter before it, so each live
+            // frame is added at its own position in the merged order.
+            let (_, id, rect, crop) = videos[*i];
+            let mut video_shapes = Vec::new();
+            if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
+                rects.push(rect);
+                cx.painter.extend(video_shapes);
+            }
+        }
     }
+    over(layers.len(), &cx.painter, &meshes, &rects);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {

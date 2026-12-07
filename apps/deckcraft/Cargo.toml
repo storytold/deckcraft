@@ -23,6 +23,7 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
+web-time = { workspace = true }
 thiserror = { workspace = true }
 
 [build-dependencies]
@@ -34,6 +35,13 @@ craft-update = { workspace = true }
 rfd = { workspace = true }
 image = { workspace = true }
 cpal = "0.16"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+# Cameo live capture over Media Foundation, AVFoundation and V4L2, behind the safe
+# `deckcraft_media::camera::CameraIn` interface. Pinned exactly: the crate is young, so review the
+# diff before bumping (the same rule as fmv-macos-events). No features: `controls`, `rtsp`,
+# `discover` and `analysis` are not used.
+cameras = { version = "=0.3.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.

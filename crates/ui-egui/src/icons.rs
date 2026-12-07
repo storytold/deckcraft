@@ -75,6 +75,7 @@ mod draw;
 mod geometry;
 
 use draw::draw;
+pub(crate) use geometry::triangulate;
 
 icons! {
     // Clipboard & slides
