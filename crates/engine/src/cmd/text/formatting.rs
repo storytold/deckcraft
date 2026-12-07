@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::layout::fit_text_box;
 use super::{
     DocState, Hyperlink, Pos, Result, RunProps, SELECT_TEXT_OR_SHAPE, Session, ShapeId, ShapeKind, TextBody, TextSel, Value, bad, body_of, ed,
@@ -76,24 +78,8 @@ fn format_runs(
         return Err(bad("format", SELECT_TEXT_OR_SHAPE));
     }
     let cells = st.selection.cells;
-    // What the runs of each selected shape (or table cell) inherit, paragraph by paragraph.
-    let mut inh: Vec<(ShapeId, Option<(usize, usize)>, Vec<RunProps>)> = Vec::new();
-    if let Some(ctx) = &ctx {
-        for sh in ids.iter().filter_map(|id| st.shape(*id)) {
-            match &sh.kind {
-                ShapeKind::Table(t) => {
-                    for (r, row) in t.rows.iter().enumerate() {
-                        for (c, cell) in row.cells.iter().enumerate() {
-                            inh.push((sh.id, Some((r, c)), inherited_by_paragraph(ctx, sh, &cell.text)));
-                        }
-                    }
-                }
-                _ => inh.push((sh.id, None, sh.text.as_ref().map(|b| inherited_by_paragraph(ctx, sh, b)).unwrap_or_default())),
-            }
-        }
-    }
-    let inh_of =
-        |id: ShapeId, cell: Option<(usize, usize)>| inh.iter().find(|(i, c, _)| *i == id && *c == cell).map_or(&[][..], |(_, _, v)| v.as_slice());
+    let inh = ctx.as_ref().map(|ctx| inherited_by_shape(st, ctx, &ids, cells)).unwrap_or_default();
+    let inh_of = |id: ShapeId, cell: Option<(usize, usize)>| inh.get(&(id, cell)).map_or(&[][..], Vec::as_slice);
     // Effective run props of every level of the selected placeholders, resolved before editing.
     let effective: Vec<(ShapeId, Vec<RunProps>)> = if editing_master(st) {
         let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection);
@@ -174,6 +160,34 @@ fn format_by_level(body: &mut TextBody, a: Pos, b: Pos, lf: &(dyn Fn(&mut RunPro
         let Some((_, eff)) = levels.iter().find(|(l, _)| *l == lvl) else { continue };
         ed::format(body, (pi, from), (pi, to), &|r| lf(r, eff));
     }
+}
+
+/// What the runs of the shapes `ids` inherit, paragraph by paragraph ([`inherited_by_paragraph`]),
+/// by shape and, in a table, by the (row, column) of each cell that `cells` selects (every cell
+/// when none are selected), so a whole-table selection looks each cell up once.
+fn inherited_by_shape(
+    st: &DocState,
+    ctx: &deckcraft_model::resolve::Ctx,
+    ids: &[ShapeId],
+    cells: Option<(ShapeId, (usize, usize), (usize, usize))>,
+) -> HashMap<(ShapeId, Option<(usize, usize)>), Vec<RunProps>> {
+    let mut inh = HashMap::new();
+    for sh in ids.iter().filter_map(|id| st.shape(*id)) {
+        match &sh.kind {
+            ShapeKind::Table(t) => {
+                let range = crate::cmd::table::selected_range(cells, sh.id, t);
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate().filter(|(c, _)| crate::cmd::table::in_range(range, r, *c)) {
+                        inh.insert((sh.id, Some((r, c))), inherited_by_paragraph(ctx, sh, &cell.text));
+                    }
+                }
+            }
+            _ => {
+                inh.insert((sh.id, None), sh.text.as_ref().map(|b| inherited_by_paragraph(ctx, sh, b)).unwrap_or_default());
+            }
+        }
+    }
+    inh
 }
 
 /// What a run in each paragraph of `body` (in `shape`) inherits: the paragraph's `defRPr` and the
