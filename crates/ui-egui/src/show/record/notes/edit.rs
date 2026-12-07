@@ -117,6 +117,9 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
         }
         _ => slide,
     };
+    // The editor holds plain text; the command takes the formatted body. Rebuild it from what
+    // was actually typed, otherwise a typed script is discarded on blur.
+    deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
     rec.notes_edit.draft.edited = false;
     if let Err(e) = app.run("slide.notes", json!({"body": rec.notes_edit.draft.body.clone(), "index": index})) {
         log::warn!("record notes: edit to slide {index} not saved: {e}");

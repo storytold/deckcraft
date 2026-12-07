@@ -97,11 +97,25 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
     for (label, command) in [
         ("Bring to Front", "arrange.bringToFront"),
         ("Send to Back", "arrange.sendToBack"),
+        ("Bring Forward", "arrange.bringForward"),
+        ("Send Backward", "arrange.sendBackward"),
         ("Group", "arrange.group"),
         ("Ungroup", "arrange.ungroup"),
-        ("Rotate", "arrange.rotateRight"),
+        ("Regroup", "arrange.regroup"),
     ] {
         small(app, ui, Icon::Arrange, label, command, json!({}));
+    }
+    small(app, ui, Icon::SelectionPane, "Selection Pane", "view.pane", json!({"pane": "selection"}));
+    for (label, edge) in [("Align Left", "left"), ("Align Center", "center"), ("Align Right", "right"), ("Align Top", "top")] {
+        small(app, ui, Icon::AlignObjects, label, "arrange.align", json!({"edge": edge, "to": "selection"}));
+    }
+    for (label, command) in [
+        ("Rotate Right 90°", "arrange.rotateRight"),
+        ("Rotate Left 90°", "arrange.rotateLeft"),
+        ("Flip Vertical", "arrange.flipVertical"),
+        ("Flip Horizontal", "arrange.flipHorizontal"),
+    ] {
+        small(app, ui, Icon::Rotate, label, command, json!({}));
     }
 }
 
@@ -158,11 +172,37 @@ pub(super) mod galleries {
         picked
     }
 
-    pub(super) fn effects_menu(_app: &mut SlideApp, ui: &mut Ui, _ids: &[u32]) {
-        ui.label("Camera effects");
+    pub(super) fn effects_menu(app: &mut SlideApp, ui: &mut Ui, ids: &[u32]) {
+        for (label, params) in [
+            ("No Shadow", json!({"shadow": "none", "ids": ids})),
+            ("Shadow", json!({"shadow": "outer", "ids": ids})),
+            ("No Reflection", json!({"reflection": "none", "ids": ids})),
+            ("No Glow", json!({"glow": null, "ids": ids})),
+            ("Glow", json!({"glow": 6.0, "ids": ids})),
+            ("No Soft Edges", json!({"softEdges": 0.0, "ids": ids})),
+            ("Bevel", json!({"bevel": "circle", "ids": ids})),
+        ] {
+            if ui.button(label).clicked() {
+                run(app, "shape.effects", params);
+            }
+        }
     }
 
-    pub(super) fn outline_menu(_app: &mut SlideApp, ui: &mut Ui, _scheme: &deckcraft_color::ColorScheme, _ids: &[u32]) {
-        ui.label("Camera outline");
+    pub(super) fn outline_menu(app: &mut SlideApp, ui: &mut Ui, _scheme: &deckcraft_color::ColorScheme, ids: &[u32]) {
+        for color in ["tx1", "accent1", "accent2"] {
+            if ui.button(format!("Color {color}")).clicked() {
+                run(app, "shape.line", json!({"color": color, "ids": ids}));
+            }
+        }
+        for (label, params) in [
+            ("0.5 pt", json!({"width": 0.5, "ids": ids})),
+            ("1 pt", json!({"width": 1.0, "ids": ids})),
+            ("2.25 pt", json!({"width": 2.25, "ids": ids})),
+            ("Dashed", json!({"dash": "dash", "ids": ids})),
+        ] {
+            if ui.button(label).clicked() {
+                run(app, "shape.line", params);
+            }
+        }
     }
 }

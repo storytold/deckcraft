@@ -526,10 +526,25 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
         let open = at + nv;
         let Some(end) = xml[open..].find('>') else { continue };
         let close = open + end + 1;
-        if xml[..close].contains("liveFeedProps") {
+        // Only this picture's non-visual properties matter: a marker written for an earlier
+        // Cameo on the same slide must not suppress later ones.
+        if xml[at..close].contains("liveFeedProps") {
             continue;
         }
-        let feed = cameo.raw.clone().unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
+        // A raw feed is only safe to splice when it carries its own namespace declaration and no
+        // relationship references or ext markup that would dangle or close the wrapping a:ext.
+        let feed = cameo
+            .raw
+            .as_deref()
+            .filter(|raw| {
+                raw.contains("xmlns:alf=")
+                    && !raw.contains("r:id")
+                    && !raw.contains("r:embed")
+                    && !raw.contains("a:ext")
+                    && raw.starts_with("<alf:liveFeedProps")
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
         let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
         xml.insert_str(close, &ext);
     }
@@ -559,10 +574,12 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         };
         if let Some(feed_at) = block.find("<alf:liveFeedProps") {
             let feed = &block[feed_at..];
-            let raw = if let Some(close) = feed.find("/>") {
-                feed[..close + 2].to_string()
-            } else if let Some(close) = feed.find("</alf:liveFeedProps>") {
+            let raw = if let Some(close) = feed.find("</alf:liveFeedProps>") {
                 feed[..close + "</alf:liveFeedProps>".len()].to_string()
+            } else if let Some(end) = feed.find('>') {
+                // A nested self-closing element (`<alf:Blur/>`) must not be mistaken for the
+                // self-closing root: only accept `/>` that ends the opening tag itself.
+                if feed[..=end].ends_with("/>") { feed[..end + 1].to_string() } else { String::new() }
             } else {
                 String::new()
             };

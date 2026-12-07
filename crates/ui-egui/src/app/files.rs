@@ -543,8 +543,7 @@ impl SlideApp {
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {
-                    let status = self.camera_preview.request(on, device);
-                    self.set_status(format!("Camera preview: {}", status.message()));
+                    self.apply_camera_request(on, device);
                 }
                 UiRequest::Message { text } => self.set_status(text),
                 UiRequest::PickFile { purpose } => {

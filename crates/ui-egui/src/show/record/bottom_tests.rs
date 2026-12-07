@@ -227,6 +227,7 @@ fn the_eraser_is_selectable_with_or_without_ink() {
         color: deckcraft_model::Rgba::BLACK,
         width: 2.25,
         in_take: true,
+        at_ms: None,
     });
     h.run();
     assert!(h.state().0.has_ink(), "a stroke is available to the eraser");

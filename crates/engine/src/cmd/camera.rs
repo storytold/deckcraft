@@ -139,9 +139,10 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 return false;
             }
             let line_ok = match st.frame {
-                Some(w) => {
-                    sh.line.as_ref().is_some_and(|l| matches!(l.fill, Some(Fill::Solid { .. })) && l.width.is_some_and(|v| (v - w).abs() < 0.01))
-                }
+                Some(w) => sh.line.as_ref().is_some_and(|l| {
+                    matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
+                        && l.width.is_some_and(|v| (v - w).abs() < 0.01)
+                }),
                 None => no_line,
             };
             let want = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };

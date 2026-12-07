@@ -45,6 +45,8 @@ pub(crate) struct InkStroke {
     /// Width in slide points; the highlighter's is already scaled.
     pub width: f64,
     /// A stroke drawn while the take was paused is the presenter's, not the recording's.
+    /// Milliseconds from the slide's entry when the stroke was drawn, when known.
+    pub at_ms: Option<u32>,
     pub in_take: bool,
 }
 
@@ -686,7 +688,7 @@ impl Show {
                 }
             }
             if pts.len() >= 2 {
-                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, at_ms));
+                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
             }
         }
     }

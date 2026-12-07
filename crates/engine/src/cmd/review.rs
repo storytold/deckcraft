@@ -1510,9 +1510,10 @@ fn recording_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
             return Err(bad(id, format!("no slide {}", index.saturating_add(1))));
         }
     }
-    match str_param(p, "scope") {
-        Some("all") => slide_scope(s, &with_all(p), id),
-        Some("current") | None => slide_scope(s, p, id),
+    match p.get("scope").filter(|v| !v.is_null()) {
+        None => slide_scope(s, p, id),
+        Some(Value::String(scope)) if scope == "all" => slide_scope(s, &with_all(p), id),
+        Some(Value::String(scope)) if scope == "current" => slide_scope(s, p, id),
         Some(_) => Err(bad(id, "scope must be \"current\" or \"all\"")),
     }
 }

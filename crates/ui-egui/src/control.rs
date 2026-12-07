@@ -579,6 +579,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.recording_preview = preview;
         if show.record {
             show.begin_recording(ctx.input(|input| input.time));
+            // The shell's Record button sets this too: save_take gates on it, so a control-only
+            // take would otherwise be discarded at show.end.
+            show.record_view.captured = true;
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));

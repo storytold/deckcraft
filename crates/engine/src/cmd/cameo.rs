@@ -43,7 +43,11 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err(bad("cameo.preview", "`on` must be true or false")),
     };
-    let device = p.get("device").and_then(Value::as_str).map(str::to_string);
+    let device = match p.get("device") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => return Err(bad("cameo.preview", "`device` must be text")),
+    };
     s.ui_requests.push(UiRequest::CameraPreview { on, device: device.clone() });
     Ok(json!({"on": on, "device": device}))
 }
