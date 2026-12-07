@@ -508,7 +508,8 @@ impl Subtitles {
             Some(provider) => provider.poll(),
             None => vec![],
         };
-        let current = |status: &ModelStatus| status.dir.as_deref().is_none_or(|dir| dir == self.model_dir.as_path());
+        let current_dir = self.model_dir.clone();
+        let current = move |status: &ModelStatus| status.dir.as_deref().is_none_or(|dir| dir == current_dir.as_path());
         for event in events {
             match event {
                 Event::Partial { text } | Event::Final { text } => self.caption = Some(text),
