@@ -76,8 +76,7 @@ fn grouped_video_preserves_caption_and_sibling_pixels() {
         ..Default::default()
     };
     let caption = rect(7006, 120.0, 40.0, 20.0, 20.0, solid(220, 180, 0));
-    let mut doc = Presentation::default();
-    doc.slide_size = deckcraft_geom::Size::new(200.0, 120.0);
+    let mut doc = Presentation { slide_size: deckcraft_geom::Size::new(200.0, 120.0), ..Default::default() };
     Arc::make_mut(&mut doc.slides[0]).shapes = vec![outer, caption];
     let skip = below_playing_video(&doc, 0, &[ShapeId(7001)]);
     assert!(skip.contains(&ShapeId(7000)) && skip.contains(&ShapeId(7001)), "lower sibling and video stay below the overlay");
