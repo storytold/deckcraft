@@ -263,19 +263,20 @@ const MEDIA_EXTENSIONS: [&str; 28] = [
 ];
 
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
-    is_file_name_with(alt, file, &PICTURE_EXTENSIONS, &[&PICTURE_EXTENSIONS])
+    is_file_name_with(alt, file, &[&PICTURE_EXTENSIONS])
 }
 
-/// Whether a clip's alt text is its media file's name. Media shapes keep the picture rule as well,
-/// so an image file name in their alt text stays reported, and a description inside a clip's alt
-/// text may name an image as well as the clip.
+/// Whether a clip's alt text is its media file's name or an image file's name. Media shapes keep
+/// the picture rule as well, so an image file name in their alt text stays reported, and a
+/// description inside a clip's alt text may name an image and a clip in either order (#2549, #2747).
 fn is_media_file_name(alt: &str, file: Option<&str>) -> bool {
-    is_file_name_with(alt, file, &MEDIA_EXTENSIONS, &[&PICTURE_EXTENSIONS, &MEDIA_EXTENSIONS])
+    is_file_name_with(alt, file, &[&PICTURE_EXTENSIONS, &MEDIA_EXTENSIONS])
 }
 
-/// `extensions` are the containers that may end the alt text; `mentioned` are the lists a file
-/// named inside a longer description may end in, which is wider for a clip's alt text.
-fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str], mentioned: &[&[&str]]) -> bool {
+/// `extensions` are the file extension lists that may end the alt text or a file named inside a
+/// longer description, which is wider for a clip's alt text so naming both an image and a clip is
+/// order-independent (#2747).
+fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&[&str]]) -> bool {
     let alt = alt.trim();
     if alt.is_empty() {
         return false;
@@ -286,10 +287,10 @@ fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str], mention
     let Some((stem, ext)) = alt.rsplit_once('.') else {
         return false;
     };
-    if stem.is_empty() || !extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+    if stem.is_empty() || !has_extension(ext, extensions) {
         return false;
     }
-    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem, mentioned)
+    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem, extensions)
 }
 
 /// Whether a stem that ends in a known file extension has a file name's shape rather than a
@@ -331,6 +332,10 @@ fn is_path_shaped(stem: &str) -> bool {
         || !head.contains(char::is_whitespace)
 }
 
+fn has_extension(ext: &str, extension_lists: &[&[&str]]) -> bool {
+    extension_lists.iter().any(|list| list.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
 /// Whether a word names a file inside a longer description: a known extension follows its last
 /// dot (`IMG_2041.png`). A trailing dot (`Dr.`) has no extension after it.
 fn mentions_a_file(stem: &str, extension_lists: &[&[&str]]) -> bool {
@@ -338,7 +343,7 @@ fn mentions_a_file(stem: &str, extension_lists: &[&[&str]]) -> bool {
         let Some((before, ext)) = word.rsplit_once('.') else {
             return false;
         };
-        !before.is_empty() && extension_lists.iter().any(|list| list.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        !before.is_empty() && has_extension(ext, extension_lists)
     })
 }
 
@@ -367,11 +372,12 @@ fn shape_file<'a>(doc: &'a deckcraft_model::Presentation, sh: &deckcraft_model::
 
 /// Whether the alt text says nothing a screen reader can use: the name of the file behind the
 /// shape. Insert Picture and Insert Video/Audio name a shape after its file (#2224); a clip's alt
-/// text is checked for media containers as well, since Insert Video/Audio uses that file name
-/// (#2549). A picture's own file name and image names stay reported by the picture rule.
+/// text is checked for media containers as well as image containers, using both lists for files
+/// mentioned inside a description (#2549, #2747). A picture's own file name and image names stay
+/// reported by the picture rule.
 fn alt_is_file_name(doc: &deckcraft_model::Presentation, sh: &deckcraft_model::Shape) -> bool {
     let file = shape_file(doc, sh);
-    is_file_name(&sh.descr, file) || (matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) && is_media_file_name(&sh.descr, file))
+    if matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) { is_media_file_name(&sh.descr, file) } else { is_file_name(&sh.descr, file) }
 }
 
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -1393,10 +1399,12 @@ mod accessibility_contrast_tests {
         s.execute("shape.altText", &json!({"text": "A clip of traffic, from clip.mp4", "ids": [video]})).unwrap();
         assert_eq!(named(&mut s, &video), 0, "a description that mentions the file is clear");
 
-        // A description that names an image as well as the clip is prose too: the image name is a
-        // file, so the sentence is not a file name (#2549).
-        s.execute("shape.altText", &json!({"text": "A comparison of IMG_2041.png and Clip_2.mp4", "ids": [video]})).unwrap();
-        assert_eq!(named(&mut s, &video), 0, "a description that names an image and the clip is clear");
+        // A description that names an image and a clip in either order is prose, not a file name
+        // (#2549, #2747).
+        for text in ["A comparison of IMG_2041.png and Clip_2.mp4", "A comparison of Clip_2.mp4 and IMG_2041.png"] {
+            s.execute("shape.altText", &json!({"text": text, "ids": [video]})).unwrap();
+            assert_eq!(named(&mut s, &video), 0, "{text:?} is prose, not a file name");
+        }
 
         // An image file name in a clip's alt text was reported before and stays reported.
         for text in ["diagram.png", "IMG 2041.png"] {
