@@ -9,11 +9,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use super::fmt_state;
+use super::states::fmt_state;
+use crate::test_harness::harness;
 use crate::{Services, SlideApp};
 
 /// A selected text box whose list style gives its text a shadow (`a:lstStyle`), on the Home tab.
-fn harness() -> (Harness<'static, SlideApp>, ShapeId) {
+fn shadowed_text_box() -> (Harness<'static, SlideApp>, ShapeId) {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 300.0, 80.0], "text": "Shadowed"})).unwrap();
@@ -32,15 +33,8 @@ fn harness() -> (Harness<'static, SlideApp>, ShapeId) {
     })
     .unwrap();
     s.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Home".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Home".into();
     h.run_steps(3);
     (h, id)
 }
@@ -55,7 +49,7 @@ fn lit(h: &mut Harness<'_, SlideApp>) -> bool {
 
 #[test]
 fn text_shadow_button_shows_and_toggles_an_inherited_shadow() {
-    let (mut h, id) = harness();
+    let (mut h, id) = shadowed_text_box();
     assert!(lit(&mut h), "the inherited shadow lights the button");
     assert!(run_props(&h, id).shadow.is_none());
     h.get_by_label("Text Shadow").click();
