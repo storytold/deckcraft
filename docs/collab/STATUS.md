@@ -130,3 +130,30 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   the tombstone lookup; fixed above and re-gated on the code head.
 - **Next.** The CRDT `Texts` contract behind the offset address, then undo/redo, the scope-lock
   table, the presence transport and the host bridge — the order in `adapters.md`.
+
+## 2026-12-08 — adapter increment 4: the `Texts` sequence behind the offset address
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `058f07df`); PR
+  #2791 stays `MERGEABLE` with 0 unresolved threads. Gate branch `gate/adapter-increment4` = the
+  branch rebased onto `fork/main dcc39cb3`; run **47991844103** on head **6841e749** — **all 8 steps
+  passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm)**.
+- **What landed.** `crates/collab-adapter/src/texts.rs` now keeps a replicated character sequence
+  per body: stable ids with `born`/`deleted` versions, tombstone-on-delete and a whole-body replace
+  that resets the sequence. The session resolves an authored offset against the ids visible at the
+  author's base and writes at the head, so an insertion lands before its base successor and the
+  effective head offset is journaled for replay.
+- **The documented limitation is closed.** A concurrent insertion strictly inside an explicitly
+  deleted range survives as its own visible run (the named characters are tombstoned; the new one
+  is not); a delete is applied as several engine ranges when a new character sits between the old
+  ones. Formatting names the same ids, so an insertion inside a formatted span is not formatted.
+  Table cells share the contract keyed by `(shape, cell)`.
+- **Conformance** (new/changed cases): a concurrent insert inside a deleted range leaves `"X"` on
+  both replicas; an insert inside a formatted span keeps its runs; all earlier convergence,
+  stale/Dead, batch-offset and table-cell cases still pass.
+- **Budget.** 665 insertions / 247 deletions across the crate, its tests and `adapters.md` (912
+  changed lines, within the 1 500-line increment budget). `.github/workflows` untouched.
+- **Gate.** Host `agents` still refuses the key/password (`id_craft_build` absent), so the verdict
+  is fork CI on the gate branch rebased onto `fork/main dcc39cb3`; the upstream-shaped branch stays
+  mergeable and does not carry the fork-base lint.
+- **Next.** undo/redo, the scope-lock table, the presence transport and the host bridge — the order
+  in `adapters.md`; the shared mature `craft-crdt` backend plugs into the same `Texts` address.
