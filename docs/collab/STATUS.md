@@ -456,3 +456,24 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   After the sync: push, confirm `MERGEABLE`, and close the duplicate fork PR `#1`.
 - The adapter plan's remaining items (socket/relay/JWT, cabinet identity, `craft-libs#3235`)
   are with the host and the shared contracts, not with this branch.
+
+## 2026-12-08 — the integration branch takes in the appearance line
+
+- **What merged.** `collab/integration` (`6021cb37`, the seventh increment) merged
+  `collab/adapter-appearance` (`176e5cda`, the in-process room plus increments 8–11: local
+  engine-edit capture, run formatting, geometry/fills/notes/canvas, rotation/flips/outlines/
+  effects and gradient/pattern fills). Merge commit `75b12d10`; the branch now carries the full
+  adapter in one place.
+- **The seven conflicts.** Five adapter files (`history.rs`, `lib.rs`, `ops.rs`, `session.rs`,
+  `conformance.rs`) and the two shared documents (`STATUS.md`, `adapters.md`) were add/add from
+  the two lines. The appearance line is a strict superset — its increments 1–7 are byte-identical
+  to the integration line's and it adds the lint fix plus the room wiring and 8–11 — so every
+  file resolves to the appearance side; `git diff <appearance> <merge>` is empty and the merged
+  tree equals the appearance tree.
+- **Gate.** `gate/collab-integration` (`de950216`: the merge head plus the gate-only
+  `default = ["collab"]`; `dcc39cb3` is an ancestor, so the needless-bool fix is in-tree). Run
+  **`48156483390`** — all 8 steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers,
+  wasm). Pushed to the fork as `collab/integration` and `gate/collab-integration`.
+- **No new code, no `.github` change.** The merge adds only the already-gated appearance content;
+  PR #2791 stays at `dc3fa522`. **Next:** socket/relay/JWT and cabinet identity, then the shared
+  contracts (`craft-libs#3235`, `craft-crdt`).
