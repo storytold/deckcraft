@@ -862,11 +862,7 @@ fn the_pen_draws_over_the_ruler_body_and_drops_an_open_grab() {
     h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
     // The pen takes over before the button is released: the open grab is dropped.
-    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Ink {
-        mode: "pen".into(),
-        color: deckcraft_color::Rgba::rgb(10, 10, 10),
-        width: 3.0,
-    });
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Ink { mode: "pen".into(), color: deckcraft_color::Rgba::rgb(10, 10, 10), width: 3.0 });
     h.run_steps(2);
     h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);

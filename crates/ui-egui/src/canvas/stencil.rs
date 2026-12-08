@@ -250,9 +250,7 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         grab = None;
     }
     // The dial with the keyboard focus opens the angle editor, like a click on it does.
-    if ui.memory(|m| m.has_focus(dial_id(ui)))
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
-    {
+    if ui.memory(|m| m.has_focus(dial_id(ui))) && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
         ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
         ui.ctx().request_repaint();
         consumed = true;

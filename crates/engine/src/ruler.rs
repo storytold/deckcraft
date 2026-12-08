@@ -255,12 +255,7 @@ pub fn straighten(points: &[(f64, f64, f32)], r: &RulerState, tol: f64) -> Optio
 
 /// [`straighten`] with the stroke's distances to the ruler's edges already measured, so a stroke
 /// that grows is not measured again on every event.
-pub fn straighten_with(
-    points: &[(f64, f64, f32)],
-    r: &RulerState,
-    tol: f64,
-    measured: &EdgeDistances,
-) -> Option<Vec<(f64, f64, f32)>> {
+pub fn straighten_with(points: &[(f64, f64, f32)], r: &RulerState, tol: f64, measured: &EdgeDistances) -> Option<Vec<(f64, f64, f32)>> {
     if !r.visible || points.len() < 2 {
         return None;
     }
@@ -475,29 +470,14 @@ mod tests {
         let r = ruler(0.0, 0.0, 0.0);
         let top = -HALF_WIDTH;
         // A box whose bottom side lies 3 pt above the upper edge: the side reaches the edge.
-        let box_ = [
-            Point::new(240.0, top - 43.0),
-            Point::new(340.0, top - 43.0),
-            Point::new(340.0, top - 3.0),
-            Point::new(240.0, top - 3.0),
-        ];
+        let box_ = [Point::new(240.0, top - 43.0), Point::new(340.0, top - 43.0), Point::new(340.0, top - 3.0), Point::new(240.0, top - 3.0)];
         assert!(snap_outline(&box_, &r, SNAP).is_some(), "the side reaches the edge");
         // The same side past the end of the body: the edge's line runs on, the edge does not.
-        let past = [
-            Point::new(500.0, top - 43.0),
-            Point::new(520.0, top - 43.0),
-            Point::new(520.0, top - 3.0),
-            Point::new(500.0, top - 3.0),
-        ];
+        let past = [Point::new(500.0, top - 43.0), Point::new(520.0, top - 43.0), Point::new(520.0, top - 3.0), Point::new(500.0, top - 3.0)];
         assert!(snap_outline(&past, &r, SNAP).is_none(), "past the end of the body there is no edge");
         // A shape that reaches over the body but whose nearest side is past the edge's end does
         // not snap either: the part under the ruler is nowhere near the edge.
-        let over = [
-            Point::new(500.0, top - 3.0),
-            Point::new(520.0, top - 3.0),
-            Point::new(520.0, top - 100.0),
-            Point::new(0.0, top - 100.0),
-        ];
+        let over = [Point::new(500.0, top - 3.0), Point::new(520.0, top - 3.0), Point::new(520.0, top - 100.0), Point::new(0.0, top - 100.0)];
         assert!(snap_outline(&over, &r, SNAP).is_none(), "the contact is past the end of the edge");
     }
 

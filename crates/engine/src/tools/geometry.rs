@@ -409,13 +409,7 @@ mod tests {
     /// gallery is line art inside its square, so its frame is its edge.
     #[test]
     fn a_freeform_is_not_an_icon_but_an_inserted_icon_is() {
-        let path = CustomPath {
-            w: 24.0,
-            h: 24.0,
-            d: "M 0 0 L 10 10".into(),
-            fill: deckcraft_geom::preset::FillMode::None,
-            stroke: true,
-        };
+        let path = CustomPath { w: 24.0, h: 24.0, d: "M 0 0 L 10 10".into(), fill: deckcraft_geom::preset::FillMode::None, stroke: true };
         let freeform = Shape { geom: Geom::Custom { paths: vec![path.clone()] }, ..Default::default() };
         assert!(!box_is_the_edge(&freeform), "a drawn path meets the ruler with its own outline");
         let (tag, value) = crate::icons::INSERTED_ICON_TAG;
