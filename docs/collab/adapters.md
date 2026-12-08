@@ -1,9 +1,9 @@
 # Adapter plan: DeckCraft against the RFC-0020 contracts
 
-This page is the source for the next pass: it records what the first app-side increment delivers,
-which of the six surfaces it meets and what stays for the contracts. The full inventory of the
-legacy branch (`crates/collab`, `crates/collab-proto`, `crates/collab-web`, `ui-egui/collab.rs`) is
-in `collab/pr16`, which remains the source and is not pushed.
+This page is the source for the next pass: it records what the app-side increments deliver, which
+of the six surfaces they meet and what stays for the contracts. The full inventory of the legacy
+branch (`crates/collab`, `crates/collab-proto`, `crates/collab-web`, `ui-egui/collab.rs`) is in
+`collab/pr16`, which remains the source and is not pushed.
 
 ## First increment (2026-12-07)
 
@@ -94,16 +94,42 @@ On top of the first increment, still one crate and no wire byte:
 Rebase transform and offset helpers live in `src/texts.rs`; the CRDT/`Texts` contract still
 arrives behind this address, not as a local fork.
 
+## Third increment (2026-12-08)
+
+On top of the second, still one crate and no wire byte:
+
+- **Run formatting at an offset.** `TextFormat { shape, from, to, format }` applies the final
+  run properties in `RunFormat` — `font`, `size`, `bold`, `italic`, `underline`, `strike`,
+  `color`, `highlight`, `caps` — to the characters in `[from, to)` of a shape's body. The span is
+  rebased exactly like a delete's: an insertion at or before it pushes both ends right, a
+  deletion before it pulls them left, and a concurrent formatting step moves nothing. The engine's
+  own `format.*` commands are the write path, so the model is formatted as the single-user path
+  formats it; the step is applied only to an explicit non-empty span, never to the word at a
+  caret. An empty span, a step that names no property, or a span a concurrent edit collapsed is
+  `Invalid`; a span older than a whole-body `TextSet` is `Stale` with hint = head. Values are
+  absolute, so the last accepted author's values stay on the shared characters and every replay
+  reaches the same runs.
+- **Table-cell text.** `CellSet`, `CellInsert`, `CellDelete` and `CellFormat` carry a `CellKey`
+  (row, column) and address the cell's own body with the same whole-body offsets and the same
+  journal rebase as a shape body. A cell step is scoped to its shape in the lock table and never
+  touches the shape's own body or a neighbouring cell. A cell removed by a structural row/column
+  step is a tombstone (`Dead`), and a late cell insert or whole-cell set is refused with
+  `RecoveredText`, which now names the cell (guarantee 1). Like `TextSet`, `CellSet` on a live
+  cell keeps the first run's formatting (the engine's `text.set`).
+
+Run formatting and cells need no lock; they plug into the same `Session::apply` path as all other
+steps, so an authoritative room and a replica converge on the same document.
+
 ## The six surfaces after this increment
 
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in.
    The scope-lock table and the lock-free `crdt.*` passthrough wait for the session contract.
 2. **Presence.** Latest-wins state is in and moves no version; the host transport and the
    `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
-3. **Texts.** Whole-body `text.set` and offset-addressed `text.insert`/`text.delete` are in with
-   a deterministic rebase and the deleted-scope recoverable copy (guarantee 1). The CRDT `Texts`
-   contract, run formatting at an offset and table-cell text are the next step; until they land
-   this address is the plug point, not a completed CRDT.
+3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete` and
+   run formatting (`textFormat`, `cellFormat`) are in with a deterministic rebase and the
+   deleted-scope recoverable copy (guarantee 1). The CRDT `Texts` contract is the next step; until
+   it lands this address is the plug point, not a completed CRDT.
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
    inheritance stay with the engine. File identity and session identity stay separate.
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
@@ -128,13 +154,20 @@ headless against two `deckcraft-engine` replicas:
   earlier insert removes the characters it meant, not the new ones;
 - a late insert on a deleted shape is `Dead` with the typed text in `RecoveredText`, moves no
   version and leaves every replica's document equal; an offset edit based before a whole-body
-  replace is `Stale` with hint = head.
+  replace is `Stale` with hint = head;
+- run formatting at an offset converges on both replicas; a span authored before a concurrent
+  insert still covers the characters it named, and a span collapsed by a concurrent delete is
+  `Invalid` on a live body; a formatting step based before a whole-body replace is `Stale`;
+- two clients typing in one table cell both keep their text and the other cells stay untouched;
+  a cell formatting step changes only its own cell's runs; a late cell insert on a deleted table
+  is `Dead` with the text and the cell in `RecoveredText`.
 
 ## Deliberately not here
 
-Grouping, z-order, formatting, tables, charts, SmartArt, media, notes, undo/redo, the CRDT
-`Texts` engine, the scope-lock table, the presence transport, the web host bridge and snapshots.
-They need the contract surface, not a local fork; the next increments above are the order.
+Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
+fills), charts, SmartArt, media, notes, undo/redo, the CRDT `Texts` engine, the scope-lock table,
+the presence transport, the web host bridge and snapshots. They need the contract surface, not a
+local fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 
@@ -146,12 +179,16 @@ and `crates/pptx/src/opc.rs` is fixed with no behaviour change, and the push CI 
 
 The PR branch keeps the upstream-shaped, mergeable diff: `origin/main 680f2bb9` deleted
 `crates/hevc` and `crates/pptx/src/opc.rs`, so folding the base fix into #2791 would be a
-modify/delete conflict. The next increment starts from `fork/main`; #2791 stays the click artifact.
+modify/delete conflict. The next increments are further commits on that branch (so #2791 stays the
+single artifact) and are rebased onto `fork/main` only in the gate branch; nothing in the adapter
+touches the deleted files.
 
 ## Verification
 
-`cargo xtask ci` was not run for either increment: the build host `agents` refused the configured
-key on 2026-12-07 and again on 2026-12-08 (`~/.ssh/id_craft_build` is absent and the password path
-answers `Permission denied`). The branch is **ungated**; this page and `STATUS.md` record that, and
-CI on the pull request is the next measurement. No `.github/workflows` file is touched
-(`git diff --name-only <base>..HEAD -- .github/workflows` is empty).
+`cargo xtask ci` is not run on the build host: `agents` refused the configured key on 2026-12-07
+and again on 2026-12-08 (`~/.ssh/id_craft_build` is absent and the password path answers
+`Permission denied`). The verdict is fork CI on a gate branch rebased onto `fork/main dcc39cb3`,
+so the upstream-shaped branch does not carry the fork-base lint. The third increment ran on
+`gate/adapter-increment3`, head `4e6b73cc`, run `47979439051` — `8/8: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm`. No
+`.github/workflows` file is touched (`git diff --name-only <base>..HEAD -- .github/workflows` is
+empty).
