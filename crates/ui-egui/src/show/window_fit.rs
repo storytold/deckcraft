@@ -4,8 +4,8 @@
 //! desktop app has the system keep the window in the slide's shape at every step of a resize, as a
 //! video player does (see [`super::WindowLock`] and [`SlideApp::native_window_lock`]). Where nothing
 //! can (Windows, Wayland), the window takes the slide's shape when the show starts and again once a
-//! resize ends, and gets the editor's size back when the show ends. Each presentation's window keeps
-//! its own [`WindowFit`], swapped in with the rest of the window's state.
+//! resize ends, never larger than the monitor it is on, and gets the editor's size back when the
+//! show ends.
 
 use super::SlideApp;
 use egui::Vec2;
@@ -52,6 +52,14 @@ pub(crate) fn shaped(inner: Vec2, before: Vec2, aspect: f64) -> Vec2 {
     size.max(min_size(f64::from(aspect))).round()
 }
 
+/// `size` scaled down, keeping its shape, so it fits in `room` (the monitor), but not below the
+/// smallest slide. Unknown room leaves it as it is.
+pub(crate) fn within(size: Vec2, room: Option<Vec2>, aspect: f64) -> Vec2 {
+    let Some(room) = room.filter(|r| r.x > 0.0 && r.y > 0.0) else { return size };
+    let scale = (room.x / size.x).min(room.y / size.y).min(1.0);
+    (size * scale).max(min_size(aspect)).round()
+}
+
 /// Run once per window pass, before the window's shell: fit a browsed show's window, or put the
 /// editor's window back once its show is over.
 pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
@@ -63,9 +71,9 @@ pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
         restore(app, ctx);
         return;
     };
-    let (maximized, whole) = ctx.input(|i| {
+    let (maximized, whole, room) = ctx.input(|i| {
         let v = i.viewport();
-        (v.maximized == Some(true), v.fullscreen == Some(true))
+        (v.maximized == Some(true), v.fullscreen == Some(true), v.monitor_size)
     });
     let inner = window_size(ctx);
     let now = ctx.input(|i| i.time);
@@ -100,7 +108,7 @@ pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((SETTLE - waited).clamp(0.05, SETTLE)));
         return;
     }
-    let size = shaped(inner, fit.shaped, aspect);
+    let size = within(shaped(inner, fit.shaped, aspect), room, aspect);
     resize(ctx, fit, size, now, aspect);
 }
 
@@ -139,5 +147,17 @@ mod tests {
         assert_eq!(s, Vec2::new(320.0, 180.0));
         let portrait = shaped(Vec2::new(90.0, 160.0), Vec2::new(540.0, 960.0), 9.0 / 16.0);
         assert_eq!(portrait, Vec2::new(180.0, 320.0));
+    }
+
+    #[test]
+    fn a_snapped_window_stays_inside_its_monitor() {
+        // A width drag on a tall slide asks for a window taller than the monitor.
+        let asked = shaped(Vec2::new(900.0, 700.0), Vec2::new(540.0, 700.0), 9.0 / 16.0);
+        let room = Vec2::new(1440.0, 900.0);
+        assert!(asked.y > room.y);
+        let fitted = within(asked, Some(room), 9.0 / 16.0);
+        assert!(fitted.x <= room.x && fitted.y <= room.y);
+        assert!((fitted.x / fitted.y - asked.x / asked.y).abs() < 0.01, "keeps the slide's shape");
+        assert_eq!(within(asked, None, 9.0 / 16.0), asked);
     }
 }
