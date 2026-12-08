@@ -252,7 +252,30 @@ fn neighbour(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
 /// came from, spaces and all.
 const PICTURE_EXTENSIONS: [&str; 15] = ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
 
+/// Containers Insert Video and Insert Audio take, so a clip's default alt text (its file name,
+/// `clip.mp4`) is reported the way a picture's is (#2549). The MP4 family is wider than `.mp4` and
+/// `.mov`: `content_type` types any `ftyp` file as video/mp4 unless it is `.m4a`, `.m4b` or `.mov`.
+/// The list can't name every file the commands take — bytes that probe as video pass under any
+/// extension — and the picture list has the same kind of gap (`.jfif`), which is a separate issue.
+const MEDIA_EXTENSIONS: [&str; 28] = [
+    "mp4", "m4v", "m4p", "mov", "3gp", "3g2", "f4v", "ogv", "webm", "mkv", "avi", "wmv", "asf", "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff",
+    "flac", "ogg", "oga", "opus", "wma", "mka", "weba", "caf",
+];
+
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
+    is_file_name_with(alt, file, &PICTURE_EXTENSIONS, &[&PICTURE_EXTENSIONS])
+}
+
+/// Whether a clip's alt text is its media file's name. Media shapes keep the picture rule as well,
+/// so an image file name in their alt text stays reported, and a description inside a clip's alt
+/// text may name an image as well as the clip.
+fn is_media_file_name(alt: &str, file: Option<&str>) -> bool {
+    is_file_name_with(alt, file, &MEDIA_EXTENSIONS, &[&PICTURE_EXTENSIONS, &MEDIA_EXTENSIONS])
+}
+
+/// `extensions` are the containers that may end the alt text; `mentioned` are the lists a file
+/// named inside a longer description may end in, which is wider for a clip's alt text.
+fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str], mentioned: &[&[&str]]) -> bool {
     let alt = alt.trim();
     if alt.is_empty() {
         return false;
@@ -263,24 +286,24 @@ fn is_file_name(alt: &str, file: Option<&str>) -> bool {
     let Some((stem, ext)) = alt.rsplit_once('.') else {
         return false;
     };
-    if stem.is_empty() || !PICTURE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+    if stem.is_empty() || !extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
         return false;
     }
-    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem)
+    !alt.contains(char::is_whitespace) || is_spaced_file_name(stem, mentioned)
 }
 
-/// Whether a stem that ends in a picture extension has a file name's shape rather than a
+/// Whether a stem that ends in a known file extension has a file name's shape rather than a
 /// sentence's. A path is a name even when a folder has spaces. Otherwise a stem of three words or
 /// fewer is a name, and a longer stem must have at least two name parts: digits, `_`, `-`, an
 /// internal `.`, an uppercase after the first letter, or a multi-letter all-caps word.
-fn is_spaced_file_name(stem: &str) -> bool {
+fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     // A path is a file name even when a folder has spaces; a slash inside a descriptive clause is
     // not, so the clause check still follows for non-path stems.
     if is_path_shaped(stem) {
         return true;
     }
     // A description that mentions a file inside a sentence is prose, not a file name.
-    if mentions_a_file(stem) {
+    if mentions_a_file(stem, mentioned) {
         return false;
     }
     // Clause punctuation introduces a description: "A red square, from IMG_2041.png".
@@ -308,14 +331,14 @@ fn is_path_shaped(stem: &str) -> bool {
         || !head.contains(char::is_whitespace)
 }
 
-/// Whether a word names a file inside a longer description: a picture extension follows its last
+/// Whether a word names a file inside a longer description: a known extension follows its last
 /// dot (`IMG_2041.png`). A trailing dot (`Dr.`) has no extension after it.
-fn mentions_a_file(stem: &str) -> bool {
+fn mentions_a_file(stem: &str, extension_lists: &[&[&str]]) -> bool {
     stem.split_whitespace().any(|word| {
         let Some((before, ext)) = word.rsplit_once('.') else {
             return false;
         };
-        !before.is_empty() && PICTURE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+        !before.is_empty() && extension_lists.iter().any(|list| list.iter().any(|e| ext.eq_ignore_ascii_case(e)))
     })
 }
 
@@ -333,12 +356,22 @@ fn is_name_part(word: &str) -> bool {
         || (word.len() > 1 && first.is_uppercase() && word.chars().all(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
 
-/// The name of the file a picture shape's picture came from, if it has one.
-fn picture_file<'a>(doc: &'a deckcraft_model::Presentation, sh: &deckcraft_model::Shape) -> Option<&'a str> {
+/// The name of the file a shape's picture or clip came from, if it has one.
+fn shape_file<'a>(doc: &'a deckcraft_model::Presentation, sh: &deckcraft_model::Shape) -> Option<&'a str> {
     match &sh.kind {
         deckcraft_model::ShapeKind::Picture { fill } => doc.media(fill.media).map(|m| m.name.as_str()),
+        deckcraft_model::ShapeKind::Media(clip) => doc.media(clip.media).map(|m| m.name.as_str()),
         _ => None,
     }
+}
+
+/// Whether the alt text says nothing a screen reader can use: the name of the file behind the
+/// shape. Insert Picture and Insert Video/Audio name a shape after its file (#2224); a clip's alt
+/// text is checked for media containers as well, since Insert Video/Audio uses that file name
+/// (#2549). A picture's own file name and image names stay reported by the picture rule.
+fn alt_is_file_name(doc: &deckcraft_model::Presentation, sh: &deckcraft_model::Shape) -> bool {
+    let file = shape_file(doc, sh);
+    is_file_name(&sh.descr, file) || (matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) && is_media_file_name(&sh.descr, file))
 }
 
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -358,9 +391,9 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
             );
             if sh.descr.trim().is_empty() && !sh.decorative && (needs_alt || crate::icons::is_inserted_icon(sh)) {
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Missing alternative text"}));
-            } else if needs_alt && !sh.decorative && is_file_name(&sh.descr, picture_file(&st.doc, sh)) {
-                // Insert Picture names a picture after its file, which is all a screen reader
-                // would then say (#2224).
+            } else if needs_alt && !sh.decorative && alt_is_file_name(&st.doc, sh) {
+                // Insert Picture and Insert Video/Audio name a shape after its file, which is all
+                // a screen reader would then say (#2224, #2549).
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Alternative text is a file name"}));
             }
         });
@@ -473,7 +506,7 @@ fn spelling(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let dict = dicts.entry(w.lang.clone()).or_insert_with(|| crate::spell::dictionary(&w.lang)).clone();
             let bad = match &dict {
-                Some(d) => !crate::spell::is_correct(d, &w.text),
+                Some(d) => !crate::spell::word_is_correct(d, &w),
                 None => COMMON.contains(&w.text.to_lowercase().as_str()),
             };
             if bad {
@@ -1316,5 +1349,112 @@ mod accessibility_contrast_tests {
             "the path survives the round trip: {slide}"
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "the one-word path is still reported after the round trip");
+    }
+
+    /// The file-name findings for one shape.
+    fn named(s: &mut Session, id: &Value) -> usize {
+        s.execute("review.accessibility", &json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["shape"] == *id && issue["issue"] == "Alternative text is a file name")
+            .count()
+    }
+
+    /// #2549: Insert Video and Insert Audio set the clip's alt text to its file name, the way
+    /// Insert Picture does, and a clip's alt text keeps the image names the picture rule caught.
+    #[test]
+    fn a_clip_named_after_its_file_is_reported() {
+        let mut s = Session::with_new();
+        let video = s
+            .execute(
+                "insert.video",
+                &json!({"name": "clip.mp4", "data": crate::cmd::base64_encode(include_bytes!("../../../media/tests/fixtures/clip-h264.mp4"))}),
+            )
+            .unwrap()["id"]
+            .clone();
+        let audio = s
+            .execute(
+                "insert.audio",
+                &json!({"name": "tone.wma", "data": crate::cmd::base64_encode(include_bytes!("../../../media/tests/fixtures/tone.wma"))}),
+            )
+            .unwrap()["id"]
+            .clone();
+        assert_eq!(named(&mut s, &video), 1, "a video named after its file");
+        assert_eq!(named(&mut s, &audio), 1, "an audio clip named after its file");
+
+        // A spaced media name is caught by the media rule: three words and a media container.
+        s.execute("shape.altText", &json!({"text": "Podcast Episode 12.wma", "ids": [audio]})).unwrap();
+        assert_eq!(named(&mut s, &audio), 1, "a spaced media name is reported");
+        s.execute("shape.altText", &json!({"text": "tone.wma", "ids": [audio]})).unwrap();
+
+        // A description that only mentions the file is prose, as it is for a picture.
+        s.execute("shape.altText", &json!({"text": "A clip of traffic, from clip.mp4", "ids": [video]})).unwrap();
+        assert_eq!(named(&mut s, &video), 0, "a description that mentions the file is clear");
+
+        // A description that names an image as well as the clip is prose too: the image name is a
+        // file, so the sentence is not a file name (#2549).
+        s.execute("shape.altText", &json!({"text": "A comparison of IMG_2041.png and Clip_2.mp4", "ids": [video]})).unwrap();
+        assert_eq!(named(&mut s, &video), 0, "a description that names an image and the clip is clear");
+
+        // An image file name in a clip's alt text was reported before and stays reported.
+        for text in ["diagram.png", "IMG 2041.png"] {
+            s.execute("shape.altText", &json!({"text": text, "ids": [video]})).unwrap();
+            assert_eq!(named(&mut s, &video), 1, "{text:?} in a clip's alt text is still reported");
+        }
+
+        // The MP4 family is wider than `.mp4`, `.m4a`, `.m4b` and `.mov`: Insert Video types any
+        // `ftyp` file as video/mp4, so its other container names are media file names too (#2549).
+        for text in ["clip.3g2", "clip.f4v", "clip.m4p"] {
+            s.execute("shape.altText", &json!({"text": text, "ids": [video]})).unwrap();
+            assert_eq!(named(&mut s, &video), 1, "{text:?} is a media file name");
+        }
+
+        // A media container is a clip's file name, not a picture's.
+        let picture =
+            s.execute("insert.picture", &json!({"data": crate::cmd::base64_encode(&test_png()), "name": "IMG_2041.png"})).unwrap()["id"].clone();
+        assert_eq!(named(&mut s, &picture), 1, "the picture's own file name is reported");
+        s.execute("shape.altText", &json!({"text": "clip.mp4", "ids": [picture, video]})).unwrap();
+        assert_eq!(named(&mut s, &picture), 0, "a video file name is not a picture's");
+        assert_eq!(named(&mut s, &video), 1, "the clip is still reported");
+    }
+
+    /// #2549: Insert Audio takes the `.mka` and `.weba` containers as `audio/webm`, and a spaced
+    /// media file name is still reported once the PPTX round trip has renamed the clip's media item,
+    /// so only the extension rule can find it.
+    #[test]
+    fn a_spaced_media_file_name_is_still_reported_after_a_pptx_round_trip() {
+        let mut s = Session::with_new();
+        // An embedded Matroska header, which the extension types as audio/webm.
+        let mka = vec![0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x00, 0x00, 0x00];
+        let id =
+            s.execute("insert.audio", &json!({"name": "Podcast Episode 12.mka", "data": crate::cmd::base64_encode(&mka)})).unwrap()["id"].clone();
+        assert_eq!(named(&mut s, &id), 1, "the inserted file name is reported");
+
+        s.execute("shape.altText", &json!({"text": "Podcast Episode 12.weba", "ids": [id]})).unwrap();
+        assert_eq!(named(&mut s, &id), 1, "a `.weba` name is a media file name");
+
+        s.execute("shape.altText", &json!({"text": "Podcast Episode 12.wma", "ids": [id]})).unwrap();
+        assert_eq!(file_name_issue_count(&mut s), 1, "a spaced media name is reported");
+
+        pptx_round_trip(&mut s);
+
+        let doc = s.execute("document.inspect", &json!({})).unwrap();
+        let media_names: Vec<&str> = doc["media"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+        assert!(
+            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
+            "the round trip renamed the media item, as it does a picture's: {doc}"
+        );
+        assert!(
+            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.wma")),
+            "no media item carries the alt text, so the exact-name rule cannot report it: {doc}"
+        );
+        let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
+        assert!(
+            slide["shapes"].as_array().unwrap().iter().any(|sh| sh["altText"] == "Podcast Episode 12.wma"),
+            "the alt text survives the round trip: {slide}"
+        );
+        assert_eq!(file_name_issue_count(&mut s), 1, "the spaced media name is still reported after the round trip");
     }
 }

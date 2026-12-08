@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
         cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx} → {data: base64}", has_doc, save_bytes_cmd),
-        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|deckcraft|outline|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg); gif adds frames, width, height, secondsPerSlide", has_doc, export),
+        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg); gif adds frames, width, height, secondsPerSlide", has_doc, export),
         cmd!(
             query "file.info",
             "Info",
@@ -526,6 +526,18 @@ fn same_save_format(path: &str, path_format: &str, format: &str) -> bool {
         || matches!((path_format, format), ("jpeg", "jpg") | ("jpg", "jpeg"))
 }
 
+/// Whether an explicit export format may be written under `path`. A path with no extension
+/// claims no file type, so `out --format png` keeps working. A path with one must name the same
+/// writer [`same_save_format`] allows for Save, with its `txt`/`outline` and `jpg`/`jpeg`
+/// aliases; an extension DeckCraft does not write (`.pptm`, `.odp`) never matches.
+fn export_format_matches_path(path: &str, format: &str) -> bool {
+    let has_extension = std::path::Path::new(path).extension().is_some_and(|ext| !ext.is_empty());
+    if !has_extension {
+        return true;
+    }
+    writable_format_for_path(path).is_some_and(|path_format| same_save_format(path, path_format, format))
+}
+
 /// `.txt` needs CRLF for the reference app's outline importer; every other outline target
 /// keeps LF.
 fn outline_format<'a>(path: &str, format: &'a str) -> &'a str {
@@ -678,7 +690,15 @@ fn color_at(s: &mut Session, p: &Value) -> Result<Value> {
 fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
     let format = match str_param(p, "format") {
-        Some(f) => f.to_string(),
+        Some(f) => {
+            if !export_format_matches_path(&path, f) {
+                return Err(bad(
+                    "file.export",
+                    format!("{path}: format `{f}` does not match the file type; use a matching extension or drop the extension"),
+                ));
+            }
+            f.to_string()
+        }
         None => writable_format(&path)?.to_string(),
     };
     let format = outline_format(&path, &format).to_string();
