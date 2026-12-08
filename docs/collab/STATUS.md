@@ -27,3 +27,27 @@ protocol branch (`collab/pr16`) stays the source and is not pushed.
 - **Open, not in this increment.** The lock-free `Texts` path and the recoverable copy for a
   deleted scope (guarantee 1), undo/redo, grouping/formatting/media, the scope-lock table, the
   presence transport and the host bridge. `collab/pr16` remains the source for them.
+
+## 2026-12-08 — adapter increment 2: lock-free Texts and recoverable copy
+
+- **Branch** `collab/adapter-increment1` (same base `fork/main 48e22031`, no workflow commit);
+  increment 2 is a further commit on the branch so PR #2791 stays the single click artifact.
+- **Lock-free `Texts`.** New commands `TextInsert { shape, at, text }` and `TextDelete { shape,
+  from, to }` address a whole-body character offset; the session rebases them against the journal
+  tail (insert pushes right, delete pulls left, a point in a removed range collapses to its start,
+  ties go to the earlier op). A whole-body `TextSet` in the tail makes an older offset `Stale`
+  (retryable, hint = head). The journal stores the applied base, so replay cannot shift twice.
+- **Guarantee 1.** A late text step on a deleted shape/slide stays `Dead`, moves nothing, and
+  carries `RecoveredText { shape, text }` — the typed characters — for the host to offer as a
+  copy. Nothing is applied to another object and nothing enters the journal.
+- **Determinism.** A collaborative session disables local AutoCorrect, smart quotes and
+  as-you-type lists, so one operation produces one body on every replica.
+- **Conformance** (new cases in `tests/conformance.rs`): two inserts at one caret both survive;
+  a delete based before an insert removes the intended characters; a late insert on a deleted
+  shape returns its copy and every replica stays equal; an offset edit based before a replace is
+  `Stale` with hint = head.
+- **Gate.** Still not run: the build host `agents` refuses the key and the password on
+  2026-12-08. The increment is **ungated**; CI on PR #2791 is the measurement. `.github` untouched.
+- **Open, not in this increment.** The CRDT `Texts` contract behind the offset address, run
+  formatting at an offset and table-cell text; undo/redo, scope-lock table, presence transport,
+  host bridge.
