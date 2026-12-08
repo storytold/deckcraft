@@ -1217,17 +1217,25 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
-    let bytes = craft_pptx::export(&convert::pres_to_craft(p), &DeckDefaults)?;
+    let bytes = craft_pptx::export(&craft_presentation(p), &DeckDefaults)?;
     patch_exported_slides(p, bytes)
 }
 
-/// Write a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
-/// the main part's content type.
+/// Write a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from the main
+/// part's content type.
 pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
-    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
+    let ext = ext.trim().to_ascii_lowercase();
+    let bytes = craft_pptx::export_as(&craft_presentation(p), &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
+}
+
+/// The presentation as the shared writer takes it, with a Cameo's SVG placeholder marked so the
+/// writer emits it as `asvg:svgBlip` instead of an ordinary picture.
+fn craft_presentation(p: &Presentation) -> craft_pptx::Presentation {
+    let mut craft = convert::pres_to_craft(p);
+    convert::mark_cameo_svg(p, &mut craft);
+    craft
 }
 
 #[cfg(test)]
