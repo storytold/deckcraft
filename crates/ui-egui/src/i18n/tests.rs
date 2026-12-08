@@ -67,7 +67,7 @@ fn the_language_setting_is_auto_or_an_offered_code() {
     assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
     // A code this build doesn't offer (German saved by a release, read by a build without the
     // catalogs) is kept, and the interface follows the system meanwhile.
-    for kept in ["fr", "PT-br", "zh_Hans"] {
+    for kept in ["it", "PT-br", "zh_Hans"] {
         let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
@@ -121,7 +121,14 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "de"]);
+    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    let mut expected = vec!["en", "de"];
+    for code in ["fr", "es"] {
+        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
+            expected.push(code);
+        }
+    }
+    assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -201,4 +208,51 @@ fn embedded_catalogs_parse_cleanly() {
             assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
         }
     }
+}
+
+/// The French catalogs reach the strings the UI draws: shared `common.tsv` rows, a two-line ribbon
+/// label, a placeholder status line and a regional system tag. Skipped without `CRAFT_I18N_DIR`.
+#[test]
+fn the_french_catalog_translates_core_labels() {
+    let Some(french) = Lang::from_code("fr") else {
+        eprintln!("skipped: the fr catalogs are not embedded");
+        return;
+    };
+    assert_eq!(french.name(), "Français");
+    assert_eq!(tr(french, "Insert"), "Insérer");
+    assert_eq!(tr(french, "Cancel"), "Annuler");
+    assert_eq!(tr(french, "New\nSlide"), "Nouvelle\ndiapositive");
+    assert_eq!(fmt(tr(french, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositive 1 sur 8");
+    for tag in ["fr-FR", "fr-CA", "fr_BE.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(french), "{tag}");
+    }
+    // French puts 0 in the singular, unlike English.
+    let count = |n| french.i18n().trn(french.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 élément");
+    assert_eq!(count(1), "1 élément");
+    assert_eq!(count(2), "2 éléments");
+}
+
+/// The Spanish catalogs reach the strings the UI draws: shared `common.tsv` rows, a two-line ribbon
+/// label, a placeholder status line, and the tags of Spain and Latin America. Skipped without
+/// `CRAFT_I18N_DIR`.
+#[test]
+fn the_spanish_catalog_translates_core_labels() {
+    let Some(spanish) = Lang::from_code("es") else {
+        eprintln!("skipped: the es catalogs are not embedded");
+        return;
+    };
+    assert_eq!(spanish.name(), "Español");
+    assert_eq!(tr(spanish, "Insert"), "Insertar");
+    assert_eq!(tr(spanish, "Cancel"), "Cancelar");
+    assert_eq!(tr(spanish, "New\nSlide"), "Nueva\ndiapositiva");
+    assert_eq!(fmt(tr(spanish, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositiva 1 de 8");
+    for tag in ["es-ES", "es-MX", "es-419", "es_AR.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(spanish), "{tag}");
+    }
+    // Spanish, like English and unlike French, puts 0 in the plural.
+    let count = |n| spanish.i18n().trn(spanish.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 elementos");
+    assert_eq!(count(1), "1 elemento");
+    assert_eq!(count(2), "2 elementos");
 }
