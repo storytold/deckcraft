@@ -1240,7 +1240,13 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
         }
     }
-    for (i, secs) in show.timings.clone() {
+    // A slide revisited during rehearsal has several timing entries; only the last one is
+    // meaningful, and one command per revisit would blow the 10,000-command batch limit.
+    let mut timings = std::collections::BTreeMap::new();
+    for (i, secs) in &show.timings {
+        timings.insert(*i, *secs);
+    }
+    for (i, secs) in timings {
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
@@ -1318,8 +1324,14 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             (None, None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
         };
         app.set_status(status);
-    } else {
+    } else if failed.is_empty() {
         app.set_status("Slide timings recorded.");
+    } else {
+        app.set_status(format!(
+            "Slide timings saved, but {} could not be written ({})",
+            if failed.len() == 1 { "1 part".to_string() } else { format!("{} parts", failed.len()) },
+            failed[0]
+        ));
     }
 }
 
