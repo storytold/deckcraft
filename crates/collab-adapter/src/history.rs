@@ -77,14 +77,6 @@ impl Image {
         Some(Image::Body { shape, cell, body })
     }
 
-    pub(crate) fn key(&self) -> ObjectKey {
-        match self {
-            Image::Slide { id, .. } => ObjectKey::Slide(*id),
-            Image::Shape { slide, shape, .. } => ObjectKey::Shape { slide: slide.0, shape: *shape },
-            Image::Body { shape, cell, .. } => ObjectKey::Body { shape: *shape, cell: *cell },
-        }
-    }
-
     /// Whether the document still holds exactly this image. A step's after image is the
     /// expectation an undo must meet; the before image is the expectation a redo must meet.
     pub(crate) fn matches(&self, document: &Presentation) -> bool {
@@ -191,7 +183,7 @@ impl Histories {
     }
 }
 
-fn find_slide<'a>(document: &'a Presentation, id: u32) -> Option<&'a Slide> {
+fn find_slide(document: &Presentation, id: u32) -> Option<&Slide> {
     document.slides.iter().find(|slide| slide.id.0 == id).map(|slide| slide.as_ref())
 }
 
