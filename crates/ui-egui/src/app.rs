@@ -29,7 +29,7 @@ pub(crate) use commands::GRID_SPACING_RANGE;
 pub(crate) use control::AgentInput;
 pub(crate) use files::FileOperation;
 #[cfg(test)]
-pub(crate) use files::web_image_files;
+pub(crate) use files::{clean_file_stem, web_image_files};
 pub(crate) use keys::QAT_CLAIMS;
 pub use keys::key_name;
 pub(crate) use playback::second_display;

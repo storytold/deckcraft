@@ -206,21 +206,31 @@ impl SlideApp {
         }
     }
 
-    /// The file name a save or export suggests: the presentation's title with `ext`.
-    fn suggested_name(&self, ext: &str) -> String {
-        let name = self.session.active().map(|d| d.title()).unwrap_or_else(|| "Presentation".into());
-        format!("{name}.{ext}")
+    /// The file name a save or export suggests: the presentation's title with `ext`, or the name
+    /// typed on the Save As page (`custom`, see [`clean_file_stem`]) with `ext`.
+    fn suggested_name(&self, ext: &str, custom: Option<&str>) -> String {
+        format!("{}.{ext}", self.file_stem(ext, custom))
+    }
+
+    /// The name, without extension, a save or export uses: `custom` once cleaned, else the
+    /// presentation's title (cleaned the same way, so "Plan.pdf" exports as "Plan.pdf", not "Plan.pdf.pdf").
+    fn file_stem(&self, ext: &str, custom: Option<&str>) -> String {
+        custom
+            .and_then(|c| clean_file_stem(c, ext))
+            .or_else(|| self.session.active().and_then(|d| clean_file_stem(&d.title(), ext)))
+            .unwrap_or_else(|| "Presentation".into())
     }
 
     /// Exports the active presentation as `fmt` (`pdf`, `png`, `pngAll`, `jpeg`, `jpegAll`, `pptx`,
     /// `deckcraft`, `outline`) through the installed file service. `extra` supplies export options.
     /// The presentation keeps its own file; a pending ticket returns false until it settles.
     pub fn export_as(&mut self, fmt: &str, extra: Value) -> bool {
-        succeeded(&self.export_copies(fmt, extra, None))
+        succeeded(&self.export_copies(fmt, extra, None, None))
     }
 
-    fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
-        let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
+    /// `name` is the file name typed on the Save As page, when there is one (see [`clean_file_stem`]).
+    fn export_copies(&mut self, fmt: &str, extra: Value, name: Option<&str>, instance: Option<Arc<()>>) -> SaveOutcome {
+        let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         let (ext, format, all) = match fmt {
@@ -236,11 +246,11 @@ impl SlideApp {
             "gif" => ("gif", "gif", false),
             other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
         };
-        let suggested = self.suggested_name(ext);
+        let suggested = self.suggested_name(ext, name);
         let files = match format {
             "png" | "jpeg" => {
                 let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
-                web_image_files(&doc, slide, all, &title, ext, transparent)
+                web_image_files(&doc, slide, all, &self.file_stem(ext, name), ext, transparent)
             }
             _ => {
                 let bytes = match format {
@@ -439,10 +449,11 @@ impl SlideApp {
 
     /// Ask for a new file of the active document in the requested format.
     pub fn save_as_dialog(&mut self, format: &str) {
-        let _ = self.save_as_outcome(format, None);
+        let _ = self.save_as_outcome(format, None, None);
     }
 
-    fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+    /// `name` is the file name typed on the Save As page, when there is one (see [`clean_file_stem`]).
+    fn save_as_outcome(&mut self, format: &str, name: Option<&str>, instance: Option<Arc<()>>) -> SaveOutcome {
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -450,7 +461,7 @@ impl SlideApp {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = self.suggested_name(ext);
+        let name = self.suggested_name(ext, name);
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
@@ -744,6 +755,25 @@ impl SlideApp {
     }
 }
 
+/// The file name typed on the Save As page, ready to use before `ext`: spaces at both ends and
+/// control characters are dropped, a folder separator (a name can't hold one) becomes a space, and
+/// a trailing `.ext` is cut so "Talk.pptx" doesn't save as "Talk.pptx.pptx" (`.jpeg` counts as
+/// `.jpg`, the same format). `None` when nothing is left, so the presentation's title is used
+/// instead.
+pub(crate) fn clean_file_stem(typed: &str, ext: &str) -> Option<String> {
+    let mut name: String = typed.chars().filter(|c| !c.is_control()).map(|c| if matches!(c, '/' | '\\') { ' ' } else { c }).collect();
+    name = name.trim().to_string();
+    let lower = name.to_ascii_lowercase();
+    let own: &[&str] = if ext == "jpg" { &[".jpg", ".jpeg"] } else { &[] };
+    let own_suffix = format!(".{ext}");
+    let cut = std::iter::once(own_suffix.as_str()).chain(own.iter().copied()).find(|suffix| lower.ends_with(suffix)).map(str::len);
+    if let Some(len) = cut {
+        name.truncate(name.len() - len);
+        name = name.trim().to_string();
+    }
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
+}
+
 /// Images for the browser download: the current slide, or every slide (named `<name>1.png`,
 /// `<name>2.png`... like the native export) when `all`. `transparent` leaves the slide
 /// background out (PNG only, #784).
@@ -869,13 +899,13 @@ impl SlideApp {
     }
 
     /// Save As with completion intent for this particular File view.
-    pub(crate) fn backstage_save_as(&mut self, format: &str, instance: Arc<()>) -> SaveOutcome {
-        self.save_as_outcome(format, Some(instance))
+    pub(crate) fn backstage_save_as(&mut self, format: &str, name: Option<&str>, instance: Arc<()>) -> SaveOutcome {
+        self.save_as_outcome(format, name, Some(instance))
     }
 
     /// Export with completion intent shared by every copy of this particular File view.
-    pub(crate) fn backstage_export_as(&mut self, format: &str, extra: Value, instance: Arc<()>) -> SaveOutcome {
-        self.export_copies(format, extra, Some(instance))
+    pub(crate) fn backstage_export_as(&mut self, format: &str, extra: Value, name: Option<&str>, instance: Arc<()>) -> SaveOutcome {
+        self.export_copies(format, extra, name, Some(instance))
     }
 
     fn document_save_pending(&self, uid: u64) -> bool {
@@ -1066,4 +1096,28 @@ pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static 
 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
+
+#[cfg(test)]
+mod file_stem_tests {
+    use crate::Services;
+    use deckcraft_engine::Session;
+
+    /// With no usable name typed, a title that already ends in the export's extension isn't doubled.
+    #[test]
+    fn fallback_title_does_not_double_the_extension() {
+        let mut h = crate::test_harness::harness_with(
+            Session::with_new(),
+            Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)),
+            |_| {},
+        );
+        let app = h.state_mut();
+        if let Some(d) = app.session.active_mut() {
+            d.title = "Plan.pdf".into();
+        }
+        assert_eq!(app.suggested_name("pdf", None), "Plan.pdf");
+        assert_eq!(app.suggested_name("pdf", Some("  / ")), "Plan.pdf");
+        assert_eq!(app.suggested_name("pptx", None), "Plan.pdf.pptx");
+    }
 }

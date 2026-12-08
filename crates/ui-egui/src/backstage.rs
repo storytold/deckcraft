@@ -216,6 +216,10 @@ pub struct Backstage {
     pub pdf_hidden: bool,
     /// Export › Change File Type › PNG: leave the slide background out (#784).
     pub png_transparent: bool,
+    /// Save As › File name: what the person typed, by the uid of the presentation it was typed
+    /// for, so another presentation's field follows its own title and each keeps its own name
+    /// when switched back to. Empty or unusable text also falls back to the title (#1077).
+    pub file_names: std::collections::HashMap<u64, String>,
 }
 
 impl Backstage {
@@ -242,6 +246,7 @@ impl Backstage {
             handouts_per_page: 3,
             pdf_hidden: false,
             png_transparent: false,
+            file_names: std::collections::HashMap::new(),
         }
     }
 

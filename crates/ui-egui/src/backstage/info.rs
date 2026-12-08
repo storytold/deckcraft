@@ -173,11 +173,19 @@ pub fn format_bytes(b: u64) -> String {
     }
 }
 
-/// The chosen file type enters the file coordinator with this File view's completion intent.
+/// Save As: the file name (it starts as the presentation's title, #1077), then the file type. The
+/// chosen type enters the file coordinator with this File view's completion intent and the typed name.
 pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
-    let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
-    Text::new(title).role(TypeRole::Heading).show(ui);
+    let (uid, title, path) = app.session.active().map(|doc| (doc.uid, doc.title(), doc.path.clone())).unwrap_or_default();
+    Text::new(title.clone()).role(TypeRole::Heading).show(ui);
     Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
+    let mut name = bs.file_names.get(&uid).cloned().unwrap_or_else(|| title.clone());
+    Field::new(tl!("File name")).show(ui, |ui, _| {
+        TextField::new(tl!("File name"), Bind::bound(&mut name)).show(ui);
+    });
+    if bs.file_names.get(&uid).unwrap_or(&title) != &name {
+        bs.file_names.insert(uid, name);
+    }
     let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
     Field::new(tl!("Save as type")).show(ui, |ui, _| {
         Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
@@ -194,9 +202,9 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     if Button::new(if download { "Download" } else { "Save" }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
         let format = bs.file_type;
         let result = if matches!(format, "pptx" | "deckcraft") {
-            app.backstage_save_as(format, bs.instance.clone())
+            app.backstage_save_as(format, bs.file_names.get(&uid).map(String::as_str), bs.instance.clone())
         } else {
-            app.backstage_export_as(format, json!({}), bs.instance.clone())
+            app.backstage_export_as(format, json!({}), bs.file_names.get(&uid).map(String::as_str), bs.instance.clone())
         };
         match result {
             SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,

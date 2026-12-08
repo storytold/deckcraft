@@ -699,3 +699,152 @@ fn print_slides_follow_the_settings() {
     bs.print_layout = "slides";
     assert_eq!(print_page_size(&bs, &doc), (doc.slide_size.width as f32, doc.slide_size.height as f32), "slides print slide-shaped");
 }
+
+/// Types `name` into Save As › File name, in place of what the field holds.
+fn type_file_name(h: &mut Harness<'static, SlideApp>, name: &str) {
+    h.get_by_role_and_label(Role::TextInput, "File name").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "File name").type_text(name);
+    h.run_steps(2);
+}
+
+/// The file names the scripted service was asked to save, in order.
+fn asked_names(files: &ScriptedFiles) -> Vec<String> {
+    files.requests().into_iter().filter_map(|request| request.file_name).collect()
+}
+
+/// Save As has a File name field (#1077) that starts with the presentation's title. On the desktop
+/// the Save dialog opens with what was typed, and the presentation takes that file.
+#[test]
+fn save_as_file_name_names_the_saved_file() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = harness(Session::with_new(), files.clone());
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "File name").value().as_deref(), Some(title.as_str()));
+    type_file_name(&mut h, "Quarterly review");
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec!["Quarterly review.pptx".to_string()]);
+    let saved = saved_path(&files, "pptx");
+    assert!(files.file(&saved).is_some());
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), saved.to_str());
+}
+
+/// An emptied field, or one that holds nothing usable, saves under the presentation's title.
+#[test]
+fn save_as_empty_file_name_uses_the_title() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = harness(Session::with_new(), files.clone());
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "  / ");
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec![format!("{title}.pptx")]);
+}
+
+/// In the browser the file downloads under the typed name, whatever the file type, and a typed
+/// extension that is the type's own isn't doubled.
+#[test]
+fn web_save_as_downloads_under_the_typed_name() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested().in_browser());
+    let mut h = harness(Session::with_new(), files.clone());
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "Plan.pptx");
+    page_button(&h, "Download").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec!["Plan.pptx".to_string()]);
+
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "Plan");
+    select_option(&mut h, "Save as type", "PDF (*.pdf)");
+    page_button(&h, "Download").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec!["Plan.pptx".to_string(), "Plan.pdf".to_string()]);
+}
+
+/// A page that keeps the files gets the typed name too, as a new file.
+#[test]
+fn host_save_as_uses_the_typed_name() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested().in_browser().hosted());
+    let mut h = harness(Session::new(), files.clone());
+    h.state_mut().start_for_host().unwrap();
+    let deck = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+    h.state_mut().open_from_host(Some("deck.pptx"), &deck);
+    h.run_steps(1);
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "copy");
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec!["copy.pptx".to_string()]);
+    assert!(files.requests().last().is_some_and(|request| request.save_as), "a typed name is a new file");
+}
+
+/// A name typed for one presentation is not suggested for another: the field follows the title of
+/// the presentation it is shown for, and a name typed earlier is there again when its presentation
+/// is shown again (#1077).
+#[test]
+fn save_as_file_name_belongs_to_its_presentation() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = harness(Session::with_new(), files);
+    let first = h.state().session.active().unwrap().uid;
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "Alpha");
+    let data = h.state_mut().session.execute("file.saveBytes", &json!({})).unwrap()["data"].as_str().unwrap().to_string();
+    h.state_mut().session.execute("file.openBytes", &json!({"name": "Other deck.deckcraft", "data": data})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().uid, first, "another presentation is active");
+    h.run_steps(3);
+    if h.state().backstage.is_none() {
+        h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+        h.run_steps(3);
+    }
+    let title = h.state().session.active().unwrap().title();
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, "File name").value().as_deref(),
+        Some(title.as_str()),
+        "the new presentation starts from its own title"
+    );
+}
+
+/// `.jpeg` and `.jpg` are one format: a typed `Cover.jpeg` saves as `Cover.jpg`, not `Cover.jpeg.jpg`.
+#[test]
+fn save_as_jpeg_file_name_does_not_double_the_extension() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = harness(Session::with_new(), files.clone());
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    type_file_name(&mut h, "Cover.jpeg");
+    select_option(&mut h, "Save as type", "JPEG Picture (*.jpg)");
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(asked_names(&files), vec!["Cover.jpg".to_string()]);
+}
+
+/// What is typed becomes a file stem: no folder separators or control characters, no doubled
+/// extension, and nothing left means "use the title".
+#[test]
+fn typed_file_names_are_cleaned() {
+    use crate::app::clean_file_stem;
+    assert_eq!(clean_file_stem("Talk", "pptx").as_deref(), Some("Talk"));
+    assert_eq!(clean_file_stem("  Talk.PPTX ", "pptx").as_deref(), Some("Talk"));
+    assert_eq!(clean_file_stem("Talk.pdf", "pptx").as_deref(), Some("Talk.pdf"));
+    assert_eq!(clean_file_stem("x .pptx", "pptx").as_deref(), Some("x"));
+    assert_eq!(clean_file_stem("café.PPTX", "pptx").as_deref(), Some("café"));
+    assert_eq!(clean_file_stem("Cover.jpeg", "jpg").as_deref(), Some("Cover"));
+    assert_eq!(clean_file_stem("Cover.JPG", "jpg").as_deref(), Some("Cover"));
+    assert_eq!(clean_file_stem("Cover.jpeg", "pptx").as_deref(), Some("Cover.jpeg"), "only the jpg format takes .jpeg");
+    assert_eq!(clean_file_stem("a/b\\c", "pptx").as_deref(), Some("a b c"));
+    assert_eq!(clean_file_stem("a\tb", "pptx").as_deref(), Some("ab"));
+    for nothing in ["", "   ", "/", ".", "..", ".pptx"] {
+        assert_eq!(clean_file_stem(nothing, "pptx"), None, "{nothing:?}");
+    }
+}
