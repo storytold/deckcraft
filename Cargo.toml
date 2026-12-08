@@ -58,7 +58,6 @@ unicode-linebreak = "0.1"
 # Base features are wasm-safe (`std` only). The non-wasm `clock` feature is requested
 # per-crate for targets that read the local clock (see crates/text).
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-
 # text / rendering / formats
 skrifa = "0.47"
 harfrust = "0.13"

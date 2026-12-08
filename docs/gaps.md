@@ -22,7 +22,7 @@ revision history.
 | 2 | Data loss and crashes on common paths (#60, #40, #59) | Stability | B | 6–12 | this file |
 | 3 | PPTX round trip drops media playback options (#74) | File format | B | 2–4 | [file-format-parity.md](file-format-parity.md) |
 | 4 | SVG pictures don't render (EMF/WMF do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
-| 5 | Localization: English and German only | Localization | B (4 more languages) | 45–80 | [localization-parity.md](localization-parity.md) |
+| 5 | Localization: English and German only; the Japanese catalogs (554 then 879 entries, #1119/#1125) move to craft-i18n | Localization | B (4 more languages) | 45–80 | [localization-parity.md](localization-parity.md) |
 | 6 | No printing | Feature | B | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 7 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 8 | Image paste fails on Windows (#1414); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
@@ -340,7 +340,7 @@ Detail in [localization-parity.md](localization-parity.md).
   craft-i18n catalogs and follows the system language; German covers the ribbon, menus, palette,
   status bar, File tab, dialogs and panes. PowerPoint for Mac ships 26 languages: 3–16 h per
   language plus native review. Beta needs at least Simplified Chinese, Spanish, French and Japanese
-  as well (~25–40 h).
+  as well (~25–40 h). The in-repo Japanese catalog grew to 879 entries in #1125 (menus, ribbon, status bar, command labels, Preferences and most dialog bodies; some tooltips and help text still English) and moves into craft-i18n.
 - **Hangul in the interface needs an installed Korean font** (#101). craft-fonts has no Korean face
   (Noto CJK is excluded by the asset policy), so the web build draws Korean file names, notes and
   outline text as boxes; desktop borrows Malgun Gothic, Apple SD Gothic Neo or Noto Sans CJK.

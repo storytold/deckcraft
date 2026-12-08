@@ -130,7 +130,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 fn transparency(ui: &mut Ui, alpha: f64) -> Option<Value> {
-    let result = SliderField::new(Word::plain("Transparency"), Bind::given((1.0 - alpha) * 100.0), 0.0..=100.0)
+    let result = SliderField::new(Word::plain(tl!("Transparency")), Bind::given((1.0 - alpha) * 100.0), 0.0..=100.0)
         .unit_kind(UnitKind::Percent)
         .field_decimals(super::format_shape::TRANSPARENCY_DECIMALS)
         .show(ui);
