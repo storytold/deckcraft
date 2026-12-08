@@ -59,15 +59,41 @@ change set; a look that has to travel is a formatting operation, not part of thi
 It never edits the model itself and never re-encodes a part it does not model.
 A refused set is rolled back to the `Arc<Presentation>` taken before its first operation.
 
+## Second increment (2026-12-08)
+
+On top of the first increment, still one crate and no wire byte:
+
+- **Lock-free `Texts`.** `TextInsert { shape, at, text }` and `TextDelete { shape, from, to }` are
+  commands addressed by a whole-body character offset (a paragraph break is one character, RFC
+  §4.4). The session rebases an offset against the journal entries accepted after its base:
+  insertions at or before it push it right, a deletion before it pulls it left, a point inside a
+  removed range collapses to the range's start, and ties go to the earlier operation. Two people
+  typing at one caret both keep their text, and an empty range is refused as `Invalid` instead of
+  moving to another span. A whole-body `TextSet` that arrived after the base makes an older
+  offset meaningless, so that step is `Stale` (retryable, hint = head) and the author resyncs.
+  The journal records the set as applied (`version` = the head it was rebased onto), so a replay
+  cannot move an offset twice.
+- **Recoverable copy (guarantee 1).** When a structural step removed the addressed shape or its
+  slide, a late text step is still refused as `Dead` and moves nothing, but the refusal carries
+  `RecoveredText { shape, text }` — the characters the author typed (or the whole body of a
+  `TextSet`) — so the host can offer them for pasting elsewhere. A deletion carries nothing new.
+  The typed text is never applied to another object and never enters the journal.
+- **Determinism.** A collaborative session disables local AutoCorrect, smart quotes and
+  as-you-type lists: the same typed characters must not become different text on two replicas.
+
+Rebase transform and offset helpers live in `src/texts.rs`; the CRDT/`Texts` contract still
+arrives behind this address, not as a local fork.
+
 ## The six surfaces after this increment
 
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in.
    The scope-lock table and the lock-free `crdt.*` passthrough wait for the session contract.
 2. **Presence.** Latest-wins state is in and moves no version; the host transport and the
    `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
-3. **Texts.** A whole-body `text.set` command is in. The lock-free `Texts` path, offsets and the
-   deleted-scope recoverable copy (guarantee 1) are the next increment; until then a late step on
-   a deleted object is refused deterministically as `Dead`, never applied to another object.
+3. **Texts.** Whole-body `text.set` and offset-addressed `text.insert`/`text.delete` are in with
+   a deterministic rebase and the deleted-scope recoverable copy (guarantee 1). The CRDT `Texts`
+   contract, run formatting at an offset and table-cell text are the next step; until they land
+   this address is the plug point, not a completed CRDT.
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
    inheritance stay with the engine. File identity and session identity stay separate.
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
@@ -87,18 +113,23 @@ headless against two `deckcraft-engine` replicas:
   moves nothing; the retry on the head succeeds;
 - a viewer is refused at the session (`Forbidden`) and still applies the editor's accepted set;
 - a commit `409` keeps the original etag and version; a matching etag commits;
-- presence is latest-wins and moves no version; a late text step on a deleted slide is `Dead`.
+- presence is latest-wins and moves no version; a late text step on a deleted slide is `Dead`;
+- two inserts at one caret both survive and the replicas converge; a delete re-based past an
+  earlier insert removes the characters it meant, not the new ones;
+- a late insert on a deleted shape is `Dead` with the typed text in `RecoveredText`, moves no
+  version and leaves every replica's document equal; an offset edit based before a whole-body
+  replace is `Stale` with hint = head.
 
 ## Deliberately not here
 
-Grouping, z-order, formatting, tables, charts, SmartArt, media, notes, undo/redo, the `Texts`
-engine, the scope-lock table, the presence transport, the web host bridge and snapshots. They need
-the contract surface, not a local fork; the next increments above are the order.
+Grouping, z-order, formatting, tables, charts, SmartArt, media, notes, undo/redo, the CRDT
+`Texts` engine, the scope-lock table, the presence transport, the web host bridge and snapshots.
+They need the contract surface, not a local fork; the next increments above are the order.
 
 ## Verification
 
-`cargo xtask ci` was not run: the build host `agents` refused the configured key on 2026-12-07
-(`Permission denied (publickey,password)`, both the key and the password path). The branch is
-**ungated**; this page and `STATUS.md` record that, and CI on the pull request is the next
-measurement. No `.github/workflows` file is touched (`git diff --name-only <base>..HEAD --
-.github/workflows` is empty).
+`cargo xtask ci` was not run for either increment: the build host `agents` refused the configured
+key on 2026-12-07 and again on 2026-12-08 (`~/.ssh/id_craft_build` is absent and the password path
+answers `Permission denied`). The branch is **ungated**; this page and `STATUS.md` record that, and
+CI on the pull request is the next measurement. No `.github/workflows` file is touched
+(`git diff --name-only <base>..HEAD -- .github/workflows` is empty).
