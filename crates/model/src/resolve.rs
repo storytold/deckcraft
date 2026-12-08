@@ -374,8 +374,9 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
         let from_def = run.link.is_none();
         if run.fill.is_none() && !(from_def && para.def_props.fill.is_some()) {
             let mut link_color = ColorRef::scheme(SchemeSlot::Hlink);
-            // A built-in theme may use the same colour for its hyperlink and a shape fill. An
-            // opaque run highlight covers that fill. For a translucent highlight the effective
+            // A built-in theme may use the same colour for its hyperlink and a shape fill. Other
+            // themes keep their hyperlink colour, as their author chose it. An opaque run
+            // highlight covers that fill. For a translucent highlight the effective
             // colour depends on the painted content below it, so keep the theme hyperlink colour.
             let shape_background = || {
                 let (shape_fill, ph) = fill(ctx, shape);
@@ -390,6 +391,7 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
                 _ => shape_background(),
             };
             if let Some(bg) = background
+                && crate::theme::has_builtin_accents(&ctx.master.theme.colors)
                 && bg.a == 255
                 && {
                     let color = ctx.color(&link_color, None);

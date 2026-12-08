@@ -250,6 +250,33 @@ fn linked_text_stays_readable_on_accent_filled_shapes_in_builtin_themes() {
 }
 
 #[test]
+fn other_themes_keep_their_hyperlink_colour_on_any_fill() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    // An opened deck's own theme, here under a built-in name, with a link the colour of Accent 1.
+    let mut p = Presentation::default();
+    let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+    colors.set(SchemeSlot::Accent1, Rgba::rgb(21, 96, 130));
+    colors.set(SchemeSlot::Hlink, Rgba::rgb(21, 96, 130));
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent1)), ..Default::default() };
+    let link = RunProps {
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert_eq!(resolved.fill, Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+}
+
+#[test]
 fn linked_text_uses_opaque_highlight_as_its_background() {
     use crate::text::{Action, Hyperlink};
     use deckcraft_color::Rgba;
