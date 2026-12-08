@@ -731,3 +731,203 @@ fn a_late_cell_edit_on_a_deleted_table_is_dead_with_a_copy() {
     assert_eq!((copy.shape, copy.cell, copy.text.as_str()), (shape, Some(cell), "typed"));
     assert_eq!(server.version(), 1, "the refused step moves nothing");
 }
+
+#[test]
+fn undo_reverses_an_actors_text_insert_and_redo_replays_it() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let insert = ChangeSet::new("alice:50", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    server.submit(Role::Editor.into(), insert.clone()).expect("the insert lands");
+    replica.apply_remote(insert).expect("the replica applies it");
+
+    let undone = server.undo(Role::Editor.into(), "alice").expect("alice takes her insert back");
+    assert_eq!(undone.version, 2);
+    assert_eq!(text_of(server.document().expect("document"), shape), "Hello", "the before image is back");
+    let undo_set = server.journal().last().cloned().expect("the undo is journaled");
+    assert_eq!(undo_set.origin, Origin::Undo);
+    replica.apply_remote(undo_set).expect("the replica applies the undo");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas converge on the undo");
+
+    let redone = server.redo(Role::Editor.into(), "alice").expect("alice re-applies her insert");
+    assert_eq!(redone.version, 3);
+    assert_eq!(text_of(server.document().expect("document"), shape), "AHello");
+    let redo_set = server.journal().last().cloned().expect("the redo is journaled");
+    assert_eq!(redo_set.origin, Origin::Redo);
+    replica.apply_remote(redo_set).expect("the replica applies the redo");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+}
+
+#[test]
+fn a_peer_edit_in_the_same_body_refuses_the_undo() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let alice = ChangeSet::new("alice:51", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    server.submit(Role::Editor.into(), alice).expect("alice types");
+    let bob = ChangeSet::new("bob:51", 1, "bob", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+    server.submit(Role::Editor.into(), bob).expect("bob types into the same body");
+
+    let before = json_of(server.document());
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("bob's edit is in the way");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert!(!refused.retryable, "a crossing edit is not retried automatically");
+    assert_eq!(server.version(), 2, "the refused undo moves nothing");
+    assert_eq!(json_of(server.document()), before, "bob's text is never overwritten");
+}
+
+#[test]
+fn undo_is_per_body_so_a_peer_in_another_cell_is_not_in_the_way() {
+    let document = seed_table();
+    let shape = table_key(&document);
+    let left = CellKey::new(0, 0);
+    let right = CellKey::new(0, 1);
+    let mut server = session_from(&document);
+    let alice = ChangeSet::new("alice:52", 0, "alice", vec![Op::CellInsert { shape, cell: left, at: 0, text: "L".into() }]);
+    server.submit(Role::Editor.into(), alice).expect("alice writes her cell");
+    let bob = ChangeSet::new("bob:52", 1, "bob", vec![Op::CellInsert { shape, cell: right, at: 0, text: "R".into() }]);
+    server.submit(Role::Editor.into(), bob).expect("bob writes another cell");
+
+    server.undo(Role::Editor.into(), "alice").expect("only alice's own cell is taken back");
+    let document = server.document().expect("document");
+    assert_eq!(cell_text_of(document, shape, left), "", "alice's cell is back to empty");
+    assert_eq!(cell_text_of(document, shape, right), "R", "bob's cell is untouched");
+}
+
+#[test]
+fn undo_of_a_whole_body_set_restores_the_old_text() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let replace = ChangeSet::new("alice:53", 0, "alice", vec![Op::TextSet { shape, text: "replaced".into() }]);
+    server.submit(Role::Editor.into(), replace).expect("the body is replaced");
+
+    server.undo(Role::Editor.into(), "alice").expect("the old body is back");
+    assert_eq!(text_of(server.document().expect("document"), shape), "Hello");
+    server.redo(Role::Editor.into(), "alice").expect("the replacement comes back");
+    assert_eq!(text_of(server.document().expect("document"), shape), "replaced");
+}
+
+#[test]
+fn undo_of_formatting_restores_the_exact_runs() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let format = ChangeSet::new(
+        "alice:54",
+        0,
+        "alice",
+        vec![Op::TextFormat { shape, from: 0, to: 5, format: RunFormat { bold: Some(true), ..Default::default() } }],
+    );
+    server.submit(Role::Editor.into(), format).expect("the text is bold");
+    assert_eq!(bold_text(&body_of(server.document().expect("document"), shape, None)), "Hello");
+
+    server.undo(Role::Editor.into(), "alice").expect("the formatting is taken back");
+    assert_eq!(bold_text(&body_of(server.document().expect("document"), shape, None)), "", "the whole body image is back");
+    server.redo(Role::Editor.into(), "alice").expect("the formatting is replayed");
+    assert_eq!(bold_text(&body_of(server.document().expect("document"), shape, None)), "Hello");
+}
+
+#[test]
+fn a_deleted_shape_comes_back_from_its_exact_image() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let remove = ChangeSet::new("alice:55", 0, "alice", vec![Op::ShapeDelete { shape }]);
+    server.submit(Role::Editor.into(), remove).expect("the shape is removed");
+    assert!(server.document().expect("document").slides[0].shapes.is_empty());
+
+    server.undo(Role::Editor.into(), "alice").expect("the shape is put back");
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, shape), "Hello", "its text comes back with it");
+    server.redo(Role::Editor.into(), "alice").expect("the delete is replayed");
+    assert!(server.document().expect("document").slides[0].shapes.is_empty());
+}
+
+#[test]
+fn a_slide_insert_is_undone_and_redone() {
+    let document = seed();
+    let mut server = session_from(&document);
+    let insert = ChangeSet::new("alice:56", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    server.submit(Role::Editor.into(), insert).expect("a slide is inserted");
+    assert_eq!(server.document().expect("document").slides.len(), 2);
+
+    server.undo(Role::Editor.into(), "alice").expect("the inserted slide is removed");
+    assert_eq!(server.document().expect("document").slides.len(), 1);
+    server.redo(Role::Editor.into(), "alice").expect("the slide comes back");
+    assert_eq!(server.document().expect("document").slides.len(), 2);
+}
+
+#[test]
+fn a_peer_edit_of_an_inserted_shape_refuses_the_undo() {
+    let document = seed();
+    let (slide, _) = first_slide(&document);
+    let mut server = session_from(&document);
+    let insert =
+        ChangeSet::new("alice:57", 0, "alice", vec![Op::ShapeInsert { slide, preset: "rect".into(), rect: [10.0, 10.0, 50.0, 50.0], text: None }]);
+    server.submit(Role::Editor.into(), insert).expect("a shape is inserted");
+    let inserted = {
+        let document = server.document().expect("document");
+        ShapeKey::new(document.slides[0].id, document.slides[0].shapes.last().expect("the new shape").id)
+    };
+    let bob = ChangeSet::new("bob:57", 1, "bob", vec![Op::TextSet { shape: inserted, text: "bob's".into() }]);
+    server.submit(Role::Editor.into(), bob).expect("bob types into the new shape");
+
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("bob changed the shape");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert_eq!(server.version(), 2, "nothing moves");
+}
+
+#[test]
+fn a_remote_edit_clears_the_redo_branch() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let alice = ChangeSet::new("alice:58", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    server.submit(Role::Editor.into(), alice).expect("alice types");
+    server.undo(Role::Editor.into(), "alice").expect("alice takes it back");
+    let bob = ChangeSet::new("bob:58", 2, "bob", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+    server.submit(Role::Editor.into(), bob).expect("bob edits the same body");
+
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("the branch is gone");
+    assert_eq!(refused.code, RejectCode::Invalid);
+}
+
+#[test]
+fn a_restore_cannot_arrive_as_an_edit() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let insert = ChangeSet::new("alice:59", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    server.submit(Role::Editor.into(), insert).expect("the insert lands");
+    server.undo(Role::Editor.into(), "alice").expect("the insert is taken back");
+
+    let mut forged = server.journal().last().cloned().expect("the undo set");
+    forged.id = "forged:59".into();
+    forged.origin = Origin::Edit;
+    let refused = server.submit(Role::Editor.into(), forged).expect_err("a restore is not a user edit");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 2, "the refused set moves nothing");
+}
+
+#[test]
+fn a_restarted_room_replays_undo_and_redo_sets() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let insert = ChangeSet::new("alice:60", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    server.submit(Role::Editor.into(), insert).expect("the insert lands");
+    server.undo(Role::Editor.into(), "alice").expect("the insert is taken back");
+    server.redo(Role::Editor.into(), "alice").expect("the insert is replayed");
+    let journal = server.journal().to_vec();
+
+    let mut restarted = session_from(&document);
+    for set in journal {
+        restarted.apply_remote(set).expect("the journal replays");
+    }
+    assert_eq!(json_of(server.document()), json_of(restarted.document()), "the replayed room reaches the same document");
+    assert_eq!(server.version(), restarted.version());
+    restarted.undo(Role::Editor.into(), "alice").expect("the journal rebuilds the actor's history");
+    assert_eq!(text_of(restarted.document().expect("document"), shape), "Hello");
+}

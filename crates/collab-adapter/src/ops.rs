@@ -5,6 +5,7 @@
 //! addresses one object by key. Every operation maps to a `deckcraft-engine` command in
 //! [`crate::Session::run_op`] — the adapter never edits the model itself.
 
+use deckcraft_model::{Shape, Slide, TextBody};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{Class, Scope};
@@ -21,6 +22,17 @@ pub enum Origin {
     Redo,
 }
 
+/// Which way one actor's history moves, carried by an undo or a redo change set. The target is
+/// the journal id of the edit being taken back or replayed; a replica that never saw that edit
+/// still applies the restore operations, while the room uses the id to move its own stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMove {
+    /// `true` for an undo, `false` for a redo.
+    pub undo: bool,
+    pub step: String,
+}
+
 /// One ordered set of operations, authored against `version`.
 ///
 /// `id` is the client's idempotency key: a resend after a lost answer is recognised and replayed
@@ -32,12 +44,14 @@ pub struct ChangeSet {
     pub actor: String,
     #[serde(default)]
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryMove>,
     pub ops: Vec<Op>,
 }
 
 impl ChangeSet {
     pub fn new(id: impl Into<String>, version: u64, actor: impl Into<String>, ops: Vec<Op>) -> Self {
-        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, ops }
+        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops }
     }
 
     /// A set with any structural step needs the head its author wrote against.
@@ -192,6 +206,33 @@ pub enum Op {
         to: u32,
         format: RunFormat,
     },
+    /// Undo/redo only: put a slide back at `index`, or remove it when `value` is `None`. The
+    /// payload is the whole model slide, so a delete of any content is exactly reversible; it is
+    /// never accepted with [`Origin::Edit`], only in a history move.
+    SlideRestore {
+        id: u32,
+        index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Box<Slide>>,
+    },
+    /// Undo/redo only: put one top-level shape back at `index` on `slide` (with its group, text
+    /// and formatting), or remove it when `value` is `None`.
+    ShapeRestore {
+        slide: SlideKey,
+        shape: u32,
+        index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Box<Shape>>,
+    },
+    /// Undo/redo only: put a whole text body back. `None` restores a shape whose text body did
+    /// not exist yet; a table cell always has one.
+    BodyRestore {
+        shape: ShapeKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<CellKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<TextBody>,
+    },
 }
 
 impl Op {
@@ -204,9 +245,18 @@ impl Op {
             | Op::CellSet { .. }
             | Op::CellInsert { .. }
             | Op::CellDelete { .. }
-            | Op::CellFormat { .. } => Class::Command,
+            | Op::CellFormat { .. }
+            | Op::SlideRestore { .. }
+            | Op::ShapeRestore { .. }
+            | Op::BodyRestore { .. } => Class::Command,
             _ => Class::Structural,
         }
+    }
+
+    /// A restore is the payload of an undo or redo, never a user edit: it carries an exact model
+    /// value, so it would let an edit bypass every command's validation.
+    pub fn is_restore(&self) -> bool {
+        matches!(self, Op::SlideRestore { .. } | Op::ShapeRestore { .. } | Op::BodyRestore { .. })
     }
 
     /// The object the session's lock table keys on.
@@ -223,11 +273,15 @@ impl Op {
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }
             | Op::CellFormat { shape, .. } => Scope::shape(*shape),
+            Op::SlideRestore { .. } => Scope::presentation(),
+            Op::ShapeRestore { slide, .. } => Scope::slide(*slide),
+            Op::BodyRestore { shape, .. } => Scope::shape(*shape),
         }
     }
 
     /// The text body this operation writes: a shape's own body, or one table cell's body. Two
-    /// operations edit the same body only when both this key and the cell match.
+    /// operations edit the same body only when both this key and the cell match. A restore is a
+    /// whole-object image, not an offset edit, so it names no body here.
     pub fn text_body_key(&self) -> Option<(ShapeKey, Option<CellKey>)> {
         match self {
             Op::TextSet { shape, .. } | Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } | Op::TextFormat { shape, .. } => {
