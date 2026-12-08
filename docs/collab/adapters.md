@@ -246,8 +246,10 @@ On top of the sixth, still one crate and no wire byte the host owns:
    table is in as the room's structured-command gate (`LockTable` + `Session::submit_locked`); the
    lock-free `crdt.*` passthrough is the remaining session item and waits for the shared contract.
 2. **Presence.** Latest-wins state is in and moves no version; the transport frame (`PresenceFrame`,
-   `handoff`, `merge`) is in as the data half. The socket/relay and the
-   `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
+   `handoff`, `merge`) is in as the data half. The socket and relay stay outside. The participant
+   panel and remote carets are in `crates/ui-egui/src/presence.rs` over a host-built projection of
+   `Presence` (names, roles, slide and caret geometry); the module does not depend on the adapter,
+   so the shared `craft-libs` `PresenceBar` contract can replace it.
 3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete`, run
    formatting (`textFormat`, `cellFormat`) and the `Texts` sequence behind the address are in
    with the deleted-scope recoverable copy (guarantee 1). Concurrent inserts inside a deleted or
@@ -264,6 +266,30 @@ On top of the sixth, still one crate and no wire byte the host owns:
    part of the seam (`Role::may_close`) and lands with the room.
 7. **The host bridge.** `Host` dispatches `HostFrame`s into the session and the lock table and
    frames the answers back; the socket, relay and JWT stay with the host.
+
+## The presence panel and remote carets (2026-12-08)
+
+The adapter's presence has a UI half now, in the application's UI crate rather than next to the
+session: `crates/ui-egui/src/presence.rs`. `PresenceView` is the projection the host keeps up to
+date: `LinkState` and version, the write gate, the local actor, a `Participant` row per peer
+(actor, name, role, colour, 1-based slide, focus) and `RemoteMark`s (a selected shape's four
+corners and the text caret, in slide coordinates). The host builds it from `Session::presence()`
+and `RoleGate` and passes it to `show(ui, &view)` for the `participants` task-pane contents and to
+`paint(painter, &view, to_screen)` for the canvas. The module depends only on `egui` and
+`deckcraft-geom` — not on the adapter — so the shared `craft-libs` contract can replace the
+adapter without touching the UI. It is exported but not wired into the application yet (the
+adapter is not either), so single-user mode is unchanged.
+
+- **Accessibility.** The list is `Role::List` / `Role::ListItem`; every row's accessible name is
+  the participant, their role, slide and focus (`Participant::accessible_label`). Rows are
+  keyboard-focusable, and Enter or Space returns a `FocusRequest` the host drains to show that
+  peer's slide. A viewer sees "View only: editing is disabled."; the write refusal stays in the
+  adapter.
+- **Remote carets.** `paint` draws each peer's frame, caret and name label in their colour over
+  the slide; it is a no-op while the projection is off.
+- **Tests.** `crates/ui-egui/src/presence_tests.rs` is the kittest contract: the named list and
+  rows, the view-only note, keyboard focus and Enter activation, the painted frame/caret/label in
+  the peer's colour, and no panel when the projection is off.
 
 ## Conformance (`tests/conformance.rs`)
 

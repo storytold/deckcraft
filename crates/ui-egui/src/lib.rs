@@ -59,6 +59,7 @@ pub use app::key_name;
 #[cfg(test)]
 use app::{OBJECTS_MARKER, system_clipboard_text, web_image_files};
 use canvas::preview;
+pub mod presence;
 pub use canvas::squiggles;
 pub use clock::{monotonic_secs, now_ms};
 pub use dialogs::credits;
@@ -464,6 +465,8 @@ mod huge_deck_tests;
 mod ime_tests;
 #[cfg(test)]
 mod last_color_tests;
+#[cfg(test)]
+mod presence_tests;
 #[cfg(test)]
 mod presenter_tests;
 #[cfg(test)]
