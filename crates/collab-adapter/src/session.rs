@@ -274,7 +274,7 @@ impl Session {
     }
 
     /// Restore both the document and the sequence, then apply guarantee 1 to the refused step.
-    fn fail(&mut self, mut reject: Reject, op: &Op, before: &Arc<Presentation>, before_texts: HashMap<BodyKey, Texts>) -> Result<(), Reject> {
+    fn fail(&mut self, mut reject: Reject, op: &Op, before: &Arc<Presentation>, before_texts: HashMap<BodyKey, Texts>) -> Result<Vec<Touch>, Reject> {
         if reject.code == RejectCode::Dead
             && let Some(copy) = recoverable_text(op)
         {
