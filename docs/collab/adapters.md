@@ -211,6 +211,34 @@ On top of the fifth, still one crate and no wire byte of its own:
   projection stay with the host. The shared `craft-libs` session contract replaces the lock table
   and the frame layout without changing the seam.
 
+## Seventh increment (2026-12-08)
+
+On top of the sixth, still one crate and no wire byte the host owns:
+
+- **Snapshots (`snapshot.rs`).** A [`Snapshot`] is the serialisable image of the room: the base
+  document the journal starts from, that base's version, the accepted change sets after it, the
+  version they reach and the cabinet etag. `Session::snapshot` takes it; `Session::restore`
+  rebuilds the room by replaying the journal onto the stored base through the same `apply_remote`
+  path a live replica uses, so the replicated `Texts` sequence and the per-actor undo stacks are
+  rebuilt, not trusted from bytes. A restored head that does not match the image is refused as
+  `Invalid`. `Session::compact` folds the journal into the base at the current version and re-seeds
+  the character sequence from the head; applied ids are kept so an in-flight resend stays
+  idempotent, while the per-actor history is dropped (documented loss).
+- **The sink (`snapshot.rs`).** The adapter never touches the file system. `CommitSink` is the
+  host's durable store (`load`/`save` of one current image); `save_session`/`load_session` and
+  `Snapshot::save_to`/`load_from` put the encoded bytes behind it. `SnapshotError` carries the
+  host's own error unchanged and adds only the two modes the adapter owns (encode, replay). The
+  same JSON bytes go to the cabinet, sit on disk, or feed the host bridge.
+- **The web host bridge (`host.rs`).** `Host` owns the authoritative room — a `Session` and the
+  room's `LockTable` — and is the transport seam: `receive(peer, frame, now)` dispatches a decoded
+  `HostFrame`, `welcome` answers a join with the version, the presence handoff and a replayable
+  snapshot, `acquire`/`release`/`leave` carry the lock lifecycle. A join is answered with a
+  `Welcome`; a business refusal (locked structural step, viewer write) comes back as `Rejected`
+  rather than a Rust error, so the host relays it. `HostFrame` encodes both halves to the same
+  bytes; the socket, the relay and the JWT exchange stay outside this crate.
+- **Presence stays ephemeral.** It is not in a snapshot and not replayed; the join handoff and the
+  fan-out carry the live values only.
+
 ## The six surfaces after this increment
 
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in;
@@ -228,10 +256,14 @@ On top of the fifth, still one crate and no wire byte of its own:
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
    inheritance stay with the engine. File identity and session identity stay separate.
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
-   and applies the etag compare-and-set; `Conflict` keeps the previous version. The cabinet
-   callback and the desktop "save to cabinet" command remain outside this repository.
+   and applies the etag compare-and-set; `Conflict` keeps the previous version. A snapshot carries
+   the base document, journal and etag behind a `CommitSink`, and `Session::compact` bounds the
+   journal. The cabinet callback and the desktop "save to cabinet" command remain outside this
+   repository; the sink is the seam they plug into.
 6. **Roles.** The viewer is refused at the session and still receives; the owner-only close is
    part of the seam (`Role::may_close`) and lands with the room.
+7. **The host bridge.** `Host` dispatches `HostFrame`s into the session and the lock table and
+   frames the answers back; the socket, relay and JWT stay with the host.
 
 ## Conformance (`tests/conformance.rs`)
 
@@ -273,14 +305,25 @@ headless against two `deckcraft-engine` replicas:
   the shape lock (the lock-free path);
 - a presence frame survives encode/decode, merges latest-wins and ignores a duplicate or older
   tick; a joining peer is handed the current presence and a disconnected peer is removed; presence
-  never moves the version, needs no edit permission and is not replayed from the journal.
+  never moves the version, needs no edit permission and is not replayed from the journal;
+- a snapshot round-trips through its bytes and restores to the same document, version and cabinet
+  etag; the restored room rebuilds the actor's history and undoes the same step as the live room;
+  an image whose journal reaches another version is refused as `Invalid`; the image stores and
+  loads through an in-memory `CommitSink`;
+- compaction folds the journal into the base at the current version, an edit authored against the
+  compacted head still applies and two rooms converge, and a compacted snapshot restores without a
+  journal;
+- the host bridge answers a join with the version, the presence handoff and a replayable snapshot,
+  refuses an unlocked structural step as `Locked` and applies it once the lock is taken, refuses a
+  viewer as `Forbidden` while letting it publish presence, and drops an actor's locks and presence
+  on `Leave`; a `HostFrame` round-trips through its bytes.
 
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, the socket/relay and the
-web host bridge, and snapshots. They need the contract surface, not a local fork; the next
-increments above are the order.
+fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the socket/relay and
+JWT exchange themselves (the `Host` data half is in). They need the contract surface, not a local
+fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 

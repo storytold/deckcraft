@@ -1,0 +1,166 @@
+//! The web host bridge: the transport seam on the authoritative side.
+//!
+//! The socket, the relay and the JWT exchange stay outside this crate. What a host needs from the
+//! adapter is a small, testable seam: turn a peer's inbound frame into a [`Session`] call, turn
+//! the result back into a frame, and hand a newcomer the state it needs. [`Host`] is that seam — it
+//! owns the authoritative room (a `Session` and the room's [`LockTable`]) and dispatches frames;
+//! it never reads a socket and never encodes a transport message of its own.
+//!
+//! A frame is the data half of one transport message. [`HostFrame`] carries a join, a change set, a
+//! presence batch or a leave inbound, and a welcome, an accept, a reject or a presence fan-out
+//! outbound. Both halves encode to the same JSON bytes, so the host can pass them through a relay
+//! untouched (RFC-0020 constraint 4) and a peer can decode exactly what another encoded.
+
+use serde::{Deserialize, Serialize};
+
+use crate::contract::{Reject, Role, RoleGate, Scope};
+use crate::locks::{HeldLock, LockTable};
+use crate::ops::ChangeSet;
+use crate::presence::PresenceFrame;
+use crate::session::Session;
+use crate::snapshot::Snapshot;
+
+/// Who a connection is: the actor id and the role the host resolved from the JWT. The socket is
+/// not here; the same [`Peer`] survives a reconnect so locks stay keyed on the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub actor: String,
+    pub role: Role,
+}
+
+impl Peer {
+    pub fn new(actor: impl Into<String>, role: Role) -> Self {
+        Peer { actor: actor.into(), role }
+    }
+
+    fn gate(&self) -> RoleGate {
+        RoleGate::new(self.role)
+    }
+}
+
+/// One transport message, inbound or outbound. The variants share one JSON shape so a relay can
+/// pass a frame through opaque; [`Host::receive`] accepts the inbound ones and answers with the
+/// outbound ones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HostFrame {
+    /// A peer asks to take part. Answered with [`HostFrame::Welcome`].
+    Join,
+    /// The state a joining peer starts from: the current version, the current presence and a
+    /// [`Snapshot`] image it can replay into a replica of its own.
+    Welcome { version: u64, presence: PresenceFrame, snapshot: Snapshot },
+    /// A peer's ordered change set. The room checks its lock through [`Host::receive`].
+    Submit { set: ChangeSet },
+    /// The set was accepted; `version` is the new head.
+    Accepted { version: u64, replayed: bool },
+    /// The set was refused; nothing moved.
+    Rejected { reject: Reject },
+    /// A presence batch. Inbound it is merged; outbound it is the room's current state to fan out.
+    Presence { frame: PresenceFrame },
+    /// The peer's session ends: its locks are released and its presence removed.
+    Leave,
+}
+
+impl HostFrame {
+    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+}
+
+/// The authoritative room behind the host: one [`Session`] and the room's scope locks. The host
+/// owns it, dispatches decoded frames into it and reads frames back out.
+pub struct Host {
+    session: Session,
+    locks: LockTable,
+}
+
+impl Host {
+    pub fn new(session: Session, locks: LockTable) -> Self {
+        Host { session, locks }
+    }
+
+    /// A room opened from a stored image. The journal is replayed here, so the peer sees the head
+    /// and a rebuilt `Texts`/history, not a trusted document.
+    pub fn from_snapshot(snapshot: Snapshot, locks: LockTable) -> Result<Self, Reject> {
+        Ok(Host { session: Session::restore(snapshot)?, locks })
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    pub fn locks(&self) -> &LockTable {
+        &self.locks
+    }
+
+    pub fn locks_mut(&mut self) -> &mut LockTable {
+        &mut self.locks
+    }
+
+    /// The current image of the room, for a host that checkpoints or hands it to a newcomer.
+    pub fn snapshot(&self) -> Snapshot {
+        self.session.snapshot()
+    }
+
+    /// The answer to a [`HostFrame::Join`]. It carries the current version, the presence handoff
+    /// (no journal replay, no version move) and the snapshot the peer replays into a replica.
+    pub fn welcome(&self) -> HostFrame {
+        HostFrame::Welcome { version: self.session.join(), presence: self.session.presence().handoff(), snapshot: self.session.snapshot() }
+    }
+
+    /// Dispatch one decoded inbound frame. A business refusal is a [`HostFrame::Rejected`] answer,
+    /// not a Rust error: the host relays it to the peer. An outbound-only frame is ignored, so a
+    /// caller that echoes a frame back cannot loop. `now` is the transport's logical tick, shared
+    /// with the lock table.
+    pub fn receive(&mut self, peer: &Peer, frame: HostFrame, now: u64) -> Vec<HostFrame> {
+        match frame {
+            HostFrame::Join => vec![self.welcome()],
+            HostFrame::Submit { set } => {
+                // `submit_locked` checks the role and the room's lock table; a refused set moves
+                // nothing. The two fields are borrowed disjointly, so the session can read the
+                // table it is gated by.
+                match self.session.submit_locked(peer.gate(), &self.locks, set, now) {
+                    Ok(accepted) => vec![HostFrame::Accepted { version: accepted.version, replayed: accepted.replayed }],
+                    Err(reject) => vec![HostFrame::Rejected { reject }],
+                }
+            }
+            HostFrame::Presence { frame } => {
+                self.session.presence_mut().merge(frame);
+                vec![HostFrame::Presence { frame: self.session.presence().handoff() }]
+            }
+            // A session end, not a socket close: `leave` drops every lock of the actor and its
+            // presence. A reconnect under the same identity keeps nothing stale.
+            HostFrame::Leave => {
+                self.leave(peer);
+                Vec::new()
+            }
+            // Outbound-only frames are not inputs.
+            HostFrame::Welcome { .. } | HostFrame::Accepted { .. } | HostFrame::Rejected { .. } => Vec::new(),
+        }
+    }
+
+    /// Take a scope lock for `peer`, refusing a viewer. A reconnect under the same actor refreshes.
+    pub fn acquire(&mut self, peer: &Peer, scope: Scope, now: u64) -> Result<HeldLock, Reject> {
+        self.session.acquire_lock(peer.gate(), &mut self.locks, scope, &peer.actor, now)
+    }
+
+    /// Drop one scope lock the peer holds. Returns whether it did.
+    pub fn release(&mut self, peer: &Peer, scope: &Scope) -> bool {
+        self.locks.release(scope, &peer.actor)
+    }
+
+    /// End the peer's session: release all its locks and remove its presence. A socket close is a
+    /// disconnect a reconnecting peer recovers from; `leave` is the explicit end.
+    pub fn leave(&mut self, peer: &Peer) {
+        self.locks.release_actor(&peer.actor);
+        self.session.presence_mut().remove_actor(&peer.actor);
+    }
+}
