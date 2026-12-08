@@ -3,6 +3,16 @@ use super::{
     Affine, DRAW_TABLE, Drag, Mods, Point, Rect, Result, Session, ShapeId, ShapeKind, TextSel, ToolKind, Value, Vec2, Xfrm, cmd, json, set_warp_adj,
 };
 
+/// The part of a snap offset that a Shift-constrained drag may take: all of it when no axis is
+/// constrained, otherwise only its component along that axis (0 is horizontal, 1 vertical).
+fn along_axis(snap: Vec2, axis: Option<u8>) -> Vec2 {
+    match axis {
+        Some(0) => Vec2::new(snap.x, 0.0),
+        Some(_) => Vec2::new(0.0, snap.y),
+        None => snap,
+    }
+}
+
 struct MoveDrag {
     ids: Vec<ShapeId>,
     start: Point,
@@ -201,11 +211,36 @@ impl Session {
     /// copying the whole stroke twice per event, up to [`MAX_GESTURE_POINTS`].
     fn extend_ink(&mut self, p: Point) {
         let sample = self.ink_sample(p);
-        if let Some(Drag::Ink { points }) = self.tool.drag.as_mut()
+        let mut grown = false;
+        if let Some(Drag::Ink { points, ruler, edges, .. }) = self.tool.drag.as_mut()
             && points.len() < MAX_GESTURE_POINTS
         {
             points.push(sample);
+            // The distances to the ruler's edges are kept as the stroke grows, so the whole-stroke
+            // test does not measure the stroke again on every event.
+            edges.push(points, ruler);
+            grown = true;
+        }
+        if grown {
             self.tool.ink_preview.push(sample);
+        }
+        // The live preview follows the stroke: while it can be straightened it shows the line that
+        // will be committed; when a sample leaves the edge it goes back to the raw samples once,
+        // and a freehand stroke then only grows with the samples instead of being copied again.
+        let (was_straightened, line) = match self.tool.drag.as_ref() {
+            Some(Drag::Ink { points, ruler, edges, straightened }) => {
+                (*straightened, crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges))
+            }
+            _ => (false, None),
+        };
+        let straightened_now = line.is_some();
+        if let Some(line) = line {
+            self.tool.ink_preview = line;
+        } else if was_straightened && let Some(Drag::Ink { points, .. }) = self.tool.drag.as_ref() {
+            self.tool.ink_preview = points.clone();
+        }
+        if let Some(Drag::Ink { straightened, .. }) = self.tool.drag.as_mut() {
+            *straightened = straightened_now;
         }
     }
 
@@ -223,20 +258,61 @@ impl Session {
             }
         }
         let ids_now = if duplicate { self.doc()?.selection.shapes.clone() } else { ids.clone() };
-        if mods.shift {
-            if d.x.abs() > d.y.abs() {
+        // Shift keeps the drag on one axis. Which axis is settled before any snap, so a ruler that
+        // is turned cannot carry the drag off it afterwards.
+        let axis = if mods.shift { Some(if d.x.abs() > d.y.abs() { 0 } else { 1 }) } else { None };
+        if let Some(a) = axis {
+            if a == 0 {
                 d.y = 0.0;
             } else {
                 d.x = 0.0;
             }
         }
-        // Smart guides on the moved group's bounds.
+        // A ruler edge wins over the smart guides and the grid: it is explicitly placed by the
+        // user, so an object that comes near it aligns to it. Each object meets the edge with its
+        // own outline, and the object nearest the edge decides where the whole drag goes.
         let bounds = origs.iter().map(|(_, x)| x.bounds()).reduce(|a, b| a.union(b)).unwrap_or_default();
         let moved_b = bounds + d;
-        let (snap, guides) = self.snap_rect(moved_b, &ids_now, tol * 1.5, !mods.cmd);
-        d += snap;
-        self.tool.guides = guides;
-        let origs2: Vec<(ShapeId, Xfrm)> = if duplicate { ids_now.iter().copied().zip(origs.iter().map(|o| o.1)).collect() } else { origs.clone() };
+        // Each moving shape's frame where the drag started. A duplicate's copies were just made, so
+        // their document frames are the start frames: read them by id, never pairing an id with a
+        // frame by position (the copies come back in document order).
+        let start_frames: Vec<(ShapeId, Xfrm)> = if duplicate && !moved {
+            let st = self.doc()?;
+            ids_now.iter().filter_map(|id| st.shape(*id).map(|sh| (*id, super::xfrm_of(&st.doc, &st.selection, sh)))).collect()
+        } else {
+            origs.clone()
+        };
+        let ruler_snap = if mods.cmd || !self.view.ruler.visible {
+            None
+        } else {
+            let outlines = self.ruler_outlines(&start_frames, d);
+            match axis {
+                // A Shift drag meets a turned edge along its own axis: projected onto the axis, the
+                // edge's normal correction would leave part of the gap, so solve for the contact
+                // the axis allows. A normal correction with no part along the axis is no snap.
+                Some(a) => crate::ruler::snap_outlines_along(&outlines, &self.view.ruler, tol * 1.5, usize::from(a)).or_else(|| {
+                    crate::ruler::snap_outlines(&outlines, &self.view.ruler, tol * 1.5)
+                        .map(|snap| along_axis(snap, axis))
+                        .filter(|snap| snap.x.abs() > 1e-6 || snap.y.abs() > 1e-6)
+                }),
+                None => crate::ruler::snap_outlines(&outlines, &self.view.ruler, tol * 1.5),
+            }
+        };
+        if let Some(snap) = ruler_snap {
+            // A Shift drag takes the snap along its axis; an axis-aware snap already is.
+            d += along_axis(snap, axis);
+            self.tool.guides.clear();
+        } else {
+            let (snap, mut guides) = self.snap_rect(moved_b, &ids_now, tol * 1.5, !mods.cmd);
+            // The smart guides and the grid stay on the axis as well: a Shift drag takes only the
+            // along-axis part of their pull and shows only the guides that draw it.
+            d += along_axis(snap, axis);
+            if let Some(a) = axis {
+                guides.retain(|g| g.vertical == (a == 0));
+            }
+            self.tool.guides = guides;
+        }
+        let origs2: Vec<(ShapeId, Xfrm)> = if duplicate { start_frames } else { origs.clone() };
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("move", "no slide"))?;
             for (id, o) in &origs2 {

@@ -1,0 +1,375 @@
+//! Draw ▸ Stencils ▸ Ruler on the canvas: painting the translucent scale, moving and turning it,
+//! and typing an exact angle. The geometry and the commands are in the engine
+//! (`deckcraft_engine::ruler`, `cmd::draw`); this module only turns pointer and wheel input into
+//! `draw.ruler` calls, so the state stays engine-owned and every change is one command.
+//!
+//! It never touches the text ruler or the page rulers: those sit in the canvas margins and are
+//! drawn and handled before this overlay.
+
+use craft::behavior::WheelUnit;
+use craft::behavior::canvas::CanvasView;
+use craft::ui::canvas::CanvasSpace;
+use deckcraft_engine::ToolKind;
+use deckcraft_engine::ruler::{self, RulerState};
+use deckcraft_geom::Point;
+use egui::epaint::TextShape;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
+
+use crate::SlideApp;
+use crate::theme::Tokens;
+
+/// What a press on the ruler started.
+#[derive(Clone, Copy, Debug)]
+enum Grab {
+    /// Dragging the body, from the press point and the position then.
+    Move { from: Point, x: f64, y: f64 },
+    /// Dragging the dial around, from the pointer's start bearing, the angle then, the press point
+    /// and whether the pointer moved past the click threshold (a click that did not is a request
+    /// to type the angle).
+    Turn { bearing: f64, angle: f64, at: Pos2, moved: bool },
+}
+
+/// How far the pointer must move before the dial turns: a press that stays within this distance
+/// of its start is a click, and a click on the dial types the angle.
+const TURN_THRESHOLD: f32 = 3.0;
+
+/// The typed-angle field, in egui's temporary store so it needs no application field.
+#[derive(Clone, Debug, Default)]
+struct AngleEdit {
+    text: String,
+    /// Whether the field has asked for the keyboard focus: it asks once, when it opens, so that
+    /// clicking away from it can close it.
+    focused: bool,
+}
+
+/// The temp-store key of the typed-angle field.
+fn edit_id(ui: &Ui) -> egui::Id {
+    ui.scope_id().with("stencil_ruler_angle")
+}
+
+/// The temp-store key of the degree dial: a fixed id, so the dial is the same control in every
+/// canvas and can be given the keyboard focus from anywhere.
+pub(super) const DIAL_ID: &str = "deckcraft_stencil_ruler_dial";
+
+/// The temp-store key of the degree dial.
+fn dial_id(_ui: &Ui) -> egui::Id {
+    egui::Id::unique(DIAL_ID)
+}
+
+/// The temp-store key of the active grab.
+fn grab_id(ui: &Ui) -> egui::Id {
+    ui.scope_id().with("stencil_ruler_grab")
+}
+
+/// Wheel notches left over from the last frame: a trackpad sends a few points at a time, so the
+/// fraction that did not yet reach a whole notch is carried, as the slide wheel does.
+fn wheel_id(ui: &Ui) -> egui::Id {
+    ui.scope_id().with("stencil_ruler_wheel")
+}
+
+/// A slide point on screen.
+fn to_pos(view: CanvasView, p: Point) -> Pos2 {
+    view.to_screen(p)
+}
+
+/// A unit direction and normal for the ruler's angle.
+fn axes(r: &RulerState) -> (Vec2, Vec2) {
+    let a = ruler::normalize_angle(r.angle).to_radians() as f32;
+    (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()))
+}
+
+/// The body's four corners on screen.
+fn body(r: &RulerState, view: CanvasView) -> Vec<Pos2> {
+    let (dir, nor) = axes(r);
+    let c = to_pos(view, r.center());
+    let half = (ruler::LENGTH / 2.0) as f32 * view.zoom as f32;
+    let wide = ruler::HALF_WIDTH as f32 * view.zoom as f32;
+    let (a, b) = (dir * half, nor * wide);
+    vec![c - a - b, c + a - b, c + a + b, c - a + b]
+}
+
+/// Is the pointer over the ruler body or its dial?
+pub(super) fn hit(r: &RulerState, view: CanvasView, at: Pos2) -> bool {
+    let p = view.to_doc(at);
+    ruler::contains(r, p) || ruler::on_dial(r, p)
+}
+
+/// The wheel over the ruler turns it 1° per notch around the pointer. The canvas hands its body
+/// the pass's wheel share; the ruler claims it while the pointer is over the body, so the view
+/// stays and the wheel turns the ruler instead.
+pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) {
+    let r = app.session.view.ruler;
+    if !r.visible || app.session.tool.dragging() || app.anim_preview_active() {
+        return;
+    }
+    // A menu or popup over the canvas owns the wheel, even where its frame only covers the ruler.
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return;
+    }
+    let Some(wheel) = space.wheel() else { return };
+    // Ctrl/Cmd+wheel and a pinch zoom the canvas and must not also turn the ruler.
+    if wheel.zoom != 1.0 || wheel.zooms || wheel.touch_zoom != 1.0 || wheel.touch_pan != Vec2::ZERO {
+        return;
+    }
+    let view = space.view;
+    let Some(at) = ui.input(|i| i.pointer.hover_pos()).filter(|p| view.rect.contains(*p)) else { return };
+    if !hit(&r, view, at) {
+        return;
+    }
+    // Claim the whole share: the wheel belongs to the ruler while the pointer is over it.
+    if !space.claim_wheel(ui.ctx(), wheel.scroll) {
+        return;
+    }
+    // Read notches, not points: one notch is one degree, and a trackpad sends a fraction of a
+    // notch per frame, so the remainder is kept for the next frame.
+    let notches = match wheel.unit {
+        WheelUnit::Line => f64::from(wheel.lines.y),
+        // A point-unit wheel reports about 50 points for one notch.
+        WheelUnit::Point => f64::from(wheel.scroll.y) / 50.0,
+        WheelUnit::Page => f64::from(wheel.scroll.y) * 5.0 / f64::from(view.rect.height().max(1.0)),
+        _ => 0.0,
+    };
+    if !notches.is_finite() {
+        return;
+    }
+    let mut carried: f64 = ui.data_mut(|d| d.get_temp(wheel_id(ui)).unwrap_or(0.0));
+    // A change of direction drops what was left, so reversing turns immediately.
+    if carried * notches < 0.0 {
+        carried = 0.0;
+    }
+    carried += notches;
+    // Whole notches only: a slow trackpad flick should not jitter the angle.
+    let steps = carried.trunc().clamp(-90.0, 90.0);
+    carried = if steps.abs() >= 90.0 { 0.0 } else { carried - steps };
+    ui.data_mut(|d| d.insert_temp(wheel_id(ui), carried));
+    if steps != 0.0 {
+        let turned = ruler::rotate_about(&r, view.to_doc(at), -steps);
+        let _ = app.run("draw.ruler", serde_json::json!({"x": turned.x, "y": turned.y, "angle": turned.angle}));
+    }
+}
+
+/// Paint the ruler and handle presses and drags on it. Returns `true` when it owns the pointer
+/// this frame (the slide must not also receive the press). `canvas_press` is whether the canvas's
+/// background part owns this pass's press: a scrollbar, a popup or another canvas control that
+/// took the press keeps it, and only a press the canvas itself owns starts a ruler grab.
+pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canvas_press: bool) -> bool {
+    let r = app.session.view.ruler;
+    if !r.visible {
+        ui.data_mut(|d| d.remove_temp::<Option<Grab>>(grab_id(ui)));
+        ui.data_mut(|d| d.remove_temp::<AngleEdit>(edit_id(ui)));
+        ui.data_mut(|d| d.remove_temp::<f64>(wheel_id(ui)));
+        return false;
+    }
+    let view = space.view;
+    let avail = view.rect;
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(avail));
+    paint(&painter, view, &r, &t, app.session.prefs.units);
+    let dial_rect = Rect::from_center_size(
+        to_pos(view, r.center()),
+        vec2(2.0 * ruler::DIAL as f32 * view.zoom as f32, 2.0 * ruler::DIAL as f32 * view.zoom as f32),
+    );
+    // The degree dial is a control: it takes the keyboard focus, says what it is, and the
+    // keyboard opens the angle editor just as a click on it does.
+    let dial = ui.interact(dial_rect, dial_id(ui), Sense::click());
+    dial.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Ruler angle"));
+        info.value = Some(r.angle);
+        info
+    });
+    if ui.data_mut(|d| d.get_temp::<AngleEdit>(edit_id(ui))).is_some() {
+        return angle_editor(app, ui, &dial_rect);
+    }
+    if app.session.tool.dragging() || app.anim_preview_active() {
+        return false;
+    }
+    let (pressed, down, released, at) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos()));
+    let over_canvas = at.is_some_and(|p| avail.contains(p));
+    let mut grab: Option<Grab> = ui.data_mut(|d| d.get_temp::<Option<Grab>>(grab_id(ui))).flatten();
+    let mut consumed = false;
+    // With a pen, the ruler is a drawing guide: the stroke starts on the slide even over the body.
+    // A grab that is still open is dropped first, and the release that ends it stays the ruler's,
+    // so the slide does not see a click where the ruler was.
+    if matches!(app.session.tool.kind, ToolKind::Ink { .. }) {
+        consumed = released && grab.is_some();
+        grab = None;
+        ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
+        return consumed;
+    }
+    if pressed
+        && canvas_press
+        && over_canvas
+        && let Some(at) = at
+        && hit(&r, view, at)
+    {
+        let slide = view.to_doc(at);
+        grab = Some(if ruler::on_dial(&r, slide) {
+            let bearing = atan2_deg(r.center(), slide);
+            Grab::Turn { bearing, angle: r.angle, at, moved: false }
+        } else {
+            Grab::Move { from: slide, x: r.x, y: r.y }
+        });
+        consumed = true;
+        ui.ctx().request_repaint();
+    }
+    if down && let (Some(g), Some(at)) = (grab, at) {
+        let slide = view.to_doc(at);
+        consumed = true;
+        match g {
+            Grab::Move { from, x, y } => {
+                let d = slide - from;
+                let _ = app.run("draw.ruler", serde_json::json!({"x": x + d.x, "y": y + d.y}));
+            }
+            Grab::Turn { bearing, angle, at: press, moved } => {
+                // The dial turns only once the pointer has moved away from the press: a press
+                // that stayed put is a click, and a click types the angle.
+                let moved = moved || (at - press).length() > TURN_THRESHOLD;
+                if moved {
+                    let turn = atan2_deg(r.center(), slide) - bearing;
+                    let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(angle + turn)}));
+                }
+                grab = Some(Grab::Turn { bearing, angle, at: press, moved });
+            }
+        }
+    }
+    if released {
+        if let Some(Grab::Turn { moved: false, .. }) = grab
+            && let Some(at) = at
+            && ruler::on_dial(&r, view.to_doc(at))
+        {
+            // A click on the degree readout types an exact angle; the field starts empty so the
+            // typed number replaces the angle the dial already shows.
+            ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
+            ui.ctx().request_repaint();
+            consumed = true;
+        }
+        // The release that ends a ruler grab is the ruler's too: the slide must not see it as a
+        // click or a double-click on the text under the body.
+        consumed |= grab.is_some();
+        grab = None;
+    }
+    // The dial with the keyboard focus opens the angle editor, like a click on it does.
+    if ui.memory(|m| m.has_focus(dial_id(ui))) && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
+        ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
+        ui.ctx().request_repaint();
+        consumed = true;
+    }
+    ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
+    // While a ruler grab is active every frame is the ruler's, motion or not: the slide's tool
+    // must not start its own drag halfway through the gesture.
+    consumed || grab.is_some()
+}
+
+fn atan2_deg(from: Point, to: Point) -> f64 {
+    (to.y - from.y).atan2(to.x - from.x) * 180.0 / std::f64::consts::PI
+}
+
+/// The degree field on the dial: Return commits, Escape cancels, clicking away commits.
+fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
+    let Some(mut ed) = ui.data_mut(|d| d.get_temp::<AngleEdit>(edit_id(ui))) else { return true };
+    let field = Rect::from_center_size(dial.center(), vec2(78.0, 22.0));
+    let resp = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut ed.text)
+            .align(egui::Align2::CENTER_CENTER)
+            .font(egui::FontId::proportional(12.0))
+            .margin(vec2(3.0, 2.0))
+            .hint_text("0-360"),
+    );
+    if !resp.has_focus() && !ed.focused {
+        // The field asks for the keyboard focus until it has it, and then stops: asking again on
+        // every frame would take the focus back from wherever the user clicked.
+        resp.request_focus();
+    }
+    ed.focused = resp.has_focus() || ed.focused;
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && (resp.has_focus() || resp.lost_focus());
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.ctx().memory_mut(|m| m.stop_text_input());
+        ui.data_mut(|d| d.remove_temp::<AngleEdit>(edit_id(ui)));
+        return true;
+    }
+    if enter || resp.lost_focus() {
+        if let Some(v) = ed.text.trim().trim_end_matches(['°', ' ']).trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
+            let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(v)}));
+        }
+        ui.data_mut(|d| d.remove_temp::<AngleEdit>(edit_id(ui)));
+        return true;
+    }
+    ui.data_mut(|d| d.insert_temp(edit_id(ui), ed));
+    true
+}
+
+/// The degree readout's background and its text: the theme's own colours, so the angle stays
+/// readable in the dark theme as well as in the light one.
+pub(super) fn dial_colours(t: &Tokens) -> (Color32, Color32) {
+    (t.card, t.text)
+}
+
+/// The ruler body, its scale and the degree dial.
+fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: deckcraft_geom::Unit) {
+    let quad = body(r, view);
+    let shadow: Vec<Pos2> = quad.iter().map(|q| *q + vec2(1.5, 2.5)).collect();
+    p.add(egui::Shape::convex_polygon(shadow, Color32::from_rgba_unmultiplied(0, 0, 0, 30), Stroke::NONE));
+    let body_fill = Color32::from_rgba_unmultiplied(150, 150, 150, 64);
+    p.add(egui::Shape::convex_polygon(quad, body_fill, Stroke::new(1.0, t.text_faint)));
+    let (dir, nor) = axes(r);
+    let half = (ruler::LENGTH / 2.0) as f32;
+    let edge = ruler::HALF_WIDTH as f32;
+    let scale = view.zoom as f32;
+    let c = to_pos(view, r.center());
+    // The deck's unit sets the scale: quarter inches or half centimetres between minor ticks.
+    let (step, sub) = super::rulers::tick_steps(unit);
+    let major = step as f32;
+    let minor = (step / f64::from(sub.max(1))) as f32;
+    // Ticks and numbers are both counted from the left end, as on a ruler, so each long tick sits
+    // under its number and neither runs past the ends of the body.
+    let left = c - dir * half * scale;
+    let n = (ruler::LENGTH as f32 / minor).floor() as i32;
+    for i in 0..=n {
+        let at = i as f32 * minor;
+        let q = left + dir * at * scale;
+        let fraction = (at / major).fract().abs();
+        let is_major = fraction < 0.01 || 1.0 - fraction < 0.01;
+        let len = if is_major { 11.0 } else { 5.5 };
+        // Both edges, ticks pointing into the body.
+        p.line_segment([q - nor * edge * scale, q - nor * (edge - len) * scale], Stroke::new(1.0, t.text_faint));
+        p.line_segment([q + nor * edge * scale, q + nor * (edge - len) * scale], Stroke::new(1.0, t.text_faint));
+    }
+    // A number at each major step on both edges, counted from the left end as on a ruler.
+    let a = text_angle(r);
+    for v in 0..=(ruler::LENGTH as f32 / major).floor() as i32 {
+        let q = left + dir * (v as f32 * major) * scale;
+        let label = format!("{v}");
+        for side in [1.0, -1.0] {
+            let at = q + nor * (side * 8.0) * scale;
+            let galley = p.layout_no_wrap(label.clone(), FontId::proportional(9.0), t.text_dim);
+            p.add(TextShape::new(at, galley, t.text_dim).with_angle(a));
+        }
+    }
+    // The degree dial: the rotation grip and the readout.
+    let rad = ruler::DIAL as f32 * view.zoom as f32;
+    p.circle_filled(c + vec2(1.0, 1.5), rad, Color32::from_rgba_unmultiplied(0, 0, 0, 30));
+    // The readout is drawn in the theme's own colours, so the angle stays readable in the dark
+    // theme as well as in the light one.
+    let (dial_bg, dial_fg) = dial_colours(t);
+    p.circle(c, rad, dial_bg, Stroke::new(1.0, t.text_faint));
+    let red = Color32::from_rgb(0xC0, 0x39, 0x2B);
+    for k in 0..12 {
+        let ang = (k as f32) / 12.0 * std::f32::consts::TAU;
+        let d = vec2(ang.cos(), ang.sin());
+        if k % 3 == 0 {
+            p.line_segment([c + d * (rad - 0.5), c + d * (rad - 4.0)], Stroke::new(1.4, red));
+        }
+    }
+    p.text(c, Align2::CENTER_CENTER, format!("{:.0}", r.angle), FontId::proportional(12.0), dial_fg);
+}
+
+/// Text along the ruler but never upside down, so both edges read.
+fn text_angle(r: &RulerState) -> f32 {
+    let mut a = ruler::normalize_angle(r.angle) as f32;
+    if a > 90.0 && a <= 270.0 {
+        a += 180.0;
+    }
+    a.to_radians()
+}

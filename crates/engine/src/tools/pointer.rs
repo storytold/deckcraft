@@ -292,7 +292,11 @@ impl Session {
                     return self.erase_at(p, tol);
                 }
                 let sample = self.ink_sample(p);
-                self.tool.drag = Some(Drag::Ink { points: vec![sample] });
+                // The ruler as it is now is the ruler this stroke is drawn against: the preview
+                // and the committed stroke follow it, so the line shown is the line drawn.
+                let ruler = self.view.ruler;
+                let edges = crate::ruler::EdgeDistances::measure(&[sample], &ruler);
+                self.tool.drag = Some(Drag::Ink { points: vec![sample], ruler, edges, straightened: false });
                 self.tool.ink_preview = vec![sample];
                 return Ok(Value::Null);
             }
@@ -575,11 +579,12 @@ impl Session {
                 self.tool.drag = Some(Drag::Freeform { mode, points, pressed: false });
                 return Ok(Value::Null);
             }
-            Some(Drag::Ink { points }) => {
+            Some(Drag::Ink { points, ruler, .. }) => {
                 self.tool.ink_preview.clear();
-                if points.len() > 1 {
+                let line = self.ink_stroke(&points, &ruler);
+                if line.len() > 1 {
                     self.begin("Ink");
-                    out = self.add_ink(points)?;
+                    out = self.add_ink(line)?;
                 }
             }
             Some(Drag::Resize { origs, .. }) => {
