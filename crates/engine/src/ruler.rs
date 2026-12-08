@@ -251,8 +251,9 @@ pub fn rotate_about(r: &RulerState, pivot: Point, degrees: f64) -> RulerState {
 
 /// A stroke straightened along the nearest ruler edge, when the ruler is on and the whole stroke
 /// runs within `tol` of one edge of the body (not of its extended line). The straight line keeps
-/// the stroke's along-edge extent (the projection of its first and last points) and each end's
-/// pressure; colour and width are the tool's and are not part of this function.
+/// the stroke's along-edge extent (from the sample that reached least along the edge to the one
+/// that reached most) and each end's pressure; colour and width are the tool's and are not part of
+/// this function.
 pub fn straighten(points: &[(f64, f64, f32)], r: &RulerState, tol: f64) -> Option<Vec<(f64, f64, f32)>> {
     // A hidden ruler or a single sample straightens nothing: there is nothing to measure.
     if !r.visible || points.len() < 2 {
@@ -277,20 +278,67 @@ pub fn straighten_with(points: &[(f64, f64, f32)], r: &RulerState, tol: f64, mea
         return None;
     }
     let e = edges(r).get(i).copied()?;
-    let (first, last) = (points.first()?, points.last()?);
-    let a = e.project(Point::new(first.0, first.1));
-    let b = e.project(Point::new(last.0, last.1));
+    // The line keeps the stroke's whole extent along the edge: a stroke that runs out and back
+    // ends where it reached, not where its last sample landed, and each end keeps the pressure of
+    // the sample that reached it.
+    let mut start = points.first()?;
+    let mut end = points.first()?;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in points {
+        let at = (e.project(Point::new(p.0, p.1)) - e.from).dot(e.dir);
+        if at < lo {
+            lo = at;
+            start = p;
+        }
+        if at > hi {
+            hi = at;
+            end = p;
+        }
+    }
+    let a = e.project(Point::new(start.0, start.1));
+    let b = e.project(Point::new(end.0, end.1));
     // A stroke that lands on one spot has no line to draw.
     if (b - a).hypot() < 0.5 {
         return None;
     }
-    Some(vec![(a.x, a.y, first.2), (b.x, b.y, last.2)])
+    Some(vec![(a.x, a.y, start.2), (b.x, b.y, end.2)])
 }
 
 /// The smallest along-axis movement among several outlines, as [`snap_outlines`] takes the
 /// smallest gap: the shape nearest a ruler edge decides where the whole selection goes.
 pub fn snap_outlines_along(outlines: &[Vec<Point>], r: &RulerState, tol: f64, axis: usize) -> Option<Vec2> {
     outlines.iter().filter_map(|p| snap_points_along(p, r, tol, axis)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
+}
+
+/// Whether the side of `points` that faces the ruler's edge reaches the body's extent along it
+/// once the outline has been moved by `shift`: a vertex of that side inside the extent, or a
+/// segment of that side running over it.
+///
+/// The vertices alone are not enough. A U-shaped outline whose two tips sit past both ends of the
+/// body has a span that crosses the ruler although nothing of it lands on the edge after the move,
+/// so a tip-by-tip span would accept a contact that does not exist. Only the outline's own
+/// segments count, which is why `crate::tools::geometry` keeps them apart by subpath.
+fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, shift: f64) -> bool {
+    let mut previous: Option<(bool, f64)> = None;
+    for p in points {
+        let v = Vec2::new(p.x, p.y);
+        let facing = (v.dot(e.normal) - contact).abs() <= 1e-6;
+        let a = v.dot(e.dir) + shift;
+        if facing && a >= lo - 1e-6 && a <= hi + 1e-6 {
+            return true;
+        }
+        if let Some((was_facing, was)) = previous
+            && was_facing
+            && facing
+            && was.min(a) <= hi + 1e-6
+            && was.max(a) >= lo - 1e-6
+        {
+            return true;
+        }
+        previous = Some((facing, a));
+    }
+    false
 }
 
 /// Snap along a constrained drag axis (`axis` 0 is horizontal, 1 vertical): the translation
@@ -309,29 +357,18 @@ fn snap_points_along(points: &[Point], r: &RulerState, tol: f64, axis: usize) ->
     let mut best: Option<(f64, Vec2)> = None;
     for edge in edges(r) {
         let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        // The point that would meet the line, with its offset and its place along the edge.
-        let mut nearest_high: Option<(f64, f64)> = None;
-        let mut nearest_low: Option<(f64, f64)> = None;
         for p in points {
-            let v = Vec2::new(p.x, p.y);
-            let a = v.dot(edge.dir);
-            let o = v.dot(edge.normal);
+            let o = Vec2::new(p.x, p.y).dot(edge.normal);
             off_lo = off_lo.min(o);
             off_hi = off_hi.max(o);
-            if nearest_high.is_none_or(|(best, _)| o > best) {
-                nearest_high = Some((o, a));
-            }
-            if nearest_low.is_none_or(|(best, _)| o < best) {
-                nearest_low = Some((o, a));
-            }
         }
         let (lo, hi) = (Vec2::new(edge.from.x, edge.from.y).dot(edge.dir), Vec2::new(edge.to.x, edge.to.y).dot(edge.dir));
         let line = Vec2::new(edge.from.x, edge.from.y).dot(edge.normal);
         // An outline the line runs through is already aligned.
-        let (gap, contact, above) = if off_hi <= line {
-            (line - off_hi, nearest_high, true)
+        let (gap, side, above) = if off_hi <= line {
+            (line - off_hi, off_hi, true)
         } else if off_lo >= line {
-            (off_lo - line, nearest_low, false)
+            (off_lo - line, off_lo, false)
         } else {
             continue;
         };
@@ -348,12 +385,11 @@ fn snap_points_along(points: &[Point], r: &RulerState, tol: f64, axis: usize) ->
         if !t.is_finite() || t.abs() > tol {
             continue;
         }
-        // The point that meets the line must still lie on the body's edge, not past its end.
-        if let Some((_, at)) = contact {
-            let at = at + t * along.dot(edge.dir);
-            if at < lo - 1e-6 || at > hi + 1e-6 {
-                continue;
-            }
+        // The side that meets the line has to run over the body's own edge after the correction,
+        // not only the point that was nearest it: a side whose ends lie past both ends of the body
+        // still aligns what it runs over, while a side that only spans the ruler does not.
+        if !side_reaches(points, &edge, side, lo, hi, t * along.dot(edge.dir)) {
+            continue;
         }
         if best.is_none_or(|(b, _)| t.abs() < b) {
             best = Some((t.abs(), along * t));
@@ -408,19 +444,9 @@ fn snap_points(points: &[Point], r: &RulerState, tol: f64) -> Option<(f64, Vec2)
         if gap <= 1e-6 || gap > tol {
             continue;
         }
-        // The contact must land on the body's own edge, not on its extended line: the side that
-        // faces the edge has to reach the body's extent along it.
-        let (mut side_lo, mut side_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in points {
-            let v = Vec2::new(p.x, p.y);
-            if (v.dot(e.normal) - contact).abs() > 1e-6 {
-                continue;
-            }
-            let a = v.dot(e.dir);
-            side_lo = side_lo.min(a);
-            side_hi = side_hi.max(a);
-        }
-        if side_hi < lo - 1e-6 || side_lo > hi + 1e-6 {
+        // The contact must land on the body's own edge, not on its extended line: a vertex of the
+        // side that faces the edge inside the extent, or a segment of that side running over it.
+        if !side_reaches(points, &e, contact, lo, hi, 0.0) {
             continue;
         }
         if best.is_none_or(|(bd, _)| gap < bd) {
@@ -713,9 +739,67 @@ mod tests {
         assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &moved).nearest());
     }
 
+    /// A stroke that runs out and back keeps the whole span it reached along the edge.
+    #[test]
+    fn a_stroke_that_runs_out_and_back_keeps_its_extent() {
+        let r = ruler(300.0, 200.0, 0.0);
+        let edge_y = 200.0 - HALF_WIDTH;
+        // Out to x=340 and back to x=250, every sample within the snap band of the top edge.
+        let stroke = [(220.0, edge_y - 2.0, 0.4), (340.0, edge_y - 3.0, 0.6), (250.0, edge_y - 1.0, 0.9)];
+        let line = straighten(&stroke, &r, SNAP).expect("snapped");
+        assert!((line[0].0 - 220.0).abs() < 1e-6 && (line[1].0 - 340.0).abs() < 1e-6, "the whole extent is kept: {line:?}");
+        assert!(
+            (line[0].2 - 0.4).abs() < 1e-6 && (line[1].2 - 0.6).abs() < 1e-6,
+            "each end keeps the pressure of the sample that reached it: {line:?}"
+        );
+    }
+
+    /// A U whose tips lie past both ends of the body never touches the edge, so it does not snap.
+    #[test]
+    fn a_u_shaped_outline_that_never_touches_the_edge_does_not_snap() {
+        let r = ruler(0.0, 0.0, 0.0);
+        let top = -HALF_WIDTH;
+        // The two tips are 3 pt above the edge but past its ends (the body runs -480..480); the
+        // bridge between them is far above, so nothing of the outline lands on the edge.
+        let u = [Point::new(500.0, top - 3.0), Point::new(470.0, top - 60.0), Point::new(-470.0, top - 60.0), Point::new(-500.0, top - 3.0)];
+        assert!(snap_outline(&u, &r, SNAP).is_none(), "nothing of it touches the edge");
+        // The same outline with a tip inside the body does snap: that tip lands on the edge.
+        let mut inside = u;
+        inside[0] = Point::new(470.0, top - 3.0);
+        assert!(snap_outline(&inside, &r, SNAP).is_some(), "a tip inside the extent touches it");
+    }
+
+    /// A Shift drag takes the side that runs over the edge even when both of its ends lie past the
+    /// body's ends.
+    #[test]
+    fn a_shift_snap_takes_the_side_that_runs_over_the_edge() {
+        let r = ruler(0.0, 0.0, 45.0);
+        let [edge, _] = edges(&r);
+        let at = |p: Point| Vec2::new(p.x, p.y);
+        let lo = at(edge.from).dot(edge.dir);
+        let hi = at(edge.to).dot(edge.dir);
+        let line = at(edge.from).dot(edge.normal);
+        let corner = |along: f64, off: f64| {
+            let v = edge.dir * along + edge.normal * off;
+            Point::new(v.x, v.y)
+        };
+        // A rectangle whose side runs past both ends of the body, 3 pt short of the edge: the side
+        // aligns what it runs over, though neither of its corners lands on the body.
+        let side = [corner(-500.0, line - 3.0), corner(500.0, line - 3.0), corner(500.0, line - 43.0), corner(-500.0, line - 43.0)];
+        // Neither end of that side lands on the body: it runs from past one end to past the other.
+        assert!(at(side[0]).dot(edge.dir) < lo && at(side[1]).dot(edge.dir) > hi, "both ends are past the body: {lo}..{hi}");
+        let (gap, move_by) = snap_points_along(&side, &r, SNAP, 0).expect("the side runs over the edge");
+        assert!(gap < SNAP, "{gap}");
+        assert!(move_by.y.abs() < 1e-9, "the movement stays on the axis: {move_by:?}");
+        // The same side entirely past the end of the body aligns nothing.
+        let past = [corner(500.0, line - 3.0), corner(520.0, line - 3.0), corner(520.0, line - 43.0), corner(500.0, line - 43.0)];
+        assert!(snap_points_along(&past, &r, SNAP, 0).is_none(), "past the end of the body there is no edge");
+    }
+
     #[test]
     fn hostile_state_is_bounded() {
-        let r = RulerState { visible: true, x: f64::INFINITY, y: -f64::INFINITY, angle: f64::NAN, manipulate: true, placed: true };
+        let r =
+            RulerState { visible: true, x: f64::INFINITY, y: -f64::INFINITY, angle: f64::NAN, manipulate: true, placed: true, ..Default::default() };
         let s = r.sanitized();
         assert_eq!((s.x, s.y, s.angle), (0.0, 0.0, 0.0));
         let s = RulerState { visible: true, x: 1e300, y: -1e300, angle: 1e300, ..Default::default() }.sanitized();

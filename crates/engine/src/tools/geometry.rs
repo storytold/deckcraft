@@ -216,33 +216,43 @@ impl Session {
     /// current offset: a shape drawn by its geometry aligns on its own outline (so a turned or
     /// non-rectangular shape meets the edge with the part the user sees), while the items whose
     /// content is their frame — pictures, icons, text boxes, tables, charts, media, groups and ink
-    /// — align on the box.
+    /// — align on the box. The outline's subpaths come as separate entries: the segments of one
+    /// path do not run to the start of the next, so a contact is only a contact along its own path.
     pub(super) fn ruler_outlines(&self, ids: &[(ShapeId, Xfrm)], d: Vec2) -> Vec<Vec<Point>> {
         let Some(st) = self.active() else { return vec![] };
         let mut out = Vec::new();
         for (id, x) in ids {
             let Some(sh) = st.shape(*id) else { continue };
             let aff = x.affine();
-            let mut points: Vec<Point> = vec![];
+            let mut subpaths: Vec<Vec<Point>> = Vec::new();
             if box_is_the_edge(sh) {
                 // The frame's corners in the shape's own space: the affine below places them in
                 // the slide, so the frame's position must not be in them as well.
-                for p in [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h)] {
-                    points.push(aff * p);
-                }
+                let points = [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h)].map(|p| aff * p);
+                subpaths.push(points.to_vec());
             } else {
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
+                let mut points: Vec<Point> = Vec::new();
                 deckcraft_geom::preset_flatten(&geo.outline(), &mut |el| match el {
-                    deckcraft_geom::PathEl::MoveTo(p) | deckcraft_geom::PathEl::LineTo(p) => points.push(aff * p),
+                    deckcraft_geom::PathEl::MoveTo(p) => {
+                        if !points.is_empty() {
+                            subpaths.push(std::mem::take(&mut points));
+                        }
+                        points.push(aff * p);
+                    }
+                    deckcraft_geom::PathEl::LineTo(p) => points.push(aff * p),
                     _ => {}
                 });
+                if !points.is_empty() {
+                    subpaths.push(points);
+                }
             }
-            for p in &mut points {
-                *p = Point::new(p.x + d.x, p.y + d.y);
+            for subpath in &mut subpaths {
+                for p in subpath.iter_mut() {
+                    *p = Point::new(p.x + d.x, p.y + d.y);
+                }
             }
-            if !points.is_empty() {
-                out.push(points);
-            }
+            out.append(&mut subpaths);
         }
         out
     }
