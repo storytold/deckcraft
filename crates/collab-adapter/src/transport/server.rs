@@ -4,9 +4,15 @@
 //! the join state; `receive` dispatches one framed [`HostFrame`] and says which clients the
 //! answers go to. A relay loop is then "decode, call, encode, write" over the same bytes a
 //! browser and a desktop both speak.
+//!
+//! The identity the authenticator resolved is binding. A change set must carry the peer's own
+//! actor, and a presence publish is filtered to it, so a token for one account cannot speak for
+//! another. A connection whose token expires is retired with a retryable `Close`: the cabinet
+//! issues a new token and the client reconnects under the same actor.
 
 use std::collections::BTreeMap;
 
+use crate::contract::Reject;
 use crate::host::{Host, HostFrame, Peer};
 
 use super::wire::{AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
@@ -40,6 +46,13 @@ impl Delivery {
     }
 }
 
+/// One authenticated socket: the identity and when its token expires.
+#[derive(Clone, Debug)]
+struct Connected {
+    peer: Peer,
+    expires_at: u64,
+}
+
 /// The authoritative room behind the wire. The socket loops live with the host; this type makes
 /// the dispatch testable without one.
 pub struct RoomServer<A: Authenticator> {
@@ -47,7 +60,7 @@ pub struct RoomServer<A: Authenticator> {
     auth: A,
     app: String,
     doc: String,
-    peers: BTreeMap<String, Peer>,
+    peers: BTreeMap<String, Connected>,
 }
 
 impl<A: Authenticator> RoomServer<A> {
@@ -56,7 +69,8 @@ impl<A: Authenticator> RoomServer<A> {
     }
 
     /// The first frame on a socket. Answers the identity and the join state; refuses a token for
-    /// another application, another document or another account's client id.
+    /// another application, another document or another account's client id. `now` is the token
+    /// clock (seconds), the same tick the socket loop passes to [`RoomServer::receive`].
     pub fn accept(&mut self, bytes: &[u8], now: u64) -> Result<Vec<Delivery>, WireError> {
         let ClientMsg::Auth { token, client_id, app, doc, .. } = ClientMsg::decode(bytes)? else {
             return Err(WireError::Protocol("the first frame must be auth".into()));
@@ -65,39 +79,78 @@ impl<A: Authenticator> RoomServer<A> {
             return Err(WireError::Auth(AuthError::invalid("a client id is required")));
         }
         if app != self.app {
-            return Err(WireError::Auth(AuthError::invalid("token is for another application")));
+            return Err(WireError::Auth(AuthError::wrong_app()));
         }
         if doc != self.doc {
-            return Err(WireError::Auth(AuthError::invalid("token is for another document")));
+            return Err(WireError::Auth(AuthError::wrong_doc()));
         }
-        let claims = self.authenticate(&token)?;
+        let claims = self.authenticate(&token, now)?;
         if let Some(existing) = self.peers.get(&client_id) {
             // A client id belongs to the account that registered it (ADR WC-0005). The same
             // identity reconnecting retires the old connection; another account is refused.
-            if existing.actor != claims.sub {
+            if existing.peer.actor != claims.sub {
                 return Err(WireError::Auth(AuthError::invalid("client id belongs to another account")));
             }
         }
         let peer = Peer::new(claims.sub.clone(), claims.role);
         let welcome = self.host.receive(&peer, HostFrame::Join, now).into_iter().next().unwrap_or_else(|| self.host.welcome());
         let version = self.host.session().version();
-        self.peers.insert(client_id.clone(), peer);
+        self.peers.insert(client_id.clone(), Connected { peer, expires_at: claims.exp });
         Ok(vec![
-            Delivery::one(client_id.clone(), &ServerMsg::Welcome { session_id: claims.sid, role: claims.role, app: self.app.clone(), version })?,
+            Delivery::one(
+                client_id.clone(),
+                &ServerMsg::Welcome {
+                    actor: claims.sub,
+                    session_id: claims.sid,
+                    role: claims.role,
+                    app: self.app.clone(),
+                    version,
+                    expires_at: claims.exp,
+                },
+            )?,
             Delivery::one(client_id, &ServerMsg::Frame { frame: welcome })?,
         ])
     }
 
-    fn authenticate(&self, token: &Token) -> Result<Claims, WireError> {
-        self.auth.identify(token).map_err(WireError::Auth)
+    fn authenticate(&self, token: &Token, now: u64) -> Result<Claims, WireError> {
+        self.auth.identify(token, now).map_err(WireError::Auth)
     }
 
     pub fn receive(&mut self, from: &str, bytes: &[u8], now: u64) -> Result<Vec<Delivery>, WireError> {
-        let Some(peer) = self.peers.get(from).cloned() else {
+        let Some(connection) = self.peers.get(from).cloned() else {
             return Err(WireError::Protocol("the socket is not authenticated".into()));
         };
+        if now >= connection.expires_at {
+            // The socket outlived its token. Retire it the way a leave does; the client may
+            // reconnect with a refreshed token under the same subject.
+            self.host.leave(&connection.peer);
+            self.peers.remove(from);
+            return Ok(vec![
+                Delivery::one(from, &ServerMsg::Close { reason: "the session token has expired".into(), retryable: true })?,
+                Delivery::all(&ServerMsg::Left { client_id: from.to_string() })?,
+            ]);
+        }
+        let peer = connection.peer;
         match ClientMsg::decode(bytes)? {
             ClientMsg::Frame { frame } => {
+                // The token's subject is the only actor the room accepts from this socket. A set
+                // under another name is refused before it can reach the session or a lock.
+                let frame = match frame {
+                    HostFrame::Submit { set } if set.actor != peer.actor => {
+                        let reject = Reject::forbidden("a change set must be authored by the authenticated peer");
+                        return Ok(vec![Delivery::one(from, &ServerMsg::Frame { frame: HostFrame::Rejected { reject } })?]);
+                    }
+                    HostFrame::Presence { mut frame } => {
+                        // Presence is ephemeral UI state, not a journal entry; a spoofed actor is
+                        // dropped rather than refused so one bad entry does not close a socket.
+                        frame.entries.retain(|entry| entry.actor == peer.actor);
+                        if frame.entries.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        HostFrame::Presence { frame }
+                    }
+                    other => other,
+                };
                 // A submit's answers are the author's verdict and the other replicas' copy.
                 let submitted = match &frame {
                     HostFrame::Submit { set } => Some(set.actor.clone()),
@@ -131,8 +184,8 @@ impl<A: Authenticator> RoomServer<A> {
     }
 
     pub fn disconnect(&mut self, client_id: &str) -> Result<Vec<Delivery>, WireError> {
-        let Some(peer) = self.peers.remove(client_id) else { return Ok(Vec::new()) };
-        self.host.session_mut().presence_mut().remove_actor(&peer.actor);
+        let Some(connection) = self.peers.remove(client_id) else { return Ok(Vec::new()) };
+        self.host.session_mut().presence_mut().remove_actor(&connection.peer.actor);
         Ok(vec![Delivery::all(&ServerMsg::Left { client_id: client_id.to_string() })?])
     }
 

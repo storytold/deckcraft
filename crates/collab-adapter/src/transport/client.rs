@@ -53,7 +53,7 @@ impl Status {
 /// replica, merges `Presence` and shows the rest in the status bar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientEvent {
-    Ready { session_id: String, role: Role, version: u64 },
+    Ready { actor: String, session_id: String, role: Role, version: u64, expires_at: u64 },
     Welcome { version: u64, snapshot: crate::snapshot::Snapshot },
     Applied { version: u64, replayed: bool },
     Rejected { reject: Reject },
@@ -130,12 +130,12 @@ impl Client {
         let message = ServerMsg::decode(bytes)?;
         let mut replies = Vec::new();
         match message {
-            ServerMsg::Welcome { session_id, role, app: _, version } => {
+            ServerMsg::Welcome { actor, session_id, role, app: _, version, expires_at } => {
                 self.role = Some(role);
                 self.version = self.version.max(version);
                 self.attempt = 0;
                 self.status = Status::Synced;
-                self.events.push(ClientEvent::Ready { session_id, role, version: self.version });
+                self.events.push(ClientEvent::Ready { actor, session_id, role, version: self.version, expires_at });
                 for set in &self.pending {
                     replies.push(ClientMsg::Frame { frame: HostFrame::Submit { set: set.clone() } }.encode()?);
                 }

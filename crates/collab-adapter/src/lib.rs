@@ -57,6 +57,6 @@ pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_sessi
 #[cfg(feature = "ws")]
 pub use transport::WsLink;
 pub use transport::{
-    APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Endpoint, Link, LinkError, LinkEvent, RETRY_BASE_MS,
-    RETRY_CAP_MS, RoomServer, ServerMsg, Status, Token, WireError, retry_delay,
+    APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Endpoint, JwtAuthenticator, JwtClaims, Link,
+    LinkError, LinkEvent, MAX_TOKEN_LEN, RETRY_BASE_MS, RETRY_CAP_MS, RoomServer, ServerMsg, Status, Token, WireError, retry_delay,
 };

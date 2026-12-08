@@ -43,7 +43,7 @@ fn key(document: &Presentation) -> ShapeKey {
 }
 
 fn claims(sub: &str, role: Role) -> Claims {
-    Claims { sub: sub.into(), app: APP.into(), doc: DOC.into(), role, sid: format!("sid-{sub}") }
+    Claims { sub: sub.into(), app: APP.into(), doc: DOC.into(), role, sid: format!("sid-{sub}"), exp: u64::MAX }
 }
 
 /// A token table: the verifier a host would plug in. `bad` is not a key, so it fails like an
@@ -61,7 +61,7 @@ impl Tokens {
 }
 
 impl Authenticator for Tokens {
-    fn identify(&self, token: &Token) -> Result<Claims, AuthError> {
+    fn identify(&self, token: &Token, _now: u64) -> Result<Claims, AuthError> {
         self.0.get(token.expose()).cloned().ok_or_else(|| AuthError::invalid("the token is unknown"))
     }
 }

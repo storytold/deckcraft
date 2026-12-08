@@ -44,7 +44,8 @@ impl fmt::Display for Token {
 }
 
 /// What the host resolved from a token. `sid` is the cabinet session id: the same `sub` and `sid`
-/// keeps the actor's locks across a reconnect.
+/// keeps the actor's locks across a reconnect. `exp` is the token's expiry in the same seconds as
+/// the authenticator's clock, so the room can retire a connection that outlives its token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Claims {
@@ -53,12 +54,14 @@ pub struct Claims {
     pub doc: String,
     pub role: Role,
     pub sid: String,
+    pub exp: u64,
 }
 
 /// The host's token verifier. Signing and keys stay with the host; `identify` must not log or
-/// return the token.
+/// return the token. `now` is the socket loop's clock in seconds since the Unix epoch, the unit
+/// of the JWT `exp` claim; the room passes the same tick to its frames.
 pub trait Authenticator {
-    fn identify(&self, token: &Token) -> Result<Claims, AuthError>;
+    fn identify(&self, token: &Token, now: u64) -> Result<Claims, AuthError>;
 }
 
 /// A refused identity, in the wire's own terms.
@@ -72,6 +75,28 @@ pub struct AuthError {
 impl AuthError {
     pub fn invalid(message: &'static str) -> Self {
         AuthError { code: "invalid", message, retryable: false }
+    }
+
+    /// The token was valid but its `exp` is behind the room's clock. The same token cannot be
+    /// retried; the cabinet must issue a fresh one and the client reconnects with it.
+    pub fn expired() -> Self {
+        AuthError { code: "expired", message: "the token has expired; the cabinet must issue a new one", retryable: false }
+    }
+
+    pub fn wrong_app() -> Self {
+        AuthError { code: "wrong_app", message: "the token is for another application", retryable: false }
+    }
+
+    pub fn wrong_doc() -> Self {
+        AuthError { code: "wrong_doc", message: "the token is for another document", retryable: false }
+    }
+
+    pub fn unsupported(message: &'static str) -> Self {
+        AuthError { code: "unsupported", message, retryable: false }
+    }
+
+    pub fn signature() -> Self {
+        AuthError { code: "signature", message: "the token signature does not verify", retryable: false }
     }
 }
 
@@ -111,12 +136,16 @@ impl ClientMsg {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ServerMsg {
     /// The identity the host resolved from the token, before any frame is exchanged. The name
-    /// matches the suite server's `welcome`, so a relay keeps one vocabulary.
+    /// matches the suite server's `welcome`, so a relay keeps one vocabulary. `actor` is the
+    /// cabinet subject every frame the room accepts must carry; `expires_at` lets the client
+    /// refresh the token before the room retires the socket.
     Welcome {
+        actor: String,
         session_id: String,
         role: Role,
         app: String,
         version: u64,
+        expires_at: u64,
     },
     Frame {
         frame: HostFrame,

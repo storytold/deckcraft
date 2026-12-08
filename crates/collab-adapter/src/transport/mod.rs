@@ -4,6 +4,7 @@
 //! the same conformance suite cover both sockets.
 
 mod client;
+mod jwt;
 mod link;
 mod server;
 mod wire;
@@ -14,6 +15,7 @@ mod web;
 mod ws;
 
 pub use client::{Client, ClientEvent, Endpoint, RETRY_BASE_MS, RETRY_CAP_MS, Status, retry_delay};
+pub use jwt::{JwtAuthenticator, JwtClaims, MAX_TOKEN_LEN};
 pub use link::{Link, LinkError, LinkEvent};
 pub use server::{Audience, Delivery, RoomServer};
 pub use wire::{APP, AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
