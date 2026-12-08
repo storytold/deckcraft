@@ -308,6 +308,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.save" => wrap(app.run("file.save", p.clone())),
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
+            // A description typed into the Alt Text pane is written before the quit saves.
+            crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
                 return err("not every presentation could be saved");
             }

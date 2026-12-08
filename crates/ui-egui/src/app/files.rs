@@ -220,6 +220,9 @@ impl SlideApp {
     }
 
     fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the export snapshots the document.
+        crate::panels::flush_alt_text(self);
         let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -443,6 +446,9 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the save snapshots the document.
+        crate::panels::flush_alt_text(self);
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -833,6 +839,9 @@ impl SlideApp {
 
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the save snapshots the document.
+        crate::panels::flush_alt_text(self);
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
