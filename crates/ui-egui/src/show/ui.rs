@@ -219,7 +219,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     });
                     // Captions are drawn over the slide and its media controls, from the last
                     // frame's caption and the settings in force for this show.
-                    draw_captions(app, show, ui, p.room, fitted);
+                    draw_captions(app, show, ui, pass.rect, fitted);
                     if show.zoomed {
                         space.paint_picture(&ctx, letterbox(pass.rect, fitted));
                     }

@@ -72,7 +72,8 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 }
             }
             Some(Picked::Unavailable(error) | Picked::Failed(error)) => app.set_status(error),
-            _ => app.dialogs.model_pick = Some(ticket),
+            Some(_) => {}
+            None => app.dialogs.model_pick = Some(ticket),
         }
     }
     let ctx = ui.ctx().clone();

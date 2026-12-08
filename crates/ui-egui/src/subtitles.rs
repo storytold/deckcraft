@@ -187,6 +187,14 @@ impl Subtitles {
     pub fn adopt_dir(&mut self, dir: PathBuf) {
         self.adopted = Some(dir.clone());
         self.verify_off_thread(dir);
+        // A manual pick supersedes the running provider: its earlier Ready result must not
+        // cancel the fresh hash check for the folder just chosen.
+        self.explicit_check = true;
+    }
+
+    /// A new show instance starts a fresh provider even when the settings did not change.
+    pub(crate) fn forget_applied(&mut self) {
+        self.applied = None;
     }
 
     /// The folder the user chose by hand this session, if any. The dialog labels it as
@@ -558,8 +566,10 @@ impl Subtitles {
                 }
                 self.model = verified;
                 self.checked = true;
-                self.verify_error = None;
             }
+            // Accepting the provider's verdict clears a failed host check even when the status
+            // is unchanged: presence-only Ready and verified Ready compare equal.
+            self.verify_error = None;
         }
         message
     }
@@ -616,6 +626,7 @@ impl SlideApp {
         if instance.is_some_and(|id| self.subtitles.show_instance.is_some_and(|old| old != id)) {
             self.subtitles.stop();
             self.subtitles.caption = None;
+            self.subtitles.forget_applied();
         }
         self.subtitles.show_instance = instance;
         let show_active = instance.is_some() && !self.show.as_ref().is_some_and(|show| show.ended);

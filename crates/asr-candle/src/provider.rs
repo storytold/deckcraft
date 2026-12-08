@@ -133,7 +133,10 @@ impl Transcriber for WhisperTranscriber {
         starting.capabilities = Some(caps);
         let generation = self.begin_generation(starting);
         let worker_generation = self.generation.clone();
-        let worker_model = self.model_status.clone();
+        // Each start owns a fresh diagnosis slot: a retired worker must not overwrite the new
+        // worker's result with a status it formed before it was stopped.
+        let worker_model = Arc::new(Mutex::new(None));
+        self.model_status = worker_model.clone();
         let worker_stop = stop.clone();
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())

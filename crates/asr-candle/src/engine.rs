@@ -231,7 +231,8 @@ fn verified_read(dir: &Path, manifest: &ModelManifest, name: &str) -> Result<Vec
     let Some(file) = manifest.file(name) else {
         return Err(AsrError::new(format!("{name} is not part of the model manifest")));
     };
-    let bytes = bounded_read(&dir.join(name), file.bytes)?;
+    let bytes = bounded_read(&dir.join(name), file.bytes)
+        .map_err(|e| AsrError::new(format!("cannot read {name} from the model manifest: {}", e.message())))?;
     if bytes.len() as u64 != file.bytes {
         return Err(AsrError::new(format!("{name} changed while it was being read")));
     }

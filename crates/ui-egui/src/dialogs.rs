@@ -241,9 +241,12 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
         "preferences" => preferences::open(app, ctx, host, params),
         "autocorrect" => preferences::open_autocorrect(app, ctx, host, params),
         "subtitles" => {
-            let baseline = subtitles::open(app);
+            // Reopening an already-open window must keep the baseline it opened with; otherwise
+            // Cancel would restore settings the user changed while it was open.
+            if !app.subtitles.dialog_open {
+                app.subtitles.dialog_baseline = Some(subtitles::open(app));
+            }
             app.subtitles.dialog_open = true;
-            app.subtitles.dialog_baseline = Some(baseline);
             Ok(None)
         }
         _ => Err(format!("no dialog {id}")),
