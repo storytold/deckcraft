@@ -157,3 +157,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   mergeable and does not carry the fork-base lint.
 - **Next.** undo/redo, the scope-lock table, the presence transport and the host bridge — the order
   in `adapters.md`; the shared mature `craft-crdt` backend plugs into the same `Texts` address.
+
+## 2026-12-08 — basing #2791 on the fixed fork base measured and declined; gate refreshed
+
+- **The literal rebase re-measured.** `git rebase --onto fork/main 48e22031 collab/adapter-increment1`
+  replays all 12 commits cleanly onto `dcc39cb3` — no conflict during replay. But the result still
+  shares merge base `48e22031` with `origin/main 680f2bb9`, and `dcc39cb3`'s lint fix modifies
+  `crates/hevc/src/filter.rs` and `crates/pptx/src/opc.rs`, which `origin/main` deleted.
+  `git merge-tree origin/main <rebased>` returns rc 1 with modify/delete on exactly those two paths,
+  so basing #2791 there turns it CONFLICTING — the opposite of the "keep MERGEABLE" goal. Probe
+  branch discarded.
+- **#2791 stays the click artifact on `48e22031`** — 13 additive files, +2835/−0, `MERGEABLE`,
+  0/17 unresolved threads at head `10724966`. The fork lint fix stays a base property, not PR diff.
+- **Gate refreshed to the current head.** `gate/adapter-increment4` rebuilt as the whole
+  `collab/adapter-increment1` head (`10724966`) rebased onto `dcc39cb3` → `1a20b63b`; it differs
+  from the PR head only by the two lint lines. Fork CI run **47995156682** on `1a20b63b` —
+  **success** (font-pin plus `gate/gate`: fmt, clippy, tests, doctests, assets, layers, wasm).
+- **Next.** undo/redo, then the scope-lock table, the presence transport and the host bridge, per
+  `adapters.md`; cut from `fork/main`.
