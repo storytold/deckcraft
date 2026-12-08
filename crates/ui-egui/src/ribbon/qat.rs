@@ -185,23 +185,17 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui, cx: &BodyCx<'_>) {
     // All QAT items share section 0 (no section dividers), so `BarItems` treats them as one group
     // and cannot reserve space for the Customize button after it. Spill trailing items into
     // `BarItems`'s own "More" overflow menu (`FitKeep::Menu`) so the strip fits before Customize.
-    let present_count = saved.iter().filter(|q| known(&q.id)).count();
-    let shown = visible_count(present_count, cx.rect.width() - button_width - body_gap, button_width, item_gap);
-    let mut kept = 0usize;
+    // `BarItems` resolves app-scoped entries even for stale/unknown saved ids, so count every
+    // saved item against the budget.
+    let shown = visible_count(saved.len(), cx.rect.width() - button_width - body_gap, button_width, item_gap);
     let items = saved
         .iter()
-        .map(|q| {
+        .enumerate()
+        .map(|(index, q)| {
             let item = BarItem::new(CommandRef::with_params(q.id.clone(), q.params.clone()))
                 .label(q.shown_label())
                 .icon(Icon::from_name(&q.icon).unwrap_or(Icon::More).id());
-            if !known(&q.id) {
-                item
-            } else if kept < shown {
-                kept += 1;
-                item
-            } else {
-                item.keep(FitKeep::Menu)
-            }
+            if index < shown { item } else { item.keep(FitKeep::Menu) }
         })
         .collect();
     let output = BarItems::new(items).show(ui);
@@ -441,5 +435,15 @@ mod tests {
             h.query_all_by_role_and_label(Role::Button, "Start from Beginning").any(|n| in_title_bar(&n)),
             "Start from Beginning returns directly to the strip when room returns"
         );
+    }
+
+    #[test]
+    fn unknown_saved_qat_entry_still_counts_against_overflow_budget() {
+        let mut h = title_bar_harness(375.0, Frame::Native, 0);
+        h.state_mut().ui.qat.push(super::QatItem::new("legacy.removed", "Legacy Action", crate::icons::Icon::More));
+        h.run_steps(4);
+        assert_title_bar_clear(&h, 375.0, "native-375-unknown-qat");
+        assert!(h.query_all_by_role_and_label(Role::Button, "Home").any(|n| in_title_bar(&n)), "known prefix stays inline");
+        assert!(h.query_all_by_role_and_label(Role::Button, "More").any(|n| in_title_bar(&n)), "tail items still spill into More");
     }
 }
