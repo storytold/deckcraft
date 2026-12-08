@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, LockTable, Op, Origin, Presence, PresenceEntry, PresenceFrame, PresenceKind, RejectCode, Role, RunFormat,
-    Scope, Session, ShapeKey, SlideKey,
+    CellKey, ChangeSet, Class, CommitError, CommitSink, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame,
+    PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::{Presentation, ShapeKind, TextBody};
@@ -1044,4 +1044,172 @@ fn presence_is_ephemeral_across_join_and_disconnect() {
     assert_eq!(server.presence().len(), 1, "a disconnected peer never lingers");
     assert!(server.presence().get("viewer", PresenceKind::Cursor).is_none());
     assert!(session_from(&document).presence().is_empty(), "presence is not replayed from the journal");
+}
+
+/// An in-memory [`CommitSink`] the host would stand in for: one current image, replaced on save.
+#[derive(Default)]
+struct MemorySink {
+    bytes: Option<Vec<u8>>,
+    saves: usize,
+}
+
+impl CommitSink for MemorySink {
+    type Error = std::convert::Infallible;
+
+    fn load(&self) -> Result<Option<Vec<u8>>, Self::Error> {
+        Ok(self.bytes.clone())
+    }
+
+    fn save(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.bytes = Some(bytes.to_vec());
+        self.saves += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_snapshot_round_trips_and_rebuilds_the_actor_history() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = Session::with_etag(engine_with(&document), Some("etag-1".into())).expect("session");
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:70", 0, "alice", vec![Op::TextSet { shape, text: "first".into() }])).expect("text set");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:71", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]))
+        .expect("insert");
+
+    let snapshot = server.snapshot();
+    let bytes = snapshot.encode().expect("encode");
+    let decoded = Snapshot::decode(&bytes).expect("decode");
+    assert_eq!((decoded.base_version, decoded.version), (snapshot.base_version, snapshot.version), "the versions round-trip");
+    assert_eq!(decoded.journal, snapshot.journal, "the journal round-trips");
+    assert_eq!(json_of(Some(decoded.base.as_ref())), json_of(Some(snapshot.base.as_ref())), "the base document round-trips");
+    assert_eq!(decoded.etag.as_deref(), Some("etag-1"), "the cabinet etag travels with the image");
+
+    let mut restored = decoded.restore().expect("the journal replays onto the stored base");
+    assert_eq!(restored.version(), server.version());
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "the restored room reaches the same document");
+    assert_eq!(restored.commit_etag(), Some("etag-1"), "a restored room keeps its compare-and-set");
+
+    // The replay rebuilds the per-actor history by the same path a live room uses.
+    restored.undo(Role::Editor.into(), "alice").expect("the actor's history is rebuilt");
+    server.undo(Role::Editor.into(), "alice").expect("the live room undoes the same step");
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "the undo restores the same image");
+}
+
+#[test]
+fn a_snapshot_travels_through_the_commit_sink() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:72", 0, "alice", vec![Op::TextSet { shape, text: "saved".into() }])).expect("text");
+
+    let mut sink = MemorySink::default();
+    assert!(load_session(&sink).expect("empty sink").is_none(), "a fresh sink has no image");
+    save_session(&server, &mut sink).expect("the snapshot is stored");
+    assert_eq!(sink.saves, 1);
+
+    let restored = load_session(&sink).expect("the image loads and replays").expect("an image is present");
+    assert_eq!(restored.version(), server.version());
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+}
+
+#[test]
+fn compaction_folds_the_journal_and_still_restores() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:73", 0, "alice", vec![Op::TextSet { shape, text: "one".into() }])).expect("text set");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:74", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]))
+        .expect("insert");
+
+    server.compact().expect("the journal folds into the base");
+    assert!(server.journal().is_empty(), "the journal is dropped");
+    assert_eq!(server.version(), 2, "compaction does not move the version");
+    let snapshot = server.snapshot();
+    assert_eq!(snapshot.base_version, 2);
+    assert_eq!(snapshot.journal_len(), 0);
+
+    let mut restored = snapshot.restore().expect("a compacted image restores without a journal");
+    assert_eq!(restored.version(), 2);
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+
+    // A step authored against the compacted head still addresses the same characters.
+    let after = ChangeSet::new("alice:75", 2, "alice", vec![Op::TextInsert { shape, at: 0, text: "Z".into() }]);
+    server.submit(Role::Editor.into(), after.clone()).expect("the live room applies");
+    restored.apply_remote(after).expect("the compacted replica applies the same set");
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "both rooms stay converged");
+    assert_eq!(text_of(server.document().expect("document"), shape), "ZAone");
+}
+
+#[test]
+fn a_snapshot_that_reaches_another_version_is_refused() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:76", 0, "alice", vec![Op::TextSet { shape, text: "x".into() }])).expect("text");
+
+    let mut image = server.snapshot();
+    image.version = 99;
+    let refused = image.restore().err().expect("the image claims a version the journal does not reach");
+    assert_eq!(refused.code, RejectCode::Invalid);
+}
+
+#[test]
+fn the_host_bridge_dispatches_frames_and_hands_a_join_the_snapshot() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let server = session_from(&document);
+    let mut host = Host::new(server, LockTable::new(30));
+    let alice = Peer::new("alice", Role::Editor);
+    let bob = Peer::new("bob", Role::Editor);
+    let viewer = Peer::new("eve", Role::Viewer);
+
+    // The frame shape is the transport's: both halves encode to the same bytes.
+    let join = HostFrame::Join;
+    assert_eq!(HostFrame::decode(&join.encode().expect("encode")).expect("decode"), join);
+
+    // A join is answered with the version, the presence handoff and a replayable snapshot.
+    host.session_mut().presence_mut().publish("alice", PresenceKind::Slide, json!(0));
+    let welcome = host.receive(&alice, HostFrame::Join, 0).remove(0);
+    let HostFrame::Welcome { version, presence, snapshot } = welcome else { panic!("a join is answered with a welcome") };
+    assert_eq!(version, 0);
+    assert_eq!(presence.len(), 1, "the presence handoff carries the current state");
+    assert_eq!(snapshot.restore().expect("the welcome snapshot replays").version(), 0);
+
+    // A structural step needs its scope lock; without it the host answers a retryable refusal.
+    let insert = ChangeSet::new("alice:80", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let refused = host.receive(&alice, HostFrame::Submit { set: insert.clone() }, 1).remove(0);
+    let HostFrame::Rejected { reject } = refused else { panic!("an unlocked structural step is refused") };
+    assert_eq!(reject.code, RejectCode::Locked);
+    assert_eq!(host.session().version(), 0, "a refused set moves nothing");
+
+    host.acquire(&alice, Scope::presentation(), 1).expect("alice takes the presentation lock");
+    let accepted = host.receive(&alice, HostFrame::Submit { set: insert }, 1).remove(0);
+    let HostFrame::Accepted { version, replayed } = accepted else { panic!("with the lock the step applies") };
+    assert_eq!((version, replayed), (1, false));
+
+    // A text step is the lock-free path: bob's insert applies under alice's presentation lock.
+    let typed = ChangeSet::new("bob:81", 1, "bob", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+    let accepted = host.receive(&bob, HostFrame::Submit { set: typed }, 2).remove(0);
+    assert!(matches!(accepted, HostFrame::Accepted { version: 2, .. }));
+
+    // A viewer is refused at the seam and still publishes presence.
+    let edit = ChangeSet::new("eve:82", 2, "eve", vec![Op::TextSet { shape, text: "nope".into() }]);
+    let refused = host.receive(&viewer, HostFrame::Submit { set: edit }, 3).remove(0);
+    let HostFrame::Rejected { reject } = refused else { panic!("a viewer cannot edit") };
+    assert_eq!(reject.code, RejectCode::Forbidden);
+    let presence_in =
+        PresenceFrame { entries: vec![PresenceEntry { actor: "eve".into(), kind: PresenceKind::Cursor, value: json!({"at": [1, 1]}), at: 1 }] };
+    let fanout = host.receive(&viewer, HostFrame::Presence { frame: presence_in }, 3).remove(0);
+    assert!(matches!(fanout, HostFrame::Presence { .. }), "a viewer publishes too");
+
+    // Leaving is a session end: the actor's locks and presence go, the document stays.
+    let before = host.session().version();
+    assert!(host.receive(&alice, HostFrame::Leave, 4).is_empty());
+    assert_eq!(host.session().version(), before);
+    assert!(host.locks().is_empty(), "a session end drops its locks");
+    assert_eq!(host.session().presence().get("alice", PresenceKind::Slide), None, "presence is removed on leave");
+    assert_eq!(host.session().presence().get("eve", PresenceKind::Cursor).expect("eve remains").at, 1);
+    assert_eq!(text_of(host.session().document().expect("document"), shape), "BHello");
 }

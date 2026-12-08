@@ -25,23 +25,29 @@
 //! into the same `Texts` address (see `docs/collab/adapters.md`).
 //!
 //! A change set is applied to a copy of the presentation and kept only if every operation
-//! succeeds, so a refused set leaves the document and the version untouched.
+//! succeeds, so a refused set leaves the document and the version untouched. A [`Snapshot`] is the
+//! serialisable image of a room — base document, journal and the cabinet etag — and [`Host`] is the
+//! transport seam that turns frames into session calls; the socket and the relay stay outside.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
 mod contract;
 mod history;
+mod host;
 mod keys;
 mod locks;
 mod ops;
 mod presence;
 mod session;
+mod snapshot;
 mod texts;
 
 pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
+pub use host::{Host, HostFrame, Peer};
 pub use keys::{ShapeKey, SlideKey};
 pub use locks::{HeldLock, LockError, LockTable};
 pub use ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind};
 pub use session::{Applied, Session};
+pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};

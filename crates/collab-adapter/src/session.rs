@@ -18,6 +18,7 @@ use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
 use crate::presence::Presence;
+use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
 
 /// What the caller learns after a set was accepted. `replayed` means the `id` was already in the
@@ -39,6 +40,12 @@ fn locked_message(busy: &LockError, suffix: &str) -> String {
 pub struct Session {
     engine: Engine,
     version: u64,
+    /// The document the journal starts from: the opened file, or the most recent compaction point.
+    /// A snapshot stores it so a restart replays the journal onto the base it was authored against
+    /// instead of re-applying it to the head.
+    base: Arc<Presentation>,
+    /// The version `base` sits at. Zero for a freshly opened file; the head at `compact`.
+    base_version: u64,
     applied: HashSet<String>,
     journal: Vec<ChangeSet>,
     /// The version each journal entry was accepted at, parallel to `journal`. The head alone is
@@ -58,7 +65,14 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(mut engine: Engine) -> Result<Self, Reject> {
+    pub fn new(engine: Engine) -> Result<Self, Reject> {
+        Self::open(engine, 0, None)
+    }
+
+    /// The one constructor: a document at `base_version`, no journal yet, and the cabinet etag it
+    /// was opened with. `new`/`with_etag` are the version-zero cases; [`restore`](Self::restore)
+    /// opens a compaction base and replays the rest.
+    fn open(mut engine: Engine, base_version: u64, etag: Option<String>) -> Result<Self, Reject> {
         if engine.doc().is_err() {
             return Err(Reject::invalid("the session needs an open presentation"));
         }
@@ -74,15 +88,15 @@ impl Session {
         engine.prefs.autocorrect = false;
         engine.prefs.smart_quotes = false;
         engine.prefs.ac_lists = false;
-        // Every body is born at version 0: the document the caller opens is the base the first
-        // change set is authored against, so an offset resolves against exactly these characters.
-        let texts = {
-            let document = engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
-            seed_document(&document)
-        };
+        // The body sequence is seeded from the base document, so an offset in the first set
+        // resolves against exactly the characters its author saw.
+        let base = engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
+        let texts = seed_document(&base);
         Ok(Self {
             engine,
-            version: 0,
+            version: base_version,
+            base,
+            base_version,
             applied: HashSet::new(),
             journal: Vec::new(),
             accepted: Vec::new(),
@@ -90,15 +104,55 @@ impl Session {
             history: Histories::default(),
             history_seq: 0,
             presence: Presence::default(),
-            commit: Commit::default(),
+            commit: Commit::new(etag),
         })
     }
 
     /// A room opened from a file store that reported its current etag.
     pub fn with_etag(engine: Engine, etag: Option<String>) -> Result<Self, Reject> {
-        let mut session = Self::new(engine)?;
-        session.commit = Commit::new(etag);
+        Self::open(engine, 0, etag)
+    }
+
+    /// The serialisable image of this room: the base document, the journal after it, the version it
+    /// reaches and the cabinet etag. Presence is not included, because it is never snapshotted.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            base: self.base.clone(),
+            base_version: self.base_version,
+            version: self.version,
+            journal: self.journal.clone(),
+            etag: self.commit.etag().map(str::to_string),
+        }
+    }
+
+    /// Rebuild the room an image was taken from. The journal is replayed onto the stored base, so
+    /// the derived state — the replicated `Texts` sequence and the per-actor undo stacks — is
+    /// rebuilt by the same path a live room follows, not trusted from bytes. The restored head must
+    /// match the image's, or the image is refused rather than silently mis-based.
+    pub fn restore(snapshot: Snapshot) -> Result<Self, Reject> {
+        let mut session = Self::open(engine_from(&snapshot.base), snapshot.base_version, snapshot.etag)?;
+        for set in snapshot.journal {
+            session.apply_remote(set)?;
+        }
+        if session.version != snapshot.version {
+            return Err(Reject::invalid(format!("the snapshot reaches version {} but the image says {}", session.version, snapshot.version)));
+        }
         Ok(session)
+    }
+
+    /// Fold the journal into the base: the current document becomes the new base at the current
+    /// version, the journal and the per-actor history are dropped, and the `Texts` sequence is
+    /// re-seeded from the head. Applied set ids are kept, so an in-flight resend stays idempotent.
+    /// A compacted room hands newcomers the snapshot instead of the journal.
+    pub fn compact(&mut self) -> Result<(), Reject> {
+        let document = self.document_arc().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        self.base = document;
+        self.base_version = self.version;
+        self.journal.clear();
+        self.accepted.clear();
+        self.history = Histories::default();
+        self.texts = seed_document(&self.base);
+        Ok(())
     }
 
     pub fn document(&self) -> Option<&Presentation> {
@@ -915,6 +969,23 @@ impl Session {
     fn call(&mut self, command: &str, args: Value) -> Result<(), Reject> {
         self.engine.execute(command, &args).map(|_| ()).map_err(|e| Reject::invalid(format!("{command}: {e}")))
     }
+}
+
+/// A fresh engine holding exactly `presentation`: the snapshot's base document, with an empty
+/// engine history and a neutral selection so a replayed command cannot read local state.
+fn engine_from(presentation: &Presentation) -> Engine {
+    let mut engine = Engine::with_new();
+    if let Ok(state) = engine.doc_mut() {
+        state.doc = Arc::new(presentation.clone());
+        state.history = Default::default();
+        state.selection.target = Target::Slides;
+        state.selection.slide = 0;
+        state.selection.slides.clear();
+        state.selection.shapes.clear();
+        state.selection.cells = None;
+        state.selection.text = None;
+    }
+    engine
 }
 
 /// One object a change set touched, while its before and after images are still to be taken.
