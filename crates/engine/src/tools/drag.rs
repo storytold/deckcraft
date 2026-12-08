@@ -226,14 +226,18 @@ impl Session {
         }
         // The live preview follows the stroke: while it can be straightened it shows the line
         // that will be committed; as soon as a sample leaves the edge it shows the raw samples
-        // again, never a stale straightened line from an earlier sample.
+        // again, never a stale straightened line from an earlier sample. A freehand stroke (no
+        // visible ruler) is only copied when the preview was a straightened line, so it stays
+        // append-only.
         let preview = match self.tool.drag.as_ref() {
-            Some(Drag::Ink { points, ruler, edges }) => {
-                crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges).unwrap_or_else(|| points.clone())
-            }
-            _ => Vec::new(),
+            Some(Drag::Ink { points, ruler, edges }) => match crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges) {
+                Some(line) => Some(line),
+                None if self.tool.ink_preview.len() == points.len() => None,
+                None => Some(points.clone()),
+            },
+            _ => None,
         };
-        if matches!(self.tool.drag, Some(Drag::Ink { .. })) {
+        if let Some(preview) = preview {
             self.tool.ink_preview = preview;
         }
     }

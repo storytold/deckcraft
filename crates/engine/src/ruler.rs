@@ -49,11 +49,15 @@ pub struct RulerState {
     pub manipulate: bool,
     /// Whether the ruler has been placed on a page yet; the first show centres it.
     pub placed: bool,
+    /// Whether the x and the y position were given explicitly: the first show with a page centres
+    /// only the axis that was not.
+    pub placed_x: bool,
+    pub placed_y: bool,
 }
 
 impl Default for RulerState {
     fn default() -> Self {
-        RulerState { visible: false, x: 0.0, y: 0.0, angle: DEFAULT_ANGLE, manipulate: false, placed: false }
+        RulerState { visible: false, x: 0.0, y: 0.0, angle: DEFAULT_ANGLE, manipulate: false, placed: false, placed_x: false, placed_y: false }
     }
 }
 
@@ -250,6 +254,10 @@ pub fn rotate_about(r: &RulerState, pivot: Point, degrees: f64) -> RulerState {
 /// the stroke's along-edge extent (the projection of its first and last points) and each end's
 /// pressure; colour and width are the tool's and are not part of this function.
 pub fn straighten(points: &[(f64, f64, f32)], r: &RulerState, tol: f64) -> Option<Vec<(f64, f64, f32)>> {
+    // A hidden ruler or a single sample straightens nothing: there is nothing to measure.
+    if !r.visible || points.len() < 2 {
+        return None;
+    }
     straighten_with(points, r, tol, &EdgeDistances::measure(points, r))
 }
 
@@ -486,6 +494,7 @@ mod tests {
         let r = ruler(0.0, 0.0, 45.0);
         let [edge, _] = edges(&r);
         let at = |p: Point| Vec2::new(p.x, p.y);
+        let lo = at(edge.from).dot(edge.dir);
         let hi = at(edge.to).dot(edge.dir);
         let line = at(edge.from).dot(edge.normal);
         // A point 5 pt short of the edge's line and 4 pt past the end of the body: a horizontal
@@ -498,7 +507,8 @@ mod tests {
         // The point now meets the edge's line, on the body itself.
         let moved = point + move_by;
         assert!((at(moved).dot(edge.normal) - line).abs() < 1e-6, "the point meets the edge");
-        assert!(at(moved).dot(edge.dir) <= hi + 1e-6, "and it is on the body: {}", at(moved).dot(edge.dir));
+        let along = at(moved).dot(edge.dir);
+        assert!(along >= lo - 1e-6 && along <= hi + 1e-6, "and it is on the body: {along} not in {lo}..{hi}");
     }
 
     #[test]

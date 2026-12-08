@@ -207,8 +207,7 @@ fn show_turn_and_type_the_ruler_then_draw_a_straight_line_along_it() {
 #[test]
 fn the_ruler_ribbon_strings_are_translated() {
     let _gpu = crate::gpu_lock::gpu_lock();
-    let de = crate::i18n::fixture_lang("de", "@id\tlanguage.name\tDeutsch\n\tRuler\tLineal\n\tStencils\tSchablonen\n");
-    crate::i18n::set_current(de);
+    let de = crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tRuler\tLineal\n\tStencils\tSchablonen\n");
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let mut h = crate::test_harness::harness_with(
@@ -218,9 +217,10 @@ fn the_ruler_ribbon_strings_are_translated() {
         |_| {},
     );
     h.state_mut().ui.tab = "Draw".into();
+    h.state_mut().session.execute("app.language", &json!({"language": "de"})).unwrap();
     h.run_steps(3);
+    assert_eq!(crate::i18n::current(), de, "the app draws in the fixture language");
     h.get_by_label("Lineal").click();
     h.run_steps(2);
     assert!(h.state().session.view.ruler.visible, "the translated ribbon button showed the ruler");
-    crate::i18n::set_current(crate::i18n::Lang::EN);
 }

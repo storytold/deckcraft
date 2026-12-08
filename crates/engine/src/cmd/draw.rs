@@ -70,20 +70,23 @@ fn ruler(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // An explicit position is a placement even while hidden or before any page exists: a later
     // show must not replace it with the page centre.
-    if x.is_some() || y.is_some() {
-        st.placed = true;
+    if x.is_some() {
+        st.placed_x = true;
     }
-    // The first show with a page centres the ruler. Without a page there is no centre to take,
-    // so it stays unplaced until a later show has one.
+    if y.is_some() {
+        st.placed_y = true;
+    }
+    // The first show with a page centres the axes that were never placed. Without a page there is
+    // no centre to take, so it stays unplaced until a later show has one.
     if st.visible
         && !st.placed
         && let Some(d) = s.active()
     {
         let page = crate::page_size(d);
-        if x.is_none() {
+        if !st.placed_x {
             st.x = page.width / 2.0;
         }
-        if y.is_none() {
+        if !st.placed_y {
             st.y = page.height / 2.0;
         }
         st.placed = true;
