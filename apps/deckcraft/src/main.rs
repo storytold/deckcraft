@@ -83,6 +83,9 @@ impl eframe::App for App {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
         self.panels.pump(Some(frame));
+        // A show can end inside the UI pass (a timer, the last slide) with no input to bring another
+        // frame, so release the request in the frame that ended it.
+        self.keep_awake.sync(self.app.show.is_some());
     }
     fn on_exit(&mut self) {
         self.keep_awake.release();

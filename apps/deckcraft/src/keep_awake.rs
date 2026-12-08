@@ -32,6 +32,7 @@ impl KeepAwake {
         if self.held.is_none() {
             match keepawake::Builder::default()
                 .display(true)
+                .idle(true)
                 .reason("DeckCraft slide show")
                 .app_name("DeckCraft")
                 .app_reverse_domain("ai.storyteller.deckcraft")
@@ -49,8 +50,13 @@ impl KeepAwake {
     /// Release the request, if held (dropping it ends the assertion or inhibit).
     pub fn release(&mut self) {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        {
-            self.held = None;
+        if let Some(held) = self.held.take() {
+            // keepawake 0.6's Linux backend unwraps the D-Bus un-inhibit in its Drop, so a
+            // screen-saver service that went away during the show would panic here, at show end or
+            // on exit. Contain that: the inhibit goes with the D-Bus connection anyway.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(held))).is_err() {
+                log::warn!("slide show: releasing the keep-awake request failed");
+            }
         }
         self.failed = false;
     }
