@@ -1313,6 +1313,66 @@ fn a_presentation_default_text_style_glow_needs_filters() {
     assert_green_glow_drawn_with_threads(&deck);
 }
 
+#[test]
+fn slide_content_draws_text_glow_inherited_from_placeholders_with_threads_requested() {
+    for from_layout in [true, false] {
+        let mut deck = effect_text(|_| {});
+        let slide = std::sync::Arc::make_mut(&mut deck.slides[0]);
+        let ph = Placeholder { kind: PhType::Body, idx: 1, ..Default::default() };
+        slide.shapes[0].ph = Some(ph.clone());
+        let layout_id = slide.layout;
+        let master = std::sync::Arc::make_mut(&mut deck.masters[0]);
+        let mut text = TextBody::default();
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.glow = Some(deckcraft_model::style::Glow { color: ColorRef::rgb(Rgba::rgb(0, 255, 0)), radius: 8.0 });
+        text.list_style.levels.push(Some(level));
+        let parent = Shape { id: ShapeId(742), ph: Some(ph), text: Some(text), ..Default::default() };
+        if from_layout {
+            let layout = master.layouts.iter_mut().find(|layout| layout.id == layout_id).expect("slide layout");
+            layout.shapes = vec![parent];
+        } else {
+            master.shapes = vec![parent];
+        }
+        let img = crate::render_slide_part(&deck, 0, crate::SlidePart::Content, &RenderOpts { threads: 4, ..Default::default() });
+        let halo = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[1] > 100 && p[0] < 40 && p[2] < 40).count();
+        assert!(halo > 300, "from_layout={from_layout}: green halo pixels {halo}");
+    }
+}
+
+#[test]
+fn slide_content_draws_table_cell_glow_with_threads_requested() {
+    use deckcraft_model::style::Glow;
+    use deckcraft_model::text::LevelStyle;
+
+    let glow = || Glow { color: ColorRef::rgb(Rgba::rgb(0, 255, 0)), radius: 8.0 };
+    for source in ["run", "paragraph", "cell list style", "master style", "presentation defaults"] {
+        let mut text = TextBody::from_text("IIII");
+        let run = &mut text.paragraphs[0].runs[0].props;
+        run.size = Some(72.0);
+        run.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK)));
+        let mut level = LevelStyle::default();
+        level.run.glow = Some(glow());
+        match source {
+            "run" => run.glow = Some(glow()),
+            "paragraph" => text.paragraphs[0].def_props.glow = Some(glow()),
+            "cell list style" => text.list_style.levels.push(Some(level.clone())),
+            _ => {}
+        }
+        let mut table = Table::new(1, 1, 260.0, 120.0);
+        table.cell_mut(0, 0).expect("cell").text = text;
+        let sh = Shape { id: ShapeId(749), xfrm: Some(Xfrm::new(100.0, 100.0, 260.0, 120.0)), kind: ShapeKind::Table(table), ..Default::default() };
+        let mut deck = deck_with(vec![sh]);
+        match source {
+            "master style" => std::sync::Arc::make_mut(&mut deck.masters[0]).other_style.levels = vec![Some(level)],
+            "presentation defaults" => deck.default_text_style.levels = vec![Some(level)],
+            _ => {}
+        }
+        let img = crate::render_slide_part(&deck, 0, crate::SlidePart::Content, &RenderOpts { threads: 4, ..Default::default() });
+        let halo = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 100 && p[2] < 100).count();
+        assert!(halo > 100, "{source}: green halo pixels {halo}");
+    }
+}
+
 /// Asserts that `deck`'s first slide needs filters and that, rendered with worker threads
 /// requested, its text shows a green glow halo rather than a blank slide.
 fn assert_green_glow_drawn_with_threads(deck: &Presentation) {

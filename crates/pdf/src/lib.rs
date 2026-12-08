@@ -11,19 +11,21 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock};
 
 use craft_pdf::write::{self, Metadata, Writer, backend as krilla};
 
 use deckcraft_fonts::FontDb;
 use deckcraft_model::Presentation;
-use deckcraft_model::text::{Action as ClickAction, safe_url};
-use deckcraft_render::{PlacedText, RenderOpts};
+use deckcraft_model::text::{Action as ClickAction, RunKind, safe_url};
+use deckcraft_render::{Placed, PlacedText, RenderOpts};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::destination::XyzDestination;
 use krilla::geom::{Point, Size, Transform};
-use krilla::image::Image;
+use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
@@ -66,7 +68,7 @@ pub enum PageLayout {
 #[serde(default, rename_all = "camelCase")]
 pub struct PdfOptions {
     pub layout: PageLayout,
-    /// Raster resolution of slide artwork (dots per inch), lowered for a slide whose raster would pass 64M pixels.
+    /// Raster resolution of slide artwork (dots per inch, clamped to 36–600 dpi), lowered when a slide exceeds its DPI pixel budget (up to 36M pixels).
     pub dpi: f64,
     /// Slide indices to export (0-based); `None` = all.
     pub slides: Option<Vec<usize>>,
@@ -128,7 +130,7 @@ pub fn notes_slide_box(paper: (f64, f64), aspect: f64) -> Rect {
 
 /// Export `pres` as PDF bytes.
 pub fn export(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
-    write::guard(|| export_inner(pres, opts))
+    write::guard(|| export_inner(pres, opts, IN_FLIGHT_PIXEL_BUDGET))
 }
 
 fn plan_pages(pres: &Presentation, opts: &PdfOptions, slides: &[usize], sw: f64, sh: f64) -> Vec<Vec<(usize, Rect)>> {
@@ -158,7 +160,7 @@ fn build_outline(pres: &Presentation, pages: &[Vec<(usize, Rect)>]) -> Outline {
     outline
 }
 
-fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
+fn export_inner(pres: &Presentation, opts: &PdfOptions, pixel_budget: usize) -> Result<Vec<u8>> {
     let slides: Vec<usize> = match &opts.slides {
         Some(v) => v.iter().copied().filter(|i| *i < pres.slides.len()).collect(),
         None => (0..pres.slides.len()).filter(|i| opts.include_hidden || !pres.slides[*i].hidden).collect(),
@@ -178,51 +180,71 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
     let pdf = writer.document_mut();
 
     let (sw, sh) = (pres.slide_size.width.max(1.0), pres.slide_size.height.max(1.0));
-    let mut ex = Exporter { pres, opts, fonts: HashMap::new(), backdrops: Backdrops::default() };
+    // One clock reading for the whole export so backdrops sharing a layout reuse their raster
+    // and a date field cannot differ between the raster and text layer.
+    let now = deckcraft_text::datetime::DateTime::now_local();
+    let mut ex = Exporter { pres, opts, fonts: HashMap::new(), backdrops: Backdrops::default(), images: HashMap::new() };
     // Page plan: per page, the slides on it with their boxes (page points).
     let pages = plan_pages(pres, opts, &slides, sw, sh);
     // Bookmarks and slide → page lookup for internal links.
     let page_of: HashMap<usize, usize> = pages.iter().enumerate().flat_map(|(p, v)| v.iter().map(move |(i, _)| (*i, p))).collect();
     pdf.set_outline(build_outline(pres, &pages));
 
-    for v in &pages {
-        let (pw, ph) = match opts.layout {
-            PageLayout::Slides => (sw, sh),
-            _ => opts.paper,
-        };
-        let size = Size::from_wh(pw as f32, ph as f32).ok_or(PdfError::NoPages)?;
-        let mut page = pdf.start_page_with(PageSettings::new(size));
-        let mut annots = Vec::new();
-        {
-            let mut s = page.surface();
-            for (i, b) in v {
-                ex.slide(&mut s, *i, *b)?;
-                annots.extend(ex.links(*i, *b, &page_of));
-            }
-            match opts.layout {
-                PageLayout::Notes => {
-                    if let Some((i, _)) = v.first() {
-                        let notes = pres.slides[*i].notes_text();
-                        ex.paragraphs(&mut s, &notes, notes_frames(pres, opts.paper).1, 12.0)?;
+    let parallel = cfg!(not(target_arch = "wasm32"));
+    let (pages_per_batch, slides_per_batch) = raster_batch_sizes(&pages[0], (sw, sh), opts.dpi, pixel_budget, parallel);
+    for page_chunk in pages.chunks(pages_per_batch) {
+        // All pages use the same slots; only the last page may be shorter. If a full page
+        // cannot fit, prepare its slides in smaller batches while its surface stays open.
+        let mut prepared = if slides_per_batch >= pages[0].len() {
+            prepare_slides(pres, opts, page_chunk.iter().flatten(), (sw, sh), now, &mut ex.backdrops)
+        } else {
+            Vec::new()
+        }
+        .into_iter();
+        for v in page_chunk {
+            let (pw, ph) = match opts.layout {
+                PageLayout::Slides => (sw, sh),
+                _ => opts.paper,
+            };
+            let size = Size::from_wh(pw as f32, ph as f32).ok_or(PdfError::NoPages)?;
+            let mut page = pdf.start_page_with(PageSettings::new(size));
+            let mut annots = Vec::new();
+            {
+                let mut s = page.surface();
+                for batch in v.chunks(slides_per_batch) {
+                    if prepared.len() == 0 {
+                        prepared = prepare_slides(pres, opts, batch.iter(), (sw, sh), now, &mut ex.backdrops).into_iter();
                     }
-                    ex.page_texts(&mut s, pres.notes_master.as_deref(), pw, ph, v.first().map(|x| x.0 + 1).unwrap_or(1))?;
+                    for (&(i, b), ready) in batch.iter().zip(prepared.by_ref().take(batch.len())) {
+                        ex.draw_prepared_slide(&mut s, b, &ready)?;
+                        annots.extend(ex.links_from(i, b, &page_of, &ready.placed));
+                    }
                 }
-                PageLayout::Handouts { per_page } => {
-                    if per_page == 3 {
-                        for (_, b) in v {
-                            ex.note_lines(&mut s, Rect::new(b.x1 + 24.0, b.y0, pw - 54.0, b.y1));
+                match opts.layout {
+                    PageLayout::Notes => {
+                        if let Some((i, _)) = v.first() {
+                            let notes = pres.slides[*i].notes_text();
+                            ex.paragraphs(&mut s, &notes, notes_frames(pres, opts.paper).1, 12.0)?;
                         }
+                        ex.page_texts(&mut s, pres.notes_master.as_deref(), pw, ph, v.first().map(|x| x.0 + 1).unwrap_or(1))?;
                     }
-                    ex.page_texts(&mut s, pres.handout_master.as_deref(), pw, ph, page_of.get(&v[0].0).map(|p| p + 1).unwrap_or(1))?;
+                    PageLayout::Handouts { per_page } => {
+                        if per_page == 3 {
+                            for (_, b) in v {
+                                ex.note_lines(&mut s, Rect::new(b.x1 + 24.0, b.y0, pw - 54.0, b.y1));
+                            }
+                        }
+                        ex.page_texts(&mut s, pres.handout_master.as_deref(), pw, ph, page_of.get(&v[0].0).map(|p| p + 1).unwrap_or(1))?;
+                    }
+                    PageLayout::Slides => {}
                 }
-                PageLayout::Slides => {}
+                s.finish();
             }
-            s.finish();
+            for a in annots {
+                page.add_annotation(a);
+            }
+            page.finish();
         }
-        for a in annots {
-            page.add_annotation(a);
-        }
-        page.finish();
     }
     writer.finish().map_err(Into::into)
 }
@@ -388,6 +410,7 @@ struct Exporter<'a> {
     opts: &'a PdfOptions,
     fonts: HashMap<u32, Font>,
     backdrops: Backdrops,
+    images: HashMap<ImageKey, Image>,
 }
 
 fn tf(a: Affine) -> Transform {
@@ -400,29 +423,6 @@ fn grey(v: u8, opacity: f32) -> Fill {
         paint: krilla::color::rgb::Color::new(v, v, v).into(),
         opacity: NormalizedF32::new(opacity.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE),
         ..Default::default()
-    }
-}
-
-/// Premultiplied RGBA (the renderer's pixels) to the straight RGBA the writer stores. Runs of
-/// pixels that are all fully transparent or fully opaque, most of a slide, are skipped in blocks.
-fn straight(rgba: &mut [u8]) {
-    let (blocks, rest) = rgba.as_chunks_mut::<64>();
-    for block in blocks {
-        if block.as_chunks::<4>().0.iter().fold(false, |m, px| m | (px[3].wrapping_sub(1) < 254)) {
-            straight_px(block);
-        }
-    }
-    straight_px(rest);
-}
-
-fn straight_px(rgba: &mut [u8]) {
-    for px in rgba.as_chunks_mut::<4>().0 {
-        let a = px[3] as u32;
-        if a != 0 && a != 255 {
-            for c in &mut px[..3] {
-                *c = (((*c as u32 * 255 + a / 2) / a).min(255)) as u8;
-            }
-        }
     }
 }
 
@@ -447,61 +447,425 @@ fn opaque_px(rgba: &mut [u8]) {
     }
 }
 
-/// Gives every fully transparent content pixel the backdrop's colour. The renderer leaves them
-/// RGB 0,0,0; a viewer that smooths the image blends colour and mask separately, so the black
-/// shows as a grey hairline around white pictures and shapes (#1455).
-fn fill_clear(front: &mut [u8], back: &[u8]) {
-    for (f, b) in front.as_chunks_mut::<4>().0.iter_mut().zip(back.as_chunks::<4>().0) {
-        if f[3] == 0 {
-            f[..3].copy_from_slice(&b[..3]);
-        }
+/// Most bytes of non-solid backdrop RGB retained to colour transparent foreground pixels.
+/// Solid backdrops need only their colour for this operation.
+const BACKDROP_CACHE_BYTES: usize = 128 << 20;
+
+/// Maximum pages prepared together per parallel chunk; actual chunk size is dynamically bounded
+/// by [`IN_FLIGHT_PIXEL_BUDGET`] so peak raster RAM stays bounded even at 600 dpi.
+const MAX_PAGE_CHUNK: usize = 8;
+/// Total in-flight slide pixels prepared in parallel per chunk (e.g. 2 slides at 36M px/slide,
+/// up to 8 at standard DPI).
+const IN_FLIGHT_PIXEL_BUDGET: usize = 72_000_000;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum RgbKey {
+    Solid([u8; 3]),
+    Samples((u64, u64)),
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct ImageKey {
+    size: (u32, u32),
+    rgb: RgbKey,
+    alpha: Option<(u64, u64)>,
+}
+
+#[derive(Clone)]
+struct RawImage {
+    rgb: Arc<Vec<u8>>,
+    alpha: Option<Arc<Vec<u8>>>,
+    key: ImageKey,
+}
+
+impl Hash for RawImage {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
     }
 }
 
-/// Most bytes of opaque backdrop rasters kept to recognise a backdrop seen before.
-const BACKDROP_CACHE_BYTES: usize = 32 << 20;
+impl CustomImage for RawImage {
+    fn color_channel(&self) -> &[u8] {
+        &self.rgb
+    }
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        self.alpha.as_deref().map(Vec::as_slice)
+    }
+    fn bits_per_component(&self) -> BitsPerComponent {
+        BitsPerComponent::Eight
+    }
+    fn size(&self) -> (u32, u32) {
+        self.key.size
+    }
+    fn icc_profile(&self) -> Option<&[u8]> {
+        None
+    }
+    fn color_space(&self) -> ImageColorspace {
+        ImageColorspace::Rgb
+    }
+}
 
-/// Backdrops already handed to the writer, most recent first, with their pixels. Slides that
-/// share a layout render the same backdrop; reusing its image skips hashing and compressing the
-/// raster again, and the writer stores it once either way (#845).
+fn hash_bytes_128(bytes: &[u8]) -> (u64, u64) {
+    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h1);
+    let mut h2 = std::collections::hash_map::DefaultHasher::new();
+    0x9e37_79b9_7f4a_7c15_u64.hash(&mut h2);
+    bytes.len().hash(&mut h2);
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for c in chunks {
+        h2.write_u64(u64::from_le_bytes(*c).rotate_left(13) ^ 0xa076_1d64_78bd_642f);
+    }
+    h2.write(tail);
+    (h1.finish(), h2.finish())
+}
+
+/// Hand Krilla only images the page draws, and share their compression across pages and batches.
+fn pdf_image(images: &mut HashMap<ImageKey, Image>, key: ImageKey, raw: impl FnOnce() -> RawImage) -> Option<Image> {
+    match images.entry(key) {
+        std::collections::hash_map::Entry::Occupied(entry) => Some(entry.get().clone()),
+        std::collections::hash_map::Entry::Vacant(entry) => Some(entry.insert(Image::from_custom(raw(), false).ok()?).clone()),
+    }
+}
+
+enum BackdropPixels {
+    Solid([u8; 3]),
+    Rgb(Arc<Vec<u8>>),
+}
+
+struct CachedBackdrop {
+    size: (u32, u32),
+    pixels: BackdropPixels,
+    key: OnceLock<ImageKey>,
+}
+
+impl CachedBackdrop {
+    fn image(&self, images: &mut HashMap<ImageKey, Image>) -> Option<Image> {
+        let key = *self.key.get_or_init(|| ImageKey {
+            size: self.size,
+            rgb: match &self.pixels {
+                BackdropPixels::Solid(color) => RgbKey::Solid(*color),
+                BackdropPixels::Rgb(buf) => RgbKey::Samples(hash_bytes_128(buf)),
+            },
+            alpha: None,
+        });
+        pdf_image(images, key, || {
+            let rgb = match &self.pixels {
+                BackdropPixels::Solid(color) => Arc::new(color.repeat(self.size.0 as usize * self.size.1 as usize)),
+                BackdropPixels::Rgb(buf) => buf.clone(),
+            };
+            RawImage { rgb, alpha: None, key }
+        })
+    }
+}
+
+/// Structural identity of a slide's backdrop (background + master/layout non-placeholder graphics)
+/// at a given render scale. Two slides with the same key produce identical backdrop pixels,
+/// so subsequent slides skip rendering `SlidePart::Backdrop` altogether.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BackdropKey {
+    layout: deckcraft_model::LayoutId,
+    show_master_shapes: bool,
+    color_map: Option<Vec<(String, String)>>,
+    background: Option<String>,
+    slide_num: Option<u32>,
+    scale_bits: u64,
+}
+fn text_has_slidenum(tb: &deckcraft_model::text::TextBody) -> bool {
+    tb.paragraphs.iter().any(|p| p.runs.iter().any(|r| matches!(&r.kind, RunKind::Field { field } if field.eq_ignore_ascii_case("slidenum"))))
+}
+
+fn shapes_have_slidenum(shapes: &[deckcraft_model::Shape]) -> bool {
+    let mut found = false;
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        if found || s.ph.is_some() {
+            return;
+        }
+        if s.text.as_ref().is_some_and(text_has_slidenum) {
+            found = true;
+        } else if let deckcraft_model::ShapeKind::Table(t) = &s.kind
+            && t.rows.iter().any(|r| r.cells.iter().any(|c| text_has_slidenum(&c.text)))
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+fn backdrop_key(pres: &Presentation, index: usize, scale: f64) -> BackdropKey {
+    let slide = &pres.slides[index];
+    let scale_bits = if scale == 0.0 { 0.0_f64.to_bits() } else { scale.to_bits() };
+    let has_slidenum = deckcraft_model::resolve::Ctx::for_slide(pres, slide).is_some_and(|rctx| {
+        let (show_layout, show_master) = deckcraft_model::resolve::show_master_shapes(slide, rctx.layout);
+        (show_master && shapes_have_slidenum(&rctx.master.shapes)) || (show_layout && rctx.layout.is_some_and(|l| shapes_have_slidenum(&l.shapes)))
+    });
+    BackdropKey {
+        layout: slide.layout,
+        show_master_shapes: slide.show_master_shapes,
+        color_map: slide.color_map.clone(),
+        background: slide.background.as_ref().map(|b| format!("{b:?}")),
+        slide_num: has_slidenum.then(|| pres.slide_number(index)),
+        scale_bits,
+    }
+}
+
+/// Backdrop pixels for transparency processing. The structural key avoids re-rendering shared
+/// slides, while the FIFO byte budget bounds non-solid RGB held between batches. Writer images
+/// are created separately, only when needed on a page.
 #[derive(Default)]
-struct Backdrops(Vec<(Vec<u8>, u32, u32, Image)>);
+struct Backdrops {
+    by_key: HashMap<BackdropKey, Arc<CachedBackdrop>>,
+    rgb_order: VecDeque<(BackdropKey, usize)>,
+    rgb_bytes: usize,
+}
+
+fn encode_backdrop(mut img: deckcraft_render::Image) -> Option<CachedBackdrop> {
+    opaque(&mut img.pixels);
+    let chunks = img.pixels.as_chunks::<4>().0;
+    let &[r, g, b, _] = chunks.first()?;
+    let color = [r, g, b];
+    let pixels = if chunks.iter().all(|px| px[..3] == color) {
+        BackdropPixels::Solid(color)
+    } else {
+        let mut rgb = Vec::with_capacity(chunks.len() * 3);
+        for px in chunks {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        BackdropPixels::Rgb(Arc::new(rgb))
+    };
+    Some(CachedBackdrop { size: (img.width, img.height), pixels, key: OnceLock::new() })
+}
 
 impl Backdrops {
-    fn image(&mut self, mut img: deckcraft_render::Image) -> Image {
-        opaque(&mut img.pixels);
-        let (w, h) = (img.width, img.height);
-        if let Some(i) = self.0.iter().position(|(px, pw, ph, _)| (*pw, *ph) == (w, h) && *px == img.pixels) {
-            let hit = self.0.remove(i);
-            let image = hit.3.clone();
-            self.0.insert(0, hit);
-            return image;
+    fn get(&self, key: &BackdropKey) -> Option<Arc<CachedBackdrop>> {
+        self.by_key.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: BackdropKey, entry: CachedBackdrop) -> Arc<CachedBackdrop> {
+        let entry = Arc::new(entry);
+        match &entry.pixels {
+            BackdropPixels::Solid(_) => {
+                self.by_key.insert(key, entry.clone());
+            }
+            BackdropPixels::Rgb(buf) => {
+                let len = buf.len();
+                if len <= BACKDROP_CACHE_BYTES {
+                    while self.rgb_bytes + len > BACKDROP_CACHE_BYTES
+                        && let Some((old_key, old_len)) = self.rgb_order.pop_front()
+                    {
+                        self.by_key.remove(&old_key);
+                        self.rgb_bytes = self.rgb_bytes.saturating_sub(old_len);
+                    }
+                    self.rgb_bytes += len;
+                    self.rgb_order.push_back((key.clone(), len));
+                    self.by_key.insert(key, entry.clone());
+                }
+            }
         }
-        if img.pixels.len() > BACKDROP_CACHE_BYTES {
-            return Image::from_rgba8(img.pixels, w, h);
-        }
-        let image = Image::from_rgba8(img.pixels.clone(), w, h);
-        self.0.insert(0, (img.pixels, w, h, image.clone()));
-        let mut total = 0;
-        self.0.retain(|(px, ..)| {
-            total += px.len();
-            total <= BACKDROP_CACHE_BYTES
-        });
-        image
+        entry
     }
 }
 
-/// Most pixels one slide raster may have; it is RGBA, and the backdrop and the content are two rasters.
-const MAX_RASTER_PIXELS: f64 = 64_000_000.0;
+/// Unpremultiplies `front` (premultiplied RGBA) into straight RGB + alpha channels in a single
+/// pass, filling fully transparent pixels with the backdrop's RGB colour (#1455). Returns `None`
+/// when every pixel is transparent (pure backdrop slide).
+fn split_content_over_backdrop(front: &[u8], back: &BackdropPixels) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let chunks = front.as_chunks::<4>().0;
+    if !chunks.iter().any(|px| px[3] != 0) {
+        return None;
+    }
+    let n = chunks.len();
+    let mut rgb = Vec::with_capacity(n * 3);
+    let mut alpha = Vec::with_capacity(n);
+    let mut all_opaque = true;
+    match back {
+        BackdropPixels::Solid(bg) => {
+            for px in chunks {
+                let a = px[3];
+                alpha.push(a);
+                if a == 0 {
+                    all_opaque = false;
+                    rgb.extend_from_slice(bg);
+                } else if a == 255 {
+                    rgb.extend_from_slice(&px[..3]);
+                } else {
+                    all_opaque = false;
+                    let au = a as u32;
+                    rgb.push((((px[0] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                    rgb.push((((px[1] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                    rgb.push((((px[2] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                }
+            }
+        }
+        BackdropPixels::Rgb(bg_buf) => {
+            let bg_chunks = bg_buf.as_chunks::<3>().0;
+            for (idx, px) in chunks.iter().enumerate() {
+                let a = px[3];
+                alpha.push(a);
+                if a == 0 {
+                    all_opaque = false;
+                    let bg = bg_chunks.get(idx).copied().unwrap_or([255, 255, 255]);
+                    rgb.extend_from_slice(&bg);
+                } else if a == 255 {
+                    rgb.extend_from_slice(&px[..3]);
+                } else {
+                    all_opaque = false;
+                    let au = a as u32;
+                    rgb.push((((px[0] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                    rgb.push((((px[1] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                    rgb.push((((px[2] as u32 * 255 + au / 2) / au).min(255)) as u8);
+                }
+            }
+        }
+    }
+    Some((rgb, (!all_opaque).then_some(alpha)))
+}
+
+struct PreparedSlide {
+    backdrop: Option<Arc<CachedBackdrop>>,
+    content: Option<RawImage>,
+    placed: Placed,
+}
+
+fn prepare_slide(
+    pres: &Presentation,
+    index: usize,
+    scale: f64,
+    now: Option<deckcraft_text::datetime::DateTime>,
+    backdrop: Option<&Arc<CachedBackdrop>>,
+    threads: u16,
+) -> PreparedSlide {
+    let ropts = RenderOpts { scale, threads, now, ..Default::default() };
+    let front = deckcraft_render::render_slide_part(pres, index, deckcraft_render::SlidePart::Content, &ropts);
+    let content = backdrop.and_then(|back| {
+        let (w, h) = (front.width, front.height);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (rgb, alpha) = split_content_over_backdrop(&front.pixels, &back.pixels)?;
+        let key = ImageKey { size: (w, h), rgb: RgbKey::Samples(hash_bytes_128(&rgb)), alpha: alpha.as_deref().map(hash_bytes_128) };
+        Some(RawImage { rgb: Arc::new(rgb), alpha: alpha.map(Arc::new), key })
+    });
+    let placed = deckcraft_render::place_slide_with(pres, index, &ropts);
+    let backdrop = backdrop.filter(|_| !content.as_ref().is_some_and(|image| image.alpha.is_none())).cloned();
+    PreparedSlide { backdrop, content, placed }
+}
+
+fn prepare_slides<'a>(
+    pres: &Presentation,
+    opts: &PdfOptions,
+    slides: impl Iterator<Item = &'a (usize, Rect)>,
+    slide_size: (f64, f64),
+    now: Option<deckcraft_text::datetime::DateTime>,
+    backdrops: &mut Backdrops,
+) -> Vec<PreparedSlide> {
+    // Gather jobs for all slides in this chunk and identify uncached backdrops.
+    let mut jobs: Vec<(usize, f64, BackdropKey)> = Vec::new();
+    let mut missing_keys: Vec<(usize, f64, BackdropKey)> = Vec::new();
+    let mut chunk_backdrops: HashMap<BackdropKey, Option<Arc<CachedBackdrop>>> = HashMap::new();
+    for (i, b) in slides {
+        let scale = raster_scale(b.width(), slide_size, opts.dpi);
+        let key = backdrop_key(pres, *i, scale);
+        chunk_backdrops.entry(key.clone()).or_insert_with(|| {
+            let existing = backdrops.get(&key);
+            if existing.is_none() {
+                missing_keys.push((*i, scale, key.clone()));
+            }
+            existing
+        });
+        jobs.push((*i, scale, key));
+    }
+
+    // Render and RGB-encode missing backdrops (in parallel off wasm32 when there are several).
+    let rendered_backdrops: Vec<(BackdropKey, Option<CachedBackdrop>)> = {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::{IntoParallelRefIterator as _, ParallelIterator as _};
+            let threads = if missing_keys.len() > 1 { 0 } else { 4 };
+            missing_keys
+                .par_iter()
+                .map(|(i, scale, key)| {
+                    let ropts = RenderOpts { scale: *scale, threads, now, ..Default::default() };
+                    let img = deckcraft_render::render_slide_part(pres, *i, deckcraft_render::SlidePart::Backdrop, &ropts);
+                    (key.clone(), encode_backdrop(img))
+                })
+                .collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            missing_keys
+                .iter()
+                .map(|(i, scale, key)| {
+                    let ropts = RenderOpts { scale: *scale, threads: 0, now, ..Default::default() };
+                    let img = deckcraft_render::render_slide_part(pres, *i, deckcraft_render::SlidePart::Backdrop, &ropts);
+                    (key.clone(), encode_backdrop(img))
+                })
+                .collect()
+        }
+    };
+    for (key, enc) in rendered_backdrops {
+        if let Some(enc) = enc {
+            let cached = backdrops.insert(key.clone(), enc);
+            chunk_backdrops.insert(key, Some(cached));
+        }
+    }
+
+    // A chunk keeps its cache hits even when a new backdrop evicts them from the cross-page cache.
+    let job_backdrops: Vec<_> = jobs.iter().map(|(_, _, key)| chunk_backdrops.get(key).and_then(Option::as_ref)).collect();
+
+    // Render slide contents & text/link placement (in parallel across the chunk off wasm32).
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::{IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _};
+            let threads = if jobs.len() > 1 { 0 } else { 4 };
+            jobs.par_iter().zip(job_backdrops.par_iter()).map(|((i, scale, _), back)| prepare_slide(pres, *i, *scale, now, *back, threads)).collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            jobs.iter().zip(job_backdrops.iter()).map(|((i, scale, _), back)| prepare_slide(pres, *i, *scale, now, *back, 0)).collect()
+        }
+    }
+}
+
+/// Budget for one slide raster at up to 300 dpi (a standard 16:9 slide is 9M pixels).
+/// At higher DPI it scales quadratically, reaching 36M pixels at 600 dpi.
+const BASE_RASTER_PIXELS: f64 = 9_000_000.0;
 
 /// Most ruled note lines one handout area gets (a letter page holds about 30).
 const MAX_NOTE_LINES: usize = 500;
 
+/// Per-slide pixel budget for `dpi` (already clamped or unclamped).
+fn raster_pixel_cap(dpi: f64) -> f64 {
+    BASE_RASTER_PIXELS * (dpi.clamp(36.0, 600.0) / 300.0).max(1.0).powi(2)
+}
+
+/// Number of pages and slides per batch. Sequential preparation keeps just one slide in flight.
+/// For parallel preparation, using the largest slot accounts for rounding differences between boxes.
+fn raster_batch_sizes(page: &[(usize, Rect)], slide_size: (f64, f64), dpi: f64, pixel_budget: usize, parallel: bool) -> (usize, usize) {
+    if !parallel {
+        return (1, 1);
+    }
+    let slide_px = page
+        .iter()
+        .map(|(_, b)| {
+            let s = raster_scale(b.width(), slide_size, dpi);
+            let side = |n: f64| (n * s).round().max(1.0) as usize;
+            side(slide_size.0).saturating_mul(side(slide_size.1))
+        })
+        .max()
+        .unwrap_or(1);
+    let slides_per_batch = (pixel_budget / slide_px).max(1);
+    let pages_per_batch = (slides_per_batch / page.len().max(1)).clamp(1, MAX_PAGE_CHUNK);
+    (pages_per_batch, slides_per_batch)
+}
+
 /// Render scale for a slide of `slide` units drawn `box_width` points wide at `dpi`, with the total pixel count capped.
 fn raster_scale(box_width: f64, slide: (f64, f64), dpi: f64) -> f64 {
-    let scale = (box_width / 72.0 * dpi.clamp(36.0, 600.0)) / slide.0;
+    let clamped = dpi.clamp(36.0, 600.0);
+    let scale = (box_width / 72.0 * clamped) / slide.0;
+    let cap = raster_pixel_cap(clamped);
     let pixels = slide.0 * scale * slide.1 * scale;
-    if pixels > MAX_RASTER_PIXELS { scale * (MAX_RASTER_PIXELS / pixels).sqrt() } else { scale }
+    if pixels > cap { scale * (cap / pixels).sqrt() } else { scale }
 }
 
 impl Exporter<'_> {
@@ -514,37 +878,18 @@ impl Exporter<'_> {
         Ok(font)
     }
 
-    /// Slide `i` drawn into `b` (page points).
-    fn slide(&mut self, s: &mut Surface, i: usize, b: Rect) -> Result<()> {
+    /// Draw a prepared slide into `b` (page points).
+    fn draw_prepared_slide(&mut self, s: &mut Surface, b: Rect, ready: &PreparedSlide) -> Result<()> {
         let pres = self.pres;
-        let (sw, sh) = (pres.slide_size.width.max(1.0), pres.slide_size.height.max(1.0));
+        let sw = pres.slide_size.width.max(1.0);
         let k = b.width() / sw;
-        // Raster at the requested dpi relative to the box size on paper.
-        let scale = raster_scale(b.width(), (sw, sh), self.opts.dpi);
-        // One clock reading for the raster and the text layer, so a date field cannot differ between them.
-        let ropts = RenderOpts { scale, threads: 4, now: deckcraft_text::datetime::DateTime::now_local(), ..Default::default() };
-        // Two rasters per slide: the backdrop (background, master and layout graphics) is the same
-        // on every slide that shares its layout, so the writer stores it once, and the slide's own
-        // shapes draw over it (#845).
-        let mut back = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Backdrop, &ropts);
-        opaque(&mut back.pixels);
-        let front = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Content, &ropts);
-        let (w, h) = (back.width, back.height);
-        if w > 0
-            && h > 0
-            && let Some(size) = Size::from_wh(b.width() as f32, b.height() as f32)
-        {
+        if let Some(size) = Size::from_wh(b.width() as f32, b.height() as f32) {
             s.push_transform(&Transform::from_translate(b.x0 as f32, b.y0 as f32));
-            // Taken, not copied: a print-resolution slide is ~16 MB.
-            let mut rgba = front.pixels;
-            let content = rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
-            if content {
-                fill_clear(&mut rgba, &back.pixels);
-                straight(&mut rgba);
+            if let Some(back) = ready.backdrop.as_ref().and_then(|back| back.image(&mut self.images)) {
+                s.draw_image(back, size);
             }
-            s.draw_image(self.backdrops.image(back), size);
-            if content {
-                s.draw_image(Image::from_rgba8(rgba, w, h), size);
+            if let Some(front) = ready.content.as_ref().and_then(|front| pdf_image(&mut self.images, front.key, || front.clone())) {
+                s.draw_image(front, size);
             }
             s.pop();
         }
@@ -563,10 +908,9 @@ impl Exporter<'_> {
         }
         if self.opts.text_layer {
             let view = Affine::translate((b.x0, b.y0)) * Affine::scale(k);
-            for pt in deckcraft_render::place_slide_with(pres, i, &ropts).texts {
-                self.text_layer(s, &pt, view, false)?;
+            for pt in &ready.placed.texts {
+                self.text_layer(s, pt, view, false)?;
             }
-            let _ = sh;
         }
         Ok(())
     }
@@ -619,12 +963,12 @@ impl Exporter<'_> {
         Ok(())
     }
 
-    fn links(&self, i: usize, b: Rect, page_of: &HashMap<usize, usize>) -> Vec<Annotation> {
+    fn links_from(&self, i: usize, b: Rect, page_of: &HashMap<usize, usize>, placed: &Placed) -> Vec<Annotation> {
         let pres = self.pres;
         let k = b.width() / pres.slide_size.width.max(1.0);
         let view = Affine::translate((b.x0, b.y0)) * Affine::scale(k);
         let mut out = Vec::new();
-        for l in deckcraft_render::place_slide(pres, i).links {
+        for l in &placed.links {
             let r = view.transform_rect_bbox(l.rect).intersect(b);
             let Some(rect) = krilla::geom::Rect::from_ltrb(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32) else { continue };
             let goto = |slide: Option<usize>| {

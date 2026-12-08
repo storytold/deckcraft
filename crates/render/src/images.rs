@@ -31,10 +31,10 @@ struct Cache {
     map: HashMap<(usize, u32, u64), Entry>,
     bytes: usize,
     clock: u64,
-    /// Failed sources by address; each holds its bytes so the address can't be reused while it
-    /// is listed. `bad_order` is oldest first; `bad_bytes` their encoded size.
-    bad: HashMap<usize, Arc<Vec<u8>>>,
-    bad_order: VecDeque<usize>,
+    /// Failed sources by address and size bucket (zero means all sizes). Each entry holds its
+    /// bytes so the address can't be reused. `bad_order` is oldest first.
+    bad: HashMap<(usize, u32), Arc<Vec<u8>>>,
+    bad_order: VecDeque<(usize, u32)>,
     bad_bytes: usize,
     /// GIFs by bytes address and adjustments (`None`: not animated); the bytes stay alive with them.
     /// Decoded animations by (bytes, adjustments), each with the clock of its last use.
@@ -118,13 +118,13 @@ fn duotone_rgb(a: &PictureAdjust) -> Option<(deckcraft_color::Rgba, deckcraft_co
     Some((rgb(d, deckcraft_color::Rgba::BLACK), rgb(l, deckcraft_color::Rgba::WHITE)))
 }
 
-/// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF and EMF drawn at
+/// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF, EMF and SVG drawn at
 /// [`crate::metafile::DEFAULT_SIDE`]) to straight RGBA.
 pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     decode_at(bytes, crate::metafile::DEFAULT_SIDE)
 }
 
-/// [`decode`], with a metafile drawn with its longer side `side` px.
+/// [`decode`], with a vector picture (metafile or SVG) drawn with its longer side `side` px.
 fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if bytes.len() > 512 << 20 {
         return None;
@@ -132,13 +132,16 @@ fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if crate::metafile::is_metafile(bytes) {
         return crate::metafile::rasterize(bytes, side);
     }
+    if crate::svg::is_svg(bytes) {
+        return crate::svg::rasterize(bytes, side);
+    }
     decode_raster(bytes, MAX_RGBA)
 }
 
 impl Cache {
     /// Remember that `bytes` doesn't decode, within [`BAD_MAX`] and [`BAD_BUDGET`].
-    fn mark_bad(&mut self, addr: usize, bytes: &Arc<Vec<u8>>) {
-        if bytes.len() > BAD_BUDGET || self.bad.contains_key(&addr) {
+    fn mark_bad(&mut self, key: (usize, u32), bytes: &Arc<Vec<u8>>) {
+        if bytes.len() > BAD_BUDGET || self.bad.contains_key(&key) {
             return;
         }
         while self.bad.len() >= BAD_MAX || self.bad_bytes + bytes.len() > BAD_BUDGET {
@@ -147,13 +150,13 @@ impl Cache {
                 self.bad_bytes = self.bad_bytes.saturating_sub(b.len());
             }
         }
-        self.bad.insert(addr, bytes.clone());
-        self.bad_order.push_back(addr);
+        self.bad.insert(key, bytes.clone());
+        self.bad_order.push_back(key);
         self.bad_bytes += bytes.len();
     }
 
-    fn is_bad(&self, addr: usize, bytes: &Arc<Vec<u8>>) -> bool {
-        self.bad.get(&addr).is_some_and(|b| Arc::ptr_eq(b, bytes))
+    fn is_bad(&self, key: (usize, u32), bytes: &Arc<Vec<u8>>) -> bool {
+        self.bad.get(&key).is_some_and(|b| Arc::ptr_eq(b, bytes))
     }
 }
 
@@ -178,12 +181,14 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
     Some(img.to_rgba8())
 }
 
-/// A raster picture's own size in 96-dpi pixels (so 0.75 pt each), read from its header: its
-/// pixel size, scaled by the resolution it records (PNG `pHYs`, JPEG JFIF density) when that
-/// isn't 96 dpi, as PowerPoint sizes pictures. `None` for metafiles and anything unreadable.
+/// A picture's intrinsic size in 96-dpi pixels (0.75 pt each). Raster dimensions are adjusted for
+/// recorded density (PNG `pHYs`, JPEG JFIF), as in PowerPoint. `None` for metafiles or unreadable input.
 pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     if crate::metafile::is_metafile(bytes) {
         return None;
+    }
+    if crate::svg::is_svg(bytes) {
+        return crate::svg::natural_size(bytes);
     }
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
     if w == 0 || h == 0 {
@@ -322,11 +327,11 @@ fn png_crc(data: &[u8]) -> u32 {
 /// A premultiplied pixmap of the picture, downsampled so its longer side is near `want` px.
 pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option<Arc<Pixmap>> {
     let addr = Arc::as_ptr(bytes) as usize;
-    if with(|c| c.is_bad(addr, bytes)) {
-        return None;
-    }
     // Power-of-two size buckets so zooming doesn't re-decode every frame.
     let bucket = (want.max(16.0).log2().ceil() as u32).min(15);
+    if with(|c| c.is_bad((addr, 0), bytes) || c.is_bad((addr, bucket), bytes)) {
+        return None;
+    }
     let key = (addr, bucket, adjust_key(adj));
     if let Some(pm) = with(|c| {
         c.clock += 1;
@@ -340,7 +345,9 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
     }
     let target = 1u32 << bucket;
     let Some(mut img) = decode_at(bytes, target) else {
-        with(|c| c.mark_bad(addr, bytes));
+        // The SVG renderer may reject a large raster while the same source works at lower zoom.
+        let failed_bucket = if crate::svg::is_svg(bytes) { bucket } else { 0 };
+        with(|c| c.mark_bad((addr, failed_bucket), bytes));
         return None;
     };
     let (w, h) = img.dimensions();
@@ -593,24 +600,24 @@ mod tests {
         let mut c = Cache::default();
         let srcs: Vec<Arc<Vec<u8>>> = (0..BAD_MAX + 50).map(|i| Arc::new(vec![i as u8; 1000])).collect();
         for s in &srcs {
-            c.mark_bad(Arc::as_ptr(s) as usize, s);
+            c.mark_bad((Arc::as_ptr(s) as usize, 0), s);
         }
         assert_eq!(c.bad.len(), BAD_MAX);
         assert_eq!(c.bad_bytes, BAD_MAX * 1000);
         // The oldest were forgotten and their bytes released; the newest are still known.
         assert_eq!(Arc::strong_count(&srcs[0]), 1);
-        assert!(!c.is_bad(Arc::as_ptr(&srcs[0]) as usize, &srcs[0]));
+        assert!(!c.is_bad((Arc::as_ptr(&srcs[0]) as usize, 0), &srcs[0]));
         let last = srcs.last().expect("source");
-        assert!(c.is_bad(Arc::as_ptr(last) as usize, last));
+        assert!(c.is_bad((Arc::as_ptr(last) as usize, 0), last));
         // The byte budget holds too, and an input larger than it isn't kept at all.
         let big = Arc::new(vec![0u8; BAD_BUDGET / 2 + 1]);
-        c.mark_bad(Arc::as_ptr(&big) as usize, &big);
+        c.mark_bad((Arc::as_ptr(&big) as usize, 0), &big);
         let big2 = Arc::new(vec![1u8; BAD_BUDGET / 2 + 1]);
-        c.mark_bad(Arc::as_ptr(&big2) as usize, &big2);
+        c.mark_bad((Arc::as_ptr(&big2) as usize, 0), &big2);
         assert!(c.bad_bytes <= BAD_BUDGET);
         assert_eq!(Arc::strong_count(&big), 1);
         let huge = Arc::new(vec![0u8; BAD_BUDGET + 1]);
-        c.mark_bad(Arc::as_ptr(&huge) as usize, &huge);
+        c.mark_bad((Arc::as_ptr(&huge) as usize, 0), &huge);
         assert_eq!(Arc::strong_count(&huge), 1);
     }
 
@@ -709,5 +716,52 @@ mod tests {
         let a = decode_anim(&out, &PictureAdjust::default()).expect("animated");
         assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
         assert_eq!(a.ends.len(), GIF_MAX_FRAMES);
+    }
+
+    #[test]
+    fn decodes_svg_pictures_at_requested_size() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100" fill="#123456"/></svg>"##;
+        assert_eq!(natural_size(svg), Some((200.0, 100.0)));
+        let img = decode_at(svg, 64).expect("svg decode");
+        assert_eq!(img.dimensions(), (64, 32));
+        assert_eq!(img.get_pixel(32, 16).0, [0x12, 0x34, 0x56, 0xff]);
+        let translucent = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#804000" fill-opacity="0.5"/></svg>"##;
+        let img = decode_at(translucent, 64).expect("translucent SVG decode");
+        assert_eq!(img.get_pixel(32, 16).0, [128, 64, 0, 128]);
+    }
+
+    #[test]
+    fn decodes_svg_picture_text_with_bundled_fonts() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60">
+            <rect width="120" height="60" fill="white"/>
+            <text x="6" y="42" font-family="sans-serif" font-size="36">Label</text>
+        </svg>"#;
+        let img = decode_at(svg, 120).expect("svg picture");
+        let ink = img.pixels().filter(|p| p.0[..3].iter().all(|&channel| channel < 100)).count();
+        assert!(ink > 100, "text glyphs should be visible over white, found {ink} dark pixels");
+    }
+
+    #[test]
+    fn svg_with_excessive_depth_is_not_decoded() {
+        let open = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">"#;
+        let svg = format!("{open}{}<rect width='1' height='1'/>{}</svg>", "<g>".repeat(100), "</g>".repeat(100));
+        assert_eq!(decode_at(svg.as_bytes(), 64), None);
+    }
+
+    #[test]
+    fn svg_over_draw_budget_renders_at_lower_resolution() {
+        let svg = Arc::new(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+              <g opacity="0.5"><rect width="100" height="100" fill="red"/>
+                <rect width="40" height="40" fill="blue"/></g></svg>"#
+                .to_vec(),
+        );
+        let adjust = PictureAdjust::default();
+        let reduced = decode_for(&svg, 8192.0, &adjust).expect("large request should draw a smaller SVG");
+        assert!(reduced.width() < 8192);
+        assert_eq!(reduced.sample(reduced.width() * 3 / 4, reduced.height() * 3 / 4).a, 128);
+        let small = decode_for(&svg, 32.0, &adjust).expect("same source should decode at low zoom");
+        assert_eq!((small.width(), small.height()), (32, 32));
+        assert_eq!(small.sample(24, 24).a, 128);
     }
 }

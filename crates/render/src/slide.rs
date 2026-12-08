@@ -16,6 +16,11 @@ pub fn panics_caught() -> u64 {
 
 /// Does anything on this slide (or its layout/master graphics) use blur-based effects?
 pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
+    needs_filters_part(pres, slide, None)
+}
+
+/// Like [`needs_filters`], scoped to one [`SlidePart`] when `part` is `Some`.
+pub(crate) fn needs_filters_part(pres: &Presentation, slide: &Slide, part: Option<SlidePart>) -> bool {
     let Some(rctx) = Ctx::for_slide(pres, slide) else { return false };
     let mut any = false;
     let mut check = |shapes: &[Shape]| {
@@ -29,24 +34,41 @@ pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
             }
         });
     };
-    check(&slide.shapes);
-    if let Some(l) = rctx.layout {
-        check(&l.shapes);
+    if part != Some(SlidePart::Backdrop) {
+        check(&slide.shapes);
     }
-    check(&rctx.master.shapes);
+    if part != Some(SlidePart::Content) {
+        if let Some(l) = rctx.layout {
+            check(&l.shapes);
+        }
+        check(&rctx.master.shapes);
+    }
     any
 }
 
-/// Does the shape's text have a shadow or glow (on a run, in its paragraph's `defRPr`, in its list
-/// style, or in the master's or presentation's text styles it inherits)? Such text is blurred,
-/// which needs filters.
+/// A text shadow or glow may come from the shape, its placeholder parents, or default styles.
+/// Drawing these effects needs filters, which are unavailable on vello's worker threads.
 fn text_has_effects(rctx: &Ctx, s: &Shape) -> bool {
-    use deckcraft_model::text::{ListStyle, RunProps};
+    use deckcraft_model::ShapeKind;
+    use deckcraft_model::text::{ListStyle, RunProps, TextBody};
     let fx = |r: &RunProps| r.shadow.as_ref().is_some_and(|s| !s.inner) || r.glow.as_ref().is_some_and(|g| g.radius > 0.0);
     let styled = |l: &ListStyle| l.levels.iter().flatten().any(|lv| fx(&lv.run));
+    let body = |t: &TextBody| {
+        styled(&t.list_style) || t.paragraphs.iter().any(|p| p.runs.iter().any(|r| fx(&r.props)) || fx(&p.end_props) || fx(&p.def_props))
+    };
+    if let ShapeKind::Table(table) = &s.kind {
+        // Table text uses its cell's styles, the master's other-text style, and presentation
+        // defaults. It does not inherit from the table's layout or master placeholder.
+        let defaults = styled(resolve::master_list_style(rctx, s)) || styled(&rctx.pres.default_text_style);
+        return table.rows.iter().any(|row| row.cells.iter().take(table.cols.len()).any(|cell| !cell.is_covered() && (defaults || body(&cell.text))));
+    }
     let Some(t) = &s.text else { return false };
-    t.paragraphs.iter().any(|p| p.runs.iter().any(|r| fx(&r.props)) || fx(&p.end_props) || fx(&p.def_props))
-        || styled(&t.list_style)
+    let inherited = || {
+        let (layout, master) = resolve::parents(rctx, s);
+        [layout, master].into_iter().flatten().any(|parent| parent.text.as_ref().is_some_and(|text| styled(&text.list_style)))
+    };
+    body(t)
+        || inherited()
         || styled(&rctx.master.title_style)
         || styled(&rctx.master.body_style)
         || styled(&rctx.master.other_style)
