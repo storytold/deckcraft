@@ -239,6 +239,8 @@ pub struct SlideApp {
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.
     pub integrated_titlebar: bool,
+    /// Whether the window has the macOS inset frame, where the status bar also moves the window.
+    pub inset_titlebar: bool,
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,

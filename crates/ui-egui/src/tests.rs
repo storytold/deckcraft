@@ -1821,3 +1821,87 @@ fn interface_text_in_every_shipped_script_has_ink() {
     }
     h.run_steps(1);
 }
+
+/// On macOS a press on the empty status bar and a drag moves the window, as the title bar does.
+#[test]
+fn a_drag_on_the_macos_status_bar_moves_the_window() {
+    // A native window can take window commands; the default test shell cannot, so it would refuse the move.
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    // The free stretch after the slide counter, before the language link and the controls.
+    let from = egui::pos2(150.0, h.get_by_label("Window status bar").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("the home window's output")
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
+    }
+    assert!(started, "the status bar starts the window drag");
+}
+
+/// Where the system or the app's own title bar moves the window (Windows, Linux), the status bar does not.
+#[test]
+fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Window status bar").is_none(), "no drag surface without the macOS frame");
+    let from = egui::pos2(150.0, h.get_by_label("Zoom").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "the status bar does not start a window drag");
+}
+
+/// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
+/// window keeps its place.
+#[test]
+fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    let from = h.get_by_label("Zoom").rect().center();
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(from + egui::vec2(30.0, 0.0)),
+        egui::Event::PointerMoved(from + egui::vec2(60.0, 0.0)),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "a drag on the zoom slider does not move the window");
+    assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
+}
