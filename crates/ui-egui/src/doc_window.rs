@@ -123,7 +123,7 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 .show(ui, |ui, _| {
                     Stack::new().fill().pad(Pad::Roomy).show(ui, |ui, _| {
                         let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
-                        let key = (uid, revision, slide, w, h, grayscale);
+                        let key = (uid, revision, slide, w, h, grayscale, crate::i18n::current().code());
                         Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
                             .revision(Revision::of(&key))
                             .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
@@ -147,15 +147,23 @@ fn pixel_size(doc: &deckcraft_model::Presentation, width_pts: f32) -> (u32, u32)
     (w, h)
 }
 
-/// The image inputs used to invalidate the framework's stored picture.
-type TexKey = (u64, u64, usize, u32, u32, bool);
+/// The image inputs used to invalidate the framework's stored picture: (document, revision, slide,
+/// width, height, grayscale, interface language of the prompts).
+type TexKey = (u64, u64, usize, u32, u32, bool, &'static str);
 
 fn slide_image(doc: &deckcraft_model::Presentation, key: TexKey) -> egui::ColorImage {
-    let (_, _, slide, w, h, grayscale) = key;
+    let (_, _, slide, w, h, grayscale, _) = key;
     let img = deckcraft_render::render_slide(
         doc,
         slide,
-        &RenderOpts { scale: w as f64 / doc.slide_size.width.max(1.0), size: Some((w, h)), edit: true, threads: 0, ..Default::default() },
+        &RenderOpts {
+            scale: w as f64 / doc.slide_size.width.max(1.0),
+            size: Some((w, h)),
+            edit: true,
+            prompt: Some(&crate::i18n::prompts()),
+            threads: 0,
+            ..Default::default()
+        },
     );
     crate::textures::to_color_image(&img, grayscale)
 }

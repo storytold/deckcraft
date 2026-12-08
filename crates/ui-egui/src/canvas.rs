@@ -85,7 +85,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         let pages = if empty { Vec::new() } else { vec![PageFrame::new(document)] };
         Pasteboard::new(Word::plain("Slide pasteboard"), &pages).border(PageBorder::Line).show_at(ui, body.rect);
         if empty {
-            let mut prompt = Text::new(Word::plain("Click to add first slide")).role(TypeRole::Heading).shade(Shade::Muted);
+            let mut prompt = Text::new(Word::plain(tl!("Click to add first slide"))).role(TypeRole::Heading).shade(Shade::Muted);
             let extent = prompt.measure_in(ui, Proposal::Width(body.rect.width()));
             prompt.show_at(ui, Rect::from_center_size(body.rect.center(), extent));
         }
