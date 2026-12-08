@@ -82,9 +82,14 @@ fn value(section: &[u8], id: u32) -> Option<(u32, usize)> {
     None
 }
 
-/// The section's code page ([MS-OLEPS] §2.18.2, property 1), or Windows-1252 when absent or zero.
+/// The section's code page ([MS-OLEPS] §2.18.2, property 1), or Windows-1252 when absent, zero,
+/// or truncated before the next value.
 fn code_page(section: &[u8]) -> u16 {
-    value(section, 1).filter(|(vt, _)| *vt == VT_I2).and_then(|(_, at)| u16_at(section, at)).filter(|cp| *cp != 0).unwrap_or(1252)
+    value(section, 1)
+        .filter(|(vt, at)| *vt == VT_I2 && at + 2 <= value_end(section, at - 4))
+        .and_then(|(_, at)| u16_at(section, at))
+        .filter(|cp| *cp != 0)
+        .unwrap_or(1252)
 }
 
 /// The smallest property value offset after `start`, or the section end ([MS-OLEPS] §2.19).
@@ -151,7 +156,7 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{VT_LPSTR, VT_LPWSTR, decode_lpstr, string};
+    use super::{VT_I2, VT_LPSTR, VT_LPWSTR, code_page, decode_lpstr, string};
 
     /// [MS-OLEPS] §2.5: 1200 makes an LPSTR UTF-16LE, 65001 is UTF-8, and a missing code page
     /// is Windows-1252.
@@ -230,6 +235,32 @@ mod tests {
         section[44..48].copy_from_slice(b"ABCD");
         assert_eq!(string(&section, 2, 1252), None);
         assert_eq!(string(&section, 3, 1252).as_deref(), Some("ABCD"));
+    }
+
+    /// [MS-OLEPS] §2.19, §2.18.2: a code page value must fit before the next property value; a
+    /// truncated one falls back to Windows-1252, while a valid trailing one is still read.
+    #[test]
+    fn a_truncated_code_page_falls_back_to_windows_1252() {
+        let mut section = vec![0u8; 48];
+        section[0..4].copy_from_slice(&48u32.to_le_bytes()); // size
+        section[4..8].copy_from_slice(&2u32.to_le_bytes()); // two properties
+        section[8..12].copy_from_slice(&1u32.to_le_bytes()); // code page
+        section[12..16].copy_from_slice(&24u32.to_le_bytes());
+        section[16..20].copy_from_slice(&2u32.to_le_bytes()); // title
+        section[20..24].copy_from_slice(&28u32.to_le_bytes());
+        section[24..28].copy_from_slice(&VT_I2.to_le_bytes()); // no room for the value
+        section[28..32].copy_from_slice(&VT_LPSTR.to_le_bytes()); // title type
+        assert_eq!(code_page(&section), 1252);
+        // A valid code page last in the section, with only its two value bytes after the type,
+        // still reads: the bound must not force 1252 on a complete value at the section end.
+        let mut section = vec![0u8; 22];
+        section[0..4].copy_from_slice(&22u32.to_le_bytes()); // size
+        section[4..8].copy_from_slice(&1u32.to_le_bytes()); // one property
+        section[8..12].copy_from_slice(&1u32.to_le_bytes()); // code page
+        section[12..16].copy_from_slice(&16u32.to_le_bytes());
+        section[16..20].copy_from_slice(&VT_I2.to_le_bytes());
+        section[20..22].copy_from_slice(&1251u16.to_le_bytes());
+        assert_eq!(code_page(&section), 1251);
     }
 
     /// CP437 text controls below 0x80 stay text, not the OEM display glyphs.
