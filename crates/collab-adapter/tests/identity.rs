@@ -266,7 +266,7 @@ fn a_presence_publish_is_filtered_to_the_authenticated_actor() {
     let auth = cabinet();
     let mut server = room(cabinet());
     server.accept(&auth_frame(&auth.issue(&alice(2_000)).expect("alice"), "alice"), 1_000).expect("alice");
-    server.accept(&auth_frame(&auth.issue(&claims("bob", Role::Editor, 2_000)), "bob"), 1_000).expect("bob");
+    server.accept(&auth_frame(&auth.issue(&claims("bob", Role::Editor, 2_000)).expect("bob"), "bob"), 1_000).expect("bob");
 
     let spoofed = PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(3), at: 1_000 }] };
     let bytes = ClientMsg::Frame { frame: deckcraft_collab_adapter::HostFrame::Presence { frame: spoofed } }.encode().expect("encode");
