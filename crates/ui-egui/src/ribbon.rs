@@ -42,7 +42,7 @@ use chart::chart_design;
 use design::design;
 pub use design::paint_theme_tile;
 use draw::draw;
-pub use galleries::{cref_param, preset_outline};
+pub use galleries::{cref_param, dash_label, preset_outline};
 use home::home;
 use insert::insert;
 use masters::{handout_master, notes_master, slide_master};

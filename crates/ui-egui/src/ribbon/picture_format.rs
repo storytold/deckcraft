@@ -50,13 +50,14 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .popup(PopupKind::Menu)
             .show(ui);
         Menu::new(tl!("Corrections")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            for (at, (key, label)) in [("brightness", "Brightness"), ("contrast", "Contrast")].into_iter().enumerate() {
+            // The template keeps the %, so a language can write it as "+20 %".
+            for (at, (key, template)) in [("brightness", "Brightness {pct}%"), ("contrast", "Contrast {pct}%")].into_iter().enumerate() {
                 if at > 0 {
                     Divider::horizontal().show(ui);
                 }
                 for value in [-0.4, -0.2, 0.0, 0.2, 0.4] {
                     if MenuItem::command(CommandRef::with_params("picture.adjust", json!({(key): value})))
-                        .label(format!("{label} {:+}%", (value * 100.0) as i32))
+                        .label(crate::i18n::fmt(tl!(template), &[("pct", &format!("{:+}", (value * 100.0) as i32))]))
                         .show(ui)
                         .ran
                     {
@@ -74,7 +75,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Menu::new(tl!("Color")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             for saturation in [0.0, 0.33, 0.66, 1.0, 1.5, 2.0, 3.0] {
                 if MenuItem::command(CommandRef::with_params("picture.adjust", json!({"saturation": saturation})))
-                    .label(format!("Saturation {}%", (saturation * 100.0) as i32))
+                    .label(crate::i18n::fmt(tl!("Saturation {pct}%"), &[("pct", &((saturation * 100.0) as i32).to_string())]))
                     .show(ui)
                     .ran
                 {

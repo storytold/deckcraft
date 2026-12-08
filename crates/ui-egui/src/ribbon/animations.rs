@@ -127,7 +127,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         });
     });
-    row.group(RibbonGroup::new("advanced-animation", "Advanced Animation", Icon::AddAnimation.id().into()), |ui| {
+    row.group(RibbonGroup::new("advanced-animation", tl!("Advanced Animation"), Icon::AddAnimation.id().into()), |ui| {
         ui.horizontal(|ui| {
             let button = Button::new(tl!("Add\nAnimation"))
                 .icon(Icon::AddAnimation.id())

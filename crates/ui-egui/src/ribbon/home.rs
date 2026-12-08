@@ -319,9 +319,9 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .enabled(commands::resolve(ui.ctx(), "format.columns").enabled)
                 .show(ui);
             Menu::new(Word::plain(tl!("Columns"))).opened_by(&columns.response, Trigger::Click).show(ui, |ui, _| {
-                for (count, label) in [(1, "1 Column"), (2, "2 Columns"), (3, "3 Columns")] {
+                for count in [1u64, 2, 3] {
                     MenuItem::command(CommandRef::with_params("format.columns", json!({"count": count, "spacing": 18})))
-                        .label(Word::plain(tl!(label)))
+                        .label(crate::i18n::tn(count, "{n} Column", "{n} Columns"))
                         .show(ui);
                 }
                 MenuItem::command("format.columns").label(Word::plain(tl!("More Columns…"))).show(ui);

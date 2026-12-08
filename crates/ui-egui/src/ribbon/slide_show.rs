@@ -8,7 +8,7 @@ use craft::ui::layout_components::Stack;
 
 /// Opens the slide show's start, setup, rehearsal and playback controls.
 pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("slideShow.start", "Start", Icon::PlayFromStart.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.start", tl!("Start"), Icon::PlayFromStart.id().into()), |ui| {
         Button::command("show.start")
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("Play from Start"))
@@ -30,7 +30,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.setup", "Set Up", Icon::SetUpShow.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.setup", tl!("Set Up"), Icon::SetUpShow.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "setupShow"})))
             .icon(Icon::SetUpShow.id())
             .label(tl!("Set Up Slide Show"))
@@ -38,7 +38,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         ToggleButton::command("slide.hide").icon(Icon::HideSlide.id()).label(tl!("Hide Slide")).arrangement(Arrangement::Stacked).show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.rehearse", "Rehearse", Icon::RehearseTimings.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.rehearse", tl!("Rehearse"), Icon::RehearseTimings.id().into()), |ui| {
         Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
             .icon(Icon::RehearseTimings.id())
             .label(crate::i18n::t_flat("Rehearse Timings"))
@@ -51,7 +51,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .tooltip(TooltipSpec::new(tl!("Record")).disabled_text(tl!("Recording narration needs audio capture (coming soon)")))
             .show(ui);
     });
-    row.group(RibbonGroup::new("slideShow.options", "Show Options", Icon::SetUpShow.id().into()), |ui| {
+    row.group(RibbonGroup::new("slideShow.options", tl!("Show Options"), Icon::SetUpShow.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
             let timings = app.session.active().is_none_or(|d| d.doc.show.use_timings);
             let output = Checkbox::new(Bind::given(timings)).label(tl!("Use Timings")).show(ui);
@@ -74,7 +74,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 /// Opens rehearsal recording and its help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
+    row.group(RibbonGroup::new("record.start", tl!("Start"), Icon::Record.id().into()), |ui| {
         Button::new(tl!("Cameo"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
@@ -93,7 +93,7 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
+    row.group(RibbonGroup::new("record.help", tl!("Learn More"), Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);
         }

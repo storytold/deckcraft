@@ -50,7 +50,11 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
             let mut params = query_params(&query, options);
             params["with"] = json!(with);
             let message = match app.session.execute("text.replace", &params) {
-                Ok(value) => format!("Replaced {} occurrence(s).", value.get("replaced").and_then(Value::as_u64).unwrap_or(0)),
+                Ok(value) => crate::i18n::tn(
+                    value.get("replaced").and_then(Value::as_u64).unwrap_or(0),
+                    "Replaced {n} occurrence.",
+                    "Replaced {n} occurrences.",
+                ),
                 Err(_) => not_found(&query),
             };
             app.dialogs.find.current = None;
@@ -68,7 +72,7 @@ fn query_params(query: &str, options: FindOptions) -> Value {
 }
 
 fn not_found(query: &str) -> String {
-    format!("DeckCraft can't find “{query}”.")
+    crate::i18n::fmt(tl!("DeckCraft can't find “{text}”."), &[("text", query)])
 }
 
 fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
@@ -86,6 +90,37 @@ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
     }
     app.dialogs.find.current = Some(found.clone());
     app.dialogs.find.next = n + 1;
-    let notes = if found.get("shape").is_some_and(Value::is_null) { " (notes)" } else { "" };
-    format!("Match {} of {} on slide {}{notes}.", n + 1, matches.len(), found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1)
+    let template = if found.get("shape").is_some_and(Value::is_null) {
+        tl!("Match {n} of {total} on slide {slide} (notes).")
+    } else {
+        tl!("Match {n} of {total} on slide {slide}.")
+    };
+    let slide = (found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1).to_string();
+    crate::i18n::fmt(template, &[("n", &(n + 1).to_string()), ("total", &matches.len().to_string()), ("slide", &slide)])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use deckcraft_engine::Session;
+
+    /// Find's messages carry the searched text or the match position: they are looked up first (#2014).
+    #[test]
+    fn find_reports_in_the_interface_language() {
+        let de = crate::i18n::fixture_lang(
+            "de",
+            "@id\tlanguage.name\tDeutsch\n\tDeckCraft can't find “{text}”.\tDeckCraft findet „{text}“ nicht.\n\tMatch {n} of {total} on slide {slide}.\tTreffer {n} von {total} auf Folie {slide}.\n@plural\tReplaced {n} occurrence.|Replaced {n} occurrences.\t{n} Vorkommen ersetzt.|{n} Vorkommen ersetzt.\n",
+        );
+        let mut session = Session::with_new();
+        session.execute("insert.textBox", &json!({"rect": [40, 40, 400, 80], "text": "Hello there"})).unwrap();
+        session.execute("text.exit", &json!({})).unwrap();
+        let h = crate::test_harness::harness(session, crate::Services::default());
+        let mut app = h.into_state();
+        crate::i18n::set_current(de);
+        assert_eq!(find_next(&mut app, "zzz", FindOptions::default()), "DeckCraft findet „zzz“ nicht.");
+        assert_eq!(find_next(&mut app, "there", FindOptions::default()), "Treffer 1 von 1 auf Folie 1.");
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(find_next(&mut app, "zzz", FindOptions::default()), "DeckCraft can't find “zzz”.");
+    }
 }
