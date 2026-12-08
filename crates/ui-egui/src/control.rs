@@ -245,6 +245,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     let now = ctx.input(|input| input.time);
                     crate::show::save_take(app, &mut show, &doc, now);
                 }
+                show.record_view.finish_capture();
                 app.show = Some(show);
             }
             if app.show.is_some() {

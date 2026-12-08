@@ -157,6 +157,15 @@ impl RecordView {
         self.captured = true;
     }
 
+    /// A control `show.end` has already saved the take: leave the Record view so the Escape
+    /// injected to close the show cannot open the unsaved-take confirmation.
+    pub(crate) fn finish_capture(&mut self) {
+        self.status = RecordStatus::Idle;
+        self.captured = false;
+        self.close_confirm = false;
+        self.pending = None;
+    }
+
     /// The deck's timed length, or zero when no slide carries a recorded advance.
     pub(super) fn total_seconds(&self) -> f64 {
         if self.total.is_finite() && self.total >= 0.0 { self.total } else { 0.0 }
@@ -358,8 +367,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     keep &= !top.close;
     // Record/Resume opens the shared microphone here, after the device toggle has been read.
     // Pause/Stop drain and stop it below; a missing or switched-off device stays timing-only.
-    if was_status != RecordStatus::Recording && rec.status == RecordStatus::Recording {
+    if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc);
+        show.start_mic(&mut app.services.mic, rec.mic_enabled());
+    } else if was_status == RecordStatus::Paused && rec.status == RecordStatus::Recording {
+        // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
     }
     // A device toggle is independent of the take clock: drain and stop on Off, restart on On.
@@ -367,6 +379,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         if rec.mic_enabled() {
             show.start_mic(&mut app.services.mic, true);
         } else {
+            if show.mic_tried
+                && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+            {
+                show.mic_error = Some(e);
+            }
             take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
             app.stop_mic();
             show.mic_ok = false;
