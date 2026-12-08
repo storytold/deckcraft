@@ -1,7 +1,7 @@
 # DeckCraft live collaboration — status
 
-This branch carries only the first app-side increment of the RFC-0020 adapter; the legacy
-protocol branch (`collab/pr16`) stays the source and is not pushed.
+This branch carries the app-side increments of the RFC-0020 adapter; the legacy protocol branch
+(`collab/pr16`) stays the source and is not pushed.
 
 ## 2026-12-07 — adapter increment 1: the document seam and change sets
 
@@ -100,3 +100,33 @@ protocol branch (`collab/pr16`) stays the source and is not pushed.
   threads; the next increment is cut from `fork/main`, and #2791 remains the click artifact.
 - **Docs only in this pass.** Two lines of production code in the base fix; this branch gets the
   status note and the plan note. `.github/workflows` and the `AGENTS.md` sync PR #2790 untouched.
+
+## 2026-12-08 — adapter increment 3: run formatting and table-cell text
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `85c2001e`); PR
+  #2791 stays `MERGEABLE` with 0 unresolved threads. Gate branch `gate/adapter-increment3` = the
+  branch rebased onto `fork/main dcc39cb3`; run **47979439051** on head **4e6b73cc** — **8/8: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm**.
+- **What landed.** Offset-addressed run formatting (`TextFormat`) over the same rebase as a
+  delete: an insertion before the span pushes both ends right, a deletion pulls them left, a
+  concurrent format moves nothing; absolute `RunFormat` values (font, size, bold, italic,
+  underline, strike, color, highlight, caps) go out through the engine's `format.*` commands.
+  Table-cell text (`CellSet`, `CellInsert`, `CellDelete`, `CellFormat`) with a `CellKey`, the same
+  whole-body offsets and the same rebase; a cell removed by a row/column step is a tombstone, and
+  a late cell insert or whole-cell set comes back as `RecoveredText` naming the cell (guarantee 1).
+- **Refusals.** An empty span, a step naming no property, or a span a concurrent edit collapsed is
+  `Invalid`; a span based before a whole-body `TextSet`/`CellSet` is `Stale` with hint = head.
+  Formatting never falls back to the word at a caret. The target is resolved before the span is
+  judged, so a collapsed delete on a deleted shape stays `Dead` (the earlier conformance case).
+- **Conformance** (new cases in `tests/conformance.rs`): formatting converges on two replicas; a
+  span authored before a concurrent insert still covers its characters; a span collapsed by a
+  concurrent delete is `Invalid`; formatting before a replace is `Stale`; two clients typing in
+  one cell both survive and other cells stay untouched; a cell formatting step touches only its
+  cell; a late cell insert on a deleted table is `Dead` with the cell in `RecoveredText`.
+- **Budget.** 609 insertions / 129 deletions across the crate and its tests (plus these docs);
+  within the 1 500-line increment budget. `.github/workflows` untouched.
+- **Gate.** Host `agents` still refuses the key, so the verdict is fork CI on the gate branch (the
+  upstream diff stays mergeable; the base lint does not travel). First run `47977886229` compiled
+  the crate and failed one pre-existing conformance case — the collapsed-delete check ran before
+  the tombstone lookup; fixed above and re-gated on the code head.
+- **Next.** The CRDT `Texts` contract behind the offset address, then undo/redo, the scope-lock
+  table, the presence transport and the host bridge — the order in `adapters.md`.
