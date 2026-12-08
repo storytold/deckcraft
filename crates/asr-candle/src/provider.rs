@@ -290,9 +290,7 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         }
         // Finalize during a pause even when no decode is due: a partial spoken before the pause
         // must not wait for the next two-second decode interval to become a final line.
-        if !voiced_since_final
-            && let Some(text) = finalize(&mut pending, last_voice)
-        {
+        if !voiced_since_final && let Some(text) = finalize(&mut pending, last_voice) {
             let _ = tx.send(Event::final_line(text));
             ring.clear();
             new_samples = 0;
