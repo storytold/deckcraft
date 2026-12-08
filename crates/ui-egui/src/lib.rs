@@ -51,6 +51,7 @@ pub use control::{ControlRequest, ControlResponse};
 mod app;
 mod clock;
 mod ime_hooks;
+pub mod local_edit;
 pub mod panels;
 mod services;
 mod state;
@@ -59,12 +60,14 @@ pub use app::key_name;
 #[cfg(test)]
 use app::{OBJECTS_MARKER, system_clipboard_text, web_image_files};
 use canvas::preview;
+pub mod presence;
 pub use canvas::squiggles;
 pub use clock::{monotonic_secs, now_ms};
 pub use dialogs::credits;
 #[cfg(not(target_arch = "wasm32"))]
 use dialogs::updates_ui;
 pub use ime_hooks::install_ime_pass_hooks;
+pub use local_edit::LocalEdit;
 pub use panels as panes;
 pub use panels::animtimeline;
 pub use panels::fillui;
@@ -111,7 +114,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("view.zoom", "Set Zoom", None, "{percent}"),
     ("view.zoomDialog", "Zoom…", None, "{}"),
     ("view.fit", "Fit to Window", None, "{}"),
-    ("view.pane", "Task Pane", None, "{pane: format|animation|selection|comments|designer|background|smartart|null}"),
+    ("view.pane", "Task Pane", None, "{pane: format|animation|selection|comments|designer|background|smartart|participants|null}"),
     ("review.thesaurusPane", "Thesaurus", Some("Shift+F7"), "{word?}: open the Thesaurus pane on the selected word"),
     ("view.tab", "Ribbon Tab", None, "{tab}"),
     ("view.collapseRibbon", "Collapse the Ribbon", Some("Cmd+F1"), "{}"),
@@ -224,6 +227,21 @@ pub struct SlideApp {
     pub session: Session,
     pub services: Services,
     pub ui: UiState,
+    /// The participants list and remote carets, as the collaboration host projects them. The
+    /// adapter owns the session; this is only its view. While it is disabled the participants
+    /// pane cannot open and the canvas paints nothing, so single-user mode is unchanged.
+    pub presence: presence::PresenceView,
+    /// The participant row the user activated (Enter, Space or a click), for the host to drain.
+    pub presence_focus: Option<presence::FocusRequest>,
+    /// The host has a collaboration room to offer, so the participants pane may open. The host
+    /// sets it every frame; a build without one leaves it false and the pane command is refused.
+    pub collab_ready: bool,
+    /// Document-changing engine commands the host has not drained yet, oldest first. Empty while
+    /// [`Self::capture_local_edits`] is off, which is the single-user default.
+    pub local_edits: Vec<local_edit::LocalEdit>,
+    /// The host asked for engine edits to be captured into change sets. It is turned on while a
+    /// room is open and off again when the room closes.
+    pub capture_local_edits: bool,
     pub textures: textures::Textures,
     pub control_rx: Option<Receiver<ControlRequest>>,
     /// Spelling squiggles, checked on a worker thread.
@@ -464,6 +482,8 @@ mod huge_deck_tests;
 mod ime_tests;
 #[cfg(test)]
 mod last_color_tests;
+#[cfg(test)]
+mod presence_tests;
 #[cfg(test)]
 mod presenter_tests;
 #[cfg(test)]

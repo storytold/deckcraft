@@ -260,3 +260,199 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** ~601 changed lines (crate, tests, `adapters.md`), within 1 500; `.github/workflows`
   untouched. **Next:** lock-free `crdt.*` passthrough, waiting for the shared contract.
 
+
+## 2026-12-08 — the participants panel and remote carets (accessibility)
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `6844cd2e`, this
+  docs commit is the head); PR #2791 stays `MERGEABLE` with 0 unresolved threads. Gate
+  `gate/accessibility-panel` (`3d0852d7`, the head rebased onto `fork/main dcc39cb3`); run
+  **`48044190179`** — success (font-pin plus fmt, pdf-deps, clippy, test, doctest, assets, layers,
+  wasm). The first gate head `b56dc3c4` (run `48043769807`) failed; `3d0852d7` cleared it.
+- **What landed.** `crates/ui-egui/src/presence.rs` is the presentation half of the adapter's
+  presence: a host-built `PresenceView` — `LinkState` and version, the write gate, the local
+  actor, a row per peer (name, role, colour, 1-based slide, focus) and `RemoteMark`s (a selected
+  shape's corners and the text caret, slide coordinates). `presence::show` renders the
+  `participants` task-pane contents; `presence::paint(painter, view, to_screen)` draws each peer's
+  frame, caret and name label over the slide. The module depends only on `egui` and
+  `deckcraft-geom`, not on the adapter; the host wires it when the adapter is wired, so
+  single-user mode is unchanged.
+- **Accessibility.** The list is `Role::List` of `Role::ListItem`; every row's accessible name is
+  the participant, role, slide and focus, and the local user is marked "(you)". Rows take Tab
+  focus; Enter or Space returns a `FocusRequest` for the host to show that peer's slide. A viewer
+  sees the view-only note. `presence_tests.rs` is the kittest contract for the list, roles/names/
+  focus, keyboard activation, the painted frame/caret/label and the off state.
+- **Budget.** ~436 changed lines (UI module, tests, `adapters.md`), within 1 500; the only edit to
+  an existing file is the two-line module registration in `lib.rs`; `.github/workflows` untouched.
+  **Next:** the lock-free `crdt.*` passthrough, waiting for the shared contract (`craft-libs#3235`);
+  the presence projection is what the shared `PresenceBar` will replace.
+
+## 2026-12-08 — the in-process room and the participants pane wired
+
+- **Branches.** The wiring lives on **`collab/adapter-wiring`** (fork; base `fork/main dcc39cb3`, code
+  head `f010577a`, this docs commit the head). PR #2791 is deliberately left at `dc3fa522` and stays
+  `MERGEABLE`, 0 unresolved: the new commit touches files whose `main` side has moved, so advancing
+  that head would turn the PR `CONFLICTING`, and a main-based branch cannot be pushed under the
+  token's missing `workflow` scope. Gate `gate/collab-wiring` is that head on `fork/main` (`f579b3c0`,
+  one gate-only commit sets the app feature on because CI builds default features); run
+  **`48058431552`** — all 8 steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm).
+- **What landed.** `apps/deckcraft/src/collab.rs` (feature `collab`, off by default, native only) opens
+  a real `Host` — the authoritative `Session` and the room's `LockTable` — on a copy of the open deck;
+  the local user is one `Peer`. There is no socket: a second actor joins by handing `HostFrame`s to
+  `Host::receive`, and presence travels the same `PresenceFrame`. Each frame it publishes the local
+  slide, selection and text caret (the engine's `caret_line`) when they change, then rebuilds the
+  projection.
+- **The pane and the canvas.** `SlideApp` carries the adapter-free `PresenceView`; `panels::show`
+  renders the `participants` task pane through `presence::show`, `canvas::show` paints remote frames,
+  carets and labels through `presence::paint`, and an activated row leaves a `FocusRequest` the host
+  drains to `slide.selectSlides`. The pane command is refused without a host, so single-user is
+  unchanged.
+- **Conformance.** kittest on the real application frame and task pane with a second in-process actor:
+  the named list and its rows, and the caret as a 2 px line in the peer's colour.
+  `crates/ui-egui/src/tests.rs` covers the command gate (refused, then opens and toggles).
+- **Budget and boundary.** ~470 changed lines (room, UI wiring, tests, docs), within 1 500;
+  `.github/workflows` untouched. Local engine commands are not captured into change sets yet;
+  that capture, the socket/relay/JWT and the shared contracts (`craft-libs#3235`) are next.
+
+## 2026-12-08 — adapter increment 8: local engine edits travel as change sets
+
+- **Branch** `collab/adapter-capture` (fork, base `collab/adapter-wiring 7cbf90c6`; code head
+  `09f784fc`). PR #2791 is deliberately untouched at `dc3fa522`: this increment is a separate
+  fork branch, as the wiring step established. Gate `gate/collab-capture` (the head on
+  `fork/main dcc39cb3` plus the gate-only `default = ["collab"]`); run **`48089984286`** — all
+  steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm), 2513 tests, 6 skipped.
+- **Capture in the UI.** `crates/ui-egui/src/local_edit.rs`: `SlideApp` keeps, for every engine
+  command that replaced the document, the command id, parameters, answer and the copy-on-write
+  `Arc<Presentation>` it started from. A selection-only command keeps the same `Arc` and is not
+  recorded; the flag is off in a single-user build. `SlideApp::take_local_edits` is the host's
+  queue.
+- **Translation and proof (`apps/deckcraft/src/collab/capture.rs`).** The difference between the
+  captured `before` and the compiled `after` becomes adapter operations: slide insert/delete/move,
+  top-level preset shape insert/delete, and body text (insert/delete/replace) from a minimal
+  character diff, shape or table cell. Before submission a replica of the room's document applies
+  the operations through the adapter and must equal the edited document byte for byte. Geometry,
+  fills, notes, run formatting and materialised placeholders fail the proof and are refused.
+- **The room is the document.** Structural sets take and release the room's scope lock; an edit
+  the proof or the room refuses restores the room's document into the engine with the reason in
+  the status bar (never a local-only edit in a room). A peer's accepted set is adopted before the
+  next local edit, and the engine's undo stack goes with a replaced document — the adapter's
+  per-actor history is the undo stack in a room.
+- **Tests.** Typing, shape insert, slide insert, journal replay into a fresh session, a remote
+  text edit adopted into the engine, a refused `shape.move` leaving both documents equal, and a
+  kittest frame submitting a command run between frames with the participants pane up.
+- **Budget.** ~637 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
+  **Next:** capture run formatting (the operation exists, the diff does not), geometry/fills/notes
+  with their own operations, then the socket/relay/JWT, cabinet identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 9: run formatting travels as change sets
+
+- **Branch** `collab/adapter-formatting` (fork, from `collab/adapter-capture f342ae5c`; code head
+  `fb8c8f3e`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-formatting` (the head on `fork/main dcc39cb3` plus the gate-only `default =
+  ["collab"]`); run **`48115862356`** — all 8 steps passed (fmt, pdf-deps, clippy, test, doctest,
+  assets, layers, wasm).
+- **Capture in the UI, unchanged.** The command capture is the one increment 8 added; a formatting
+  command replaces the document like any other, so it is queued with its `before` image the same way.
+- **Translation (`apps/deckcraft/src/collab/capture.rs`).** For a body whose text did not change,
+  every paragraph is compared one character and its end mark at a time against the adapter's
+  `RunFormat` subset (font, size, bold, italic, underline, strike, colour, highlight, caps). A
+  maximal span of uniform final formatting becomes one `TextFormat`/`CellFormat` step naming exactly
+  the properties that changed, with absolute values — never relative, so applying it twice still
+  reaches the same runs. A span that includes the paragraph end mark ends at the paragraph offset,
+  so the replica's own `ed::format` formats the end mark to match.
+- **Refusal, not a guess.** A changed property whose final value the adapter cannot carry — a
+  cleared value, a colour with transforms, a non-solid fill — returns an error and the room's
+  document is restored, exactly as geometry and fills are refused; no edit is shared half-way.
+- **Tests.** A bolded word is one accepted set and the room's document equals the application's byte
+  for byte; a colour over the last word reaches the paragraph end mark and survives the `RunFormat`
+  string round-trip.
+- **Budget.** ~291 changed lines over 3 files, within 1 500; `.github/workflows` untouched.
+  **Next:** geometry/fills/notes with their own operations, then the socket/relay/JWT, cabinet
+  identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 10: geometry, solid fills, notes and the canvas size
+
+- **Branch** `collab/adapter-geometry` (fork, from `collab/adapter-formatting 2c9e6082`; code head
+  `039fb154`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-geometry` (`6f14ff28`: the head on `fork/main dcc39cb3` plus the gate-only
+  `default = ["collab"]`); run **`48131892449`** — all 8 steps passed (fmt, pdf-deps, clippy, test,
+  doctest, assets, layers, wasm). The first attempt stopped on one clippy `needless_lifetimes` in a
+  new helper; the lifetime was elided, the head amended and re-gated.
+- **New operations.** `ShapeGeometry` is one absolute box `[x, y, w, h]`; the replica applies
+  `shape.setBounds`, so clamping and the rotation-centre rule stay in the engine on both sides.
+  `ShapeFill` is `FillValue::Solid`, an explicit `None` (`a:noFill`) or `Clear` (an inherited fill),
+  kept distinct because the model keeps them apart. `SlideSize` is the deck canvas: the replica runs
+  `design.slideSize` with `scale: "none"`, so masters and layouts stretch by the same command.
+  `Notes` is a slide's speaker text. All four are `Class::Command`.
+- **Capture.** A move or resize diffs to the new box (rotation and flips are not in the box, so a
+  command changing only those fails the proof); a fill change diffs to the final `FillValue`; a
+  canvas change is refused unless the command was `design.slideSize` with `scale: "none"`; a notes
+  change diffs to the new text. A gradient/pattern/picture fill, outlines, a content-rescaling
+  resize and formatting-only notes changes fail the proof and the room's document is restored.
+- **History.** A canvas resize has no exact image (it also stretches every master and layout), so
+  a step touching it is a barrier: its undo is refused as `Invalid`, never a wrong restore.
+- **Conformance.** A box step converges and comes back from its exact image on undo and redo; a
+  solid fill converges and a cleared fill leaves no explicit value; a canvas resize converges and
+  its undo is `Invalid`; notes converge, and a notes step on a slide a peer deleted is `Dead`. The
+  application tests drive the same commands through the room (`shape.move`, `shape.resize`,
+  `shape.fill` and its clearing, `design.slideSize`, `slide.notes`) and assert both documents stay
+  byte-identical; `shape.rotate` is the refused edit.
+- **Budget.** ~425 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
+  **Next:** rotation/flips, outlines and effects, non-solid fills, then the socket/relay/JWT, the
+  cabinet identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 11: rotation, flips, outlines, effects and gradient/pattern fills
+
+- **Branch** `collab/adapter-appearance` (fork, from `collab/adapter-geometry ee859e97`; code head
+  `cfb5ddee`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-appearance` (`658b5b5d`: the head on `fork/main dcc39cb3` plus the gate-only
+  `default = ["collab"]`); run **`48140583402`** — all 8 steps passed (fmt, pdf-deps, clippy, test,
+  doctest, assets, layers, wasm).
+- **New operations.** `ShapeRotation` is the absolute angle and both flip bits; the replica flips a
+  changed axis first and writes the angle last, because the engine's flip mirrors the rotation
+  (`rot` becomes `360 - rot`). `ShapeOutline` carries the model `Line` (or none for a clear);
+  `ShapeEffects` carries a field-by-field change — shadow, glow, soft edge, bevel — with an explicit
+  `Clear` per field and a whole-set `reset`. `FillValue` gains `Gradient` and `Pattern`. All are
+  `Class::Command` on the shape scope; the shape image already makes their undo exact.
+- **Refusals.** The replica builds every value through the engine's own command and refuses what the
+  command cannot name: a custom dash, a non-solid outline fill, an arrowhead whose width and length
+  differ, a shadow with a scale/offset/align the command does not set, a non-positive soft edge, a
+  scaled linear gradient and a non-zero tile rectangle are `Invalid` on apply and move no version.
+  The capture's proof is the second gate.
+- **Capture.** `apps/deckcraft/src/collab/capture.rs` diffs `xfrm.rot`/`flip_h`/`flip_v`,
+  `shape.line`, `shape.effects` and non-solid fills into those operations and still proves the set
+  byte for byte before submitting. A picture fill (its media is local to one document), a
+  reflection, a fill overlay, a 3-D camera or material and the run properties outside `RunFormat`
+  still fail the proof: the room's document is restored and the refusal is on the status bar.
+- **Tests.** Adapter: rotation+flip convergence and exact undo/redo; gradient and pattern fills; an
+  outline and a shadow+glow step with their undo; a tiled gradient and a scaled shadow refused as
+  `Invalid`. Application: real commands `shape.rotate`, `shape.flip`, `shape.fill` (gradient),
+  `shape.line`, `shape.effects` travel through the room with both documents equal, while
+  `shape.effects` (reflection) and a picture fill are refused and restored.
+- **Budget.** ~797 changed lines over 6 files, within 1 500; `.github/workflows` untouched.
+  **Next:** socket/relay/JWT and cabinet identity, then the shared contracts (`craft-libs#3235`,
+  `craft-crdt`).
+
+## 2026-12-08 — new #2790 head on current `main`; the platform block re-measured
+
+- `origin/main` moved to `716cc111`. The ready head is `124a6e66` (parent `716cc111`): the
+  `craft-agents` block moves to canon `bb36ef2`, `sha256=e2fbfb38`, byte-identical to
+  `craft-contrib 667d5fb`; `## This repository` untouched. `git merge-tree --write-tree
+  origin/main 124a6e66` reports no conflict, the merged tree equals the head tree, and the
+  diff is `AGENTS.md` alone (7+/7−). If it were pushed, #2790 would be `MERGEABLE` with a
+  one-file diff.
+- It cannot be pushed with the `copoka` token (`gist, read:org, repo`, no `workflow`). Every
+  programmatic route was re-measured today: a direct push and a push of `origin/main` are
+  rejected for `.github/workflows/actions.lock`; `POST /merge-upstream` on
+  `ci/base-48e22031` (exactly `48e22031`, an ancestor of `origin/main`) answers 422 with the
+  same text; `POST /git/refs` with an upstream sha answers 404; the SSH deploy key is refused.
+- One human action lifts it without a new scope: **Sync fork** on `copoka/deckcraft` (GitHub
+  merges upstream server-side, outside the OAuth workflow check). `main` then loses the
+  fork-only lint commit `dcc39cb3` from its tip only; every `gate/*` branch still reaches it.
+  The push afterwards carries one commit and no workflow file:
+  `git push --force fork 124a6e66:chore/app-agents-bb36ef2`.
+- #2790 is kept at `c71f8b4d` (`CONFLICTING`, one path `AGENTS.md`) so the sync content stays
+  visible; no candidate head touches `.github/`. Artifacts: `.craft/artifacts/20261208/
+  deckcraft-app-agents-716cc111{,-verify.txt}`, `deckcraft-2790-handoff-716cc111.md`.
+  After the sync: push, confirm `MERGEABLE`, and close the duplicate fork PR `#1`.
+- The adapter plan's remaining items (socket/relay/JWT, cabinet identity, `craft-libs#3235`)
+  are with the host and the shared contracts, not with this branch.

@@ -246,15 +246,19 @@ On top of the sixth, still one crate and no wire byte the host owns:
    table is in as the room's structured-command gate (`LockTable` + `Session::submit_locked`); the
    lock-free `crdt.*` passthrough is the remaining session item and waits for the shared contract.
 2. **Presence.** Latest-wins state is in and moves no version; the transport frame (`PresenceFrame`,
-   `handoff`, `merge`) is in as the data half. The socket/relay and the
-   `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
+   `handoff`, `merge`) is in as the data half. The socket and relay stay outside. The participant
+   panel and remote carets are in `crates/ui-egui/src/presence.rs` over a host-built projection of
+   `Presence` (names, roles, slide and caret geometry); the module does not depend on the adapter,
+   so the shared `craft-libs` `PresenceBar` contract can replace it.
 3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete`, run
    formatting (`textFormat`, `cellFormat`) and the `Texts` sequence behind the address are in
    with the deleted-scope recoverable copy (guarantee 1). Concurrent inserts inside a deleted or
    formatted span survive. The shared mature CRDT backend is the remaining step; the local
    sequence is the seam it plugs into.
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
-   inheritance stay with the engine. File identity and session identity stay separate.
+   inheritance stay with the engine. File identity and session identity stay separate. In a room
+   the UI records every document-changing engine command with the copy-on-write document it
+   started from and hands it to the host, which turns it into a change set (below).
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
    and applies the etag compare-and-set; `Conflict` keeps the previous version. A snapshot carries
    the base document, journal and etag behind a `CommitSink`, and `Session::compact` bounds the
@@ -264,6 +268,112 @@ On top of the sixth, still one crate and no wire byte the host owns:
    part of the seam (`Role::may_close`) and lands with the room.
 7. **The host bridge.** `Host` dispatches `HostFrame`s into the session and the lock table and
    frames the answers back; the socket, relay and JWT stay with the host.
+
+## The presence panel and remote carets (2026-12-08)
+
+The adapter's presence has a UI half now, in the application's UI crate rather than next to the
+session: `crates/ui-egui/src/presence.rs`. `PresenceView` is the projection the host keeps up to
+date: `LinkState` and version, the write gate, the local actor, a `Participant` row per peer
+(actor, name, role, colour, 1-based slide, focus) and `RemoteMark`s (a selected shape's four
+corners and the text caret, in slide coordinates). The host builds it from `Session::presence()`
+and `RoleGate` and passes it to `show(ui, &view)` for the `participants` task-pane contents and to
+`paint(painter, &view, to_screen)` for the canvas. The module depends only on `egui` and
+`deckcraft-geom` — not on the adapter — so the shared `craft-libs` contract can replace the
+adapter without touching the UI. It is exported but not wired into the application yet (the
+adapter is not either), so single-user mode is unchanged.
+
+- **Accessibility.** The list is `Role::List` / `Role::ListItem`; every row's accessible name is
+  the participant, their role, slide and focus (`Participant::accessible_label`). Rows are
+  keyboard-focusable, and Enter or Space returns a `FocusRequest` the host drains to show that
+  peer's slide. A viewer sees "View only: editing is disabled."; the write refusal stays in the
+  adapter.
+- **Remote carets.** `paint` draws each peer's frame, caret and name label in their colour over
+  the slide; it is a no-op while the projection is off.
+- **Tests.** `crates/ui-egui/src/presence_tests.rs` is the kittest contract: the named list and
+  rows, the view-only note, keyboard focus and Enter activation, the painted frame/caret/label in
+  the peer's colour, and no panel when the projection is off.
+
+## The in-process room and the participants pane (2026-12-08)
+
+The host and the pane are wired into the application now, behind the `collab` feature of
+`apps/deckcraft` (off by default, native only). An ordinary build is the single-user editor:
+no room is opened, the participants pane command is refused and the canvas adds nothing.
+
+- **The room.** `apps/deckcraft/src/collab.rs` opens a real `Host` — an authoritative `Session`
+  and the room's `LockTable` — on a copy of the document in front of the user, and the local user
+  is one `Peer`. There is no socket and no relay: a second actor joins by handing `HostFrame`s
+  straight to `Host::receive`, and presence travels the same `PresenceFrame` bytes a relay will
+  pass through. Each frame it publishes the local slide, selection and text caret (through the
+  engine's own `caret_line`) when they change, then rebuilds the projection.
+- **The pane and the canvas.** `SlideApp` carries an adapter-free `PresenceView`.
+  `panels::show` renders it as the `participants` task pane through `presence::show`, and
+  `canvas::show` paints remote frames, carets and name labels through `presence::paint`. A row
+  activated with Enter, Space or a click leaves a `FocusRequest`; the host drains it and selects
+  that participant's slide. The pane command is refused while no host can open a room.
+- **Tests.** kittest cases in `apps/deckcraft/src/collab.rs` drive the real application frame and
+  task pane with a second in-process actor: the named list and its rows, and the peer's caret
+  painted as a 2 px line in their colour. `crates/ui-egui/src/tests.rs` covers the command gate.
+- **Boundary.** The room is opened on a copy of the document; local engine commands are not
+  captured into change sets yet, so the wiring is the host, the panel and the carets, not the edit
+  path. That capture, the socket/relay/JWT and the cabinet identity are the next step, and the
+  shared `PresenceBar` and `craft-crdt` still wait for `craft-libs#3235`.
+
+## Local engine edits as change sets (2026-12-08)
+
+The application's own edit path now goes through the room. The UI stays adapter-free: `SlideApp`
+keeps, for every engine command that replaced the document, the command id, its parameters, its
+answer and the copy-on-write `Arc<Presentation>` it started from (`crates/ui-egui/src/local_edit.rs`).
+A command that only moved a selection leaves the same `Arc` in place and is not recorded. The flag
+is off in a single-user build and the queue is empty.
+
+- **The translation.** `apps/deckcraft/src/collab/capture.rs` reads the difference between the
+  capture's `before` and the document the command left and describes it in the adapter's `Op`
+  vocabulary: `slideInsert`/`slideDelete`/`slideMove`, `slideSize` for the canvas, `shapeInsert`/
+  `shapeDelete` for top-level preset shapes, `shapeGeometry` for a moved or resized top-level box,
+  `shapeRotation` for its angle and flips, `shapeFill` for a solid, gradient or pattern fill (and an
+  explicit no-fill or a cleared fill), `shapeOutline` for the engine's `Line`, `shapeEffects` for a
+  shadow, glow, soft edge or bevel, `notes` for the speaker-notes text, `textInsert`/`textDelete`/
+  `textSet` (or the cell variants) from a minimal character diff of every shape and cell body, and
+  `textFormat`/`cellFormat` for a run-formatting change over a span. Rotation and flips are their own
+  step because a flip mirrors the rotation: the replica flips a changed axis first and writes the
+  absolute angle last, which is exactly the engine's own rule. The formatting diff compares the
+  adapter's `RunFormat` subset of each run and the paragraph end mark character by character: a
+  maximal span of uniform final formatting becomes one step naming exactly the properties that
+  changed, with their absolute values. A span that reaches the paragraph end also ends at the
+  paragraph offset, so the replica's `ed::format` formats the end mark the same way. Two commands
+  queued between frames are diffed in sequence: the next command's `before` is this command's
+  `after`.
+- **The proof.** Before anything is submitted, a replica of the room's document applies the
+  operations through the adapter and must be byte-for-byte equal to the edited document. A command
+  the vocabulary cannot reproduce — a picture fill (its media is local to one document), a
+  reflection, a fill overlay, a 3-D camera or material, a custom dash, an arrowhead whose width and
+  length differ, a shadow with a transform the command does not name, a scaled linear gradient or a
+  tile rectangle — fails the proof and the room's document is put back into the engine, with the
+  refusal on the status bar, as do a slide resize that rescales content, a materialised placeholder,
+  a font or colour whose final value has no `RunFormat` string form (a cleared value, a colour with
+  transforms) and a shape the capture cannot name. No edit is ever shared half-way or kept local in a
+  room.
+- **The room is the document.** Structural sets take the room's scope lock for their scopes and
+  release it after the verdict. A peer's accepted set moving the head is adopted into the engine
+  before the next local edit; a local command typed on that older document is dropped with the
+  adoption. The engine's own undo stack goes with a replaced document: in a room the adapter's
+  per-actor history is the undo stack, and the engine would otherwise restore a document the room
+  never had.
+- **Tests.** The application crate's kittest/conformance cases drive real engine commands through
+  the room: typing, a shape insert, a slide insert, a shape move and a resize, a rotation and a flip,
+  a solid fill and its clearing, a gradient fill, an outline, a shadow and a glow, a canvas resize,
+  speaker notes, the journal replay onto a fresh session, a remote text edit adopted into the engine,
+  a bolded word captured as one `textFormat` step, a colour over a paragraph's last word that carries
+  the end mark, a refused reflection and a refused picture fill that leave both documents equal with
+  the local document restored. The adapter's own suite adds a rotation/flip convergence and its exact
+  undo, a gradient and a pattern fill, an outline and an effects step with their undo, and a gradient
+  and a shadow the engine cannot rebuild refused as `Invalid`. A kittest frame submits a command run
+  between frames with the participants pane still up.
+- **Boundary.** A picture fill, a reflection, a fill overlay, a 3-D camera or material, a custom dash
+  and an arrowhead size the engine's command cannot name still fail the proof and are refused, as do
+  a slide resize that rescales content and the run properties outside `RunFormat` (spacing, baseline,
+  links, outlines). The socket/relay/JWT, the cabinet identity and the shared contracts
+  (`craft-libs#3235`, `craft-crdt`) are next.
 
 ## Conformance (`tests/conformance.rs`)
 
@@ -316,7 +426,18 @@ headless against two `deckcraft-engine` replicas:
 - the host bridge answers a join with the version, the presence handoff and a replayable snapshot,
   refuses an unlocked structural step as `Locked` and applies it once the lock is taken, refuses a
   viewer as `Forbidden` while letting it publish presence, and drops an actor's locks and presence
-  on `Leave`; a `HostFrame` round-trips through its bytes.
+  on `Leave`; a `HostFrame` round-trips through its bytes;
+- a shape box (`shapeGeometry`) converges on both replicas and comes back from its exact image on
+  undo and redo; a solid `shapeFill` converges and a cleared fill leaves no explicit value; a
+  canvas resize (`slideSize`) converges and is a barrier in the per-actor history (a canvas has no
+  exact image), so its undo is refused rather than wrong; a `notes` text step converges, and a
+  notes step on a slide a peer deleted is `Dead` and moves no version;
+- a rotation and a flip (`shapeRotation`) converge and come back from their exact image, because a
+  flip mirrors the rotation and a relative replay would not; a gradient fill and a pattern fill
+  converge and undo to the old fill; an outline (`shapeOutline`) and a shadow-and-glow step
+  (`shapeEffects`) converge and come back from their shape image; a gradient with a tile rectangle
+  and a shadow with a scale the engine's command cannot rebuild are refused as `Invalid` and move
+  no version.
 
 ## Deliberately not here
 

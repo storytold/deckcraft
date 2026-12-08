@@ -50,6 +50,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 "smartart" => "Text Pane",
                 "thesaurus" => "Thesaurus",
                 "revisions" => "Revisions",
+                "participants" => "Participants",
                 _ => "Pane",
             };
             ui.horizontal(|ui| {
@@ -76,9 +77,20 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 "smartart" => smartart(app, ui),
                 "thesaurus" => thesaurus(app, ui),
                 "revisions" => revisions(app, ui),
+                "participants" => participants(app, ui),
                 _ => {}
             });
         });
+}
+
+/// The participants pane: the host's presence projection. Drawn even when the projection is off
+/// (nothing is listed); the command gate keeps the pane from opening without a collaboration
+/// session, so this route is only reachable with one.
+fn participants(app: &mut SlideApp, ui: &mut Ui) {
+    let request = crate::presence::show(ui, &app.presence);
+    if request.is_some() {
+        app.presence_focus = request;
+    }
 }
 
 fn run(app: &mut SlideApp, id: &str, p: Value) {

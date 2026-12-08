@@ -10,10 +10,19 @@ default-run = "deckcraft"
 [lints]
 workspace = true
 
+[features]
+default = []
+# The in-process collaboration room and the participants pane. Native only: the adapter is not a
+# wasm crate. Off by default, so an ordinary build is the single-user editor unchanged.
+collab = ["dep:deckcraft-collab-adapter"]
+
 [dependencies]
 deckcraft-engine = { workspace = true }
+deckcraft-geom = { workspace = true }
+deckcraft-model = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
+deckcraft-collab-adapter = { workspace = true, optional = true }
 # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
 # the app; the egui 0.37 migration (#1350) dropped it from this list.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
@@ -21,6 +30,12 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
+# The participants pane is asserted on the real application frame, so the collab tests drive
+# `SlideApp` through kittest like the UI crate's own tests.
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.

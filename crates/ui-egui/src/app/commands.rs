@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, qat, theme};
+use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, presence, qat, theme};
 
 fn grid_options_touched(p: &Value) -> bool {
     ["spacing", "snap", "smartGuides", "gridlines", "guides"].iter().any(|k| p.get(*k).is_some())
@@ -18,9 +18,14 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
+        let ui_command = UI_COMMANDS.iter().any(|c| c.0 == id);
+        let host_save = id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none();
+        // A collaboration host turns document-changing engine commands into change sets; it asks
+        // for the copy-on-write document the command starts from, before the engine replaces it.
+        let before = if self.capture_local_edits && !ui_command && !host_save { self.session.active().map(|d| d.doc.clone()) } else { None };
+        let r = if ui_command {
             self.run_ui(id, &params)
-        } else if id == "file.save" && self.services.host_save.is_some() && params.get("path").is_none() {
+        } else if host_save {
             // A page that keeps the files (`?host=parent`): Save by id (the command palette) goes
             // to the page like Ctrl+S. The engine would write to the presentation's path, which a
             // browser can't.
@@ -28,6 +33,13 @@ impl SlideApp {
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        if let (Ok(result), Some(before)) = (&r, before)
+            && let Some(after) = self.session.active().map(|d| d.doc.clone())
+            && !std::sync::Arc::ptr_eq(&before, &after)
+        {
+            // Selection-only commands keep the same `Arc`; only a replaced document is an edit.
+            self.local_edits.push(crate::local_edit::LocalEdit { command: id.to_string(), params: params.clone(), result: result.clone(), before });
+        }
         match &r {
             // Copy and Cut from the ribbon, menus, the slide's context menu or the control channel
             // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
@@ -142,6 +154,12 @@ impl SlideApp {
             }
             "view.pane" => {
                 let pane = p.get("pane").and_then(Value::as_str).map(String::from);
+                // The participants pane is a live-room view: without a host that can attach a
+                // collaboration session there is nothing to list, so it stays closed rather
+                // than showing an empty pane title.
+                if pane.as_deref() == Some(presence::PANE) && !self.collab_ready && !self.presence.enabled {
+                    return Err("the participants pane needs a collaboration session".into());
+                }
                 self.ui.pane =
                     if pane.is_some() && pane == self.ui.pane && p.get("toggle").and_then(Value::as_bool).unwrap_or(false) { None } else { pane };
                 if let Some(tab) = p.get("tab").and_then(Value::as_str) {

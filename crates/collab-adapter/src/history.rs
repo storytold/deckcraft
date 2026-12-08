@@ -29,11 +29,14 @@ use crate::ops::{CellKey, Op};
 
 /// What one step touched, for redo invalidation. A body is keyed by its shape **and** cell so a
 /// peer editing another cell of the same table does not discard the branch.
+/// One object a step touched. `Size` is the presentation canvas: it has no exact image here, so a
+/// step that resizes the canvas is recorded as a barrier and never imaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ObjectKey {
     Slide(u32),
     Shape { slide: u32, shape: u32 },
     Body { shape: ShapeKey, cell: Option<CellKey> },
+    Size,
 }
 
 /// The exact value of one object at one side of a step. `None` is a real state: a slide or shape

@@ -282,6 +282,9 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     }
     app.perf.render_ms = app.textures.last_render_ms;
     media_frames(app, &painter, xf);
+    // Remote selections, carets and name labels, in the peer's colour. A no-op while the host
+    // has no collaboration session, so the single-user canvas paints exactly as before.
+    crate::presence::paint(&painter, &app.presence, |p| xf.to_screen(p));
     // Notes Master view: the current slide inside the slide-image placeholder, as in PowerPoint.
     let notes_preview = app.session.active().filter(|d| d.selection.target == Target::NotesMaster).and_then(|d| {
         let frame = d.doc.notes_master.as_ref()?.shapes.iter().find(|s| s.ph_type() == Some(deckcraft_model::PhType::SlideImage))?.xfrm?;

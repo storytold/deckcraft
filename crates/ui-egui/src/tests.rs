@@ -2503,3 +2503,19 @@ fn comments_pane_keeps_its_width_and_resizes() {
     let wide = drag(&mut h, -150.0);
     assert!(wide > narrow + 140.0, "dragging left widens the pane: {narrow} -> {wide}");
 }
+
+/// The participants pane is a live-room view: the command is refused until the host attaches a
+/// collaboration session, so a single-user build cannot open an empty pane. Once the host is
+/// ready the pane opens and toggles like every other task pane.
+#[test]
+fn the_participants_pane_needs_a_collaboration_host() {
+    let mut app = SlideApp::new(Session::with_new(), Services::default());
+    assert!(app.run("view.pane", json!({"pane": "participants"})).is_err(), "no room, no pane");
+    assert_eq!(app.ui.pane, None, "the refused command leaves the pane closed");
+
+    app.collab_ready = true;
+    app.run("view.pane", json!({"pane": "participants"})).unwrap();
+    assert_eq!(app.ui.pane.as_deref(), Some("participants"));
+    app.run("view.pane", json!({"pane": "participants", "toggle": true})).unwrap();
+    assert_eq!(app.ui.pane, None, "the same command toggles it closed");
+}
