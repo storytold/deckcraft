@@ -323,6 +323,63 @@ fn duplicate_faces_merge_names_without_replacing_existing_handles() {
     }
 }
 
+#[test]
+fn overlapping_typographic_and_windows_aliases_leave_room_for_distinct_names() {
+    let db = FontDb::with_font_dirs(Vec::new());
+    let family = "DeckCraft Overlapping Names";
+    // A regular font has the same names in both IDs. With the canonical name, 63 aliases
+    // fill both per-ID lists and would use the entire merge budget if stored twice.
+    let aliases: Vec<_> = (0..63).map(|i| format!("Localized Name {i}")).collect();
+    let names: Vec<_> = aliases.iter().map(String::as_str).collect();
+    assert_eq!(db.add_font(test_font::font(family, "Regular", 400, &names, (900, 100), false)), 1);
+    let face = db.face(family, "Regular");
+    assert!(face.has_family_name(names[62]));
+
+    let distinct = "Another Localized Name";
+    assert_eq!(db.add_font(test_font::font(family, "Regular", 400, &[distinct], (800, 200), false)), 0);
+    assert!(face.has_family_name(distinct));
+    assert!(std::sync::Arc::ptr_eq(&face, &db.face(distinct, "Regular")));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn catalog_duplicate_fonts() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let family = "DeckCraft Catalog Duplicate";
+    for (file, alias, glyph, metrics) in
+        [("a-primary.ttf", "DeckCraft Police locale", 'P', (900, 100)), ("z-duplicate.ttf", "DeckCraft 测试字体", 'D', (800, 200))]
+    {
+        let data = test_font::font_with_chars(family, "Semibold", 600, &[alias], metrics, false, &[glyph]);
+        std::fs::write(dir.path().join(file), data).unwrap();
+    }
+    dir
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn localized_alias_first_merges_catalog_duplicate_versions() {
+    let dir = catalog_duplicate_fonts();
+    let db = FontDb::with_font_dirs(vec![dir.path().into()]);
+    let face = db.document_face("DeckCraft 测试字体", "Semibold");
+    assert_eq!((face.family.as_str(), face.style.as_str()), ("DeckCraft Catalog Duplicate", "Semibold"));
+    assert!(face.covers('D'), "retain the duplicate selected by the requested alias");
+    assert!((face.line_split - 0.8).abs() < 1e-6);
+    assert!(face.has_family_name("DeckCraft Police locale"), "the first lookup must already merge the other file's alias");
+    assert!(std::sync::Arc::ptr_eq(&face, &db.document_face("DeckCraft Police locale", "Semibold")));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn windows_family_first_merges_catalog_duplicate_versions() {
+    let dir = catalog_duplicate_fonts();
+    let db = FontDb::with_font_dirs(vec![dir.path().into()]);
+    let face = db.document_face("DeckCraft Catalog Duplicate Semibold", "Regular");
+    assert_eq!((face.family.as_str(), face.style.as_str()), ("DeckCraft Catalog Duplicate", "Semibold"));
+    assert!(face.covers('P'), "retain the primary face selected by the Windows family");
+    assert!((face.line_split - 0.9).abs() < 1e-6);
+    assert!(face.has_family_name("DeckCraft 测试字体 Semibold"), "the first lookup must already merge the duplicate's Windows alias");
+    assert!(std::sync::Arc::ptr_eq(&face, &db.document_face("DeckCraft 测试字体 Semibold", "Regular")));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn cataloged_duplicates_retain_aliases_in_both_load_orders() {

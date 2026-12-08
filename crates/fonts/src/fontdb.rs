@@ -699,7 +699,11 @@ fn family_aliases(f: &skrifa::FontRef<'_>, family: &str) -> (Vec<String>, Vec<St
     if legacy_names(f, family).is_some() {
         (aliases, windows)
     } else {
-        aliases.extend(windows);
+        for name in windows {
+            if !aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&name)) {
+                aliases.push(name);
+            }
+        }
         (aliases, Vec::new())
     }
 }
@@ -1131,17 +1135,14 @@ impl FontDb {
         }
     }
 
-    /// Load the faces of an installed family. A Windows family loads only its own faces.
+    /// Load the faces of an installed family. A Windows family selects only its own styles.
     fn load_cataloged(&self, family: &str) {
         if let Some(canonical) = self.catalog.family(family) {
             if !canonical.eq_ignore_ascii_case(family) && self.read_faces().iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
                 return;
             }
             for face in self.catalog.load_family(&canonical).iter() {
-                self.add_catalog_face(&face.info, &face.data);
-                for version in self.catalog.versions(&face.info).into_iter().skip(1) {
-                    self.load_catalog_face(&version);
-                }
+                self.add_catalog_face_with_versions(&face.info, &face.data);
             }
             return;
         }
@@ -1153,15 +1154,41 @@ impl FontDb {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        for info in self.catalog_aliases.matching(&self.catalog, family) {
-            self.load_catalog_face(&info);
+        {
+            // Several versions may advertise the same alias. Merge each version only once.
+            let mut loaded = Vec::new();
+            for info in self.catalog_aliases.matching(&self.catalog, family) {
+                if !loaded.contains(info.as_ref()) {
+                    loaded.extend(self.load_catalog_face(&info));
+                }
+            }
         }
     }
 
-    fn load_catalog_face(&self, info: &FaceInfo) {
-        if let Ok(data) = self.catalog.load(info) {
-            self.add_catalog_face(info, &data);
-        }
+    fn load_catalog_face(&self, info: &FaceInfo) -> Vec<FaceInfo> {
+        let Ok(data) = self.catalog.load(info) else { return Vec::new() };
+        self.add_catalog_face_with_versions(info, &data)
+    }
+
+    fn add_catalog_face_with_versions(&self, info: &FaceInfo, data: &FontData) -> Vec<FaceInfo> {
+        // Keep the face selected by the lookup, then merge aliases from its other versions.
+        self.add_catalog_face(info, data);
+        let mut versions = self.catalog.versions(info);
+        versions.retain(|version| {
+            let already_loaded = if info.path.is_some() {
+                version.path == info.path && version.index == info.index
+            } else {
+                // FaceInfo equality includes the catalog's private ID for an in-memory blob.
+                version == info
+            };
+            if already_loaded {
+                return true;
+            }
+            let Ok(data) = self.catalog.load(version) else { return false };
+            self.add_catalog_face(version, &data);
+            true
+        });
+        versions
     }
 
     fn add_catalog_face(&self, info: &FaceInfo, data: &FontData) {
@@ -1698,6 +1725,36 @@ impl OutlinePen for FlipPen {
 #[cfg(test)]
 mod alias_tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn catalog_duplicate_sorted_before_the_loaded_face_contributes_its_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let family = "DeckCraft Duplicate After Rescan";
+        let primary = dir.path().join("z-primary.ttf");
+        let duplicate = dir.path().join("a-duplicate.ttf");
+        let font = |alias, metrics| crate::test_font::font(family, "Regular", 400, &[alias], metrics, false);
+        std::fs::write(&primary, font("Primary Localized Name", (900, 100))).unwrap();
+        let db = FontDb::with_font_dirs(vec![dir.path().into()]);
+        let initial = db.catalog.load_family(family);
+        let loaded = &initial[0];
+        assert_eq!(loaded.info.path.as_deref(), Some(primary.as_path()));
+
+        // A rescan can change the catalogue's preferred version after load_family returns.
+        std::fs::write(&duplicate, font("Earlier Localized Name", (800, 200))).unwrap();
+        db.catalog.rescan();
+        let versions = db.catalog.versions(&loaded.info);
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].path.as_deref(), Some(duplicate.as_path()));
+        assert_eq!(versions[1].path.as_deref(), Some(primary.as_path()));
+
+        db.add_catalog_face_with_versions(&loaded.info, &loaded.data);
+        let faces = db.read_faces();
+        let face = faces.iter().find(|face| face.family == family).unwrap();
+        assert!(face.has_family_name("Earlier Localized Name"));
+        assert!(face.has_family_name("Primary Localized Name"));
+        assert_eq!(face.data(), &*loaded.data.bytes);
+    }
 
     #[test]
     fn duplicate_aliases_stay_bounded_and_case_insensitive() {
