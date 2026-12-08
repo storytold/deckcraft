@@ -33,7 +33,7 @@ winresource = "0.1"
 craft-update = { workspace = true }
 rfd = { workspace = true }
 image = { workspace = true }
-cpal = { git = "https://github.com/storytold/cpal", rev = "6c962b1fca2f916760a5aa77166f766f0d969fb5" }
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04" }
 
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
@@ -47,4 +47,4 @@ winit = { version = "0.30", default-features = false, features = ["x11"] }
 
 # GhostBSD ships a PulseAudio server.
 [target.'cfg(target_os = "freebsd")'.dependencies]
-cpal = { git = "https://github.com/storytold/cpal", rev = "6c962b1fca2f916760a5aa77166f766f0d969fb5", features = ["pulseaudio"] }
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04", features = ["pulseaudio"] }

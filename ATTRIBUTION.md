@@ -109,4 +109,4 @@ in craft-fonts, including the LXGW Reserved Font Names and original Klee notice.
 
 ## FreeBSD audio
 
-The FreeBSD build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/6c962b1fca2f916760a5aa77166f766f0d969fb5) (Apache-2.0) with the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT). Its licence is in `NOTICE`.
+The FreeBSD build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/ec472292dccc9969d9dfe407adc605b5e61f1e04) (Apache-2.0) with the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT). Its licence is in `NOTICE`.
