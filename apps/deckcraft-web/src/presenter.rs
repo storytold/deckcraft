@@ -168,6 +168,8 @@ impl PopupApp {
                 NextPic::Pending
             },
             slides: GridSource::Pictures(&slides),
+            // The popup is sent no strip pictures yet, so it shows no strip and no toggle for it.
+            strip: deckcraft_ui_egui::presenter_view::StripView::Unavailable,
         };
         let mut out = Vec::new();
         presenter_body(ui, cx, &model, &mut out);

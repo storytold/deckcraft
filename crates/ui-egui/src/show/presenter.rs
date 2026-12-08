@@ -1,7 +1,7 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::{Presentation, Show, ShowZoomInputs, Ui};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
-use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
+use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, StripView, presenter_body, slide_aspect};
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::i18n::Word;
 use craft::ui::contract::{Politeness, Show as _};
@@ -109,6 +109,12 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
+        let mut layer = None;
+        if show.strip_for != show.state.slide {
+            // The show moved on: the strip lines up with it again.
+            show.strip_for = show.state.slide;
+            show.strip_first = None;
+        }
         let closed = {
             let next = show.state.peek_next(doc);
             let model = PresenterModel {
@@ -134,6 +140,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+                strip: if show.strip { StripView::On { first: show.strip_first } } else { StripView::Off },
             };
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
                 .kind(ViewportWindowKind::App)
@@ -145,6 +152,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .show(ui, |ui, cx| {
                     if !craft::ui::runtime::measure::active(ui.ctx()) {
                         viewport = Some(ui.ctx().viewport_id());
+                        layer = Some(ui.layer_id());
                     }
                     presenter_body(ui, cx, &model, &mut out);
                 })
@@ -152,6 +160,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
+        show.presenter_layer = layer;
         let mut keep = true;
         for command in out {
             if !apply_command(show, doc, now, command, &zoom) {
@@ -159,6 +168,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 break;
             }
         }
+        // The strip's toggle in presenter view is remembered for the next show.
+        app.ui.presenter_strip = show.strip;
         if closed {
             show.presenter = false;
             show.presenter_grid = false;
@@ -194,6 +205,18 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             return show.apply(action, doc, now);
         }
         Command::Resync => show.remote_images.resend(),
+        Command::StripGoto { slide } if show.strip && !show.presenter_grid && slide < doc.slides.len() => {
+            // A pick closes All slides on the audience screen, as a pick in that grid does, so the audience sees it.
+            show.grid = false;
+            show.blank = None;
+            show.dismiss_zoom(zoom);
+            show.zoom_arm = false;
+            let action = show.state.goto(doc, slide);
+            return show.apply(action, doc, now);
+        }
+        Command::StripScroll { first } if show.strip => {
+            show.strip_first = Some(first.min(doc.slides.len().saturating_sub(1)));
+        }
         _ => {}
     }
     true

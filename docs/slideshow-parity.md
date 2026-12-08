@@ -1,6 +1,6 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-30 · **Change:** minor (hidden audio and grouped media share show visibility and hit testing; paused videos remain targetable, #1659, #1668; previous: minor, a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-07 · **Change:** minor (presenter view slide strip, #975; previous: minor, hidden audio and grouped media share show visibility and hit testing; paused videos remain targetable, #1659, #1668; previous: minor, a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
@@ -53,6 +53,7 @@ ready** (estimated), **10–16 h** to parity.
 | Swap displays | yes | no | Still open on #433 |
 | Pen, laser, black screen, zoom from presenter view | yes | Black, White and Zoom buttons; the audience zoom is framed on the presenter slide | Pen and laser are driven from the audience window only; the presenter window does not move the laser dot |
 | See all slides from presenter view | yes | yes: All slides (or G) opens the grid in presenter view only, the audience keeps the slide; click a thumbnail to go there, Esc closes it | |
+| Slide strip in presenter view: previous, current and coming slides | yes | yes: along the bottom, the current slide marked; a click goes to that slide and a scroll control under it moves through the deck (#975) | On by default; the Slide strip button and `show.presenterStrip` turn it off, and the choice is remembered. It stands on the bottom edge whatever the notes take. A click in it leaves the show's keys working. The wheel turns the page anywhere in presenter view, as over the show, except over notes long enough to scroll. Turning it on or off leaves the current slide alone when there is room. All slides covers it while open. The browser's presenter popup does not show it yet |
 | Rehearse with Coach (Speaker Coach) | yes (cloud) | no | AI dimension |
 
 ## Rehearse and record
@@ -81,6 +82,7 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-07 | minor | Presenter view has a slide strip along the bottom: the previous slide, the current one marked and at least five coming up, a click to go to a slide and a scroll control through the deck; on by default, with a toggle (#975) |
 | 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
 | 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
 | 2026-11-02 | minor | On Linux and the BSDs, Presenter View stays off when winit lists exactly one display; if it lists none, the setting is kept (#1156) |

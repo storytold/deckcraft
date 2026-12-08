@@ -40,6 +40,20 @@ pub enum NextPic<'a> {
     End,
 }
 
+/// Presenter view's slide strip (#975).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripView {
+    /// This window cannot show the strip (the browser's presenter popup), so it offers no toggle either.
+    Unavailable,
+    /// Turned off.
+    Off,
+    /// Shown, from the slide its scroll control moved it to, or lined up with the show when `None`.
+    On {
+        /// The strip's first slide after its scroll control moved it.
+        first: Option<usize>,
+    },
+}
+
 /// The audience state displayed by the presenter window.
 pub struct PresenterModel<'a> {
     /// Document slide aspect, falling back to 16:9 for invalid values.
@@ -72,8 +86,10 @@ pub struct PresenterModel<'a> {
     pub current: PreviewPic<'a>,
     /// The whole next slide, its pending state, or the end of the show.
     pub next: NextPic<'a>,
-    /// Pictures for this presenter's All slides grid.
+    /// Pictures for this presenter's All slides grid, and for its slide strip.
     pub slides: GridSource<'a>,
+    /// The slide strip along the bottom.
+    pub strip: StripView,
 }
 
 /// Shows presenter pictures, notes and controls.
@@ -94,6 +110,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Grid, model.grid, "All slides"),
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
+                (ShowCommands::Strip, matches!(model.strip, StripView::On { .. }), "Slide strip"),
             ] {
                 let title = cx.env.resolve(&Word::plain(title).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
@@ -123,8 +140,12 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
                     ToggleButton::command(command).show(ui);
                 }
+                if model.strip != StripView::Unavailable {
+                    ToggleButton::command(ShowCommands::Strip).show(ui);
+                }
             });
             let aspect = slide_aspect(model.aspect);
+            let wheel_area = ui.max_rect();
             if model.grid {
                 let slides = match &model.slides {
                     GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
@@ -133,8 +154,30 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect) {
                     out.push(Command::Goto { slide });
                 }
+            } else if let StripView::On { first } = model.strip {
+                // The grid covers the strip too: it is the bigger way to pick a slide. The strip stands on the bottom
+                // edge, whatever the notes take above it.
+                let room = ui.available_rect_before_wrap();
+                // At most half the room, so tall slides on a short window leave room for the pictures and stay inside it.
+                let (width, band) = crate::show::strip::fit(ui, model, aspect, room.height() / 2.0);
+                let band = band.min(room.height());
+                let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.section;
+                let strip_top = (room.max.y - band).max(room.min.y);
+                Stack::new().fill_width().room_height((strip_top - gap - room.min.y).max(0.0)).show(ui, |ui, _| {
+                    pictures_and_notes(ui, model, aspect, band + gap, out);
+                });
+                // Whatever height the notes took, the strip starts the same distance from the bottom.
+                let short = strip_top - ui.cursor().top();
+                if short.is_finite() && short > 0.0 {
+                    ui.add_space(short);
+                }
+                crate::show::strip::strip(ui, model, first, aspect, width, out);
             } else {
-                pictures_and_notes(ui, model, aspect, out);
+                pictures_and_notes(ui, model, aspect, 0.0, out);
+            }
+            // After the notes, so the wheel reads where this slide's notes scroll, not the previous slide's.
+            if !model.grid && !craft::ui::runtime::measure::active(ui.ctx()) {
+                crate::show::page_wheel::turn_pages(ui, wheel_area, out);
             }
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });
@@ -152,14 +195,16 @@ pub(crate) fn slide_aspect(aspect: f32) -> f32 {
     if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 }
 }
 
-fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32, out: &mut Vec<Command>) {
+/// The pictures and notes. `below` is the room the slide strip took under them: the current slide keeps the size it has
+/// without the strip while that fits, so turning the strip on and off does not resize it.
+fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32, below: f32, out: &mut Vec<Command>) {
     const COLUMNS: &[craft::behavior::ColumnWidth] = &[craft::behavior::ColumnWidth::fill(62.0), craft::behavior::ColumnWidth::fill(38.0)];
     Grid::new(COLUMNS).fill().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, cx| {
             let room = ui.available_size();
             let zoom_label = cx.env.resolve(&Word::plain("Zoom").into());
             // Production's split (current slide: top 80% of the column); no weighted vertical split exists yet (lead ruling, show-w7 review 1).
-            Stack::new().fill_width().room_height(room.y * 0.8).show(ui, |ui, _| {
+            Stack::new().fill_width().room_height(((room.y + below) * 0.8).min(room.y)).show(ui, |ui, _| {
                 let image = match model.current {
                     PreviewPic::Shown(texture) => Some(texture),
                     PreviewPic::Pending => None,
@@ -233,7 +278,15 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
             let mut notes = crate::notes::to_notes(model.notes);
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
+                let shown = craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes)
+                    .read_only(true)
+                    .zoom(model.notes_px / 12.0)
+                    .show(ui);
+                // Notes taller than their room keep the wheel to scroll them; shorter ones let it turn the page.
+                if !craft::ui::runtime::measure::active(ui.ctx()) {
+                    let view = ui.clip_rect().intersect(ui.max_rect());
+                    crate::show::page_wheel::notes_scroll(ui, (shown.response.rect.height() > view.height() + 1.0).then_some(view));
+                }
             });
         });
     });

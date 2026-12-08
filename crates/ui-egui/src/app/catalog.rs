@@ -50,6 +50,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
         params: "{on?: bool} → {on, window} (presenter view appears in a separate window beside the show; the browser draws it inside the page only when no presenter popup link is installed)",
     },
     UiCommand { id: "show.keepCursor", label: "Keep Mouse Cursor Visible", params: "{on?: bool}" },
+    UiCommand { id: "show.presenterStrip", label: "Presenter View Slide Strip", params: "{on?: bool}" },
     UiCommand { id: "show.end", label: "End Show", params: "{}" },
     UiCommand { id: "animation.preview", label: "Preview Animations", params: "{on?: bool, from?: effect index}" },
     UiCommand { id: "app.home", label: "Home", params: "{on?}" },

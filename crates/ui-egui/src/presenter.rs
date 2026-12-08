@@ -150,6 +150,16 @@ pub enum Command {
     },
     /// The window missed a snapshot (its inbox was full): the audience sends every image again.
     Resync,
+    /// A slide clicked in presenter view's slide strip (#975).
+    StripGoto {
+        /// Zero-based slide index.
+        slide: usize,
+    },
+    /// The slide strip's scroll control moved: the strip shows the slides from `first` until the show moves on.
+    StripScroll {
+        /// Zero-based index of the strip's first slide.
+        first: usize,
+    },
 }
 impl Command {
     /// Reads an action, refusing malformed messages and nonfinite zoom coordinates.
@@ -414,6 +424,7 @@ mod tests {
                                     current: PreviewPic::Pending,
                                     next: NextPic::Pending,
                                     slides: crate::show::GridSource::Pictures(&pictures),
+                                    strip: crate::presenter_view::StripView::Unavailable,
                                 };
                                 presenter_body(ui, cx, &model, &mut trial.sent);
                             },
