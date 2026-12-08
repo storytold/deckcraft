@@ -175,3 +175,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   **success** (font-pin plus `gate/gate`: fmt, clippy, tests, doctests, assets, layers, wasm).
 - **Next.** undo/redo, then the scope-lock table, the presence transport and the host bridge, per
   `adapters.md`; cut from `fork/main`.
+
+## 2026-12-08 — adapter increment 5: per-actor undo and redo over the journal
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `9d485122`); PR
+  #2791 stays `MERGEABLE` with 0 unresolved threads. Gate branch `gate/adapter-increment5` = the
+  branch rebased onto `fork/main dcc39cb3`; run **`48004653313`** on **`4169966f`** — **all 8 steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm)**.
+- **What landed.** `src/history.rs` keeps one undo and one redo stack per actor. An accepted edit
+  records the exact before and after image of every object it touched — a whole text body (runs,
+  formatting, paragraph properties), a whole top-level shape (group, text, formatting) or a whole
+  slide (layout, notes, shapes). `Session::undo`/`redo` submit a new ordered set that puts that
+  image back with `base = head`, so it travels the same `Session::apply` path and a replica
+  converges on it.
+- **A crossing edit refuses the undo.** Every touched object must still hold the image the step
+  left; a later change by another participant answers `UndoConflict` and moves neither the
+  document nor the stack. The check is per object: two people in two table cells do not block
+  each other, two in one body do. A new edit clears its author's redo branch and every other
+  actor's redo entries on the objects it touched.
+- **Restores are reserved.** `SlideRestore`/`ShapeRestore`/`BodyRestore` carry exact model values,
+  so an edit may not contain one; a history move carries only restores and names the journal step
+  (`HistoryMove`), so a replayed journal rebuilds the same stacks. A restored body replaces its
+  `Texts` sequence (live characters tombstoned at the accepting version), and a step on a shape
+  nested in a group is a barrier, never undone across.
+- **Conformance** (new cases): undo/redo of a text insert converging on both replicas; a peer edit
+  in the same body refused with `UndoConflict` while a peer in another cell does not block; undo
+  of a whole-body set, a formatting step, a shape delete and a slide insert from their exact
+  images; a peer's edit of an inserted shape refuses the undo and clears the redo branch; a
+  restore is refused as an edit; a replayed journal reaches the same document, version and history.
+- **Budget and gate.** ~1000 changed lines across the crate, its tests and `adapters.md`, within
+  the 1 500 line budget; `.github/workflows` untouched. Host `agents` still refuses the key, so
+  the verdict is fork CI on the gate branch.
+- **Next.** The scope-lock table, the presence transport and the host bridge, per `adapters.md`.
