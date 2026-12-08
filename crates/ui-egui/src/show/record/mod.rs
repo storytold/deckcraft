@@ -149,6 +149,14 @@ impl RecordView {
         !matches!(self.devices.mic.status, devices::DeviceStatus::Off)
     }
 
+    /// Move the shell into Recording when a control starts a take, so the chrome and the
+    /// `save_take` live-timing path agree with the show's capture state.
+    pub(super) fn mark_capturing(&mut self, now: f64) {
+        self.status = RecordStatus::Recording;
+        self.timer = PresenterTimer::start(now);
+        self.captured = true;
+    }
+
     /// The deck's timed length, or zero when no slide carries a recorded advance.
     pub(super) fn total_seconds(&self) -> f64 {
         if self.total.is_finite() && self.total >= 0.0 { self.total } else { 0.0 }
@@ -340,6 +348,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let was_status = rec.status;
+    let was_mic_on = rec.mic_enabled();
     let mut keep = true;
     ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
@@ -350,7 +359,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // Record/Resume opens the shared microphone here, after the device toggle has been read.
     // Pause/Stop drain and stop it below; a missing or switched-off device stays timing-only.
     if was_status != RecordStatus::Recording && rec.status == RecordStatus::Recording {
+        show.refresh_take_slides(doc);
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
+    }
+    // A device toggle is independent of the take clock: drain and stop on Off, restart on On.
+    if was_status == RecordStatus::Recording && rec.status == RecordStatus::Recording && was_mic_on != rec.mic_enabled() {
+        if rec.mic_enabled() {
+            show.start_mic(&mut app.services.mic, true);
+        } else {
+            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+            app.stop_mic();
+            show.mic_ok = false;
+        }
     }
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);

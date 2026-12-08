@@ -605,7 +605,6 @@ impl Show {
     pub(crate) fn start_mic(&mut self, mic: &mut MicSlot, enabled: bool) {
         self.mic_tried = false;
         self.mic_ok = false;
-        self.mic_error = None;
         let Some(mic) = mic.as_deref_mut() else { return };
         if !enabled {
             return;
@@ -616,12 +615,18 @@ impl Show {
             Err(e) => self.mic_error = Some(e),
         }
     }
-
     /// A control-only take has no shell frame to connect the device control first: treat an
     /// unavailable control as on, and only an explicit Off as permission not to capture.
     pub(crate) fn begin_recording_with_mic(&mut self, mic: &mut MicSlot, enabled: bool, now: f64) {
         self.begin_recording(now);
+        self.record_view.mark_capturing(now);
         self.start_mic(mic, enabled);
+    }
+
+    /// Snapshot the slide identities as capture starts, not as the show opens: edits made while
+    /// the view is idle are fine, edits after Record are not.
+    pub(crate) fn refresh_take_slides(&mut self, doc: &Presentation) {
+        self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
     }
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.

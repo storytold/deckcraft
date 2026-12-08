@@ -610,9 +610,11 @@ fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
         xml.insert_str(start + end, ext);
         return;
     }
-    let Some(at) = xml.find("<p:cSld") else { return };
-    let Some(end) = xml[at..].find('>') else { return };
-    xml.insert_str(at + end + 1, &format!("<p:extLst>{ext}</p:extLst>"));
+    // CT_CommonSlideData puts extLst after the slide content, not before spTree.
+    if let Some(at) = xml.rfind("</p:cSld>") {
+        xml.insert_str(at, &format!("<p:extLst>{ext}</p:extLst>"));
+        return;
+    }
 }
 
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
@@ -1280,7 +1282,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 && !need_grp
                 && adjs.is_empty()
                 && slide_cameos.get(i).is_none_or(Vec::is_empty)
-                && slide_inks.get(i).is_none_or(Vec::is_empty)
+                && slide_inks.get(i).is_none_or(|times| times.iter().all(Option::is_none))
                 && p.slides.get(i).and_then(|sl| sl.laser.as_ref()).is_none()
             {
                 continue;
@@ -1305,7 +1307,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                     patched = patch_slide_laser(&patched, trace);
                 }
                 let times = slide_inks.get(i).map(Vec::as_slice).unwrap_or(&[]);
-                if !times.is_empty() {
+                if times.iter().any(Option::is_some) {
                     patched = patch_slide_ink_times(&patched, times);
                 }
                 patches.insert(target.to_string(), patched);
