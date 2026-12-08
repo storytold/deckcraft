@@ -204,7 +204,7 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     let before = app.toast.as_ref().map(|t| t.text.clone()).expect("the failure notice");
-    app.notify("Saved");
+    crate::toast::note(&mut app, "Saved");
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some(before), "the failure stays until closed");
     assert_eq!(app.toast_queue, vec!["Saved".to_string()], "the later notice waits instead of being lost");
     // Closing the failure shows the notice that waited.

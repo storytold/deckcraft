@@ -853,7 +853,13 @@ impl CameraSession {
         while events.len() < MAX_DRAIN {
             match self.events.try_recv() {
                 Ok(e) => events.push(e),
-                Err(_) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if !events.iter().any(|e| matches!(e, CameraEvent::Closed | CameraEvent::Failed(_))) {
+                        events.push(CameraEvent::Closed);
+                    }
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
             }
         }
         if events.len() == MAX_DRAIN {
