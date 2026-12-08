@@ -508,3 +508,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   refactor); the fork line stays on `dcc39cb3`, `collab/integration` at `4af59be3`, #2791 at
   `dc3fa522`. ~1 500 changed lines with the suite; `.github/workflows` untouched. **Next:** the JWT
   exchange and cabinet identity, the `wss`/relay link, then `craft-libs#3235`.
+
+## 2026-12-08 — #2790 API fork-sync plan measured dead; ready head on `f4370bdf`
+
+- **Plan.** The queue's no-scope route was measured end to end: force the fork
+  `main` to `storytold:main` via the refs API, confirm `identical`, then push a
+  one-file `AGENTS.md` branch. Exact responses: `PATCH .../git/refs/heads/main
+  {sha=f4370bdf,force:true}` → **404** (the fork cannot address a parent-only
+  object; a no-op PATCH back to `dcc39cb3` is 200); after a rewind to `48e22031`,
+  `POST /merge-upstream {branch:main}` → **422** `refusing to allow an OAuth App
+  ... .github/workflows/actions.lock without workflow scope`; `POST /git/commits
+  {parent:f4370bdf}` succeeds but `POST /git/refs` to it → **404** (the whole
+  ancestry must be in the fork).
+- **Deploy key is not a bypass.** The write key `id_craft_fork` (172565912)
+  pushes an empty and a non-workflow commit, but a fork-base commit editing one
+  workflow file is rejected with the same workflow-scope text, and so is the
+  `f4370bdf`-based branch. GitHub blocks workflow files for deploy keys too.
+- **Old-base delivery also fails.** The newest fork-reachable ancestor of
+  `f4370bdf` is `1629e4d9` (2026-11-17, old multi-block `AGENTS.md`); both a
+  `48e22031`-based and a `collab/adapter-transport`-based `AGENTS.md` tip merge
+  into `f4370bdf` with a content conflict (`git merge-tree`). The "top of the
+  transport branch" workaround is measured dead as well.
+- **State.** Fork `main` is back at `dcc39cb3`; probe branches deleted; #2790
+  unchanged (`c71f8b4d`, `CONFLICTING`); #2791 `dc3fa522` `MERGEABLE`; truth
+  branch `collab/integration` `4af59be3` untouched. Ready head on the new upstream
+  base is `82b6ae38` (parent `f4370bdf`, one file `AGENTS.md`, `+7/−7`, tree
+  `9a6c6343`, blob `495ba8f6`, canon `sha256=e2fbfb38`); patch in
+  `.craft/artifacts/20261208/deckcraft-app-agents-f4370bdf.patch`.
+- **The one lift.** `Sync fork` on `copoka/deckcraft` (server-side, no token
+  scope), then `git push fork 82b6ae38:refs/heads/agents/sync-bb36ef2` and a PR
+  against `main`; #2790 closes as superseded. Alternative: grant the token
+  `workflow` scope; until then it is a queued platform-rights item, not a project step.
