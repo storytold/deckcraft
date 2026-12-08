@@ -5,6 +5,7 @@
 //! addresses one object by key. Every operation maps to a `deckcraft-engine` command in
 //! [`crate::Session::run_op`] — the adapter never edits the model itself.
 
+use deckcraft_model::style::{Glow, Gradient, Line, PatternFill, Shadow};
 use deckcraft_model::{Shape, Slide, TextBody};
 use serde::{Deserialize, Serialize};
 
@@ -119,20 +120,67 @@ impl RunFormat {
     }
 }
 
-/// The final fill of a shape, in the adapter's vocabulary. Only a plain solid colour travels; an
-/// explicit `noFill` (`None`) and an inherited/cleared fill (`Clear`) are kept distinct because the
-/// model keeps them apart, and a gradient, pattern or picture fill has no step here and is refused
-/// by the capture rather than dropped.
+/// The final fill of a shape, in the adapter's vocabulary. A plain solid colour, a gradient and a
+/// pattern travel as their model value; an explicit `noFill` (`None`) and an inherited/cleared fill
+/// (`Clear`) are kept distinct because the model keeps them apart. A picture fill has no step: its
+/// media id is local to one document, so the capture refuses it rather than pointing a replica at
+/// bytes it does not hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FillValue {
     Solid {
         color: String,
     },
+    /// A gradient: stops, shape (linear or path) and the flip/tile options the engine models. The
+    /// replica rebuilds it through `shape.fill`, so a gradient the command cannot reproduce (a
+    /// non-zero tile rectangle, a scaled linear gradient) is refused by the capture's proof.
+    Gradient(Gradient),
+    /// A pattern: a preset and its foreground/background colours, exactly the three fields the
+    /// model keeps.
+    Pattern(PatternFill),
     /// `a:noFill`: the shape paints nothing.
     None,
     /// No explicit fill: the shape inherits a style fill again (the engine's `reset`).
     Clear,
+}
+
+/// One effect field in a step: absent when the field did not change, `Clear` when the effect was
+/// removed, `Set` when it was replaced. The explicit state keeps a cleared effect apart from one
+/// the step never mentioned, which `Option<Option<T>>` cannot carry through serde.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state", content = "value")]
+pub enum EffectChange<T> {
+    Clear,
+    Set(T),
+}
+
+/// A change to one shape's effects, field by field. Each field is `None` when the effect did not
+/// change; values are absolute, so applying the step twice reaches the same effects. `reset`
+/// clears the whole set (the engine's `reset`). Effects the adapter does not carry — reflection, a
+/// fill overlay, a 3-D camera or material — are not named here, so a change to one of them fails
+/// the capture's proof and is refused.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectsValue {
+    /// `Clear` removes both the outer and the inner shadow; a `Set` shadow carries which one it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<EffectChange<Shadow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glow: Option<EffectChange<Glow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_edge: Option<EffectChange<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<EffectChange<String>>,
+    /// Clear every effect (`shape.effects` with `reset: true`). No other field is then read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+}
+
+impl EffectsValue {
+    /// A step that names no effect would apply nothing; the session refuses it as `Invalid`.
+    pub fn is_empty(&self) -> bool {
+        !self.reset && self.shadow.is_none() && self.glow.is_none() && self.soft_edge.is_none() && self.bevel.is_none()
+    }
 }
 
 /// One operation. The payload is the final model value, not a derived one: group frames, routes
@@ -166,15 +214,40 @@ pub enum Op {
     },
     /// The box of one top-level shape in points, `[x, y, w, h]`. A move and a resize are one step;
     /// the replica applies the engine's `shape.setBounds`, so clamping and the rotation-centre rule
-    /// stay in the engine on both sides. Rotation and flips are a different step and are not here.
+    /// stay in the engine on both sides. Rotation and flips are [`Op::ShapeRotation`], a step of
+    /// their own, because a flip mirrors the rotation and the two are not one box.
     ShapeGeometry {
         shape: ShapeKey,
         rect: [f64; 4],
     },
-    /// A shape's solid fill, an explicit `noFill` or a cleared (inherited) fill. See [`FillValue`].
+    /// A shape's solid, gradient or pattern fill, an explicit `noFill` or a cleared (inherited)
+    /// fill. See [`FillValue`].
     ShapeFill {
         shape: ShapeKey,
         fill: FillValue,
+    },
+    /// The rotation and both flips of one top-level shape: absolute degrees and booleans. The
+    /// replica flips each axis whose bit differs and then applies `shape.rotate` with the absolute
+    /// angle, because the engine's flip mirrors the rotation (its `rot` becomes `360 - rot`).
+    ShapeRotation {
+        shape: ShapeKey,
+        rot: f64,
+        flip_h: bool,
+        flip_v: bool,
+    },
+    /// A shape's outline, the model `Line`, or none when it is cleared (`reset`). The replica
+    /// applies `shape.line` with every field the command can name; a custom dash, a non-solid
+    /// outline fill or an arrowhead size the command cannot express is refused, never dropped.
+    ShapeOutline {
+        shape: ShapeKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Box<Line>>,
+    },
+    /// A shape's effects, field by field. The replica applies `shape.effects`; see [`EffectsValue`]
+    /// for what travels and what the capture refuses.
+    ShapeEffects {
+        shape: ShapeKey,
+        effects: EffectsValue,
     },
     /// The slide canvas size in points (the deck's own page). The replica applies the engine's
     /// `design.slideSize` with `scale: "none"`; the masters and layouts stretch to the new size on
@@ -290,6 +363,9 @@ impl Op {
             | Op::CellFormat { .. }
             | Op::ShapeGeometry { .. }
             | Op::ShapeFill { .. }
+            | Op::ShapeRotation { .. }
+            | Op::ShapeOutline { .. }
+            | Op::ShapeEffects { .. }
             | Op::SlideSize { .. }
             | Op::Notes { .. }
             | Op::SlideRestore { .. }
@@ -313,6 +389,9 @@ impl Op {
             Op::ShapeDelete { shape }
             | Op::ShapeGeometry { shape, .. }
             | Op::ShapeFill { shape, .. }
+            | Op::ShapeRotation { shape, .. }
+            | Op::ShapeOutline { shape, .. }
+            | Op::ShapeEffects { shape, .. }
             | Op::TextSet { shape, .. }
             | Op::TextInsert { shape, .. }
             | Op::TextDelete { shape, .. }

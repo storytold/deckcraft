@@ -618,6 +618,81 @@ mod tests {
         assert_eq!(app_document(&app), room_document(&room), "the explicit no-fill also travels");
     }
 
+    /// Rotation and flips travel as one step: the flip mirrors the rotation, so the replica flips
+    /// first and then writes the absolute angle. Both documents stay byte-identical.
+    #[test]
+    fn a_local_rotation_and_flip_are_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.rotate", json!({"ids": [shape], "deg": 30.0})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one rotation, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        let rotated = shape_at(&room_document(&room), shape).expect("the shape")["xfrm"].clone();
+        assert_eq!(rotated["rot"], json!(30.0), "the angle is in the room: {rotated}");
+
+        app.run("shape.flip", json!({"ids": [shape], "axis": "vertical"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 2, "one flip, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        let flipped = shape_at(&room_document(&room), shape).expect("the shape")["xfrm"].clone();
+        assert_eq!(flipped["flipV"], json!(true), "the flip is in the room: {flipped}");
+        assert_eq!(flipped["rot"], json!(330.0), "a flip mirrors the angle, exactly as the engine does");
+    }
+
+    /// A gradient fill travels as the model value and comes back through the engine's own command.
+    #[test]
+    fn a_local_gradient_fill_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.fill", json!({"ids": [shape], "gradient": {"stops": [[0.0, "#ff0000"], [1.0, "#0000ff"]], "angle": 45.0}})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one gradient, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        let fill = shape_at(&room_document(&room), shape).expect("the shape")["fill"].clone();
+        assert_eq!(fill["kind"], "gradient", "the room holds the gradient: {fill}");
+    }
+
+    /// An outline travels as the model `Line`: colour, width, dash and arrowheads.
+    #[test]
+    fn a_local_outline_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.line", json!({"ids": [shape], "color": "#123456", "width": 2.5, "dash": "dash", "head": "triangle"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one outline, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        let line = shape_at(&room_document(&room), shape).expect("the shape")["line"].clone();
+        assert_eq!(line["width"], json!(2.5), "the width is in the room: {line}");
+        assert_eq!(line["dash"]["name"], "dash");
+        assert_eq!(line["head"]["kind"], "triangle");
+    }
+
+    /// A shadow and a glow travel field by field; the room's document is the application's.
+    #[test]
+    fn local_effects_are_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.effects", json!({"ids": [shape], "shadow": "outer", "glow": {"color": "#00A000", "radius": 12.0}})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one effects step, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        let effects = shape_at(&room_document(&room), shape).expect("the shape")["effects"].clone();
+        assert!(effects["outerShadow"].is_object(), "the shadow is in the room: {effects}");
+        assert_eq!(effects["glow"]["radius"], json!(12.0));
+    }
+
+    /// A picture fill is outside the vocabulary: its media is local to one document. The edit is
+    /// refused and the room's document comes back.
+    #[test]
+    fn a_picture_fill_is_refused_and_restored() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run(
+            "shape.fill",
+            json!({"ids": [shape], "picture": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}),
+        )
+        .unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 0, "nothing entered the room");
+        assert_eq!(app_document(&app), room_document(&room), "the local document was restored");
+    }
+
     /// The slide canvas size is one step; masters and layouts stretch by the same command on both
     /// replicas, so the documents agree byte for byte.
     #[test]
@@ -655,13 +730,13 @@ mod tests {
         assert_eq!(notes_text(&room_document(&room)), "Welcome\nSay it clearly");
     }
 
-    /// Rotation is still outside the adapter's vocabulary: the edit must not survive locally while
-    /// the room stays behind. It is refused and the room's document comes back.
+    /// A reflection is still outside the adapter's vocabulary: the edit must not survive locally
+    /// while the room stays behind. It is refused and the room's document comes back.
     #[test]
     fn an_edit_the_adapter_cannot_send_is_refused_and_restored() {
         let (mut app, mut room, shape) = typing_app();
         app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
-        app.run("shape.rotate", json!({"deg": 30.0})).unwrap();
+        app.run("shape.effects", json!({"reflection": "full"})).unwrap();
         room.observe(&mut app);
         assert_eq!(room.version(), 0, "nothing entered the room");
         assert_eq!(app_document(&app), room_document(&room), "the local document was restored");

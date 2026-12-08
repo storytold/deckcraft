@@ -9,14 +9,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use deckcraft_engine::{EngineError, Session as Engine, Target};
-use deckcraft_model::{Presentation, ShapeId, ShapeKind, SlideId, TextBody, find_shape, find_shape_mut};
+use deckcraft_model::style::{Compound, Dash, Gradient, GradientShape, Line, LineCap, LineJoin};
+use deckcraft_model::{ColorBase, ColorRef, Fill, Presentation, Rgba, ShapeId, ShapeKind, SlideId, TextBody, find_shape, find_shape_mut};
 use serde_json::{Value, json};
 
 use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, RoleGate, Scope};
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
-use crate::ops::{CellKey, ChangeSet, FillValue, HistoryMove, Op, Origin, RunFormat};
+use crate::ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat};
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
@@ -616,10 +617,26 @@ impl Session {
                 self.select_slide(index)?;
                 let args = match fill {
                     FillValue::Solid { color } => json!({"ids": [id.0], "color": color}),
+                    FillValue::Gradient(gradient) => json!({"ids": [id.0], "gradient": gradient_args(gradient)?}),
+                    FillValue::Pattern(pattern) => json!({
+                        "ids": [id.0],
+                        "pattern": {"preset": pattern.preset, "fg": color_args(&pattern.fg)?, "bg": color_args(&pattern.bg)?},
+                    }),
                     FillValue::None => json!({"ids": [id.0], "none": true}),
                     FillValue::Clear => json!({"ids": [id.0], "reset": true}),
                 };
                 self.call("shape.fill", args)
+            }
+            // A flip also mirrors the rotation (`rot` becomes `360 - rot`), so a changed axis is
+            // flipped first and the absolute angle is written last. The bits the call reads are the
+            // replica's own; a replica with the same document has the same starting point.
+            Op::ShapeRotation { shape, rot, flip_h, flip_v } => self.apply_rotation(*shape, *rot, *flip_h, *flip_v),
+            Op::ShapeOutline { shape, outline } => self.apply_outline(*shape, outline.as_deref()),
+            Op::ShapeEffects { shape, effects } => {
+                if effects.is_empty() {
+                    return Err(Reject::invalid("the effect step names no property"));
+                }
+                self.apply_effects(*shape, effects)
             }
             Op::SlideSize { width, height } => {
                 // The same command, with the same `scale: none`, stretches the masters and layouts
@@ -913,7 +930,13 @@ impl Session {
                 }
             }
             Op::ShapeDelete { shape } => touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape }),
-            Op::ShapeGeometry { shape, .. } | Op::ShapeFill { shape, .. } => touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape }),
+            Op::ShapeGeometry { shape, .. }
+            | Op::ShapeFill { shape, .. }
+            | Op::ShapeRotation { shape, .. }
+            | Op::ShapeOutline { shape, .. }
+            | Op::ShapeEffects { shape, .. } => {
+                touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
+            }
             Op::SlideSize { .. } => touched.push(Touch::Size),
             Op::Notes { slide, .. } => touched.push(Touch::Slide(slide.0)),
             _ => {}
@@ -982,6 +1005,56 @@ impl Session {
         Ok((index, id))
     }
 
+    /// The placed box of one shape: its rotation and flips read from the replica's own document. A
+    /// shape that inherits its box (a placeholder with no `xfrm`) has no rotation of its own, so a
+    /// rotation step on it is `Invalid` rather than a guess.
+    fn xfrm_of(&self, key: ShapeKey) -> Result<deckcraft_model::Xfrm, Reject> {
+        let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        let slide =
+            document.slides.iter().find(|slide| slide.id.0 == key.slide).ok_or_else(|| Reject::dead(format!("slide {} is gone", key.slide)))?;
+        let shape = find_shape(&slide.shapes, key.shape_id()).ok_or_else(|| Reject::dead(format!("shape {}.{} is gone", key.slide, key.shape)))?;
+        shape.xfrm.ok_or_else(|| Reject::invalid("the shape inherits its box, so it has no rotation of its own"))
+    }
+
+    /// Set a shape's rotation and both flips: flip the axes whose bit differs, then write the
+    /// absolute angle. The engine's flip mirrors the rotation, so the angle is always written last.
+    fn apply_rotation(&mut self, shape: ShapeKey, rot: f64, flip_h: bool, flip_v: bool) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        let current = self.xfrm_of(shape)?;
+        let mut flipped = false;
+        if current.flip_h != flip_h {
+            self.call("shape.flip", json!({"ids": [id.0], "axis": "horizontal"}))?;
+            flipped = true;
+        }
+        if current.flip_v != flip_v {
+            self.call("shape.flip", json!({"ids": [id.0], "axis": "vertical"}))?;
+            flipped = true;
+        }
+        if flipped || current.rot != rot {
+            self.call("shape.rotate", json!({"ids": [id.0], "deg": rot}))?;
+        }
+        Ok(())
+    }
+
+    /// Set a shape's outline from its model `Line`, or clear it.
+    fn apply_outline(&mut self, shape: ShapeKey, outline: Option<&Line>) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        let args = match outline {
+            None => json!({"ids": [id.0], "reset": true}),
+            Some(line) => line_args(id, line)?,
+        };
+        self.call("shape.line", args)
+    }
+
+    /// Apply a field-by-field effects step to one shape.
+    fn apply_effects(&mut self, shape: ShapeKey, effects: &EffectsValue) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        self.call("shape.effects", effects_args(id, effects)?)
+    }
+
     /// The engine's commands act on the selection unless they name an id; putting the selection on
     /// the addressed slide is what makes an operation on slide 5 apply identically on a replica
     /// whose own active slide is 0.
@@ -998,6 +1071,225 @@ impl Session {
 
     fn call(&mut self, command: &str, args: Value) -> Result<(), Reject> {
         self.engine.execute(command, &args).map(|_| ()).map_err(|e| Reject::invalid(format!("{command}: {e}")))
+    }
+}
+
+/// The engine's `gradient` parameter for a model gradient. The command reconstructs the value, so a
+/// field it cannot set exactly is refused instead of sent wrong: a scaled linear gradient, a
+/// non-zero tile rectangle or an unknown path name has no form here.
+fn gradient_args(gradient: &Gradient) -> Result<Value, Reject> {
+    if gradient.tile != [0.0; 4] {
+        return Err(Reject::invalid("a gradient tile rectangle is not expressible"));
+    }
+    let stops = gradient.stops.iter().map(|stop| Ok(json!([stop.pos, color_args(&stop.color)?]))).collect::<Result<Vec<Value>, Reject>>()?;
+    if stops.len() < 2 {
+        return Err(Reject::invalid("a gradient needs at least two stops"));
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("stops".into(), Value::Array(stops));
+    match &gradient.shape {
+        GradientShape::Linear { angle, scaled } => {
+            if *scaled {
+                return Err(Reject::invalid("a scaled linear gradient is not expressible"));
+            }
+            args.insert("angle".into(), json!(angle));
+        }
+        GradientShape::Path { path, focus } => {
+            let kind = match path.as_str() {
+                "circle" => "radial",
+                "rect" => "rectangular",
+                "shape" => "path",
+                _ => return Err(Reject::invalid(format!("the gradient path `{path}` is not expressible"))),
+            };
+            args.insert("kind".into(), kind.into());
+            args.insert("focus".into(), json!(focus));
+        }
+    }
+    args.insert("rotateWithShape".into(), json!(gradient.rotate_with_shape));
+    if let Some(flip) = gradient.flip {
+        args.insert("flip".into(), flip.xml().into());
+    }
+    Ok(Value::Object(args))
+}
+
+/// A model colour as the engine's `color_value` reads it: a base (RGB with its alpha, a theme slot,
+/// a preset or a system colour) plus one key per transform. A transform that carries no value is
+/// written with `0`, which the parser turns back into the same variant.
+fn color_args(color: &ColorRef) -> Result<Value, Reject> {
+    let mut args = serde_json::Map::new();
+    let hex = |rgb: &Rgba| {
+        if rgb.a == 255 { format!("#{}", rgb.hex()) } else { format!("#{:02X}{:02X}{:02X}{:02X}", rgb.r, rgb.g, rgb.b, rgb.a) }
+    };
+    match &color.base {
+        ColorBase::Rgb { rgb } => {
+            args.insert("rgb".into(), hex(rgb).into());
+        }
+        ColorBase::Scheme { slot } => {
+            args.insert("scheme".into(), slot.xml_name().into());
+        }
+        ColorBase::Preset { name } => {
+            args.insert("preset".into(), name.clone().into());
+        }
+        ColorBase::System { name, last } => {
+            args.insert("system".into(), name.clone().into());
+            args.insert("last".into(), hex(last).into());
+        }
+    }
+    for transform in &color.mods {
+        args.insert(transform.xml_name().into(), transform.value().map_or_else(|| json!(0), |value| json!(value)));
+    }
+    Ok(Value::Object(args))
+}
+
+/// The engine's `shape.line` parameter for a model outline. Every field the command can name is
+/// written; a field it cannot (a custom dash, a non-solid outline fill, an arrowhead whose width
+/// and length differ) is refused. The fields it does not touch (`align`, `miter_limit`) stay as the
+/// document has them, and the capture's proof is what catches a change it could not carry.
+fn line_args(id: ShapeId, line: &Line) -> Result<Value, Reject> {
+    let mut args = serde_json::Map::new();
+    args.insert("ids".into(), json!([id.0]));
+    match &line.fill {
+        Some(Fill::Solid { color }) => {
+            args.insert("color".into(), color_args(color)?);
+        }
+        Some(Fill::None) => {
+            args.insert("none".into(), json!(true));
+        }
+        Some(_) => return Err(Reject::invalid("an outline fill that is not a solid colour is not expressible")),
+        None => {}
+    }
+    if let Some(width) = line.width {
+        args.insert("width".into(), json!(width));
+    }
+    if let Some(dash) = &line.dash {
+        match dash {
+            Dash::Preset { name } => {
+                args.insert("dash".into(), name.clone().into());
+            }
+            Dash::Custom { .. } => return Err(Reject::invalid("a custom dash pattern is not expressible")),
+        }
+    }
+    if let Some(cap) = line.cap {
+        args.insert("cap".into(), cap_name(cap).into());
+    }
+    if let Some(join) = line.join {
+        args.insert("join".into(), join_name(join).into());
+    }
+    if let Some(compound) = line.compound {
+        args.insert("compound".into(), compound_name(compound).into());
+    }
+    for (key, end) in [("head", &line.head), ("tail", &line.tail)] {
+        match end {
+            Some(end) => {
+                if end.w != end.len || !matches!(end.w.as_str(), "sm" | "med" | "lg") {
+                    return Err(Reject::invalid(format!("the {key} arrowhead size is not expressible")));
+                }
+                args.insert(key.into(), end.kind.clone().into());
+                args.insert(format!("{key}Size"), end.w.clone().into());
+            }
+            None => {
+                args.insert(key.into(), "none".into());
+            }
+        }
+    }
+    Ok(Value::Object(args))
+}
+
+/// The engine's `shape.effects` parameter for a field-by-field effect step. The command merges into
+/// the shape's current effects, so a cleared field is written as the command's own clear (`"none"`,
+/// a zero soft edge) and a reset as `reset: true`. A shadow with a transform the command does not
+/// name is refused.
+fn effects_args(id: ShapeId, effects: &EffectsValue) -> Result<Value, Reject> {
+    let mut args = serde_json::Map::new();
+    args.insert("ids".into(), json!([id.0]));
+    if effects.reset {
+        args.insert("reset".into(), json!(true));
+        return Ok(Value::Object(args));
+    }
+    if let Some(shadow) = &effects.shadow {
+        match shadow {
+            EffectChange::Clear => {
+                args.insert("shadow".into(), "none".into());
+            }
+            EffectChange::Set(shadow) => {
+                if shadow.rotate_with_shape || shadow.sx != 1.0 || shadow.sy != 1.0 || shadow.kx != 0.0 || shadow.ky != 0.0 || shadow.align != "tl" {
+                    return Err(Reject::invalid("a shadow with a transform the command does not name is not expressible"));
+                }
+                args.insert(
+                    "shadow".into(),
+                    json!({
+                        "color": color_args(&shadow.color)?,
+                        "blur": shadow.blur,
+                        "dist": shadow.dist,
+                        "dir": shadow.dir,
+                        "inner": shadow.inner,
+                    }),
+                );
+            }
+        }
+    }
+    if let Some(glow) = &effects.glow {
+        match glow {
+            EffectChange::Clear => {
+                args.insert("glow".into(), "none".into());
+            }
+            EffectChange::Set(glow) => {
+                args.insert("glow".into(), json!({"color": color_args(&glow.color)?, "radius": glow.radius}));
+            }
+        }
+    }
+    if let Some(edge) = &effects.soft_edge {
+        match edge {
+            EffectChange::Clear => {
+                args.insert("softEdges".into(), json!(0.0));
+            }
+            EffectChange::Set(radius) => {
+                if *radius <= 0.0 {
+                    return Err(Reject::invalid("a non-positive soft edge is not expressible"));
+                }
+                args.insert("softEdges".into(), json!(radius));
+            }
+        }
+    }
+    if let Some(bevel) = &effects.bevel {
+        match bevel {
+            EffectChange::Clear => {
+                args.insert("bevel".into(), "none".into());
+            }
+            EffectChange::Set(name) => {
+                args.insert("bevel".into(), name.clone().into());
+            }
+        }
+    }
+    if args.len() == 1 {
+        return Err(Reject::invalid("the effect step names no property"));
+    }
+    Ok(Value::Object(args))
+}
+
+fn cap_name(cap: LineCap) -> &'static str {
+    match cap {
+        LineCap::Flat => "flat",
+        LineCap::Round => "round",
+        LineCap::Square => "square",
+    }
+}
+
+fn join_name(join: LineJoin) -> &'static str {
+    match join {
+        LineJoin::Round => "round",
+        LineJoin::Bevel => "bevel",
+        LineJoin::Miter => "miter",
+    }
+}
+
+fn compound_name(compound: Compound) -> &'static str {
+    match compound {
+        Compound::Single => "single",
+        Compound::Double => "double",
+        Compound::ThickThin => "thickThin",
+        Compound::ThinThick => "thinThick",
+        Compound::Triple => "triple",
     }
 }
 

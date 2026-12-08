@@ -9,18 +9,22 @@
 //! shared half-way or silently kept local.
 //!
 //! The vocabulary is what the adapter models today: slides (insert, delete, move), the slide canvas
-//! size, top-level preset shapes (insert, delete, box and solid fill), speaker notes, body text
-//! (insert, delete, replace) both of a shape and of a table cell, and run formatting over a
-//! character span (`TextFormat`/`CellFormat`). The shape properties outside those steps — rotation,
-//! flips, outlines, non-solid fills, text-body formatting — fail the proof and are refused rather
-//! than dropped.
+//! size, top-level preset shapes (insert, delete, box, rotation and flips, fill — solid, gradient or
+//! pattern — outline and effects), speaker notes, body text (insert, delete, replace) both of a
+//! shape and of a table cell, and run formatting over a character span (`TextFormat`/`CellFormat`).
+//! The shape properties outside those steps — a picture fill (its media is local to one document), a
+//! reflection, a fill overlay, a 3-D camera or material, a custom dash or an arrowhead size — fail
+//! the proof and are refused rather than dropped.
 
 use std::collections::BTreeMap;
 
-use deckcraft_collab_adapter::{CellKey, ChangeSet, FillValue, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey};
+use deckcraft_collab_adapter::{
+    CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey,
+};
 use deckcraft_engine::{DocState, Session as Engine};
+use deckcraft_model::style::Shadow;
 use deckcraft_model::text::{Caps, Strike};
-use deckcraft_model::{ColorBase, ColorRef, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
+use deckcraft_model::{ColorBase, ColorRef, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
 use deckcraft_ui_egui::LocalEdit;
 
 /// A body the adapter can address: one shape's own text, or one table cell's.
@@ -34,7 +38,10 @@ pub(super) fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentat
     let common = common_slides(before, after);
     shape_ops(before, after, &common, &mut ops)?;
     geometry_ops(before, after, &common, &mut ops)?;
+    transform_ops(before, after, &common, &mut ops)?;
     fill_ops(before, after, &common, &mut ops)?;
+    outline_ops(before, after, &common, &mut ops)?;
+    effects_ops(before, after, &common, &mut ops)?;
     text_ops(before, after, &common, &mut ops)?;
     format_ops(before, after, &common, &mut ops)?;
     notes_ops(before, after, &common, &mut ops)?;
@@ -182,15 +189,18 @@ fn insert_op(slide: u32, shape: &deckcraft_model::Shape) -> Result<Op, String> {
 }
 
 /// A move or a resize of a top-level shape, as its final box in points. Rotation and flips are not
-/// part of the box, so a command that changed them leaves the boxes equal and the proof refuses it
-/// rather than sending a box that would snap the shape back.
+/// part of the box and are [`transform_ops`]' own step, so a command that changed only those leaves
+/// the boxes equal and is described there.
 fn geometry_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
     for slide_id in common {
         let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
         for old_shape in &old.shapes {
             let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
-            let (Some(before_box), Some(after_box)) = (old_shape.xfrm, new_shape.xfrm) else { continue };
-            let (old_box, new_box) = (bounds(before_box), bounds(after_box));
+            let (Some(old_box), Some(new_box)) = (old_shape.xfrm, new_shape.xfrm) else { continue };
+            // The raw box, not the rotated bounding box: `shape.setBounds` writes these four
+            // numbers, and a rotation step is what changes the bounding box of an unchanged box.
+            let old_box = [old_box.x, old_box.y, old_box.w, old_box.h];
+            let new_box = [new_box.x, new_box.y, new_box.w, new_box.h];
             if old_box != new_box {
                 ops.push(Op::ShapeGeometry { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), rect: new_box });
             }
@@ -199,14 +209,31 @@ fn geometry_ops(before: &Presentation, after: &Presentation, common: &[u32], ops
     Ok(())
 }
 
-fn bounds(xfrm: deckcraft_model::Xfrm) -> [f64; 4] {
-    let b = xfrm.bounds();
-    [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0]
+/// A rotation or a flip of a top-level shape, as the final angle and both bits. A shape that
+/// inherits its box has no rotation of its own, so a change there is left to the proof.
+fn transform_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            let (Some(old_box), Some(new_box)) = (old_shape.xfrm, new_shape.xfrm) else { continue };
+            if old_box.rot != new_box.rot || old_box.flip_h != new_box.flip_h || old_box.flip_v != new_box.flip_v {
+                ops.push(Op::ShapeRotation {
+                    shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id),
+                    rot: new_box.rot,
+                    flip_h: new_box.flip_h,
+                    flip_v: new_box.flip_v,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
-/// A solid fill of a top-level shape (a text box included), an explicit no-fill or a cleared fill.
-/// A gradient, pattern or picture fill has no step and fails the translation, so the edit is
-/// refused and the room's document is restored instead of a fill silently dropped.
+/// A fill of a top-level shape (a text box included), an explicit no-fill or a cleared fill. A
+/// solid colour, a gradient and a pattern carry their model value; a picture fill has no step (its
+/// media is local to one document) and fails the translation, so the edit is refused and the
+/// room's document is restored instead of a fill silently dropped.
 fn fill_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
     for slide_id in common {
         let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
@@ -222,14 +249,110 @@ fn fill_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &m
     Ok(())
 }
 
-/// The final `Option<Fill>` as the adapter's fill value: an explicit solid colour, an explicit
-/// no-fill (`a:noFill`) or a cleared (inherited) fill. Anything else is not expressible.
+/// The final `Option<Fill>` as the adapter's fill value: an explicit solid colour, a gradient or a
+/// pattern, an explicit no-fill (`a:noFill`) or a cleared (inherited) fill. Anything else is not
+/// expressible.
 fn fill_value(fill: &Option<Fill>) -> Result<FillValue, String> {
     match fill {
         None => Ok(FillValue::Clear),
         Some(Fill::None) => Ok(FillValue::None),
         Some(Fill::Solid { color }) => Ok(FillValue::Solid { color: color_string(color)? }),
-        _ => Err("the shape fill is not a solid colour the adapter can send".into()),
+        Some(Fill::Gradient(gradient)) => Ok(FillValue::Gradient(gradient.clone())),
+        Some(Fill::Pattern(pattern)) => Ok(FillValue::Pattern(pattern.clone())),
+        _ => Err("the shape fill is not a solid colour, a gradient or a pattern the adapter can send".into()),
+    }
+}
+
+/// A change to a top-level shape's outline, as the final model `Line` (or none when it was
+/// cleared). A custom dash, a non-solid outline fill or an arrowhead size the engine's command
+/// cannot name is left to the proof, which refuses the edit instead of dropping the field.
+fn outline_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            if old_shape.line == new_shape.line {
+                continue;
+            }
+            let outline = new_shape.line.clone().map(Box::new);
+            ops.push(Op::ShapeOutline { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), outline });
+        }
+    }
+    Ok(())
+}
+
+/// A change to a top-level shape's effects, field by field. A field the adapter does not carry —
+/// reflection, a fill overlay, a 3-D camera or material outside the bevel — is not emitted, so the
+/// proof sees the difference and refuses the edit rather than sharing half of it.
+fn effects_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            if old_shape.effects == new_shape.effects {
+                continue;
+            }
+            let effects = effects_value(old_shape.effects.as_ref(), new_shape.effects.as_ref());
+            if !effects.is_empty() {
+                ops.push(Op::ShapeEffects { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), effects });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The changed fields of one shape's effects. A whole-set clear (the target is `None`) becomes
+/// `reset`; otherwise each carried field holds its final value, `Clear` when it was removed. A
+/// target that somehow holds two shadows at once is left out, and the proof refuses the step.
+fn effects_value(old: Option<&Effects>, new: Option<&Effects>) -> EffectsValue {
+    let mut effects = EffectsValue::default();
+    if old.is_some() && new.is_none() {
+        effects.reset = true;
+        return effects;
+    }
+    let old_shadow = old.and_then(single_shadow);
+    let new_shadow = new.and_then(single_shadow);
+    let new_has_two = new.is_some_and(|e| e.outer_shadow.is_some() && e.inner_shadow.is_some());
+    if !new_has_two && old_shadow != new_shadow {
+        effects.shadow = Some(match new_shadow {
+            Some(shadow) => EffectChange::Set(shadow.clone()),
+            None => EffectChange::Clear,
+        });
+    }
+    let old_glow = old.and_then(|e| e.glow.as_ref());
+    let new_glow = new.and_then(|e| e.glow.as_ref());
+    if old_glow != new_glow {
+        effects.glow = Some(match new_glow {
+            Some(glow) => EffectChange::Set(glow.clone()),
+            None => EffectChange::Clear,
+        });
+    }
+    let old_edge = old.and_then(|e| e.soft_edge);
+    let new_edge = new.and_then(|e| e.soft_edge);
+    if old_edge != new_edge {
+        effects.soft_edge = Some(match new_edge {
+            Some(edge) => EffectChange::Set(edge),
+            None => EffectChange::Clear,
+        });
+    }
+    let old_bevel = old.and_then(|e| e.bevel.as_ref());
+    let new_bevel = new.and_then(|e| e.bevel.as_ref());
+    if old_bevel != new_bevel {
+        effects.bevel = Some(match new_bevel {
+            Some(bevel) => EffectChange::Set(bevel.clone()),
+            None => EffectChange::Clear,
+        });
+    }
+    effects
+}
+
+/// The one shadow an effects set holds: the outer or the inner, never both (the engine keeps them
+/// exclusive). Two shadows are not one value the command can write, so they map to `None` and the
+/// proof refuses the step.
+fn single_shadow(effects: &Effects) -> Option<&Shadow> {
+    match (&effects.outer_shadow, &effects.inner_shadow) {
+        (Some(shadow), None) | (None, Some(shadow)) => Some(shadow),
+        _ => None,
     }
 }
 

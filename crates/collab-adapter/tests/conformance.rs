@@ -9,11 +9,13 @@
 use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, CommitSink, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry,
-    PresenceFrame, PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session, save_session,
+    CellKey, ChangeSet, Class, CommitError, CommitSink, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer,
+    Presence, PresenceEntry, PresenceFrame, PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session,
+    save_session,
 };
 use deckcraft_engine::Session as Engine;
-use deckcraft_model::{Presentation, ShapeKind, TextBody};
+use deckcraft_model::style::{Dash, Glow, Gradient, GradientShape, GradientStop, Line, LineCap, Shadow};
+use deckcraft_model::{ColorRef, Fill, Presentation, Rgba, ShapeKind, TextBody};
 use serde_json::json;
 
 /// A two-slide deck would hide the title-slide placeholder; seed one blank slide with a text box,
@@ -1297,4 +1299,194 @@ fn a_notes_step_converges_and_a_late_step_is_dead() {
     let refused = server.submit(Role::Editor.into(), late).expect_err("the slide is gone");
     assert_eq!(refused.code, RejectCode::Dead);
     assert_eq!(server.version(), 2, "a refused step moves no version");
+}
+
+/// The placed box of one shape, for the rotation assertions.
+fn xfrm_of(document: &Presentation, key: ShapeKey) -> deckcraft_model::Xfrm {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape").xfrm.expect("a box")
+}
+
+/// The outline of one shape, present or not.
+fn line_of(document: &Presentation, key: ShapeKey) -> Option<Line> {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape").line.clone()
+}
+
+/// The effects of one shape, present or not.
+fn effects_of(document: &Presentation, key: ShapeKey) -> Option<deckcraft_model::Effects> {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape").effects.clone()
+}
+
+fn red() -> ColorRef {
+    ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00))
+}
+
+fn blue() -> ColorRef {
+    ColorRef::rgb(Rgba::rgb(0x00, 0x00, 0xFF))
+}
+
+#[test]
+fn a_rotation_and_flip_step_converges_and_is_undone() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let step = ChangeSet::new("alice:96", 0, "alice", vec![Op::ShapeRotation { shape, rot: 30.0, flip_h: true, flip_v: false }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room rotates and flips");
+    replica.apply_remote(step).expect("the replica reaches the same transform");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas reach the same document");
+    let xfrm = xfrm_of(server.document().expect("document"), shape);
+    assert_eq!(xfrm.rot, 30.0);
+    assert!(xfrm.flip_h);
+    assert!(!xfrm.flip_v);
+
+    // A flip mirrors the rotation, so the exact image is the only safe undo.
+    server.undo(Role::Editor.into(), "alice").expect("the transform comes back from its image");
+    let original = xfrm_of(server.document().expect("document"), shape);
+    assert_eq!(original.rot, 0.0);
+    assert!(!original.flip_h);
+    server.redo(Role::Editor.into(), "alice").expect("the transform is replayed");
+    assert_eq!(xfrm_of(server.document().expect("document"), shape).rot, 30.0);
+}
+
+#[test]
+fn a_gradient_fill_step_converges_and_is_undone() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let gradient = Gradient {
+        stops: vec![GradientStop { pos: 0.0, color: red() }, GradientStop { pos: 1.0, color: blue() }],
+        shape: GradientShape::Linear { angle: 45.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    };
+    let step = ChangeSet::new("alice:97", 0, "alice", vec![Op::ShapeFill { shape, fill: FillValue::Gradient(gradient) }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room applies the gradient");
+    replica.apply_remote(step).expect("the replica applies the same gradient");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "the gradient round-trips");
+    assert_eq!(json_of(server.document())["slides"][0]["shapes"][0]["fill"]["kind"], "gradient");
+
+    server.undo(Role::Editor.into(), "alice").expect("the fill comes back from its image");
+    assert!(json_of(server.document())["slides"][0]["shapes"][0]["fill"].is_null(), "the undo restores the inherited fill");
+}
+
+#[test]
+fn a_pattern_fill_step_converges() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let pattern = deckcraft_model::style::PatternFill { preset: "pct50".into(), fg: red(), bg: blue() };
+    let step = ChangeSet::new("alice:98", 0, "alice", vec![Op::ShapeFill { shape, fill: FillValue::Pattern(pattern) }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room applies the pattern");
+    replica.apply_remote(step).expect("the replica applies it too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(json_of(server.document())["slides"][0]["shapes"][0]["fill"]["kind"], "pattern");
+}
+
+#[test]
+fn a_gradient_with_a_tile_rectangle_is_refused() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let gradient = Gradient {
+        stops: vec![GradientStop { pos: 0.0, color: red() }, GradientStop { pos: 1.0, color: blue() }],
+        shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.1, 0.0, 0.0, 0.0],
+    };
+    let step = ChangeSet::new("alice:99", 0, "alice", vec![Op::ShapeFill { shape, fill: FillValue::Gradient(gradient) }]);
+    let refused = server.submit(Role::Editor.into(), step).expect_err("the command cannot rebuild the tile");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 0, "a refused step moves no version");
+}
+
+#[test]
+fn an_outline_step_converges_and_is_undone() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let before = line_of(&document, shape);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let line = Line {
+        fill: Some(Fill::solid(red())),
+        width: Some(2.5),
+        dash: Some(Dash::Preset { name: "dash".into() }),
+        cap: Some(LineCap::Round),
+        ..Default::default()
+    };
+    let step = ChangeSet::new("alice:100", 0, "alice", vec![Op::ShapeOutline { shape, outline: Some(Box::new(line.clone())) }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room draws the outline");
+    replica.apply_remote(step).expect("the replica draws it too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(line_of(server.document().expect("document"), shape), Some(line));
+
+    server.undo(Role::Editor.into(), "alice").expect("the outline comes back from its image");
+    assert_eq!(line_of(server.document().expect("document"), shape), before);
+    server.redo(Role::Editor.into(), "alice").expect("the outline is replayed");
+    assert_eq!(line_of(server.document().expect("document"), shape).and_then(|line| line.width), Some(2.5));
+}
+
+#[test]
+fn an_effects_step_converges_and_is_undone() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    assert_eq!(effects_of(&document, shape), None, "the seed has no effects");
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let shadow = Shadow {
+        color: ColorRef::rgb(Rgba::BLACK).with(deckcraft_model::ColorTransform::Alpha(40_000)),
+        blur: 4.0,
+        dist: 3.0,
+        dir: 45.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: "tl".into(),
+        rotate_with_shape: false,
+    };
+    let glow = Glow { color: ColorRef::rgb(Rgba::rgb(0x00, 0xA0, 0x00)), radius: 12.0 };
+    let effects = EffectsValue { shadow: Some(EffectChange::Set(shadow)), glow: Some(EffectChange::Set(glow)), ..Default::default() };
+    let step = ChangeSet::new("alice:101", 0, "alice", vec![Op::ShapeEffects { shape, effects }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room applies the effects");
+    replica.apply_remote(step).expect("the replica applies them too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let applied = effects_of(server.document().expect("document"), shape).expect("effects are there");
+    assert!(applied.outer_shadow.is_some());
+    assert_eq!(applied.glow.expect("a glow").radius, 12.0);
+
+    server.undo(Role::Editor.into(), "alice").expect("the effects come back from their image");
+    assert_eq!(effects_of(server.document().expect("document"), shape), None);
+}
+
+#[test]
+fn a_shadow_the_command_cannot_name_is_refused() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let shadow = Shadow {
+        color: ColorRef::rgb(Rgba::BLACK),
+        blur: 4.0,
+        dist: 3.0,
+        dir: 45.0,
+        inner: false,
+        sx: 1.2,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: "tl".into(),
+        rotate_with_shape: false,
+    };
+    let effects = EffectsValue { shadow: Some(EffectChange::Set(shadow)), ..Default::default() };
+    let step = ChangeSet::new("alice:102", 0, "alice", vec![Op::ShapeEffects { shape, effects }]);
+    let refused = server.submit(Role::Editor.into(), step).expect_err("a scaled shadow is not expressible");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 0);
 }
