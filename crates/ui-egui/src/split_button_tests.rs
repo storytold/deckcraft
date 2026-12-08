@@ -159,3 +159,45 @@ fn a_short_layout_list_fits_without_scrolling() {
         .expect("the first default layout is still in the tree");
     assert!((moved.min.y - first.min.y).abs() < 1.0, "a short list does not scroll: {first:?} -> {moved:?}");
 }
+
+/// Open the Layout or New Slide menu of a 76-layout deck in a window `height` points high, wheel over
+/// the gallery's first tile, and report whether the last layout ends up on screen.
+fn last_layout_reachable_after_wheel(menu: &str, height: f32) -> bool {
+    let (mut h, last_name, _) = harness_with_layouts(76);
+    h.set_size(egui::vec2(1800.0, height));
+    h.run_steps(3);
+    if menu == "Layout" {
+        click(&mut h, "Layout");
+    } else {
+        click(&mut h, "New Slide options");
+    }
+    let first = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first layout tile is in the tree");
+    h.hover_at(first.center());
+    for _ in 0..40 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+    h.query_all_by_role_and_label(Role::ListItem, last_name.as_str()).map(|n| n.rect()).any(|r| r.min.y >= 0.0 && r.max.y <= height)
+}
+
+/// In a window shorter than the menu would be at full height, the wheel over the gallery still brings
+/// the last layout on screen, from the Layout menu and from New Slide (#2398).
+#[test]
+fn the_last_layout_is_reachable_by_wheel_in_a_short_window() {
+    for menu in ["Layout", "New Slide"] {
+        for height in [900.0, 700.0] {
+            assert!(last_layout_reachable_after_wheel(menu, height), "the {menu} menu's last layout stays off screen in a {height}-pt window");
+        }
+    }
+}

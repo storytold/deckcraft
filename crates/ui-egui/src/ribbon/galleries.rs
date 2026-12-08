@@ -485,8 +485,25 @@ fn paint_freeform_icon(p: &egui::Painter, r: Rect, name: &str, ink: Color32) {
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, ink)));
 }
 
-/// Shows the slide layout gallery for a command.
-pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str) {
+/// Height of one row of layout tiles: a tile and the gap below it.
+const LAYOUT_ROW_HEIGHT: f32 = 104.0;
+/// The most rows of layout tiles the gallery shows before it scrolls them itself.
+const LAYOUT_GALLERY_MAX_ROWS: u16 = 7;
+/// The menu's own padding around the gallery.
+const LAYOUT_GALLERY_PADDING: f32 = 20.0;
+/// The fewest rows worth a scroll area of their own; a smaller room leaves the scroll to the menu.
+const LAYOUT_GALLERY_MIN_ROWS: u16 = 2;
+
+/// How many rows of layout tiles fit in `room` points: `None` when too few do to give the gallery its own scroll.
+fn layout_gallery_rows(room: f32) -> Option<u16> {
+    let fit = ((room - LAYOUT_GALLERY_PADDING) / LAYOUT_ROW_HEIGHT).floor();
+    // A float to integer cast saturates; a negative or NaN room is no rows.
+    let rows = (fit.max(0.0) as u16).min(LAYOUT_GALLERY_MAX_ROWS);
+    (rows >= LAYOUT_GALLERY_MIN_ROWS).then_some(rows)
+}
+
+/// Shows the slide layout gallery for a command. `below` is the height the caller's own items take under the gallery.
+pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str, below: f32) {
     use crate::thumb_source::{self, DeckThumbs, ThumbKey};
     let Some(doc) = app.session.active().map(|active| active.doc.clone()) else { return };
     let Some(master) = doc.masters.first() else { return };
@@ -494,12 +511,15 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
     let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| layout.name.as_str().into());
-    let out = TileGrid::new("Slide layouts")
-        .id_salt(cmd)
-        // #2398: seven rows of four tiles fit the 560-point gallery. A template with more layouts
-        // scrolls the gallery itself, so the menu keeps its New Slide actions within the window
-        // instead of stretching to every layout.
-        .max_rows(7)
+    // #2398: a template with many layouts scrolls the gallery itself, within the room the menu has
+    // left once the items below it are placed, so those items stay on screen and the wheel over the
+    // gallery reaches every layout. Where the menu has room for hardly a row, it is the only scroll owner.
+    let grid = TileGrid::new("Slide layouts").id_salt(cmd);
+    let grid = match layout_gallery_rows(cx.rect.height() - below) {
+        Some(rows) => grid.max_rows(rows),
+        None => grid.natural_height(true),
+    };
+    let out = grid
         .card_columns(4)
         .aspect(LAYOUT_TILE_ASPECT)
         .caption(CaptionPlace::Below)
