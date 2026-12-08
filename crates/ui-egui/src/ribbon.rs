@@ -20,7 +20,7 @@ mod design;
 pub(crate) mod diagram_thumbs;
 mod draw;
 pub(crate) mod fonts;
-mod galleries;
+pub(crate) mod galleries;
 mod home;
 mod insert;
 mod masters;

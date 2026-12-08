@@ -485,33 +485,80 @@ fn paint_freeform_icon(p: &egui::Painter, r: Rect, name: &str, ink: Color32) {
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, ink)));
 }
 
-/// Shows the slide layout gallery for a command.
+/// The layouts of every slide master, master by master, as `(title, [(layout name, layout id)])`. A deck from
+/// PowerPoint can carry several masters (a corporate template often does), and each has its own layouts: the
+/// Layout and New Slide menus offer them all.
+fn master_layouts(doc: &deckcraft_model::Presentation) -> Vec<(String, Vec<(String, u32)>)> {
+    doc.masters
+        .iter()
+        .enumerate()
+        .map(|(i, master)| {
+            let title = [master.name.trim(), master.theme.name.trim()]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .map_or_else(|| format!("{} {}", crate::i18n::t("Slide Master"), i + 1), str::to_owned);
+            (title, master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect())
+        })
+        .collect()
+}
+
+/// Whether the layout gallery heads each master's layouts with its name: only when the names tell masters apart.
+/// Decks saved by PowerPoint often name every master after the same theme ("Presentation" over and over), and a
+/// header that repeats on every group says nothing the pictures don't.
+fn heads_masters(groups: &[(String, Vec<(String, u32)>)]) -> bool {
+    groups.iter().any(|(title, _)| groups.first().is_some_and(|(first, _)| first != title))
+}
+
+/// A layout gallery tile's key. A master's header shares the tiles' key space, so it gets keys of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum LayoutTile {
+    Master(usize),
+    Layout(u32),
+}
+
+/// Shows the slide layout gallery for a command (`slide.new`, `slide.layout`): a picture of every master's layouts,
+/// under each master's name when those names differ.
 pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str) {
     use crate::thumb_source::{self, DeckThumbs, ThumbKey};
     let Some(doc) = app.session.active().map(|active| active.doc.clone()) else { return };
-    let Some(master) = doc.masters.first() else { return };
-    let layouts = &master.layouts;
+    // (master index, layout index in it, its tile key, its name)
+    let mut tiles: Vec<(usize, usize, LayoutTile, String)> = Vec::new();
+    let mut groups: Vec<TileGroup<LayoutTile>> = Vec::new();
+    let masters = master_layouts(&doc);
+    let headed = heads_masters(&masters);
+    for (m, (title, layouts)) in masters.into_iter().enumerate() {
+        let start = tiles.len();
+        tiles.extend(layouts.into_iter().enumerate().map(|(l, (name, id))| (m, l, LayoutTile::Layout(id), name)));
+        if headed && tiles.len() > start {
+            groups.push(TileGroup::new(LayoutTile::Master(m), start, tiles.len() - start, title));
+        }
+    }
+    if tiles.is_empty() {
+        return;
+    }
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
-    let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| layout.name.as_str().into());
+    let source = craft::behavior::keyed(&tiles, |(_, _, key, _)| *key).with_text(|(_, _, _, name)| name.as_str().into());
     let out = TileGrid::new("Slide layouts")
         .id_salt(cmd)
         .natural_height(true)
         .card_columns(4)
         .aspect(LAYOUT_TILE_ASPECT)
         .caption(CaptionPlace::Below)
+        .groups(&groups)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .slow_click_rename(false)
-        .show_items(ui, &source, &mut |_, item| {
-            let name = &layouts[item.at].name;
-            Tile::new(name.clone()).picture(
+        // With master headers in the grid, a tile's position counts the header rows too: find it by its key.
+        .show_items(ui, &source, &mut |key, _| match tiles.iter().find(|(_, _, tile, _)| tile == key) {
+            Some((master, layout, _, name)) => Tile::new(name.clone()).picture(
                 ThumbAspect::new(96, 54),
-                thumb_source::picture(name.clone(), ThumbKey::Layout { master: 0, layout: Some(item.at) }, &thumbs, &pictures),
-            )
+                thumb_source::picture(name.clone(), ThumbKey::Layout { master: *master, layout: Some(*layout) }, &thumbs, &pictures),
+            ),
+            None => Tile::new(String::new()),
         });
-    if let Some(layout) = activated(&out.response.events) {
-        let _ = app.run(cmd, json!({"layout": layout.0}));
+    if let Some(LayoutTile::Layout(layout)) = activated(&out.response.events) {
+        let _ = app.run(cmd, json!({"layout": layout}));
         cx.request_close();
     }
 }
