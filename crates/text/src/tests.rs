@@ -2193,3 +2193,66 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }
+
+/// A bottom-anchored box one and a half lines tall, holding a paragraph that wraps to several
+/// lines, with `vertOverflow` set to `ov`.
+fn overflow_box(ov: Option<deckcraft_model::text::TextOverflow>) -> (TextLayout, f64, Option<u32>) {
+    let text = "Every clause was read aloud before the papers were signed and filed away";
+    let (p, mut sh) = setup(text, 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    tb.paragraphs[0].props.bullet = Some(Bullet::None);
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) = (Some(Anchor::Bottom), Some(true), Some(AutoFit::None), ov);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let pitch = tall.lines[0].bottom - tall.lines[0].top;
+    let h = pitch * 1.5;
+    let ellipsis = tall.runs.first().map(|r| r.face.glyph_for('\u{2026}'));
+    (lay(&p, &sh, 300.0, h), h, ellipsis)
+}
+
+fn baselines(l: &TextLayout) -> Vec<f64> {
+    let mut v: Vec<f64> = l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.2)).collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    v
+}
+
+#[test]
+fn text_overflows_the_box_by_default() {
+    let (l, h, _) = overflow_box(None);
+    assert!(l.lines.len() >= 2, "{} lines", l.lines.len());
+    assert!(baselines(&l).len() >= 2);
+    // Bottom-anchored: the earlier lines rise above the box.
+    assert!(l.runs.iter().flat_map(|r| &r.glyphs).any(|g| g.2 < 0.0 || g.2 > h));
+}
+
+#[test]
+fn clip_draws_only_the_lines_inside_the_box() {
+    let (over, _, ellipsis) = overflow_box(None);
+    let (l, h, _) = overflow_box(Some(deckcraft_model::text::TextOverflow::Clip));
+    let base = baselines(&l);
+    assert_eq!(base.len(), 1, "{base:?}");
+    assert!(base[0] > 0.0 && base[0] <= h, "{base:?} in {h}");
+    let glyphs = |l: &TextLayout| l.runs.iter().map(|r| r.glyphs.len()).sum::<usize>();
+    assert!(glyphs(&l) < glyphs(&over));
+    assert!(!l.runs.iter().flat_map(|r| &r.glyphs).any(|g| Some(g.0) == ellipsis));
+    // The hidden lines keep their caret geometry for editing.
+    assert_eq!(l.lines.len(), over.lines.len());
+}
+
+#[test]
+fn ellipsis_ends_the_last_line_that_fits_after_a_whole_word() {
+    let text = "Every clause was read aloud before the papers were signed and filed away";
+    let (l, h, ellipsis) = overflow_box(Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let base = baselines(&l);
+    assert_eq!(base.len(), 1, "{base:?}");
+    assert!(base[0] > 0.0 && base[0] <= h, "{base:?} in {h}");
+    let glyphs: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).collect();
+    let last = glyphs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert_eq!(Some(last.0), ellipsis, "the rightmost glyph is the ellipsis");
+    assert!(last.1 < 300.0, "the ellipsis is inside the box");
+    // The text before it stops at a word's end.
+    let drawn_end = l.runs.iter().flat_map(|r| &r.cells).map(|c| c.0 + 1).max().unwrap();
+    assert!(text[drawn_end..].starts_with(' '), "cut inside a word: {:?}", &text[..drawn_end]);
+}

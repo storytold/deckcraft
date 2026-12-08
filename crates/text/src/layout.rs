@@ -3,8 +3,8 @@ use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout, bidi,
-    joins_following, joins_preceding, resolve,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout,
+    TextOverflow, bidi, joins_following, joins_preceding, resolve,
 };
 
 #[cfg(test)]
@@ -259,16 +259,28 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
     out.content_height = total;
     let mut lines = flow.lines;
     assign_columns(&mut lines, &g);
-    let used_h = if g.ncols > 1 { lines.iter().map(|l| l.info.bottom).fold(0.0, f64::max) } else { total };
+    let mut used_h = if g.ncols > 1 { lines.iter().map(|l| l.info.bottom).fold(0.0, f64::max) } else { total };
     out.overflow = used_h > g.inner.height() + 0.5 || (g.ncols > 1 && lines.last().is_some_and(|l| l.info.bottom > g.inner.height() + 0.5));
-    let (ox, oy) = text_origin(&lines, &g, bp, used_h);
-    // Emit runs, in visual order.
-    for mut pl in lines {
+    let shown = shown_lines(&lines, &g, bp);
+    let ellipsis = shown < lines.len() && bp.vert_overflow == Some(TextOverflow::Ellipsis);
+    let shown_bottom = shown.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.info.bottom);
+    if let Some(bottom) = shown_bottom
+        && shown < lines.len()
+    {
+        used_h = bottom;
+    }
+    let (ox, oy) = text_origin(lines.get(..shown).unwrap_or(&lines), &g, bp, used_h);
+    // Emit runs, in visual order. Lines that clip or ellipsis hide keep their caret geometry.
+    for (i, mut pl) in lines.into_iter().enumerate() {
         position_line(&mut pl.info, ox, oy, &g);
-        if let Some(p) = shaped_paras.get(pl.info.para) {
+        if let Some(p) = shaped_paras.get(pl.info.para).filter(|_| i < shown) {
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
-            emit_line_runs(&mut out, p, &pl.info, &pl.place);
+            if ellipsis && i + 1 == shown {
+                emit_ellipsis_line(&mut out, p, &pl, g.col_w);
+            } else {
+                emit_line_runs(&mut out, p, &pl.info, &pl.place);
+            }
         }
         out.lines.push(pl.info);
     }
@@ -624,6 +636,63 @@ fn text_origin(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps, used_h: f64) -
         inner.x0
     };
     (ox, inner.y0 + dy)
+}
+
+/// How many leading lines are drawn: all of them, or with `vertOverflow` clip or ellipsis
+/// (ECMA-376 Part 1, 21.1.2.1.1 `bodyPr`) those that end inside the box, and at least the first.
+/// ponytail: single-column bodies only; columns keep overflowing, add when a deck needs it.
+fn shown_lines(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps) -> usize {
+    let hides = matches!(bp.vert_overflow, Some(TextOverflow::Clip | TextOverflow::Ellipsis)) && g.ncols == 1;
+    if !hides {
+        return lines.len();
+    }
+    let fitting = lines.iter().take_while(|l| l.info.bottom <= g.inner.height() + 0.5).count();
+    fitting.max(1).min(lines.len())
+}
+
+/// Emits the last line `vertOverflow="ellipsis"` leaves drawn: its text up to the last whole word
+/// that leaves room for "…" (any grapheme when no word does), then the ellipsis.
+/// ponytail: the cut text keeps the place its alignment gave the full line.
+fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col_w: f64) {
+    let line = &pl.info;
+    let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
+    let Some(st) = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()) else {
+        return emit_line_runs(out, p, line, &pl.place);
+    };
+    let (ell_w, glyphs) = measure_str(&st.face, st.size, "\u{2026}");
+    let avail = col_w - line.start_offset - p.props.margin_right.unwrap_or(0.0).max(0.0);
+    let width_to = |cut: usize| line.edges.iter().take(cut).map(|e| e.1 - e.0).sum::<f64>();
+    let fits = |cut: &usize| width_to(*cut) + ell_w <= avail + 0.01;
+    let is_space = |k: usize| cells.get(k).is_some_and(|c| c.ch.is_whitespace());
+    let is_word_end = |k: usize| k == cells.len() || (is_space(k) && !is_space(k - 1));
+    let is_grapheme_start = |k: usize| cells.get(k).is_some_and(|c| c.breakable(line.start + k));
+    let cut = (1..=cells.len())
+        .rev()
+        .filter(|&k| is_word_end(k))
+        .find(fits)
+        .or_else(|| (1..cells.len()).rev().filter(|&k| is_grapheme_start(k)).find(fits))
+        .unwrap_or(0);
+    let place = LinePlace { order: pl.place.order.iter().copied().filter(|&k| k < cut).collect(), kashida: pl.place.kashida.clone() };
+    emit_line_runs(out, p, line, &place);
+    let kept = line.edges.iter().take(cut);
+    let x = if line.rtl { kept.map(|e| e.0).fold(line.extent.1, f64::min) - ell_w } else { kept.map(|e| e.1).fold(line.extent.0, f64::max) };
+    out.runs.push(GlyphRun {
+        face: st.face.clone(),
+        size: st.size,
+        color: st.color,
+        glyphs: glyphs.into_iter().map(|(gid, gx)| (gid, x + gx, line.baseline)).collect(),
+        cells: vec![],
+        fake_bold: st.fake_bold,
+        fake_italic: st.fake_italic,
+        outline: st.outline,
+        para: line.para,
+        chars: (0, 0),
+        link: false,
+        alpha: st.alpha,
+        gradient: st.gradient.clone(),
+        effects: st.effects,
+        upright: false,
+    });
 }
 
 /// Moves a line from column coordinates into shape-local ones.
