@@ -8,9 +8,11 @@
 
 use std::sync::Arc;
 
-use deckcraft_collab_adapter::{ChangeSet, Class, CommitError, Op, Origin, PresenceKind, RejectCode, Role, Session, ShapeKey, SlideKey};
+use deckcraft_collab_adapter::{
+    CellKey, ChangeSet, Class, CommitError, Op, Origin, PresenceKind, RejectCode, Role, RunFormat, Session, ShapeKey, SlideKey,
+};
 use deckcraft_engine::Session as Engine;
-use deckcraft_model::Presentation;
+use deckcraft_model::{Presentation, ShapeKind, TextBody};
 use serde_json::json;
 
 /// A two-slide deck would hide the title-slide placeholder; seed one blank slide with a text box,
@@ -55,6 +57,41 @@ fn text_of(document: &Presentation, key: ShapeKey) -> String {
     let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
     let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape");
     shape.text.as_ref().map(deckcraft_model::TextBody::text).unwrap_or_default()
+}
+
+/// The same one-slide deck, with a 2×2 table instead of a text box: the table-cell path.
+fn seed_table() -> Presentation {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [100, 100, 400, 100]})).expect("table");
+    engine.doc().expect("doc").doc.as_ref().clone()
+}
+
+fn table_key(document: &Presentation) -> ShapeKey {
+    let slide = &document.slides[0];
+    ShapeKey::new(slide.id, slide.shapes[0].id)
+}
+
+/// One body's text, by shape or by table cell.
+fn body_of(document: &Presentation, key: ShapeKey, cell: Option<CellKey>) -> TextBody {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape");
+    match (cell, &shape.kind) {
+        (Some(cell), ShapeKind::Table(table)) => table.cell(cell.row as usize, cell.col as usize).expect("cell").text.clone(),
+        (None, _) => shape.text.clone().unwrap_or_default(),
+        _ => panic!("the fixture is not a table cell"),
+    }
+}
+
+fn cell_text_of(document: &Presentation, key: ShapeKey, cell: CellKey) -> String {
+    body_of(document, key, Some(cell)).text()
+}
+
+/// The characters whose runs carry `bold`, in body order: what a formatting step actually covered.
+fn bold_text(body: &TextBody) -> String {
+    body.paragraphs.iter().flat_map(|p| p.runs.iter()).filter(|r| r.props.bold == Some(true)).map(|r| r.text.as_str()).collect()
 }
 
 #[test]
@@ -467,6 +504,17 @@ fn the_seam_names_class_scope_and_origin() {
     assert_eq!(Op::TextSet { shape, text: "x".into() }.class(), Class::Command);
     assert_eq!(Op::TextInsert { shape, at: 0, text: "x".into() }.class(), Class::Command, "typing needs no lock");
     assert_eq!(Op::TextDelete { shape, from: 0, to: 1 }.class(), Class::Command);
+    assert_eq!(
+        Op::TextFormat { shape, from: 0, to: 1, format: RunFormat { bold: Some(true), ..Default::default() } }.class(),
+        Class::Command,
+        "formatting a range needs no lock"
+    );
+    let cell = CellKey::new(0, 0);
+    assert_eq!(Op::CellInsert { shape, cell, at: 0, text: "x".into() }.class(), Class::Command);
+    assert_eq!(
+        Op::CellFormat { shape, cell, from: 0, to: 1, format: RunFormat::default() }.scope().as_str(),
+        format!("shape:{}.{}", shape.slide, shape.shape)
+    );
     assert_eq!(Op::SlideMove { slide, to: 1 }.class(), Class::Structural);
     assert_eq!(Op::SlideDelete { slide }.scope().as_str(), format!("slide:{}", slide.0));
     assert_eq!(Op::TextSet { shape, text: "x".into() }.scope().as_str(), format!("shape:{}.{}", shape.slide, shape.shape));
@@ -474,4 +522,177 @@ fn the_seam_names_class_scope_and_origin() {
     assert_eq!(set.origin, Origin::Edit);
     set.origin = Origin::Undo;
     assert!(!set.is_structural());
+}
+
+#[test]
+fn run_formatting_at_an_offset_converges() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    // One step names final values for two properties, so the same runs come out on every replica.
+    let format = ChangeSet::new(
+        "alice:30",
+        0,
+        "alice",
+        vec![Op::TextFormat { shape, from: 0, to: 5, format: RunFormat { bold: Some(true), size: Some(28.0), ..Default::default() } }],
+    );
+    server.submit(Role::Editor.into(), format.clone()).expect("the authoritative room formats");
+    replica.apply_remote(format).expect("the replica applies the same step");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "the runs converge");
+    let body = body_of(server.document().expect("document"), shape, None);
+    assert_eq!(bold_text(&body), "Hello", "the whole seeded word is bold");
+    let bold_size: Vec<Option<f64>> =
+        body.paragraphs.iter().flat_map(|p| p.runs.iter()).filter(|r| r.props.bold == Some(true)).map(|r| r.props.size).collect();
+    assert!(!bold_size.is_empty(), "the step formatted some runs");
+    assert!(bold_size.iter().all(|size| *size == Some(28.0)), "the step's final size reached every formatted run");
+}
+
+#[test]
+fn a_format_span_rebases_past_a_concurrent_insert() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    let insert = ChangeSet::new("alice:31", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "X".into() }]);
+    server.submit(Role::Editor.into(), insert.clone()).expect("alice types first");
+    replica.apply_remote(insert).expect("the replica applies it");
+
+    // Bob authored [0, 5) against version 0, before Alice's X. The span must cover the seeded
+    // word after the insert, not the new character.
+    let format = ChangeSet::new(
+        "bob:31",
+        0,
+        "bob",
+        vec![Op::TextFormat { shape, from: 0, to: 5, format: RunFormat { italic: Some(true), ..Default::default() } }],
+    );
+    server.submit(Role::Editor.into(), format.clone()).expect("the span is rebased past the insert");
+    replica.apply_remote(format).expect("the replica rebases it identically");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, shape), "XHello");
+    let body = body_of(document, shape, None);
+    let italic: String =
+        body.paragraphs.iter().flat_map(|p| p.runs.iter()).filter(|r| r.props.italic == Some(true)).map(|r| r.text.as_str()).collect();
+    assert_eq!(italic, "Hello", "the old five characters are formatted, the new one is not");
+}
+
+#[test]
+fn a_format_span_collapsed_by_a_concurrent_delete_is_invalid() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+
+    let clear = ChangeSet::new("alice:32", 0, "alice", vec![Op::TextDelete { shape, from: 0, to: 5 }]);
+    server.submit(Role::Editor.into(), clear).expect("the body is emptied");
+
+    // Authored against version 0, the span collapses against the deletion: there is nothing left
+    // to format, and formatting the word at a caret instead would be a silent guess.
+    let late = ChangeSet::new(
+        "bob:32",
+        0,
+        "bob",
+        vec![Op::TextFormat { shape, from: 0, to: 5, format: RunFormat { bold: Some(true), ..Default::default() } }],
+    );
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the formatted text is gone");
+    assert_eq!(refused.code, RejectCode::Invalid, "a live body with an empty span is invalid, not a tombstone");
+    assert_eq!(server.version(), 1, "the refused step moves nothing");
+}
+
+#[test]
+fn a_format_step_based_before_a_whole_body_replace_is_stale() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:33", 0, "alice", vec![Op::TextSet { shape, text: "replaced".into() }]))
+        .expect("the whole body is replaced");
+
+    let late = ChangeSet::new(
+        "bob:33",
+        0,
+        "bob",
+        vec![Op::TextFormat { shape, from: 0, to: 2, format: RunFormat { bold: Some(true), ..Default::default() } }],
+    );
+    let refused = server.submit(Role::Editor.into(), late).expect_err("an offset cannot be placed after a replace");
+    assert_eq!(refused.code, RejectCode::Stale);
+    assert_eq!(refused.hint, Some(1), "the author resyncs against the head");
+    assert_eq!(server.version(), 1);
+}
+
+#[test]
+fn two_clients_type_in_one_table_cell() {
+    let document = seed_table();
+    let shape = table_key(&document);
+    let cell = CellKey::new(0, 0);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    let alice = ChangeSet::new("alice:40", 0, "alice", vec![Op::CellInsert { shape, cell, at: 0, text: "A".into() }]);
+    let bob = ChangeSet::new("bob:40", 0, "bob", vec![Op::CellInsert { shape, cell, at: 0, text: "B".into() }]);
+    server.submit(Role::Editor.into(), alice.clone()).expect("alice types in the cell");
+    replica.apply_remote(alice).expect("the replica applies it");
+    server.submit(Role::Editor.into(), bob.clone()).expect("bob's cell offset is rebased past alice");
+    replica.apply_remote(bob).expect("the replica rebases it identically");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas converge");
+    let text = cell_text_of(server.document().expect("document"), shape, cell);
+    assert!(text.contains('A') && text.contains('B'), "both people keep their text in the cell: {text:?}");
+    assert_eq!(text.chars().count(), 2);
+    assert_eq!(cell_text_of(server.document().expect("document"), shape, CellKey::new(0, 1)), "", "the other cell is untouched");
+}
+
+#[test]
+fn a_cell_format_step_touches_only_its_cell() {
+    let document = seed_table();
+    let shape = table_key(&document);
+    let (left, right) = (CellKey::new(0, 0), CellKey::new(0, 1));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    let fill = ChangeSet::new(
+        "alice:41",
+        0,
+        "alice",
+        vec![Op::CellInsert { shape, cell: left, at: 0, text: "left".into() }, Op::CellInsert { shape, cell: right, at: 0, text: "right".into() }],
+    );
+    server.submit(Role::Editor.into(), fill.clone()).expect("both cells are filled");
+    replica.apply_remote(fill).expect("the replica applies it");
+
+    let format = ChangeSet::new(
+        "alice:42",
+        1,
+        "alice",
+        vec![Op::CellFormat { shape, cell: left, from: 0, to: 4, format: RunFormat { bold: Some(true), ..Default::default() } }],
+    );
+    server.submit(Role::Editor.into(), format.clone()).expect("one cell is formatted");
+    replica.apply_remote(format).expect("the replica applies it");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let document = server.document().expect("document");
+    assert_eq!(bold_text(&body_of(document, shape, Some(left))), "left");
+    assert_eq!(bold_text(&body_of(document, shape, Some(right))), "", "the neighbouring cell keeps its runs");
+}
+
+#[test]
+fn a_late_cell_edit_on_a_deleted_table_is_dead_with_a_copy() {
+    let document = seed_table();
+    let shape = table_key(&document);
+    let cell = CellKey::new(0, 0);
+    let mut server = session_from(&document);
+
+    let remove = ChangeSet::new("alice:43", 0, "alice", vec![Op::ShapeDelete { shape }]);
+    server.submit(Role::Editor.into(), remove).expect("the table is removed");
+
+    let late = ChangeSet::new("bob:43", 1, "bob", vec![Op::CellInsert { shape, cell, at: 0, text: "typed".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the table is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert!(!refused.retryable);
+    let copy = refused.recovered.expect("guarantee 1 keeps the typed cell text");
+    assert_eq!((copy.shape, copy.cell, copy.text.as_str()), (shape, Some(cell), "typed"));
+    assert_eq!(server.version(), 1, "the refused step moves nothing");
 }

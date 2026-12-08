@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{ShapeKey, SlideKey};
+use crate::ops::CellKey;
 
 /// The RFC's per-operation classification. A command may apply on any base; a structural step
 /// needs the head its author wrote against, because its place in the slide list is part of it.
@@ -127,11 +128,15 @@ pub struct Reject {
     pub recovered: Option<RecoveredText>,
 }
 
-/// A copy of text whose target disappeared. It is never applied to another object.
+/// A copy of text whose target disappeared. It is never applied to another object. `cell` names
+/// the table cell when a cell's typed text was refused (the shape stays alive, the cell or its
+/// table did not).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveredText {
     pub shape: ShapeKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<CellKey>,
     pub text: String,
 }
 
