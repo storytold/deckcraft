@@ -477,3 +477,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **No new code, no `.github` change.** The merge adds only the already-gated appearance content;
   PR #2791 stays at `dc3fa522`. **Next:** socket/relay/JWT and cabinet identity, then the shared
   contracts (`craft-libs#3235`, `craft-crdt`).
+
+## 2026-12-08 — adapter increment 12: the WebSocket transport
+
+- **Branch** `collab/adapter-transport` (fork, from the integration head `4af59be3`; code head
+  `dcfb9010`, this docs commit the head). Gate `gate/collab-transport` (`207912aa`: the head plus
+  a gate-only `default = ["collab"]`); run **`48168135107`** — all 8 steps passed, 2545 tests.
+- **The wire (`transport/wire.rs`).** `ClientMsg`/`ServerMsg` keep the suite server's `auth`,
+  `welcome`, `ping`, `pong`, `left`, `error`, `close` envelope around the opaque `HostFrame`;
+  `Token` redacts itself in `Debug`/`Display`, and `Authenticator`/`Claims` keep signing and the
+  cabinet `sid` with the host. The current `wordcraft-collab-server` gates `app == "wordcraft"` and
+  speaks WordCraft's document operations, so a literal connection needs the shared relay
+  (`craft-libs#3235`); DeckCraft speaks the same envelope with `app: "deckcraft"`.
+- **The client.** Auth with the last version, a deterministic 500 ms → 30 s reconnect, sets queued
+  while offline and resent after `welcome` (the room dedups by change-set id, so a lost answer is
+  `replayed`), presence dropped rather than queued, and events the application applies.
+- **The room.** `RoomServer` wraps the authoritative `Host`: welcomes a join, addresses
+  `Accepted`/`Rejected` to the author, fans `Apply` and presence to the other peers, removes
+  presence on a socket close and locks on `Leave`. `HostFrame::Apply` is the outbound frame for the
+  other replicas; a replica applies it through `Session::apply_remote`.
+- **The sockets.** Native RFC 6455 over `std::net` (masked frames, ping/pong/close; SHA-1 and
+  base64 with known-vector tests, no new dependency) and browser `WebSocket` over `ArrayBuffer`,
+  behind one `Link` trait; `wss://` stays the host's TLS link.
+- **The panel.** `Room::set_link_status` maps the transport's `Status` to the pane's `LinkState`; a kittest frame shows `Offline` and `Sync error` in the real pane.
+- **Tests.** `tests/transport.rs` runs two clients over a byte pipe: both engine replicas converge
+  on one accepted set, presence fans out and leaves, a lost answer is resent and answered
+  `replayed`, a set queued offline travels on reconnect, a viewer is `Forbidden` but publishes
+  presence, another app's token is refused, and no token reaches a message.
+- **Drift and budget.** `origin/main` is `b08904d1` (64 commits, 677 files ahead, a packaging
+  refactor); the fork line stays on `dcc39cb3`, `collab/integration` at `4af59be3`, #2791 at
+  `dc3fa522`. 1 500 changed lines with the suite; `.github/workflows` untouched. **Next:** the JWT
+  exchange and cabinet identity, the `wss`/relay link, then `craft-libs#3235`.
