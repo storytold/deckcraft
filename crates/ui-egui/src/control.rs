@@ -126,12 +126,20 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "engine.key" => {
             let Some(key) = s("key") else { return err("missing `key`") };
-            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
-                app.stop_anim_preview();
-                return ok(json!({"preview": false}));
-            }
-            if app.show.as_ref().is_some_and(|show| !show.ended) {
-                let params = json!({"key": key});
+            // While a show runs or a modal dialog is open, a physical key reaches the show or the
+            // dialog, not the session behind it, so queue the key as window input there, as `ui.key`
+            // does (#2775). Sending it to the session instead would answer `handled` for acting on
+            // the document behind the dialog (Escape exits text editing) while the dialog stays open.
+            let showing = app.show.as_ref().is_some_and(|show| !show.ended);
+            let modal = !showing && crate::dialogs::modal_open(ctx);
+            if showing || modal {
+                let mut params = json!({"key": key});
+                if modal {
+                    let mods = mods_from(p);
+                    params["shift"] = json!(mods.shift);
+                    params["alt"] = json!(mods.alt);
+                    params["command"] = json!(mods.cmd);
+                }
                 if let Some(result) = craft::automation::synthetic::input_method("ui.key", &params, &host, egui::ViewportId::ROOT, &|_, _| None) {
                     return match result {
                         Ok(()) => {
@@ -141,6 +149,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         Err(error) => err(error),
                     };
                 }
+            }
+            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
+                app.stop_anim_preview();
+                return ok(json!({"preview": false}));
             }
             wrap(app.session.key(key, mods_from(p)).map_err(|e| e.to_string()))
         }

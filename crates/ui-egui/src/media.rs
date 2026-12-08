@@ -425,16 +425,30 @@ pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize
     clip.play_across_slides && clip_on(doc, to, id).is_none_or(|c| c.media == clip.media)
 }
 
-/// Media shapes directly on slide `index`: (id, box in slide points, clip).
-pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)> {
+/// Media shapes on slide `index`, including group descendants: (id, box in slide points, clip).
+pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, Xfrm, MediaClip)> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
-    s.shapes
-        .iter()
-        .filter_map(|sh| match (&sh.kind, sh.xfrm) {
-            (ShapeKind::Media(m), Some(x)) => Some((sh.id, x, m.clone())),
-            _ => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    collect_media(&s.shapes, None, 0, &mut out);
+    out
+}
+
+fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, depth: usize, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
+    if depth > 32 {
+        return;
+    }
+    for sh in shapes {
+        let Some(x) = sh.xfrm else { continue };
+        let x = match group {
+            Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
+            None => x,
+        };
+        match &sh.kind {
+            ShapeKind::Media(clip) => out.push((sh.id, x, clip.clone())),
+            ShapeKind::Group { children, child } => collect_media(children, Some((x, *child)), depth + 1, out),
+            _ => {}
+        }
+    }
 }
 
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
