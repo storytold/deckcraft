@@ -291,11 +291,12 @@ fn a_frame_based_item_snaps_with_its_own_frame() {
     // A table: its frame is its edge, so the ruler aligns it by that frame.
     let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
     let top_edge = 300.0 - HALF_WIDTH;
-    // Drag it so its bottom (150) comes 3 pt short of the upper edge.
+    // Drag it so its bottom (150) comes 3 pt short of the upper edge. The press is in a cell, not
+    // on a column border, so the table itself moves.
     let want_dy = top_edge - 3.0 - 150.0;
-    s.pointer(ev(PointerKind::Down, 150.0, 125.0)).unwrap();
-    s.pointer(ev(PointerKind::Drag, 150.0, 125.0 + want_dy)).unwrap();
-    s.pointer(ev(PointerKind::Up, 150.0, 125.0 + want_dy)).unwrap();
+    s.pointer(ev(PointerKind::Down, 120.0, 110.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 120.0, 110.0 + want_dy)).unwrap();
+    s.pointer(ev(PointerKind::Up, 120.0, 110.0 + want_dy)).unwrap();
     let b = box_of(&s, id);
     assert!((b.y + b.h - top_edge).abs() < 1e-6, "the frame's bottom edge sits on the ruler: {b:?}");
 }
