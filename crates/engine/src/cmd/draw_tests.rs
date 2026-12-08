@@ -157,7 +157,7 @@ fn ink_preview_returns_to_the_raw_stroke_when_it_leaves_the_edge() {
     assert_eq!(s.tool.ink_preview.len(), 2, "the preview follows the straightened line");
     s.pointer(ev(PointerKind::Drag, 360.0, edge + SNAP + 20.0)).unwrap();
     assert_eq!(s.tool.ink_preview.len(), 3, "the preview is the raw stroke once it leaves the edge: {:?}", s.tool.ink_preview);
-    assert!((s.tool.ink_preview[2].1 as f64 - (edge + SNAP + 20.0)).abs() < 1e-6);
+    assert!((s.tool.ink_preview[2].1 - (edge + SNAP + 20.0)).abs() < 1e-6);
     s.pointer(ev(PointerKind::Up, 360.0, edge + SNAP + 20.0)).unwrap();
     assert_eq!(ink_strokes(&s)[0].len(), 3, "the commit is the raw stroke the preview showed");
 }
@@ -288,8 +288,8 @@ fn a_multi_selection_snaps_as_one_set() {
 fn a_frame_based_item_snaps_with_its_own_frame() {
     let mut s = blank();
     s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
-    // A text box: its frame is its edge, so the ruler aligns it by that frame and not by its text.
-    let id = s.execute("insert.textBox", &json!({"rect": [100.0, 100.0, 100.0, 50.0], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    // A table: its frame is its edge, so the ruler aligns it by that frame.
+    let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
     let top_edge = 300.0 - HALF_WIDTH;
     // Drag it so its bottom (150) comes 3 pt short of the upper edge.
     let want_dy = top_edge - 3.0 - 150.0;
