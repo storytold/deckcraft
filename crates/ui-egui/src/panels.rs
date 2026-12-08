@@ -12,8 +12,8 @@ use crate::SlideApp;
 use crate::ribbon::cref_param;
 use crate::state::ViewMode;
 
-pub mod animation;
 mod alt_text;
+pub mod animation;
 mod background;
 pub(crate) mod color_row;
 pub(crate) mod comments;
