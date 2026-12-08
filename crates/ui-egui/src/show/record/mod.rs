@@ -417,6 +417,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     show.record_view = rec;
+    if !keep && show.record_view.captured {
+        crate::show::save_take(app, show, doc, now);
+        show.record_view.finish_capture();
+    }
     keep
 }
 
