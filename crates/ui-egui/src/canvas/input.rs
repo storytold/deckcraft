@@ -89,9 +89,18 @@ pub(super) fn trackpad_scroll(events: &[egui::Event]) -> egui::Vec2 {
 /// The canvas owns the gesture from the middle press through the release frame.
 pub(super) fn middle_pan(app: &SlideApp, ui: &Ui, response: &egui::Response, id: egui::Id, doc_uid: u64, overflow: egui::Vec2) -> Option<egui::Vec2> {
     let button = egui::PointerButton::Middle;
-    let (pressed, down, released, primary_down, origin, position) = ui.input(|i| {
+    let (pressed, down, primary_down, origin, position, release) = ui.input(|i| {
         let p = &i.pointer;
-        (p.button_pressed(button), p.button_down(button), p.button_released(button), p.primary_down(), p.press_origin(), p.latest_pos())
+        // A hover move can follow release in the same frame. End the pan at the release itself.
+        let release = if p.button_released(button) {
+            i.raw.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { pos, button: b, pressed: false, .. } if *b == button => Some(*pos),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        (p.button_pressed(button), p.button_down(button), p.primary_down(), p.press_origin(), p.latest_pos(), release)
     });
     let can_pan = overflow != egui::Vec2::ZERO
         && !primary_down
@@ -99,18 +108,20 @@ pub(super) fn middle_pan(app: &SlideApp, ui: &Ui, response: &egui::Response, id:
         && app.session.tool.marquee.is_none()
         && app.eyedropper.is_none();
     ui.data_mut(|d| {
-        let active = d.get_temp::<(u64, egui::Pos2)>(id).filter(|(uid, _)| *uid == doc_uid).map(|(_, p)| p);
-        let previous = if pressed && response.is_pointer_button_down_on() { origin } else { active };
-        d.remove::<(u64, egui::Pos2)>(id);
-        if !can_pan || !(down || released) {
+        let active = d.remove_temp::<(u64, egui::Pos2)>(id).filter(|(uid, _)| *uid == doc_uid).map(|(_, p)| p);
+        if !can_pan {
             return None;
         }
 
-        let (previous, position) = (previous?, position?);
-        if down {
+        // A release can be followed by the next press in the same frame. Finish the old gesture
+        // from the saved pointer position before checking ownership of the new one.
+        let mut delta = active.zip(release).map(|(start, end)| end - start);
+        let previous = if pressed { origin.filter(|_| response.is_pointer_button_down_on()) } else { active.filter(|_| release.is_none()) };
+        if down && let (Some(previous), Some(position)) = (previous, position) {
             d.insert_temp(id, (doc_uid, position));
+            *delta.get_or_insert(egui::Vec2::ZERO) += position - previous;
         }
-        Some(position - previous)
+        delta
     })
 }
 

@@ -326,14 +326,64 @@ fn middle_drag_pans_the_zoomed_slide_without_editing() {
     h.run_steps(1);
 
     let reverse = destination + vec2(30.0, 20.0);
-    h.event(Event::PointerMoved(reverse));
-    h.event(Event::PointerButton { pos: reverse, button, pressed: false, modifiers: Modifiers::NONE });
+    h.input_mut().events.extend([
+        Event::PointerMoved(reverse),
+        Event::PointerButton { pos: reverse, button, pressed: false, modifiers: Modifiers::NONE },
+        Event::PointerMoved(reverse - vec2(25.0, 20.0)),
+    ]);
     h.run_steps(2);
 
     let moved = h.state().slide_rect.unwrap().min - before.min;
     assert!((moved - vec2(-50.0, -40.0)).length() < 2.0, "{moved:?}");
     assert_eq!(h.state().session.doc().unwrap().selection.shapes, selection);
     assert_eq!(deckcraft_engine::cmd::can_undo(&h.state().session).is_ok(), can_undo);
+}
+
+#[test]
+fn a_middle_drag_queued_in_one_input_batch_still_pans_the_slide() {
+    let mut h = harness();
+    h.state_mut().ui.zoom = Some(h.state().canvas_scale * 3.0);
+    h.run_steps(3);
+
+    let canvas = h.state().canvas_rect.unwrap();
+    let before = h.state().slide_rect.unwrap();
+    let center = canvas.center();
+    let end = center - vec2(50.0, 40.0);
+    let button = egui::PointerButton::Middle;
+    let press = |pos| Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE };
+    let release = Event::PointerButton { pos: end, button, pressed: false, modifiers: Modifiers::NONE };
+    // The Craft runtime delivers the press first and defers the rest of the batch to the next frame.
+    for start in [pos2(canvas.min.x - 20.0, center.y), pos2(center.x, canvas.max.y - 4.0)] {
+        h.input_mut().events.extend([press(start), Event::PointerMoved(end), release.clone()]);
+        h.run_steps(2);
+        let after = h.state().slide_rect.unwrap();
+        assert!((after.min - before.min).length() < 2.0, "press outside the pan area at {start:?}: {before:?} -> {after:?}");
+    }
+
+    h.input_mut().events.extend([press(center), Event::PointerMoved(center.lerp(end, 0.5)), release]);
+    h.run_steps(2);
+    let moved = h.state().slide_rect.unwrap().min - before.min;
+    assert!((moved - (end - center)).length() < 2.0, "batched middle drag moved {moved:?}");
+}
+
+#[test]
+fn a_new_press_in_the_release_frame_does_not_move_the_old_middle_drag() {
+    let mut h = harness();
+    h.state_mut().ui.zoom = Some(h.state().canvas_scale * 3.0);
+    h.run_steps(3);
+
+    let first = h.state().canvas_rect.unwrap().center();
+    let before = h.state().slide_rect.unwrap();
+    let second = first + vec2(40.0, 30.0);
+    let drag = vec2(-20.0, -15.0);
+    let button = egui::PointerButton::Middle;
+    let event = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    h.event(event(first, true));
+    h.run_steps(1);
+    h.input_mut().events.extend([event(first + drag, false), event(second, true)]);
+    h.run_steps(1);
+    let moved = h.state().slide_rect.unwrap().min - before.min;
+    assert!((moved - drag).length() < 2.0, "the first drag stops at its release: {moved:?}");
 }
 
 /// A slide that fits has no scroll bars: a drag along the canvas edge is a marquee.
