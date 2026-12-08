@@ -2250,6 +2250,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
         header_footer.date_format = infer_date_format(&slides);
     }
     deckcraft_model::Presentation {
+        extensions: Default::default(),
         slide_size: p.slide_size,
         notes_size: p.notes_size,
         slides,
