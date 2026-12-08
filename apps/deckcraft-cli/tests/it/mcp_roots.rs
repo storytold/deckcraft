@@ -157,3 +157,23 @@ fn mcp_automation_root_flags_are_checked_up_front() {
     fails(&["--automation-write-root", base.join("f.txt").to_str().unwrap()], "cannot open the automation write root");
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// Plain `mcp` takes `--when-closed` for the open window only, and `--connect` still works for one
+/// release but says it is deprecated before it connects.
+#[test]
+fn mcp_when_closed_and_the_deprecated_connect() {
+    let fails = |args: &[&str], why: &str| {
+        let mut full = vec!["mcp"];
+        full.extend_from_slice(args);
+        let out = run(&full);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains(why), "{args:?}: {err}");
+        err
+    };
+    fails(&["--when-closed", "later"], "--when-closed must be launch, headless or error");
+    fails(&["--when-closed", "launch", "--headless"], "--when-closed is for the open window");
+    fails(&["--when-closed=error", "--sample"], "--when-closed is for the open window");
+    fails(&["--headless", "--connect", "7979"], "give one of them");
+    let err = fails(&["--connect", "127.0.0.1:1"], "--connect is deprecated");
+    assert!(err.contains("token") || err.contains("can't reach"), "{err}");
+}
