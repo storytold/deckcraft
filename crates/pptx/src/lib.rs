@@ -426,19 +426,35 @@ fn collect_ole_spids(e: &craft_xml::El, out: &mut Vec<(u32, String)>, depth: usi
     }
 }
 
-fn media_content_type(path: &str) -> &'static str {
-    match path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
+/// The content type for a media part: the package's `[Content_Types].xml` declaration when it has
+/// one, else the extension's image type, else `application/octet-stream`. The fallback mirrors the
+/// image entries of `craft-pptx`'s `mime_for`, which is not public.
+fn media_content_type<'a>(part: &str, declared: Option<&'a str>) -> &'a str {
+    if let Some(ct) = declared.filter(|ct| !ct.is_empty()) {
+        return ct;
+    }
+    match part.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
         e if e.eq_ignore_ascii_case("png") => "image/png",
-        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
+        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") || e.eq_ignore_ascii_case("jpe") => "image/jpeg",
         e if e.eq_ignore_ascii_case("gif") => "image/gif",
+        e if e.eq_ignore_ascii_case("bmp") => "image/bmp",
+        e if e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff") => "image/tiff",
         e if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
         e if e.eq_ignore_ascii_case("emf") => "image/x-emf",
         e if e.eq_ignore_ascii_case("wmf") => "image/x-wmf",
+        e if e.eq_ignore_ascii_case("webp") => "image/webp",
         _ => "application/octet-stream",
     }
 }
 
-fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &craft_xml::El, pres: &mut Presentation, slide_idx: usize) {
+fn apply_ole_vml_previews(
+    pkg: &mut craft_opc::LazyPackage,
+    types: &craft_opc::ContentTypes,
+    slide_path: &str,
+    se: &craft_xml::El,
+    pres: &mut Presentation,
+    slide_idx: usize,
+) {
     let mut ole_spids = Vec::new();
     collect_ole_spids(se, &mut ole_spids, 0);
     if ole_spids.is_empty() {
@@ -469,7 +485,7 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
             continue;
         };
         let name = img_target.rsplit_once('/').map_or(img_target.as_str(), |(_, n)| n).to_string();
-        let ct = media_content_type(&name);
+        let ct = media_content_type(&img_target, types.of(&img_target));
         let Some(media_id) = pres.add_media(&name, ct, img_bytes) else {
             continue;
         };
@@ -492,6 +508,14 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
         return;
     };
+    let types = if need_ole {
+        pkg.read_optional_limited("[Content_Types].xml", craft_pptx::MAX_XML_PART as u64)
+            .unwrap_or(None)
+            .map(|bytes| craft_opc::ContentTypes::parse(&bytes))
+            .unwrap_or_default()
+    } else {
+        craft_opc::ContentTypes::default()
+    };
     let root_rels = pkg.rels("").unwrap_or_default();
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
@@ -509,7 +533,7 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
-            apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
+            apply_ole_vml_previews(&mut pkg, &types, &target, &se, pres, i);
         }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
