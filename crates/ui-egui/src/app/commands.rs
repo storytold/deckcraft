@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, qat, theme};
+use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, presence, qat, theme};
 
 fn grid_options_touched(p: &Value) -> bool {
     ["spacing", "snap", "smartGuides", "gridlines", "guides"].iter().any(|k| p.get(*k).is_some())
@@ -142,6 +142,12 @@ impl SlideApp {
             }
             "view.pane" => {
                 let pane = p.get("pane").and_then(Value::as_str).map(String::from);
+                // The participants pane is a live-room view: without a host that can attach a
+                // collaboration session there is nothing to list, so it stays closed rather
+                // than showing an empty pane title.
+                if pane.as_deref() == Some(presence::PANE) && !self.collab_ready && !self.presence.enabled {
+                    return Err("the participants pane needs a collaboration session".into());
+                }
                 self.ui.pane =
                     if pane.is_some() && pane == self.ui.pane && p.get("toggle").and_then(Value::as_bool).unwrap_or(false) { None } else { pane };
                 if let Some(tab) = p.get("tab").and_then(Value::as_str) {

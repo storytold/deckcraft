@@ -112,7 +112,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("view.zoom", "Set Zoom", None, "{percent}"),
     ("view.zoomDialog", "Zoom…", None, "{}"),
     ("view.fit", "Fit to Window", None, "{}"),
-    ("view.pane", "Task Pane", None, "{pane: format|animation|selection|comments|designer|background|smartart|null}"),
+    ("view.pane", "Task Pane", None, "{pane: format|animation|selection|comments|designer|background|smartart|participants|null}"),
     ("review.thesaurusPane", "Thesaurus", Some("Shift+F7"), "{word?}: open the Thesaurus pane on the selected word"),
     ("view.tab", "Ribbon Tab", None, "{tab}"),
     ("view.collapseRibbon", "Collapse the Ribbon", Some("Cmd+F1"), "{}"),
@@ -225,6 +225,15 @@ pub struct SlideApp {
     pub session: Session,
     pub services: Services,
     pub ui: UiState,
+    /// The participants list and remote carets, as the collaboration host projects them. The
+    /// adapter owns the session; this is only its view. While it is disabled the participants
+    /// pane cannot open and the canvas paints nothing, so single-user mode is unchanged.
+    pub presence: presence::PresenceView,
+    /// The participant row the user activated (Enter, Space or a click), for the host to drain.
+    pub presence_focus: Option<presence::FocusRequest>,
+    /// The host has a collaboration room to offer, so the participants pane may open. The host
+    /// sets it every frame; a build without one leaves it false and the pane command is refused.
+    pub collab_ready: bool,
     pub textures: textures::Textures,
     pub control_rx: Option<Receiver<ControlRequest>>,
     /// Spelling squiggles, checked on a worker thread.

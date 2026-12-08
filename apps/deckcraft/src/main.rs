@@ -17,6 +17,8 @@
 #[cfg(target_os = "macos")]
 mod apple_events;
 mod audio;
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+mod collab;
 mod control_server;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
@@ -29,28 +31,34 @@ mod pasteboard;
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Services, SlideApp};
 
-struct App(
-    SlideApp,
+struct App {
+    ui: SlideApp,
+    /// The in-process collaboration room, opened while the participants pane is up (`collab`
+    /// feature only; `None` in a single-user build).
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    room: Option<collab::Room>,
     /// Files opened from Finder and quit requests (see `apple_events`).
     #[cfg(target_os = "macos")]
-    fmv_macos_events::Inbox,
-);
+    apple: fmv_macos_events::Inbox,
+}
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        apple_events::poll(&self.1, &mut self.0, ctx);
-        self.0.logic(ctx);
+        apple_events::poll(&self.apple, &mut self.ui, ctx);
+        self.ui.logic(ctx);
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        self.tick_collab();
     }
     /// Forward native raw input to the wrapped application once per pass.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.0.raw_input_hook(ctx, raw);
+        self.ui.raw_input_hook(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.ui(ui);
+        self.ui.ui(ui);
     }
     fn on_exit(&mut self) {
-        save_prefs(&self.0);
+        save_prefs(&self.ui);
         // macOS (#279): end the process here, before eframe tears the window down. AccessKit's
         // macOS adapter subclasses the window's content view and restores its class on teardown;
         // AppKit's Touch Bar support observes that view (KVO), so in the next display cycle
@@ -60,9 +68,48 @@ impl eframe::App for App {
         // nothing after it is needed: the preferences are saved and the log file is unbuffered.
         // `on_exit` only runs once the app exists, never on a failed start. Same as GridCraft #117.
         #[cfg(target_os = "macos")]
-        self.0.cleanup_print_previews();
+        self.ui.cleanup_print_previews();
         #[cfg(target_os = "macos")]
         std::process::exit(0);
+    }
+}
+
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+impl App {
+    /// Keep the in-process room in step with the window: open it when the participants pane opens,
+    /// publish this peer's slide, selection and caret, hand the projection to the panel and the
+    /// canvas, and jump to a peer a row asked for. Everything here is adapter-side; `ui-egui` only
+    /// reads the projection.
+    fn tick_collab(&mut self) {
+        use deckcraft_ui_egui::presence::PANE;
+        // The host has a room to offer, so the pane command is allowed to open it.
+        self.ui.collab_ready = true;
+        let uid = self.ui.session.active().map(|d| d.uid);
+        if uid.is_none() || self.room.as_ref().is_some_and(|room| Some(room.uid()) != uid) {
+            // A closed or replaced document ends the room: its locks and presence go with it.
+            self.room = None;
+            self.ui.presence = Default::default();
+        }
+        if uid.is_some() && self.ui.ui.pane.as_deref() == Some(PANE) && self.room.is_none() {
+            match collab::Room::open(&self.ui, "me", "Me") {
+                Ok(room) => self.room = Some(room),
+                Err(error) => {
+                    log::warn!("collab: could not open the room: {error}");
+                    self.ui.ui.pane = None;
+                }
+            }
+        }
+        if let Some(room) = self.room.as_mut() {
+            room.observe(&self.ui);
+            self.ui.presence = room.view().clone();
+        }
+        // A row activated with Enter, Space or a click asks to show that participant's slide.
+        if let Some(request) = self.ui.presence_focus.take()
+            && let Some(slide) = request.slide
+            && let Err(error) = self.ui.session.execute("slide.selectSlides", &serde_json::json!({ "indices": [slide.saturating_sub(1)] }))
+        {
+            log::warn!("collab: could not show slide {slide}: {error}");
+        }
     }
 }
 
@@ -319,11 +366,13 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App(
-                app,
+            Ok(Box::new(App {
+                ui: app,
+                #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+                room: None,
                 #[cfg(target_os = "macos")]
-                apple_events.connect(&cc.egui_ctx),
-            )))
+                apple: apple_events.connect(&cc.egui_ctx),
+            }))
         }),
     )
 }
@@ -337,11 +386,13 @@ mod tests {
     #[test]
     fn on_exit_ends_the_process_on_macos() {
         if std::env::var_os("DECKCRAFT_TEST_ON_EXIT").is_some() {
-            let mut app = App(
-                SlideApp::new(Session::new(), Services::default()),
+            let mut app = App {
+                ui: SlideApp::new(Session::new(), Services::default()),
+                #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+                room: None,
                 #[cfg(target_os = "macos")]
-                fmv_macos_events::Inbox::default(),
-            );
+                apple: fmv_macos_events::Inbox::default(),
+            };
             println!("calling on_exit");
             eframe::App::on_exit(&mut app);
             println!("on_exit returned");
