@@ -312,3 +312,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget and boundary.** ~470 changed lines (room, UI wiring, tests, docs), within 1 500;
   `.github/workflows` untouched. Local engine commands are not captured into change sets yet;
   that capture, the socket/relay/JWT and the shared contracts (`craft-libs#3235`) are next.
+
+## 2026-12-08 — adapter increment 8: local engine edits travel as change sets
+
+- **Branch** `collab/adapter-capture` (fork, base `collab/adapter-wiring 7cbf90c6`; code head
+  `09f784fc`). PR #2791 is deliberately untouched at `dc3fa522`: this increment is a separate
+  fork branch, as the wiring step established. Gate `gate/collab-capture` (the head on
+  `fork/main dcc39cb3` plus the gate-only `default = ["collab"]`); run **`48089984286`** — all
+  steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm), 2513 tests, 6 skipped.
+- **Capture in the UI.** `crates/ui-egui/src/local_edit.rs`: `SlideApp` keeps, for every engine
+  command that replaced the document, the command id, parameters, answer and the copy-on-write
+  `Arc<Presentation>` it started from. A selection-only command keeps the same `Arc` and is not
+  recorded; the flag is off in a single-user build. `SlideApp::take_local_edits` is the host's
+  queue.
+- **Translation and proof (`apps/deckcraft/src/collab/capture.rs`).** The difference between the
+  captured `before` and the compiled `after` becomes adapter operations: slide insert/delete/move,
+  top-level preset shape insert/delete, and body text (insert/delete/replace) from a minimal
+  character diff, shape or table cell. Before submission a replica of the room's document applies
+  the operations through the adapter and must equal the edited document byte for byte. Geometry,
+  fills, notes, run formatting and materialised placeholders fail the proof and are refused.
+- **The room is the document.** Structural sets take and release the room's scope lock; an edit
+  the proof or the room refuses restores the room's document into the engine with the reason in
+  the status bar (never a local-only edit in a room). A peer's accepted set is adopted before the
+  next local edit, and the engine's undo stack goes with a replaced document — the adapter's
+  per-actor history is the undo stack in a room.
+- **Tests.** Typing, shape insert, slide insert, journal replay into a fresh session, a remote
+  text edit adopted into the engine, a refused `shape.move` leaving both documents equal, and a
+  kittest frame submitting a command run between frames with the participants pane up.
+- **Budget.** ~637 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
+  **Next:** capture run formatting (the operation exists, the diff does not), geometry/fills/notes
+  with their own operations, then the socket/relay/JWT, cabinet identity and `craft-libs#3235`.
