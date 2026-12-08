@@ -368,3 +368,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** ~291 changed lines over 3 files, within 1 500; `.github/workflows` untouched.
   **Next:** geometry/fills/notes with their own operations, then the socket/relay/JWT, cabinet
   identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 10: geometry, solid fills, notes and the canvas size
+
+- **Branch** `collab/adapter-geometry` (fork, from `collab/adapter-formatting 2c9e6082`; code head
+  `039fb154`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-geometry` (`6f14ff28`: the head on `fork/main dcc39cb3` plus the gate-only
+  `default = ["collab"]`); run **`48131892449`** — all 8 steps passed (fmt, pdf-deps, clippy, test,
+  doctest, assets, layers, wasm). The first attempt stopped on one clippy `needless_lifetimes` in a
+  new helper; the lifetime was elided, the head amended and re-gated.
+- **New operations.** `ShapeGeometry` is one absolute box `[x, y, w, h]`; the replica applies
+  `shape.setBounds`, so clamping and the rotation-centre rule stay in the engine on both sides.
+  `ShapeFill` is `FillValue::Solid`, an explicit `None` (`a:noFill`) or `Clear` (an inherited fill),
+  kept distinct because the model keeps them apart. `SlideSize` is the deck canvas: the replica runs
+  `design.slideSize` with `scale: "none"`, so masters and layouts stretch by the same command.
+  `Notes` is a slide's speaker text. All four are `Class::Command`.
+- **Capture.** A move or resize diffs to the new box (rotation and flips are not in the box, so a
+  command changing only those fails the proof); a fill change diffs to the final `FillValue`; a
+  canvas change is refused unless the command was `design.slideSize` with `scale: "none"`; a notes
+  change diffs to the new text. A gradient/pattern/picture fill, outlines, a content-rescaling
+  resize and formatting-only notes changes fail the proof and the room's document is restored.
+- **History.** A canvas resize has no exact image (it also stretches every master and layout), so
+  a step touching it is a barrier: its undo is refused as `Invalid`, never a wrong restore.
+- **Conformance.** A box step converges and comes back from its exact image on undo and redo; a
+  solid fill converges and a cleared fill leaves no explicit value; a canvas resize converges and
+  its undo is `Invalid`; notes converge, and a notes step on a slide a peer deleted is `Dead`. The
+  application tests drive the same commands through the room (`shape.move`, `shape.resize`,
+  `shape.fill` and its clearing, `design.slideSize`, `slide.notes`) and assert both documents stay
+  byte-identical; `shape.rotate` is the refused edit.
+- **Budget.** ~425 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
+  **Next:** rotation/flips, outlines and effects, non-solid fills, then the socket/relay/JWT, the
+  cabinet identity and `craft-libs#3235`.
