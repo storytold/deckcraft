@@ -189,6 +189,7 @@ impl SlideApp {
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             status: None,
+            status_message: None,
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -262,6 +263,14 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
+        self.status_message = None;
+    }
+
+    /// A status message built from a template: `status` holds its English text, and the status
+    /// bar shows it in the interface language (#2110).
+    pub fn set_status_message(&mut self, msg: crate::i18n::Message) {
+        self.status = Some((msg.english(), self.clock.now() * 1000.0));
+        self.status_message = Some(msg);
     }
 
     /// Enables the desktop's automatic release check.
@@ -285,6 +294,17 @@ impl SlideApp {
     pub(crate) fn fresh_status(&self) -> Option<&str> {
         let (msg, at) = self.status.as_ref()?;
         (self.clock.now() * 1000.0 - at < STATUS_LINGER_MS).then_some(msg.as_str())
+    }
+
+    /// [`Self::fresh_status`] in the interface language, for drawing (#2110). A message set from a
+    /// template is filled in now; any other is looked up as it is, so the UI's fixed messages and
+    /// the engine's follow the language too. The control channel reads the English `status`.
+    pub(crate) fn shown_status(&self) -> Option<String> {
+        let msg = self.fresh_status()?;
+        Some(match &self.status_message {
+            Some(m) if m.english() == msg => m.shown(),
+            _ => crate::i18n::tc("@msg", msg).to_string(),
+        })
     }
 
     /// The document count and active uid distinguish document replacement from index changes.

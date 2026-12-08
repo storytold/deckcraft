@@ -51,7 +51,7 @@ impl SlideApp {
         }
         if let Some(o) = &self.opening {
             let name = o.name();
-            self.set_status(format!("Still opening {name}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Still opening {name}", vec![("name", name.to_string())]));
             return;
         }
         #[cfg(target_arch = "wasm32")]
@@ -89,7 +89,7 @@ impl SlideApp {
         if let Some(o) = self.opening.take() {
             #[cfg(not(target_arch = "wasm32"))]
             self.opening_jobs.queue.reprioritize(|key, priority| (*key != o.key).then_some(priority));
-            self.set_status(format!("Stopped opening {}", o.name()));
+            self.set_status_message(crate::i18n::Message::Fmt("Stopped opening {name}", vec![("name", o.name().to_string())]));
         }
     }
 

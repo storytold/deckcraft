@@ -134,6 +134,25 @@ fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("Couldn't save deck.pptx")));
 }
 
+/// A failed save's message is filled in the interface language where it shows, while the control
+/// channel keeps the English text (#2110).
+#[test]
+fn a_failed_save_says_so_in_the_interface_language() {
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
+    let (mut h, _) = host_app(true);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(1);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    app.save();
+    let shown = app.shown_status();
+    let english = app.status.as_ref().map(|(m, _)| m.clone());
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    assert_eq!(shown.as_deref(), Some("deck.pptx konnte nicht gespeichert werden: the page is gone"));
+    assert_eq!(english.as_deref(), Some("Couldn't save deck.pptx: the page is gone"));
+}
+
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
 #[test]
 fn an_edited_start_presentation_stays_open() {
