@@ -340,6 +340,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let was_status = rec.status;
+    let mut keep = true;
     ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
