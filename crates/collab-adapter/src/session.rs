@@ -192,6 +192,11 @@ impl Session {
         let history = set.history.clone();
         self.journal.push(set);
         self.accepted.push(accepted);
+        // A history move advances the sequence in both the room that made it and a room that
+        // replays it, so a later undo gets an id no replayed set already used.
+        if history.is_some() {
+            self.history_seq = self.history_seq.saturating_add(1);
+        }
         if let Some(step) = step {
             self.history.record(step);
         } else if let Some(history) = history {
@@ -659,7 +664,6 @@ impl Session {
         }
         let ops = restore.iter().map(Image::to_op).collect();
         let sequence = self.history_seq;
-        self.history_seq = self.history_seq.saturating_add(1);
         let (direction, origin) = if undo { ("undo", Origin::Undo) } else { ("redo", Origin::Redo) };
         let set = ChangeSet {
             id: format!("history:{sequence}:{direction}:{}", step.id),
