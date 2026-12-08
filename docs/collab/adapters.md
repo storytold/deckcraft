@@ -120,16 +120,43 @@ On top of the second, still one crate and no wire byte:
 Run formatting and cells need no lock; they plug into the same `Session::apply` path as all other
 steps, so an authoritative room and a replica converge on the same document.
 
+## Fourth increment (2026-12-08)
+
+On top of the third, still one crate and no wire byte:
+
+- **The `Texts` contract behind the offset address.** `src/texts.rs` now keeps a replicated
+  character sequence per body: every character gets a stable id, `born` at the version that
+  inserted it and `deleted` at the version that removed it. A whole-body `TextSet`/`CellSet`
+  tombstones the old sequence and appends the new one. The offset on the wire is unchanged; the
+  session resolves it against the ids visible at the author's `base`, so the author's coordinates
+  survive concurrent edits.
+- **A deletion names characters, it does not widen a range.** The authored span is mapped to ids
+  and each named id is tombstoned; a concurrent insertion strictly inside the span is not named
+  and survives as its own visible run, so a delete is applied as several engine ranges when a
+  new character sits between the old ones. Formatting uses the same named ids, so a concurrent
+  insertion inside a formatted span is left unformatted.
+- **An insertion is placed before its base successor.** Two inserts at one caret stay in arrival
+  order, a batch keeps its sequential offsets, and a paste past the end lands at the end on every
+  replica. The effective head-relative offset is written back into the step, so the stored journal
+  replays against the head it was accepted on without a second transform.
+- **Table cells share the contract.** A cell is a body keyed by `(shape, cell)`; the same ids,
+  tombstones and runs apply, and a step on the shape's own body never touches a cell.
+
+The sequence is deterministic from the ordered journal; the mature shared `craft-crdt` backend
+plugs into the same address when it lands. This increment is that seam, not a second CRDT on the
+wire.
+
 ## The six surfaces after this increment
 
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in.
    The scope-lock table and the lock-free `crdt.*` passthrough wait for the session contract.
 2. **Presence.** Latest-wins state is in and moves no version; the host transport and the
    `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
-3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete` and
-   run formatting (`textFormat`, `cellFormat`) are in with a deterministic rebase and the
-   deleted-scope recoverable copy (guarantee 1). The CRDT `Texts` contract is the next step; until
-   it lands this address is the plug point, not a completed CRDT.
+3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete`, run
+   formatting (`textFormat`, `cellFormat`) and the `Texts` sequence behind the address are in
+   with the deleted-scope recoverable copy (guarantee 1). Concurrent inserts inside a deleted or
+   formatted span survive. The shared mature CRDT backend is the remaining step; the local
+   sequence is the seam it plugs into.
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
    inheritance stay with the engine. File identity and session identity stay separate.
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
@@ -158,6 +185,9 @@ headless against two `deckcraft-engine` replicas:
 - run formatting at an offset converges on both replicas; a span authored before a concurrent
   insert still covers the characters it named, and a span collapsed by a concurrent delete is
   `Invalid` on a live body; a formatting step based before a whole-body replace is `Stale`;
+- a concurrent insert strictly inside a deleted range survives (`"X"` remains after the named
+  `"Hello"` is tombstoned) on both replicas; a concurrent insert inside a formatted span is not
+  formatted;
 - two clients typing in one table cell both keep their text and the other cells stay untouched;
   a cell formatting step changes only its own cell's runs; a late cell insert on a deleted table
   is `Dead` with the text and the cell in `RecoveredText`.
@@ -165,9 +195,9 @@ headless against two `deckcraft-engine` replicas:
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, undo/redo, the CRDT `Texts` engine, the scope-lock table,
-the presence transport, the web host bridge and snapshots. They need the contract surface, not a
-local fork; the next increments above are the order.
+fills), charts, SmartArt, media, notes, undo/redo, the shared `craft-crdt` backend, the scope-lock
+table, the presence transport, the web host bridge and snapshots. They need the contract surface,
+not a local fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 

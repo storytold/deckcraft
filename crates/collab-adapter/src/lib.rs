@@ -10,12 +10,15 @@
 //!
 //! Two text paths share the seam: a whole-body replacement (`TextSet`, `CellSet`) and
 //! offset-addressed edits — `TextInsert`/`TextDelete`, run formatting (`TextFormat`) and the
-//! table-cell variants (`CellInsert`/`CellDelete`/`CellFormat`) — that the session rebases
-//! against its journal, so concurrent typing and formatting at one offset converge without a
-//! lock. When a structural step removed the addressed object, a refused text step carries its
-//! typed copy back to its author (RFC-0020 guarantee 1). Grouping, media, undo, presence
-//! transport and the `Texts` engine arrive with the `craft-libs` contracts; until those land this
-//! is a preliminary surface, not a pin (see `docs/collab/adapters.md`).
+//! table-cell variants (`CellInsert`/`CellDelete`/`CellFormat`). Behind the offset address the
+//! session keeps a replicated character sequence (`crate::texts::Texts`): an offset is resolved
+//! against the characters visible at the author's base, a deletion tombstones the ids it named,
+//! and an insertion is placed before its base successor. A concurrent insertion inside a deleted
+//! or formatted span therefore survives as its own run instead of being swallowed. When a
+//! structural step removed the addressed object, a refused text step carries its typed copy back
+//! to its author (RFC-0020 guarantee 1). Grouping, media, undo and presence transport arrive with
+//! the `craft-libs` contracts; the mature shared `craft-crdt` implementation plugs into the same
+//! `Texts` address (see `docs/collab/adapters.md`).
 //!
 //! A change set is applied to a copy of the presentation and kept only if every operation
 //! succeeds, so a refused set leaves the document and the version untouched.
