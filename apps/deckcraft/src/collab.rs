@@ -564,13 +564,104 @@ mod tests {
         assert_eq!(app_document(&app)["slides"].as_array().unwrap().len(), 2);
     }
 
-    /// The adapter has no operation for geometry yet: the edit must not survive locally while the
-    /// room stays behind. It is refused and the room's document comes back.
+    /// The top-level shape with `id`, as it appears in the serialised document.
+    fn shape_at(document: &serde_json::Value, shape: u64) -> Option<&serde_json::Value> {
+        document["slides"][0]["shapes"].as_array()?.iter().find(|s| s["id"].as_u64() == Some(shape))
+    }
+
+    /// A shape move is an absolute box step: both documents hold the moved shape and agree.
+    fn shape_box(document: &serde_json::Value, shape: u64) -> Option<[f64; 4]> {
+        let xfrm = &shape_at(document, shape)?["xfrm"];
+        let n = |key: &str| xfrm[key].as_f64();
+        Some([n("x")?, n("y")?, n("w")?, n("h")?])
+    }
+
+    #[test]
+    fn a_local_shape_move_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        let before = shape_box(&app_document(&app), shape).expect("the shape has a box");
+        app.run("shape.move", json!({"ids": [shape], "dx": 40.0, "dy": 10.0})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one move, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room), "the room's document is the application's");
+        let after = shape_box(&room_document(&room), shape).expect("the shape still has a box");
+        assert_eq!(after[0], before[0] + 40.0, "the box moved by the command's delta");
+        assert_eq!(after[1], before[1] + 10.0);
+    }
+
+    /// A resize reaches the room as the final box; clamped values stay identical on both sides.
+    #[test]
+    fn a_local_shape_resize_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.resize", json!({"ids": [shape], "w": 260.0})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        assert_eq!(shape_box(&room_document(&room), shape).expect("a box")[2], 260.0);
+    }
+
+    /// A solid fill travels as one value, and clearing it again keeps the documents equal.
+    #[test]
+    fn a_local_solid_fill_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("shape.fill", json!({"ids": [shape], "color": "#00A000"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        let document = room_document(&room);
+        let fill = shape_at(&document, shape).expect("the shape")["fill"].clone();
+        assert_eq!(fill["kind"], "solid", "the shape carries the solid fill: {fill}");
+
+        app.run("shape.fill", json!({"ids": [shape], "none": true})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 2);
+        assert_eq!(app_document(&app), room_document(&room), "the explicit no-fill also travels");
+    }
+
+    /// The slide canvas size is one step; masters and layouts stretch by the same command on both
+    /// replicas, so the documents agree byte for byte.
+    #[test]
+    fn a_local_slide_size_is_shared() {
+        let (mut app, mut room, _) = typing_app();
+        app.run("design.slideSize", json!({"w": 1280.0, "h": 720.0, "scale": "none"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one canvas resize, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room));
+        assert_eq!(room.session().document().expect("a document").slide_size.width, 1280.0);
+    }
+
+    /// Speaker notes are text the room carries like any other body.
+    fn notes_text(document: &serde_json::Value) -> String {
+        let body = &document["slides"][0]["notes"];
+        body["paragraphs"]
+            .as_array()
+            .map(|paragraphs| {
+                paragraphs
+                    .iter()
+                    .map(|p| p["runs"].as_array().map(|runs| runs.iter().filter_map(|r| r["text"].as_str()).collect::<String>()).unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn local_speaker_notes_are_shared() {
+        let (mut app, mut room, _) = typing_app();
+        app.run("slide.notes", json!({"index": 0, "text": "Welcome\nSay it clearly"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        assert_eq!(notes_text(&room_document(&room)), "Welcome\nSay it clearly");
+    }
+
+    /// Rotation is still outside the adapter's vocabulary: the edit must not survive locally while
+    /// the room stays behind. It is refused and the room's document comes back.
     #[test]
     fn an_edit_the_adapter_cannot_send_is_refused_and_restored() {
         let (mut app, mut room, shape) = typing_app();
         app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
-        app.run("shape.move", json!({"dx": 40.0})).unwrap();
+        app.run("shape.rotate", json!({"deg": 30.0})).unwrap();
         room.observe(&mut app);
         assert_eq!(room.version(), 0, "nothing entered the room");
         assert_eq!(app_document(&app), room_document(&room), "the local document was restored");

@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, CommitSink, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame,
-    PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session, save_session,
+    CellKey, ChangeSet, Class, CommitError, CommitSink, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry,
+    PresenceFrame, PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::{Presentation, ShapeKind, TextBody};
@@ -58,6 +58,17 @@ fn text_of(document: &Presentation, key: ShapeKey) -> String {
     let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
     let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape");
     shape.text.as_ref().map(deckcraft_model::TextBody::text).unwrap_or_default()
+}
+
+fn bounds_of(document: &Presentation, key: ShapeKey) -> [f64; 4] {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape");
+    let boxed = shape.xfrm.expect("a box").bounds();
+    [boxed.x0, boxed.y0, boxed.x1 - boxed.x0, boxed.y1 - boxed.y0]
+}
+
+fn notes_of(document: &Presentation, slide: SlideKey) -> String {
+    document.slides.iter().find(|s| s.id.0 == slide.0).expect("slide").notes.text()
 }
 
 /// The same one-slide deck, with a 2×2 table instead of a text box: the table-cell path.
@@ -1212,4 +1223,78 @@ fn the_host_bridge_dispatches_frames_and_hands_a_join_the_snapshot() {
     assert_eq!(host.session().presence().get("alice", PresenceKind::Slide), None, "presence is removed on leave");
     assert_eq!(host.session().presence().get("eve", PresenceKind::Cursor).expect("eve remains").at, 1);
     assert_eq!(text_of(host.session().document().expect("document"), shape), "BHello");
+}
+
+#[test]
+fn a_shape_box_step_converges_and_is_undone() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let step = ChangeSet::new("alice:90", 0, "alice", vec![Op::ShapeGeometry { shape, rect: [140.0, 120.0, 240.0, 90.0] }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room applies the box");
+    replica.apply_remote(step).expect("the replica applies the same box");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas reach the same document");
+    assert_eq!(bounds_of(server.document().expect("document"), shape), [140.0, 120.0, 240.0, 90.0]);
+
+    server.undo(Role::Editor.into(), "alice").expect("the box comes back from its image");
+    assert_eq!(bounds_of(server.document().expect("document"), shape), [100.0, 100.0, 200.0, 100.0]);
+    server.redo(Role::Editor.into(), "alice").expect("the move is replayed");
+    assert_eq!(bounds_of(server.document().expect("document"), shape), [140.0, 120.0, 240.0, 90.0]);
+}
+
+#[test]
+fn a_solid_fill_step_converges_and_clears() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let solid = ChangeSet::new("alice:91", 0, "alice", vec![Op::ShapeFill { shape, fill: FillValue::Solid { color: "#00A000".into() } }]);
+    server.submit(Role::Editor.into(), solid.clone()).expect("the room applies the fill");
+    replica.apply_remote(solid).expect("the replica applies the fill");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(json_of(server.document())["slides"][0]["shapes"][0]["fill"]["kind"], "solid", "the fill is solid");
+
+    let clear = ChangeSet::new("alice:92", 1, "alice", vec![Op::ShapeFill { shape, fill: FillValue::Clear }]);
+    server.submit(Role::Editor.into(), clear.clone()).expect("the room clears the fill");
+    replica.apply_remote(clear).expect("the replica clears it too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert!(json_of(server.document())["slides"][0]["shapes"][0]["fill"].is_null(), "a cleared fill leaves no explicit value");
+}
+
+#[test]
+fn a_slide_canvas_size_step_converges() {
+    let document = seed();
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let step = ChangeSet::new("alice:93", 0, "alice", vec![Op::SlideSize { width: 1280.0, height: 720.0 }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room resizes the canvas");
+    replica.apply_remote(step).expect("the replica resizes it too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "the masters stretch by the same command");
+    assert_eq!(server.document().expect("document").slide_size.width, 1280.0);
+
+    // The canvas has no exact image, so the step is a barrier rather than a wrong undo.
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("a canvas resize is not undoable");
+    assert_eq!(refused.code, RejectCode::Invalid);
+}
+
+#[test]
+fn a_notes_step_converges_and_a_late_step_is_dead() {
+    let document = seed();
+    let (slide, _) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let step = ChangeSet::new("alice:94", 0, "alice", vec![Op::Notes { slide, text: "Welcome\nSay it clearly".into() }]);
+    server.submit(Role::Editor.into(), step.clone()).expect("the room writes the notes");
+    replica.apply_remote(step).expect("the replica writes them too");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(notes_of(server.document().expect("document"), slide), "Welcome\nSay it clearly");
+
+    // A notes step on a slide a peer deleted is dead and moves nothing.
+    let remove = ChangeSet::new("bob:95", 1, "bob", vec![Op::SlideDelete { slide }]);
+    server.submit(Role::Editor.into(), remove).expect("the slide is removed");
+    let late = ChangeSet::new("alice:95", 2, "alice", vec![Op::Notes { slide, text: "too late".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the slide is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert_eq!(server.version(), 2, "a refused step moves no version");
 }

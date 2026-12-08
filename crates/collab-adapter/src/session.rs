@@ -16,7 +16,7 @@ use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, Rej
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
-use crate::ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
+use crate::ops::{CellKey, ChangeSet, FillValue, HistoryMove, Op, Origin, RunFormat};
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
@@ -604,6 +604,33 @@ impl Session {
                 self.select_slide(index)?;
                 self.call("edit.delete", json!({"ids": [id.0]}))
             }
+            // A move or a resize is one absolute box: the engine's own `shape.setBounds` clamps
+            // and keeps the rotation-centre rule, so both replicas derive the same value.
+            Op::ShapeGeometry { shape, rect } => {
+                let (index, id) = self.shape(*shape)?;
+                self.select_slide(index)?;
+                self.call("shape.setBounds", json!({"ids": [id.0], "x": rect[0], "y": rect[1], "w": rect[2], "h": rect[3]}))
+            }
+            Op::ShapeFill { shape, fill } => {
+                let (index, id) = self.shape(*shape)?;
+                self.select_slide(index)?;
+                let args = match fill {
+                    FillValue::Solid { color } => json!({"ids": [id.0], "color": color}),
+                    FillValue::None => json!({"ids": [id.0], "none": true}),
+                    FillValue::Clear => json!({"ids": [id.0], "reset": true}),
+                };
+                self.call("shape.fill", args)
+            }
+            Op::SlideSize { width, height } => {
+                // The same command, with the same `scale: none`, stretches the masters and layouts
+                // on both sides; the slides' content is left alone, so a canvas resize converges.
+                self.call("design.slideSize", json!({"w": width, "h": height, "scale": "none"}))
+            }
+            Op::Notes { slide, text } => {
+                let index = self.slide_index(*slide)?;
+                self.select_slide(index)?;
+                self.call("slide.notes", json!({"index": index, "text": text}))
+            }
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -886,6 +913,9 @@ impl Session {
                 }
             }
             Op::ShapeDelete { shape } => touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape }),
+            Op::ShapeGeometry { shape, .. } | Op::ShapeFill { shape, .. } => touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape }),
+            Op::SlideSize { .. } => touched.push(Touch::Size),
+            Op::Notes { slide, .. } => touched.push(Touch::Slide(slide.0)),
             _ => {}
         }
     }
@@ -994,6 +1024,7 @@ enum Touch {
     Slide(u32),
     Shape { slide: u32, shape: u32 },
     Body { shape: ShapeKey, cell: Option<CellKey> },
+    Size,
 }
 
 impl Touch {
@@ -1002,6 +1033,7 @@ impl Touch {
             Touch::Slide(id) => ObjectKey::Slide(id),
             Touch::Shape { slide, shape } => ObjectKey::Shape { slide, shape },
             Touch::Body { shape, cell } => ObjectKey::Body { shape, cell },
+            Touch::Size => ObjectKey::Size,
         }
     }
 }
@@ -1012,6 +1044,12 @@ impl Touch {
 fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation, after: Option<&Presentation>) -> Step {
     let keys = || touched.iter().map(|touch| touch.key()).collect::<Vec<ObjectKey>>();
     let Some(after) = after else { return Step::barrier(id.to_string(), actor.to_string(), keys()) };
+    // The canvas size has no exact image here (the command also stretches every master and layout),
+    // so a step that resizes it is a barrier: it keeps its place and an undo is refused instead of
+    // restoring a size the document never had.
+    if touched.contains(&Touch::Size) {
+        return Step::barrier(id.to_string(), actor.to_string(), keys());
+    }
     // A whole slide image already carries every shape and body on it; a whole shape image carries
     // its own body. Drop the narrower images so a restore never writes one object twice.
     let slides: HashSet<u32> = touched
@@ -1031,7 +1069,7 @@ fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation,
     let mut unique: Vec<Touch> = Vec::new();
     for touch in touched {
         let covered = match touch {
-            Touch::Slide(_) => false,
+            Touch::Slide(_) | Touch::Size => false,
             Touch::Shape { slide, .. } => slides.contains(slide),
             Touch::Body { shape, .. } => slides.contains(&shape.slide) || shapes.contains(&(shape.slide, shape.shape)),
         };
@@ -1046,6 +1084,8 @@ fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation,
             Touch::Slide(id) => Image::slide(before, *id).zip(Image::slide(after, *id)),
             Touch::Shape { slide, shape } => Image::shape(before, SlideKey(*slide), *shape).zip(Image::shape(after, SlideKey(*slide), *shape)),
             Touch::Body { shape, cell } => Image::body(before, *shape, *cell).zip(Image::body(after, *shape, *cell)),
+            // Unreachable: a `Size` touch is turned into a barrier above, before images are taken.
+            Touch::Size => None,
         };
         match pair {
             Some((before, after)) => {

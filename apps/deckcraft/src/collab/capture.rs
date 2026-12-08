@@ -8,15 +8,16 @@
 //! cannot reproduce is refused, and the caller puts the room's document back, so an edit is never
 //! shared half-way or silently kept local.
 //!
-//! The vocabulary is what the adapter models today: slides (insert, delete, move), top-level preset
-//! shapes (insert, delete), body text (insert, delete, replace) both of a shape and of a table cell,
-//! and run formatting over a character span (`TextFormat`/`CellFormat`). Geometry, fills, notes and
-//! the formatting properties outside the adapter's `RunFormat` fail the proof and are refused rather
+//! The vocabulary is what the adapter models today: slides (insert, delete, move), the slide canvas
+//! size, top-level preset shapes (insert, delete, box and solid fill), speaker notes, body text
+//! (insert, delete, replace) both of a shape and of a table cell, and run formatting over a
+//! character span (`TextFormat`/`CellFormat`). The shape properties outside those steps — rotation,
+//! flips, outlines, non-solid fills, text-body formatting — fail the proof and are refused rather
 //! than dropped.
 
 use std::collections::BTreeMap;
 
-use deckcraft_collab_adapter::{CellKey, ChangeSet, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey};
+use deckcraft_collab_adapter::{CellKey, ChangeSet, FillValue, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey};
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::text::{Caps, Strike};
 use deckcraft_model::{ColorBase, ColorRef, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
@@ -29,10 +30,14 @@ type Body = (u32, u32, Option<(u32, u32)>);
 pub(super) fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) -> Result<Vec<Op>, String> {
     let mut ops = Vec::new();
     slide_ops(edit, before, after, &mut ops)?;
+    slide_size_op(edit, before, after, &mut ops)?;
     let common = common_slides(before, after);
     shape_ops(before, after, &common, &mut ops)?;
+    geometry_ops(before, after, &common, &mut ops)?;
+    fill_ops(before, after, &common, &mut ops)?;
     text_ops(before, after, &common, &mut ops)?;
     format_ops(before, after, &common, &mut ops)?;
+    notes_ops(before, after, &common, &mut ops)?;
     Ok(ops)
 }
 
@@ -61,6 +66,10 @@ fn slide_ids(document: &Presentation) -> Vec<u32> {
 fn common_slides(before: &Presentation, after: &Presentation) -> Vec<u32> {
     let after_ids = slide_ids(after);
     slide_ids(before).into_iter().filter(|id| after_ids.contains(id)).collect()
+}
+
+fn slide_at(document: &Presentation, id: u32) -> Option<&deckcraft_model::Slide> {
+    document.slides.iter().find(|slide| slide.id.0 == id).map(|slide| slide.as_ref())
 }
 
 fn slide_ops(edit: &LocalEdit, before: &Presentation, after: &Presentation, ops: &mut Vec<Op>) -> Result<(), String> {
@@ -113,6 +122,21 @@ fn layout_name(edit: &LocalEdit, after: &Presentation, slide_id: u32) -> Result<
     Ok(layout.name.clone())
 }
 
+/// A change to the deck's canvas size. Only the `scale: none` form travels: the replica applies
+/// the same `design.slideSize` command, which stretches masters and layouts by the same ratio on
+/// both sides, while a resize that also rescales slide content is refused rather than sent wrong.
+fn slide_size_op(edit: &LocalEdit, before: &Presentation, after: &Presentation, ops: &mut Vec<Op>) -> Result<(), String> {
+    if before.slide_size == after.slide_size {
+        return Ok(());
+    }
+    let scale = edit.params.get("scale").and_then(serde_json::Value::as_str).unwrap_or("ensureFit");
+    if edit.command != "design.slideSize" || scale != "none" {
+        return Err("a slide resize that rescales the content is not expressible yet".into());
+    }
+    ops.push(Op::SlideSize { width: after.slide_size.width, height: after.slide_size.height });
+    Ok(())
+}
+
 fn shape_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
     for slide_id in common {
         let Some(old) = before.slides.iter().find(|slide| slide.id.0 == *slide_id) else { continue };
@@ -155,6 +179,58 @@ fn insert_op(slide: u32, shape: &deckcraft_model::Shape) -> Result<Op, String> {
         rect: [bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0],
         text,
     })
+}
+
+/// A move or a resize of a top-level shape, as its final box in points. Rotation and flips are not
+/// part of the box, so a command that changed them leaves the boxes equal and the proof refuses it
+/// rather than sending a box that would snap the shape back.
+fn geometry_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            let (Some(before_box), Some(after_box)) = (old_shape.xfrm, new_shape.xfrm) else { continue };
+            let (old_box, new_box) = (bounds(before_box), bounds(after_box));
+            if old_box != new_box {
+                ops.push(Op::ShapeGeometry { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), rect: new_box });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bounds(xfrm: deckcraft_model::Xfrm) -> [f64; 4] {
+    let b = xfrm.bounds();
+    [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0]
+}
+
+/// A solid fill of a top-level shape (a text box included), an explicit no-fill or a cleared fill.
+/// A gradient, pattern or picture fill has no step and fails the translation, so the edit is
+/// refused and the room's document is restored instead of a fill silently dropped.
+fn fill_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            if old_shape.fill == new_shape.fill {
+                continue;
+            }
+            let fill = fill_value(&new_shape.fill)?;
+            ops.push(Op::ShapeFill { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), fill });
+        }
+    }
+    Ok(())
+}
+
+/// The final `Option<Fill>` as the adapter's fill value: an explicit solid colour, an explicit
+/// no-fill (`a:noFill`) or a cleared (inherited) fill. Anything else is not expressible.
+fn fill_value(fill: &Option<Fill>) -> Result<FillValue, String> {
+    match fill {
+        None => Ok(FillValue::Clear),
+        Some(Fill::None) => Ok(FillValue::None),
+        Some(Fill::Solid { color }) => Ok(FillValue::Solid { color: color_string(color)? }),
+        _ => Err("the shape fill is not a solid colour the adapter can send".into()),
+    }
 }
 
 /// The text bodies of top-level shapes and table cells, by address, as plain text with `\n`
@@ -333,6 +409,19 @@ fn format_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: 
             let Some(new_par) = new_body.paragraphs.get(pi) else { break };
             paragraph_format_ops(start, old_par, new_par, shape, cell, ops)?;
             start = start.saturating_add(u32::try_from(old_par.char_len() + 1).unwrap_or(u32::MAX));
+        }
+    }
+    Ok(())
+}
+
+/// A speaker-notes text change. Formatting-only notes changes are not modelled: the text is equal,
+/// nothing is emitted, and the proof refuses the edit instead of keeping it local.
+fn notes_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        let (old_text, new_text) = (old.notes.text(), new.notes.text());
+        if old_text != new_text {
+            ops.push(Op::Notes { slide: SlideKey(*slide_id), text: new_text });
         }
     }
     Ok(())

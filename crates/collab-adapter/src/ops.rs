@@ -119,6 +119,22 @@ impl RunFormat {
     }
 }
 
+/// The final fill of a shape, in the adapter's vocabulary. Only a plain solid colour travels; an
+/// explicit `noFill` (`None`) and an inherited/cleared fill (`Clear`) are kept distinct because the
+/// model keeps them apart, and a gradient, pattern or picture fill has no step here and is refused
+/// by the capture rather than dropped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FillValue {
+    Solid {
+        color: String,
+    },
+    /// `a:noFill`: the shape paints nothing.
+    None,
+    /// No explicit fill: the shape inherits a style fill again (the engine's `reset`).
+    Clear,
+}
+
 /// One operation. The payload is the final model value, not a derived one: group frames, routes
 /// and autofit stay with the engine on each replica.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -147,6 +163,32 @@ pub enum Op {
     },
     ShapeDelete {
         shape: ShapeKey,
+    },
+    /// The box of one top-level shape in points, `[x, y, w, h]`. A move and a resize are one step;
+    /// the replica applies the engine's `shape.setBounds`, so clamping and the rotation-centre rule
+    /// stay in the engine on both sides. Rotation and flips are a different step and are not here.
+    ShapeGeometry {
+        shape: ShapeKey,
+        rect: [f64; 4],
+    },
+    /// A shape's solid fill, an explicit `noFill` or a cleared (inherited) fill. See [`FillValue`].
+    ShapeFill {
+        shape: ShapeKey,
+        fill: FillValue,
+    },
+    /// The slide canvas size in points (the deck's own page). The replica applies the engine's
+    /// `design.slideSize` with `scale: "none"`; the masters and layouts stretch to the new size on
+    /// both sides by the same command. A resize that also rescales slide content is not modelled.
+    SlideSize {
+        width: f64,
+        height: f64,
+    },
+    /// A slide's speaker notes as plain text with `\n` between paragraphs. The engine keeps the
+    /// formatting of paragraphs that were not retyped; the proof refuses a notes change that does
+    /// not round-trip, so a formatting-only edit is neither shared nor dropped silently.
+    Notes {
+        slide: SlideKey,
+        text: String,
     },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
@@ -246,6 +288,10 @@ impl Op {
             | Op::CellInsert { .. }
             | Op::CellDelete { .. }
             | Op::CellFormat { .. }
+            | Op::ShapeGeometry { .. }
+            | Op::ShapeFill { .. }
+            | Op::SlideSize { .. }
+            | Op::Notes { .. }
             | Op::SlideRestore { .. }
             | Op::ShapeRestore { .. }
             | Op::BodyRestore { .. } => Class::Command,
@@ -265,6 +311,8 @@ impl Op {
             Op::SlideInsert { .. } => Scope::presentation(),
             Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
             Op::ShapeDelete { shape }
+            | Op::ShapeGeometry { shape, .. }
+            | Op::ShapeFill { shape, .. }
             | Op::TextSet { shape, .. }
             | Op::TextInsert { shape, .. }
             | Op::TextDelete { shape, .. }
@@ -273,6 +321,8 @@ impl Op {
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }
             | Op::CellFormat { shape, .. } => Scope::shape(*shape),
+            Op::SlideSize { .. } => Scope::presentation(),
+            Op::Notes { slide, .. } => Scope::slide(*slide),
             Op::SlideRestore { .. } => Scope::presentation(),
             Op::ShapeRestore { slide, .. } => Scope::slide(*slide),
             Op::BodyRestore { shape, .. } => Scope::shape(*shape),
