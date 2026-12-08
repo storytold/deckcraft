@@ -659,7 +659,7 @@ fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
         use std::fmt::Write as _;
         match time {
             Some(ms) => {
-                let _ = write!(body, "<dc:s t=\"{}\"/>", ms.min(3_600_000));
+                let _ = write!(body, "<dc:s t=\"{}\"/>", (*ms).min(3_600_000));
             }
             None => body.push_str("<dc:s/>"),
         }
