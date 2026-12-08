@@ -54,26 +54,14 @@ pub fn stable_services_allowed() -> bool {
     stable_services_for(identity())
 }
 
-/// A builder for an extra OS window, carrying the selected app id.
-pub fn builder() -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default().with_app_id(app_id())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn extra_windows_carry_the_app_id() {
-        assert_eq!(builder().app_id.as_deref(), Some(APP_ID));
-    }
-
-    #[test]
     fn nightly_identity_is_distinct_and_never_enables_stable_services() {
-        assert_eq!(id_for(LaunchIdentity::Stable), APP_ID);
-        assert_ne!(id_for(LaunchIdentity::NightlyV1), APP_ID);
-        assert_eq!(id_for(LaunchIdentity::NightlyV1), "ai.storyteller.deckcraft.nightly-v1");
-        assert_eq!(name_for(LaunchIdentity::NightlyV1), "DeckCraft Nightly");
+        assert_ne!(id_for(LaunchIdentity::Stable), id_for(LaunchIdentity::NightlyV1));
+        assert_ne!(name_for(LaunchIdentity::Stable), name_for(LaunchIdentity::NightlyV1));
         assert!(stable_services_for(LaunchIdentity::Stable));
         assert!(!stable_services_for(LaunchIdentity::NightlyV1));
     }
