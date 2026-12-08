@@ -260,3 +260,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** ~601 changed lines (crate, tests, `adapters.md`), within 1 500; `.github/workflows`
   untouched. **Next:** lock-free `crdt.*` passthrough, waiting for the shared contract.
 
+
+## 2026-12-08 — the participants panel and remote carets (accessibility)
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `6844cd2e`, this
+  docs commit is the head); PR #2791 stays `MERGEABLE` with 0 unresolved threads. Gate
+  `gate/accessibility-panel` (`b56dc3c4`, the head rebased onto `fork/main dcc39cb3`); run
+  **`48043769807`** — RESULT (font-pin plus fmt, pdf-deps, clippy, test, doctest, assets, layers,
+  wasm).
+- **What landed.** `crates/ui-egui/src/presence.rs` is the presentation half of the adapter's
+  presence: a host-built `PresenceView` — `LinkState` and version, the write gate, the local
+  actor, a row per peer (name, role, colour, 1-based slide, focus) and `RemoteMark`s (a selected
+  shape's corners and the text caret, slide coordinates). `presence::show` renders the
+  `participants` task-pane contents; `presence::paint(painter, view, to_screen)` draws each peer's
+  frame, caret and name label over the slide. The module depends only on `egui` and
+  `deckcraft-geom`, not on the adapter; the host wires it when the adapter is wired, so
+  single-user mode is unchanged.
+- **Accessibility.** The list is `Role::List` of `Role::ListItem`; every row's accessible name is
+  the participant, role, slide and focus, and the local user is marked "(you)". Rows take Tab
+  focus; Enter or Space returns a `FocusRequest` for the host to show that peer's slide. A viewer
+  sees the view-only note. `presence_tests.rs` is the kittest contract for the list, roles/names/
+  focus, keyboard activation, the painted frame/caret/label and the off state.
+- **Budget.** ~436 changed lines (UI module, tests, `adapters.md`), within 1 500; the only edit to
+  an existing file is the two-line module registration in `lib.rs`; `.github/workflows` untouched.
+  **Next:** the lock-free `crdt.*` passthrough, waiting for the shared contract (`craft-libs#3235`);
+  the presence projection is what the shared `PresenceBar` will replace.
