@@ -1,0 +1,220 @@
+//! Per-actor undo and redo over the ordered journal (RFC-0020, ADR-style per-user history).
+//!
+//! Undo is not a rollback: it is a new ordered change set that puts the **before** image of the
+//! objects one actor's step touched back, sent with `base = head` and applied through the same
+//! [`crate::Session::apply`] path as any other set. What is remembered per step is the exact
+//! before and after image of every object it touched:
+//!
+//! - the before image becomes the restoring operations ([`Image::to_op`]);
+//! - the after image is the expectation: if an object no longer holds it, someone else changed
+//!   that object and the undo is refused with [`crate::RejectCode::UndoConflict`] instead of
+//!   overwriting their edit. This is the "refuse on a crossing edit" rule of the per-user undo.
+//!
+//! A step that touches an object this adapter cannot image exactly (a shape nested in a group for
+//! a structural restore) is recorded as a **barrier**: it keeps its place in the history so an
+//! older step is never undone across it, but asking to undo it answers `Invalid`.
+//!
+//! The history is rebuilt from the ordered journal: an edit records a step from the before/after
+//! images of the objects it touched, and an undo or redo set names the step it moves, so a room
+//! that replays the journal reaches the same stacks. A replica that joins without the earlier
+//! edits still applies the restores and keeps no stack, which is enough for convergence.
+
+use std::collections::{HashMap, HashSet};
+
+use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, Slide, TextBody, find_shape};
+
+use crate::contract::Reject;
+use crate::keys::{ShapeKey, SlideKey};
+use crate::ops::{CellKey, Op};
+
+/// What one step touched, for redo invalidation. A body is keyed by its shape **and** cell so a
+/// peer editing another cell of the same table does not discard the branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ObjectKey {
+    Slide(u32),
+    Shape { slide: u32, shape: u32 },
+    Body { shape: ShapeKey, cell: Option<CellKey> },
+}
+
+/// The exact value of one object at one side of a step. `None` is a real state: a slide or shape
+/// that did not exist, or a shape whose text body had not been materialised yet.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Image {
+    Slide { id: u32, index: usize, value: Option<Box<Slide>> },
+    Shape { slide: SlideKey, shape: u32, index: usize, value: Option<Box<Shape>> },
+    Body { shape: ShapeKey, cell: Option<CellKey>, body: Option<TextBody> },
+}
+
+impl Image {
+    /// The image of one slide, present or absent. `None` only when the presentation has no such
+    /// slide **and** the caller needed it to be there; absence is an image of its own.
+    pub(crate) fn slide(document: &Presentation, id: u32) -> Option<Image> {
+        let index = document.slides.iter().position(|slide| slide.id.0 == id);
+        Some(Image::Slide { id, index: index.unwrap_or(0), value: index.map(|index| Box::new((*document.slides[index]).clone())) })
+    }
+
+    /// The image of one **top-level** shape. A shape nested in a group cannot be put back by a
+    /// top-level restore, so its image is refused (`None`) and the step becomes a barrier.
+    pub(crate) fn shape(document: &Presentation, slide: SlideKey, shape: u32) -> Option<Image> {
+        let page = find_slide(document, slide.0)?;
+        let index = page.shapes.iter().position(|candidate| candidate.id.0 == shape);
+        if index.is_none() && find_shape(&page.shapes, ShapeId(shape)).is_some() {
+            return None;
+        }
+        Some(Image::Shape { slide, shape, index: index.unwrap_or(0), value: index.map(|index| Box::new(page.shapes[index].clone())) })
+    }
+
+    /// The image of one text body: a shape's own body (`None`: no body yet) or one table cell's.
+    pub(crate) fn body(document: &Presentation, shape: ShapeKey, cell: Option<CellKey>) -> Option<Image> {
+        let page = find_slide(document, shape.slide)?;
+        let target = find_shape(&page.shapes, shape.shape_id())?;
+        let body = match (cell, &target.kind) {
+            (Some(cell), ShapeKind::Table(table)) => Some(table.cell(cell.row as usize, cell.col as usize)?.text.clone()),
+            (Some(_), _) => return None,
+            (None, ShapeKind::Shape | ShapeKind::Connector { .. }) => target.text.clone(),
+            (None, _) => return None,
+        };
+        Some(Image::Body { shape, cell, body })
+    }
+
+    pub(crate) fn key(&self) -> ObjectKey {
+        match self {
+            Image::Slide { id, .. } => ObjectKey::Slide(*id),
+            Image::Shape { slide, shape, .. } => ObjectKey::Shape { slide: slide.0, shape: *shape },
+            Image::Body { shape, cell, .. } => ObjectKey::Body { shape: *shape, cell: *cell },
+        }
+    }
+
+    /// Whether the document still holds exactly this image. A step's after image is the
+    /// expectation an undo must meet; the before image is the expectation a redo must meet.
+    pub(crate) fn matches(&self, document: &Presentation) -> bool {
+        match self {
+            Image::Slide { id, .. } => Image::slide(document, *id).as_ref() == Some(self),
+            Image::Shape { slide, shape, .. } => Image::shape(document, *slide, *shape).as_ref() == Some(self),
+            Image::Body { shape, cell, .. } => Image::body(document, *shape, *cell).as_ref() == Some(self),
+        }
+    }
+
+    /// The operation that puts this value back. A restore carries the whole model value, so an
+    /// undo of any edit — text, formatting or a structural delete — is exact.
+    pub(crate) fn to_op(&self) -> Op {
+        match self {
+            Image::Slide { id, index, value } => Op::SlideRestore { id: *id, index: *index, value: value.clone() },
+            Image::Shape { slide, shape, index, value } => Op::ShapeRestore { slide: *slide, shape: *shape, index: *index, value: value.clone() },
+            Image::Body { shape, cell, body } => Op::BodyRestore { shape: *shape, cell: *cell, body: body.clone() },
+        }
+    }
+}
+
+/// One accepted [`crate::ChangeSet`] as the actor's history sees it.
+#[derive(Clone, Debug)]
+pub(crate) struct Step {
+    /// The journal id of the edit; the undo and redo ids are derived from it.
+    pub id: String,
+    pub actor: String,
+    pub keys: Vec<ObjectKey>,
+    /// `None` on both sides: a barrier (an edit this adapter cannot image exactly).
+    pub before: Option<Vec<Image>>,
+    pub after: Option<Vec<Image>>,
+}
+
+impl Step {
+    pub(crate) fn barrier(id: String, actor: String, keys: Vec<ObjectKey>) -> Self {
+        Step { id, actor, keys, before: None, after: None }
+    }
+
+    pub(crate) fn reversible(&self) -> bool {
+        self.before.is_some() && self.after.is_some()
+    }
+}
+
+#[derive(Default)]
+struct ActorHistory {
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+}
+
+/// Every actor's undo and redo stack. One participant's stack never holds another's step, so an
+/// undo only ever reverses the caller's own edit.
+#[derive(Default)]
+pub(crate) struct Histories {
+    actors: HashMap<String, ActorHistory>,
+}
+
+impl Histories {
+    /// Record an accepted edit. A new edit from an actor discards that actor's redo branch; any
+    /// edit discards every other actor's redo entries that touch one of its objects, because
+    /// replaying them would overwrite the edit that just landed.
+    pub(crate) fn record(&mut self, step: Step) {
+        let keys: HashSet<ObjectKey> = step.keys.iter().copied().collect();
+        for (actor, history) in &mut self.actors {
+            if *actor == step.actor {
+                history.redo.clear();
+            } else {
+                history.redo.retain(|redo| !redo.keys.iter().any(|key| keys.contains(key)));
+            }
+        }
+        self.actors.entry(step.actor.clone()).or_default().undo.push(step);
+    }
+
+    /// The step a call to `undo` would take back, without moving the history.
+    pub(crate) fn peek_undo(&self, actor: &str) -> Result<Step, Reject> {
+        self.actors.get(actor).and_then(|history| history.undo.last()).cloned().ok_or_else(|| Reject::invalid("this actor has nothing to undo"))
+    }
+
+    pub(crate) fn peek_redo(&self, actor: &str) -> Result<Step, Reject> {
+        self.actors.get(actor).and_then(|history| history.redo.last()).cloned().ok_or_else(|| Reject::invalid("this actor has nothing to redo"))
+    }
+
+    /// Move the top of `undo` to `redo` after the restoring set was accepted. Another actor's
+    /// redo entries on the restored objects are discarded: the document they expected is gone.
+    pub(crate) fn commit_undo(&mut self, actor: &str) {
+        let Some(step) = self.actors.get_mut(actor).and_then(|history| history.undo.pop()) else { return };
+        self.invalidate_others(actor, &step);
+        self.actors.entry(actor.to_string()).or_default().redo.push(step);
+    }
+
+    /// Move the top of `redo` back to `undo` after the replaying set was accepted.
+    pub(crate) fn commit_redo(&mut self, actor: &str) {
+        let Some(step) = self.actors.get_mut(actor).and_then(|history| history.redo.pop()) else { return };
+        self.invalidate_others(actor, &step);
+        self.actors.entry(actor.to_string()).or_default().undo.push(step);
+    }
+
+    fn invalidate_others(&mut self, actor: &str, step: &Step) {
+        let keys: HashSet<ObjectKey> = step.keys.iter().copied().collect();
+        for (other, history) in &mut self.actors {
+            if other != actor {
+                history.redo.retain(|redo| !redo.keys.iter().any(|key| keys.contains(key)));
+            }
+        }
+    }
+}
+
+fn find_slide<'a>(document: &'a Presentation, id: u32) -> Option<&'a Slide> {
+    document.slides.iter().find(|slide| slide.id.0 == id).map(|slide| slide.as_ref())
+}
+
+/// The refusal an undo or redo reports when a peer changed a touched object after the step.
+pub(crate) fn crossing_edit() -> Reject {
+    Reject::undo_conflict("another participant changed this object after the step; undo would overwrite it")
+}
+
+/// A quick check that a restore operation cannot smuggle an unbounded document in: the model
+/// types are deserialised by serde before this runs, so the bound is on the value we would write.
+pub(crate) fn check_restore(op: &Op) -> Result<(), Reject> {
+    const MAX_SHAPES: usize = 4096;
+    const MAX_PARAGRAPHS: usize = 4096;
+    const MAX_RUNS: usize = 16_384;
+    let too_big = match op {
+        Op::SlideRestore { value, .. } => value.as_ref().is_some_and(|slide| slide.shapes.len() > MAX_SHAPES),
+        Op::ShapeRestore { value, .. } => {
+            value.as_ref().is_some_and(|shape| matches!(&shape.kind, ShapeKind::Group { children, .. } if children.len() > MAX_SHAPES))
+        }
+        Op::BodyRestore { body, .. } => body.as_ref().is_some_and(|body| {
+            body.paragraphs.len() > MAX_PARAGRAPHS || body.paragraphs.iter().map(|paragraph| paragraph.runs.len()).sum::<usize>() > MAX_RUNS
+        }),
+        _ => false,
+    };
+    if too_big { Err(Reject::invalid("the restore value is larger than a document can hold")) } else { Ok(()) }
+}

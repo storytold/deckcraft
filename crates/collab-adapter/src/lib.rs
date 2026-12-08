@@ -16,9 +16,10 @@
 //! and an insertion is placed before its base successor. A concurrent insertion inside a deleted
 //! or formatted span therefore survives as its own run instead of being swallowed. When a
 //! structural step removed the addressed object, a refused text step carries its typed copy back
-//! to its author (RFC-0020 guarantee 1). Grouping, media, undo and presence transport arrive with
-//! the `craft-libs` contracts; the mature shared `craft-crdt` implementation plugs into the same
-//! `Texts` address (see `docs/collab/adapters.md`).
+//! to its author (RFC-0020 guarantee 1). Grouping, media and presence transport arrive with the
+//! `craft-libs` contracts; per-actor undo and redo are here as journal moves that restore the
+//! exact before/after image of the objects a step touched. The mature shared `craft-crdt`
+//! implementation plugs into the same `Texts` address (see `docs/collab/adapters.md`).
 //!
 //! A change set is applied to a copy of the presentation and kept only if every operation
 //! succeeds, so a refused set leaves the document and the version untouched.
@@ -27,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 mod contract;
+mod history;
 mod keys;
 mod ops;
 mod presence;
@@ -35,6 +37,6 @@ mod texts;
 
 pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
 pub use keys::{ShapeKey, SlideKey};
-pub use ops::{CellKey, ChangeSet, Op, Origin, RunFormat};
+pub use ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
 pub use presence::{Presence, PresenceEntry, PresenceKind};
 pub use session::{Applied, Session};

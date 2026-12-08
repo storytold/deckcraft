@@ -113,6 +113,9 @@ pub enum RejectCode {
     Stale,
     Invalid,
     Dead,
+    /// Undo would overwrite a later edit by someone else: the object no longer holds what the
+    /// actor's step left, so the step is refused instead of taking their change back.
+    UndoConflict,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +160,12 @@ impl Reject {
     /// The addressed object is gone for good; a retry cannot help.
     pub fn dead(message: impl Into<String>) -> Self {
         Reject { code: RejectCode::Dead, message: message.into(), retryable: false, hint: None, recovered: None }
+    }
+
+    /// Undo met a later change on the same object by another participant (RFC-0020, per-user
+    /// undo): the undo is refused and their edit stays.
+    pub fn undo_conflict(message: impl Into<String>) -> Self {
+        Reject { code: RejectCode::UndoConflict, message: message.into(), retryable: false, hint: None, recovered: None }
     }
 
     /// Carry the typed text back to its author (guarantee 1).
