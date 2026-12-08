@@ -409,15 +409,15 @@ fn a_concurrent_insert_inside_a_deleted_range_converges() {
     server.submit(Role::Editor.into(), insert.clone()).expect("an insert lands");
     replica.apply_remote(insert).expect("the replica applies it");
 
-    // A version-0 deletion of the seeded span [0, 5) widens to include alice's concurrent insert.
-    // Preserving it requires the CRDT `Texts` contract; until then every replica must at least
-    // agree on the result.
+    // A version-0 deletion of the seeded span [0, 5) names the five original characters. Alice's
+    // concurrent X is not one of them, so the `Texts` sequence tombstones the named ones and lets
+    // X stand as its own visible run between them.
     let delete = ChangeSet::new("bob:25", 0, "bob", vec![Op::TextDelete { shape, from: 0, to: 5 }]);
-    server.submit(Role::Editor.into(), delete.clone()).expect("the delete is rebased");
-    replica.apply_remote(delete).expect("the replica rebases it identically");
+    server.submit(Role::Editor.into(), delete.clone()).expect("the delete is resolved through the sequence");
+    replica.apply_remote(delete).expect("the replica resolves it identically");
 
     assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas converge");
-    assert!(text_of(server.document().expect("document"), shape).is_empty(), "the documented transform removes the whole authored span");
+    assert_eq!(text_of(server.document().expect("document"), shape), "X", "the concurrent insert survives the deleted range");
 }
 
 #[test]
@@ -579,6 +579,41 @@ fn a_format_span_rebases_past_a_concurrent_insert() {
     let italic: String =
         body.paragraphs.iter().flat_map(|p| p.runs.iter()).filter(|r| r.props.italic == Some(true)).map(|r| r.text.as_str()).collect();
     assert_eq!(italic, "Hello", "the old five characters are formatted, the new one is not");
+}
+
+#[test]
+fn a_concurrent_insert_inside_a_format_span_is_not_formatted() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    // Alice types X in the middle of the seeded "Hello" (between e and l).
+    let insert = ChangeSet::new("alice:34", 0, "alice", vec![Op::TextInsert { shape, at: 2, text: "X".into() }]);
+    server.submit(Role::Editor.into(), insert.clone()).expect("alice types");
+    replica.apply_remote(insert).expect("the replica applies it");
+
+    // Bob authored [0, 5) before X, so the span names the five seeded characters, not the new one.
+    let format = ChangeSet::new(
+        "bob:34",
+        0,
+        "bob",
+        vec![Op::TextFormat { shape, from: 0, to: 5, format: RunFormat { italic: Some(true), ..Default::default() } }],
+    );
+    server.submit(Role::Editor.into(), format.clone()).expect("the span formats its own characters");
+    replica.apply_remote(format).expect("the replica resolves it identically");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, shape), "HeXllo");
+    let italic: String = body_of(document, shape, None)
+        .paragraphs
+        .iter()
+        .flat_map(|p| p.runs.iter())
+        .filter(|r| r.props.italic == Some(true))
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(italic, "Hello", "the seeded characters are formatted, the concurrent X is not");
 }
 
 #[test]

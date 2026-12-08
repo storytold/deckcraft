@@ -5,7 +5,7 @@
 //! [`RoleGate`]) and on a replica ([`Session::apply_remote`]); both run [`Session::apply`], so the
 //! convergence of two replicas is a property of the code, not of the transport.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use deckcraft_engine::{Session as Engine, Target};
@@ -16,6 +16,7 @@ use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, Rej
 use crate::keys::{ShapeKey, SlideKey};
 use crate::ops::{CellKey, ChangeSet, Op, RunFormat};
 use crate::presence::Presence;
+use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
 
 /// What the caller learns after a set was accepted. `replayed` means the `id` was already in the
 /// journal and the document was not touched.
@@ -35,6 +36,9 @@ pub struct Session {
     /// not enough to rebase a text offset: the transform needs the operations that arrived after
     /// the author's base, in room order.
     accepted: Vec<u64>,
+    /// The replicated character sequence behind every offset-addressed text step. Seeded from the
+    /// opened document at version 0 and advanced in the same order as the journal.
+    texts: HashMap<BodyKey, Texts>,
     presence: Presence,
     commit: Commit,
 }
@@ -56,12 +60,19 @@ impl Session {
         engine.prefs.autocorrect = false;
         engine.prefs.smart_quotes = false;
         engine.prefs.ac_lists = false;
+        // Every body is born at version 0: the document the caller opens is the base the first
+        // change set is authored against, so an offset resolves against exactly these characters.
+        let texts = {
+            let document = engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
+            seed_document(&document)
+        };
         Ok(Self {
             engine,
             version: 0,
             applied: HashSet::new(),
             journal: Vec::new(),
             accepted: Vec::new(),
+            texts,
             presence: Presence::default(),
             commit: Commit::default(),
         })
@@ -134,16 +145,17 @@ impl Session {
                 self.version,
             ));
         }
-        let mut set = set;
-        self.rebase_text(&mut set)?;
-        // The journal stores the set as it was applied, not as it was authored: a rebased
-        // offset now sits on the head, so replaying the journal cannot move it a second time.
-        set.version = self.version;
-        // `run` clamps each text offset against the body as it stands after the earlier
-        // operations of the same set and writes the effective offset back into the set, so the
-        // journal records the position the text really landed at.
-        self.run(&mut set)?;
+        let base = set.version;
         let accepted = self.version.saturating_add(1);
+        let journal_version = self.version;
+        let mut set = set;
+        // `run` resolves every offset against the author's base while the engine and the `Texts`
+        // sequence advance at the head. It writes the effective, head-relative offsets back into
+        // the operations, so the journal replays a set that already sits on its accepted head.
+        self.run(&mut set, base, accepted)?;
+        // The stored base is the head the set was applied on, so a structural step passes the
+        // staleness check when the journal is replayed in order.
+        set.version = journal_version;
         self.version = accepted;
         self.applied.insert(set.id.clone());
         self.journal.push(set);
@@ -151,103 +163,270 @@ impl Session {
         Ok(Applied { version: self.version, replayed: false })
     }
 
-    /// Move offset-addressed text operations past everything that arrived after their base.
+    /// All operations or none: the document and the replicated sequence are restored if a later
+    /// operation fails, so a refused set cannot leave half a slide insert or a tombstone behind.
     ///
-    /// Only the journal tail matters: an entry accepted at or before the author's base is already
-    /// part of that base. Insertions at or before an offset push it right, a deletion before it
-    /// pulls it left, and a point inside a removed range collapses to the range's start, so two
-    /// people typing in one body both keep their text (RFC §4.4). A formatting span moves with
-    /// the characters it names, and a formatting step moves no offsets of its own. A whole-body
-    /// replacement makes every older offset meaningless; such a step is refused as `Stale` and the
-    /// author resyncs instead of writing in the wrong place.
-    fn rebase_text(&self, set: &mut ChangeSet) -> Result<(), Reject> {
-        if set.version >= self.version || !has_offset_ops(set) {
-            return Ok(());
-        }
-        for (earlier, accepted) in self.journal.iter().zip(&self.accepted) {
-            if *accepted <= set.version {
-                continue;
-            }
-            self.rebase_against(set, earlier)?;
-        }
-        Ok(())
-    }
-
-    /// Rebase `set`'s offset operations past one accepted entry.
-    fn rebase_against(&self, set: &mut ChangeSet, earlier: &ChangeSet) -> Result<(), Reject> {
-        for index in 0..set.ops.len() {
-            let Some((shape, cell)) = set.ops[index].text_body_key() else { continue };
-            // Earlier same-body operations in this very set already stand between the author's
-            // base and this offset. The concurrent step below is in base coordinates, so move it
-            // through that prefix first; otherwise a later batch offset is compared against an
-            // insert that has not been shifted yet.
-            let prefix = same_body_prefix(&set.ops, index, shape, cell);
-            let Some((mut from, mut to)) = set.ops[index].offsets() else { continue };
-            for prior in &earlier.ops {
-                if prior.text_body_key() != Some((shape, cell)) {
-                    continue;
-                }
-                if matches!(prior, Op::TextSet { .. } | Op::CellSet { .. }) {
-                    // A removed target is a tombstone, not a stale base: leave the step for
-                    // `run`, which refuses it as `Dead` and hands the typed text back
-                    // (guarantee 1). Only a live body is a `Stale` base.
-                    if self.body_reachable(shape, cell) {
-                        return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
-                    }
-                    continue;
-                }
-                let Some(effective) = crate::texts::rebase_prior(prior, &prefix) else { continue };
-                crate::texts::shift(&mut from, &effective);
-                crate::texts::shift(&mut to, &effective);
-            }
-            set.ops[index].set_offsets(from, to);
-            // A span collapsed by the rebase is `Invalid` on a live body, but a target that was
-            // deleted is a tombstone: leave it for `run`, which refuses it as `Dead`.
-            if set.ops[index].is_span() && to <= from && self.body_reachable(shape, cell) {
-                return Err(Reject::invalid("the addressed text was already changed"));
-            }
-        }
-        Ok(())
-    }
-
-    /// Clamp a text operation to the body as it stands now — after the set's earlier operations —
-    /// and write the effective span back. The engine clamps a past-the-end offset when the step
-    /// runs; keeping the authored value would compare a later caret against a position that
-    /// nothing ever occupied, and a whole-set prepass would clamp a later batch offset against the
-    /// body before the earlier insert landed.
-    fn clamp_text_op(&self, op: &mut Op) {
-        let Some((shape, cell)) = op.text_body_key() else { return };
-        let Some((from, to)) = op.offsets() else { return };
-        let Ok((index, id)) = self.shape(shape) else { return };
-        let Ok(body) = self.body(index, id, cell) else { return };
-        let len = u32::try_from(body.char_len()).unwrap_or(u32::MAX);
-        op.set_offsets(from.min(len), to.min(len));
-    }
-
-    /// All operations or none: the document is restored if a later operation fails, so a refused
-    /// set cannot leave half a slide insert behind.
-    fn run(&mut self, set: &mut ChangeSet) -> Result<(), Reject> {
+    /// An offset operation is resolved against the ids visible at `base`, i.e. the characters its
+    /// author saw, while the engine writes at the head. The effective head-relative offset is
+    /// written back into the step, so the stored journal replays against the head it was accepted
+    /// on without a second transform.
+    fn run(&mut self, set: &mut ChangeSet, base: u64, accepted: u64) -> Result<(), Reject> {
         let before = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
-        for op in set.ops.iter_mut() {
-            // Clamp against the sequential body and journal the effective offset: the offset of a
-            // later operation is expressed after the earlier ones have landed.
-            self.clamp_text_op(op);
-            if let Err(mut reject) = self.run_op(op) {
-                // Guarantee 1: when the target was removed, the typed text comes back to its
-                // author as a copy instead of being dropped with the refused step. Nothing is
-                // written: the document is restored below and the set never enters the journal.
-                if reject.code == RejectCode::Dead
-                    && let Some(copy) = recoverable_text(op)
-                {
-                    reject = reject.with_recovered(copy);
+        let before_texts = self.texts.clone();
+        let authored = set.ops.clone();
+        let mut journaled: Vec<Op> = Vec::with_capacity(authored.len());
+        let mut drafts: HashMap<BodyKey, Draft> = HashMap::new();
+        let mut created: HashSet<BodyKey> = HashSet::new();
+        for op in &authored {
+            let outcome = match op.text_body_key() {
+                Some((shape, cell)) => {
+                    let key = (shape, cell);
+                    match self.ensure_text_target(shape, cell, op.offsets().is_some(), key, base) {
+                        Ok(()) => {
+                            if let std::collections::hash_map::Entry::Vacant(entry) = drafts.entry(key) {
+                                let visible = if created.contains(&key) {
+                                    self.texts.get(&key).map(|texts| texts.visible_at(accepted)).unwrap_or_default()
+                                } else {
+                                    self.texts.get(&key).map(|texts| texts.visible_at(base)).unwrap_or_default()
+                                };
+                                entry.insert(Draft::from_visible(visible));
+                            }
+                            match drafts.get_mut(&key) {
+                                Some(draft) => self.apply_text(op, draft, accepted).map(|ops| journaled.extend(ops)),
+                                None => Err(Reject::invalid("the text body is unknown")),
+                            }
+                        }
+                        Err(reject) => Err(reject),
+                    }
                 }
-                if let Ok(state) = self.engine.doc_mut() {
-                    state.doc = before;
+                None => {
+                    let result = self.run_op(op);
+                    if result.is_ok() {
+                        // A body a structural step just created is born at this version; a later
+                        // text step in the same set must see it, so its draft starts from it.
+                        for key in self.register_new_bodies(accepted) {
+                            created.insert(key);
+                            drafts.remove(&key);
+                        }
+                        journaled.push(op.clone());
+                    }
+                    result
                 }
-                return Err(reject);
+            };
+            if let Err(reject) = outcome {
+                return self.fail(reject, op, before, before_texts);
             }
         }
+        set.ops = journaled;
         Ok(())
+    }
+
+    /// Restore both the document and the sequence, then apply guarantee 1 to the refused step.
+    fn fail(&mut self, mut reject: Reject, op: &Op, before: Arc<Presentation>, before_texts: HashMap<BodyKey, Texts>) -> Result<(), Reject> {
+        if reject.code == RejectCode::Dead
+            && let Some(copy) = recoverable_text(op)
+        {
+            reject = reject.with_recovered(copy);
+        }
+        if let Ok(state) = self.engine.doc_mut() {
+            state.doc = before;
+        }
+        self.texts = before_texts;
+        Err(reject)
+    }
+
+    /// The target must still exist. An offset authored before a whole-body replace is `Stale`; a
+    /// removed target is left for `fail` (`Dead` with the typed copy).
+    fn ensure_text_target(&self, shape: ShapeKey, cell: Option<CellKey>, offset_addressed: bool, key: BodyKey, base: u64) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.body(index, id, cell)?;
+        if offset_addressed && self.replaced_after(key, base) {
+            return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
+        }
+        Ok(())
+    }
+
+    /// Whether a whole-body replacement of `key` reached the journal after the author's `base`.
+    /// Such a replace makes every older offset meaningless; the author resyncs instead.
+    fn replaced_after(&self, key: BodyKey, base: u64) -> bool {
+        self.journal.iter().zip(&self.accepted).any(|(set, accepted)| {
+            *accepted > base && set.ops.iter().any(|op| op.text_body_key() == Some(key) && matches!(op, Op::TextSet { .. } | Op::CellSet { .. }))
+        })
+    }
+
+    /// Seed a sequence for every body a structural step just created, so an offset step in the
+    /// same set can address it.
+    fn register_new_bodies(&mut self, accepted: u64) -> Vec<BodyKey> {
+        let found = match self.document() {
+            Some(document) => bodies_of(document),
+            None => return Vec::new(),
+        };
+        let mut created = Vec::new();
+        for (key, text) in found {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.texts.entry(key) {
+                entry.insert(Texts::seed(&text, accepted));
+                created.push(key);
+            }
+        }
+        created
+    }
+
+    fn apply_text(&mut self, op: &Op, draft: &mut Draft, accepted: u64) -> Result<Vec<Op>, Reject> {
+        match op {
+            Op::TextInsert { shape, at, text } => {
+                let offset = self.insert_characters(*shape, None, *at, text, draft, accepted)?;
+                Ok(vec![Op::TextInsert { shape: *shape, at: offset, text: text.clone() }])
+            }
+            Op::CellInsert { shape, cell, at, text } => {
+                let offset = self.insert_characters(*shape, Some(*cell), *at, text, draft, accepted)?;
+                Ok(vec![Op::CellInsert { shape: *shape, cell: *cell, at: offset, text: text.clone() }])
+            }
+            Op::TextDelete { shape, from, to } => self.delete_characters(*shape, None, *from, *to, draft, accepted),
+            Op::CellDelete { shape, cell, from, to } => self.delete_characters(*shape, Some(*cell), *from, *to, draft, accepted),
+            Op::TextFormat { shape, from, to, format } => self.format_characters(*shape, None, *from, *to, format, draft),
+            Op::CellFormat { shape, cell, from, to, format } => self.format_characters(*shape, Some(*cell), *from, *to, format, draft),
+            Op::TextSet { shape, text } => self.replace_characters(*shape, None, text, draft, accepted),
+            Op::CellSet { shape, cell, text } => self.replace_characters(*shape, Some(*cell), text, draft, accepted),
+            _ => Err(Reject::invalid("the step does not address text")),
+        }
+    }
+
+    /// Insert at the author's offset, placing the new characters before the base-visible
+    /// successor. The engine receives the resulting head offset; the sequence records the ids in
+    /// the same place, so a later step in this set and every replica agree.
+    fn insert_characters(
+        &mut self,
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        at: u32,
+        text: &str,
+        draft: &mut Draft,
+        accepted: u64,
+    ) -> Result<u32, Reject> {
+        let key = (shape, cell);
+        let count = crate::texts::normalize(text).chars().count();
+        let ids = match self.texts.get_mut(&key) {
+            Some(texts) => texts.alloc(count),
+            None => return Err(Reject::invalid("the text body is unknown")),
+        };
+        let right = draft.insert(at, &ids);
+        let offset = match self.texts.get(&key) {
+            Some(texts) => texts.visible_offset_before(right),
+            None => return Err(Reject::invalid("the text body is unknown")),
+        };
+        self.select_range(shape, cell, offset, offset)?;
+        self.call("text.insert", json!({"text": text}))?;
+        if let Some(texts) = self.texts.get_mut(&key) {
+            texts.insert_before(right, &ids, accepted);
+        }
+        Ok(offset)
+    }
+
+    /// Tombstone exactly the characters the authored span named. A concurrent insertion inside it
+    /// is not named, so it survives as its own visible run between the deleted ones.
+    fn delete_characters(
+        &mut self,
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        from: u32,
+        to: u32,
+        draft: &mut Draft,
+        accepted: u64,
+    ) -> Result<Vec<Op>, Reject> {
+        if to <= from {
+            return Err(Reject::invalid("the deleted text was already changed"));
+        }
+        let key = (shape, cell);
+        let ids = draft.span(from, to);
+        let runs = match self.texts.get(&key) {
+            Some(texts) => texts.visible_runs(&ids),
+            None => return Err(Reject::invalid("the text body is unknown")),
+        };
+        if runs.is_empty() {
+            return Err(Reject::invalid("the deleted text was already changed"));
+        }
+        let mut effective = Vec::with_capacity(runs.len());
+        for (start, end) in runs.iter().rev() {
+            self.select_range(shape, cell, *start, *end)?;
+            self.call("text.delete", json!({}))?;
+            effective.push(match cell {
+                Some(cell) => Op::CellDelete { shape, cell, from: *start, to: *end },
+                None => Op::TextDelete { shape, from: *start, to: *end },
+            });
+        }
+        if let Some(texts) = self.texts.get_mut(&key) {
+            texts.tombstone(&ids, accepted);
+        }
+        draft.delete(from, to);
+        Ok(effective)
+    }
+
+    /// Format exactly the characters the authored span named; a concurrent insertion inside the
+    /// span is not touched. The runs are consecutive because a length-preserving step moves none.
+    fn format_characters(
+        &mut self,
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        from: u32,
+        to: u32,
+        format: &RunFormat,
+        draft: &Draft,
+    ) -> Result<Vec<Op>, Reject> {
+        if to <= from {
+            return Err(Reject::invalid("the formatted text was already changed"));
+        }
+        if format.is_empty() {
+            return Err(Reject::invalid("the formatting step names no property"));
+        }
+        let key = (shape, cell);
+        let ids = draft.span(from, to);
+        let runs = match self.texts.get(&key) {
+            Some(texts) => texts.visible_runs(&ids),
+            None => return Err(Reject::invalid("the text body is unknown")),
+        };
+        if runs.is_empty() {
+            return Err(Reject::invalid("the formatted text was already changed"));
+        }
+        let mut effective = Vec::with_capacity(runs.len());
+        for (start, end) in &runs {
+            self.select_range(shape, cell, *start, *end)?;
+            self.apply_format(format)?;
+            effective.push(match cell {
+                Some(cell) => Op::CellFormat { shape, cell, from: *start, to: *end, format: format.clone() },
+                None => Op::TextFormat { shape, from: *start, to: *end, format: format.clone() },
+            });
+        }
+        Ok(effective)
+    }
+
+    /// Replace the whole body: the engine's `text.set` writes the text, and the sequence
+    /// tombstones everything it held before the new characters are born.
+    fn replace_characters(
+        &mut self,
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        text: &str,
+        draft: &mut Draft,
+        accepted: u64,
+    ) -> Result<Vec<Op>, Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        match cell {
+            Some(cell) => self.call("text.set", json!({"id": id.0, "cell": [cell.row, cell.col], "text": text}))?,
+            None => self.call("text.set", json!({"id": id.0, "text": text}))?,
+        }
+        // Read what the engine actually stored: `text.set` normalizes line endings and strips
+        // leading tabs into an outline level, so the sequence must follow the body, not the bytes.
+        let key = (shape, cell);
+        let count = self.body(index, id, cell)?.text().chars().count();
+        let texts = self.texts.get_mut(&key).ok_or_else(|| Reject::invalid("the text body is unknown"))?;
+        let ids = texts.alloc(count);
+        texts.replace(&ids, accepted);
+        draft.replace(&ids);
+        Ok(vec![match cell {
+            Some(cell) => Op::CellSet { shape, cell, text: text.to_string() },
+            None => Op::TextSet { shape, text: text.to_string() },
+        }])
     }
 
     fn run_op(&mut self, op: &Op) -> Result<(), Reject> {
@@ -285,25 +464,16 @@ impl Session {
                 self.select_slide(index)?;
                 self.call("edit.delete", json!({"ids": [id.0]}))
             }
-            Op::TextSet { shape, text } => {
-                let (index, id) = self.shape(*shape)?;
-                self.select_slide(index)?;
-                self.call("text.set", json!({"id": id.0, "text": text}))
-            }
-            Op::TextInsert { shape, at, text } => self.insert_text(*shape, None, *at, text),
-            Op::TextDelete { shape, from, to } => self.delete_text(*shape, None, *from, *to),
-            Op::TextFormat { shape, from, to, format } => self.format_text(*shape, None, *from, *to, format),
-            Op::CellSet { shape, cell, text } => {
-                let (index, id) = self.shape(*shape)?;
-                // A cell the table no longer has is a tombstone: refuse it before the engine call
-                // so guarantee 1 can hand the whole cell's text back.
-                self.body(index, id, Some(*cell))?;
-                self.select_slide(index)?;
-                self.call("text.set", json!({"id": id.0, "cell": [cell.row, cell.col], "text": text}))
-            }
-            Op::CellInsert { shape, cell, at, text } => self.insert_text(*shape, Some(*cell), *at, text),
-            Op::CellDelete { shape, cell, from, to } => self.delete_text(*shape, Some(*cell), *from, *to),
-            Op::CellFormat { shape, cell, from, to, format } => self.format_text(*shape, Some(*cell), *from, *to, format),
+            // Text steps never reach `run_op`: `run` resolves them through the `Texts` sequence
+            // and calls the engine itself. Keeping the arm exhaustive documents the seam.
+            Op::TextSet { .. }
+            | Op::TextInsert { .. }
+            | Op::TextDelete { .. }
+            | Op::TextFormat { .. }
+            | Op::CellSet { .. }
+            | Op::CellInsert { .. }
+            | Op::CellDelete { .. }
+            | Op::CellFormat { .. } => Err(Reject::invalid("a text step is applied through the Texts contract")),
         }
     }
 
@@ -326,36 +496,6 @@ impl Session {
             self.call("text.select", json!({"anchor": [p0, c0], "caret": [p1, c1]}))?;
         }
         Ok(())
-    }
-
-    fn insert_text(&mut self, shape: ShapeKey, cell: Option<CellKey>, at: u32, text: &str) -> Result<(), Reject> {
-        self.select_range(shape, cell, at, at)?;
-        self.call("text.insert", json!({"text": text}))
-    }
-
-    fn delete_text(&mut self, shape: ShapeKey, cell: Option<CellKey>, from: u32, to: u32) -> Result<(), Reject> {
-        // Resolve the target before judging the span: a shape or cell that is gone is a tombstone
-        // (`Dead`), not an empty span, even when a concurrent edit also collapsed the range.
-        let (index, id) = self.shape(shape)?;
-        self.body(index, id, cell)?;
-        if to <= from {
-            return Err(Reject::invalid("the deleted text was already changed"));
-        }
-        self.select_range(shape, cell, from, to)?;
-        self.call("text.delete", json!({}))
-    }
-
-    fn format_text(&mut self, shape: ShapeKey, cell: Option<CellKey>, from: u32, to: u32, format: &RunFormat) -> Result<(), Reject> {
-        let (index, id) = self.shape(shape)?;
-        self.body(index, id, cell)?;
-        if to <= from {
-            return Err(Reject::invalid("the formatted text was already changed"));
-        }
-        if format.is_empty() {
-            return Err(Reject::invalid("the formatting step names no property"));
-        }
-        self.select_range(shape, cell, from, to)?;
-        self.apply_format(format)
     }
 
     /// Map the step's final values to the engine's own `format.*` commands. Called only on an
@@ -421,13 +561,6 @@ impl Session {
             (None, ShapeKind::Shape | ShapeKind::Connector { .. }) => Ok(shape.text.clone().unwrap_or_default()),
             (None, _) => Err(Reject::invalid("the shape does not hold text")),
         }
-    }
-
-    /// Whether the addressed body still exists. A removed shape or cell is a tombstone for a late
-    /// text step; a whole-body replace only makes an older offset stale.
-    fn body_reachable(&self, shape: ShapeKey, cell: Option<CellKey>) -> bool {
-        let Ok((index, id)) = self.shape(shape) else { return false };
-        self.body(index, id, cell).is_ok()
     }
 
     /// Commit the `.pptx` to the cabinet. An expected etag that does not match the accepted one is
@@ -503,15 +636,4 @@ fn recoverable_text(op: &Op) -> Option<RecoveredText> {
         }
         _ => None,
     }
-}
-
-/// Whether the set carries an operation addressed by a character offset, which is what the
-/// journal-tail rebase exists for.
-fn has_offset_ops(set: &ChangeSet) -> bool {
-    set.ops.iter().any(|op| op.offsets().is_some())
-}
-
-/// This set's own operations on the same body before `index`, in authored coordinates.
-fn same_body_prefix(ops: &[Op], index: usize, shape: ShapeKey, cell: Option<CellKey>) -> Vec<Op> {
-    ops[..index].iter().filter(|op| op.text_body_key() == Some((shape, cell))).cloned().collect()
 }
