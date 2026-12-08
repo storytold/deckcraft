@@ -163,7 +163,7 @@ pub(super) mod galleries {
     pub(super) fn shapes_gallery(ui: &mut Ui) -> Option<&'static str> {
         let mut picked = None;
         ui.vertical(|ui| {
-            for (name, label) in [("rectangle", "Rectangle"), ("ellipse", "Ellipse"), ("roundRect", "Rounded Rectangle")] {
+            for (name, label) in [("rect", "Rectangle"), ("ellipse", "Ellipse"), ("roundRect", "Rounded Rectangle")] {
                 if ui.button(label).clicked() {
                     picked = Some(name);
                 }

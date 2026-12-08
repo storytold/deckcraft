@@ -1271,6 +1271,17 @@ fn with_all(p: &Value) -> Value {
     }
 }
 
+/// The same request without the `all` flag, so an explicit scope stays authoritative.
+fn without_all(p: &Value) -> Value {
+    let mut q = p.clone();
+    if let Some(obj) = q.as_object_mut() {
+        obj.remove("all");
+        q
+    } else {
+        Value::Null
+    }
+}
+
 fn slide_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
     let st = s.doc()?;
     // An `index` that is present but not a slide number is refused, not read as "the current
@@ -1513,7 +1524,7 @@ fn recording_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
     match p.get("scope").filter(|v| !v.is_null()) {
         None => slide_scope(s, p, id),
         Some(Value::String(scope)) if scope == "all" => slide_scope(s, &with_all(p), id),
-        Some(Value::String(scope)) if scope == "current" => slide_scope(s, p, id),
+        Some(Value::String(scope)) if scope == "current" => slide_scope(s, &without_all(p), id),
         Some(_) => Err(bad(id, "scope must be \"current\" or \"all\"")),
     }
 }
@@ -2585,6 +2596,28 @@ mod tests {
         assert_eq!((v["cleared"].as_u64(), v["slides"].as_u64()), (Some(0), Some(0)));
         assert!(s.execute("show.clearRecording", &json!({"scope": "folder"})).is_err());
         assert!(s.execute("show.clearRecording", &json!({"scope": "current", "index": 99})).is_err());
+    }
+
+    #[test]
+    fn an_explicit_scope_wins_over_all() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let wav = tone(4000);
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        s.execute("show.narration", &json!({"index": 1, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+
+        // `scope: "current"` names the slide; `all` must not widen it to the whole deck.
+        let v = s.execute("show.clearRecording", &json!({"scope": "current", "all": true})).unwrap();
+        assert_eq!(v["slides"], 1, "the explicit scope keeps the command on one slide");
+        assert!(narrations(&s, 0).is_empty(), "the current slide's recording goes");
+        assert_eq!(narrations(&s, 1).len(), 1, "the other slide keeps its recording");
+
+        // Without a scope, `all` still selects the whole deck.
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        let v = s.execute("show.clearRecording", &json!({"all": true})).unwrap();
+        assert_eq!(v["slides"], 2, "without a scope, `all` clears every slide");
     }
 
     #[test]

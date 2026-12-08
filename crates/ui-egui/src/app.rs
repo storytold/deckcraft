@@ -2,7 +2,6 @@ pub(crate) mod catalog;
 pub(crate) mod scheme;
 
 use super::camera;
-use super::services::Services;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -182,7 +181,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
