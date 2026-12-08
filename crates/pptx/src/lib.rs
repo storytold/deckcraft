@@ -434,11 +434,14 @@ fn media_content_type<'a>(part: &str, declared: Option<&'a str>) -> &'a str {
     }
     match part.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
         e if e.eq_ignore_ascii_case("png") => "image/png",
-        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
+        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") || e.eq_ignore_ascii_case("jpe") => "image/jpeg",
         e if e.eq_ignore_ascii_case("gif") => "image/gif",
+        e if e.eq_ignore_ascii_case("bmp") => "image/bmp",
+        e if e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff") => "image/tiff",
         e if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
         e if e.eq_ignore_ascii_case("emf") => "image/x-emf",
         e if e.eq_ignore_ascii_case("wmf") => "image/x-wmf",
+        e if e.eq_ignore_ascii_case("webp") => "image/webp",
         _ => "application/octet-stream",
     }
 }

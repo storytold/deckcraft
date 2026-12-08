@@ -184,6 +184,49 @@ fn an_empty_declaration_falls_back_to_the_extension() {
 }
 
 #[test]
+fn a_vml_preview_without_a_declaration_falls_back_to_its_extension() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.jpe", image_bytes(201, image::ImageFormat::Jpeg), ""))
+        .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.jpe");
+    assert_eq!(media.content_type, "image/jpeg");
+}
+
+#[test]
+fn a_vml_preview_without_a_declaration_falls_back_for_the_added_image_extensions() {
+    for (i, (ext, content_type, format)) in [
+        ("bmp", "image/bmp", image::ImageFormat::Bmp),
+        ("tif", "image/tiff", image::ImageFormat::Tiff),
+        ("tiff", "image/tiff", image::ImageFormat::Tiff),
+        ("webp", "image/webp", image::ImageFormat::WebP),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preview = format!("preview.{ext}");
+        let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), &preview, image_bytes(210 + i as u8, format), ""))
+            .expect("import");
+        let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+        let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{ext}: {:?}", s.kind) };
+        let media = p.media.iter().find(|x| x.id == *m).expect("media");
+        assert_eq!(media.name, preview);
+        assert_eq!(media.content_type, content_type, "{ext}");
+    }
+}
+
+#[test]
+fn a_vml_preview_without_a_known_type_keeps_octet_stream() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.unknown", png(220), "")).expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.unknown");
+    assert_eq!(media.content_type, "application/octet-stream");
+}
+
+#[test]
 fn activex_controls_show_their_pictures() {
     let p = deckcraft_pptx::import(&deck()).expect("import");
     let s = p.slides[0].shapes.iter().find(|s| s.name == "CheckBox1").expect("control picture");
