@@ -59,17 +59,17 @@ const fn with_quick_access<const N: usize>(base: &[Chord]) -> [Chord; N] {
 /// engine, which turns the ruler's manipulation mode on and off.
 const RULER_CHORD: Chord = Chord::new(KeyMods::SHIFT, Key::F6);
 
-/// `base` with the ruler's chord at the end.
+/// `base` with the ruler's chord at the end. The length is a literal, as an array's length must
+/// be a constant expression.
 macro_rules! with_ruler {
-    ($base:expr) => {{
-        let base = $base;
-        let mut out = [base[0]; base.len() + 1];
+    ($base:expr, $len:expr) => {{
+        let base: &[Chord] = $base;
+        let mut out = [RULER_CHORD; $len];
         let mut at = 0;
         while at < base.len() {
             out[at] = base[at];
             at += 1;
         }
-        out[base.len()] = RULER_CHORD;
         out
     }};
 }
@@ -96,12 +96,12 @@ static FINISH_KEYS_QAT: [Chord; 11] = with_quick_access(FINISH_KEYS);
 static SHAPE_KEYS_QAT: [Chord; 15] = with_quick_access(SHAPE_KEYS);
 static SLIDE_KEYS_QAT: [Chord; 17] = with_quick_access(SLIDE_KEYS);
 
-static FINISH_KEYS_RULER: [Chord; 6] = with_ruler!(FINISH_KEYS);
-static FINISH_KEYS_QAT_RULER: [Chord; 12] = with_ruler!(FINISH_KEYS_QAT);
-static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler!(SHAPE_KEYS);
-static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler!(SHAPE_KEYS_QAT);
-static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler!(SLIDE_KEYS);
-static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler!(SLIDE_KEYS_QAT);
+static FINISH_KEYS_RULER: [Chord; 6] = with_ruler!(FINISH_KEYS, 6);
+static FINISH_KEYS_QAT_RULER: [Chord; 12] = with_ruler!(&FINISH_KEYS_QAT, 12);
+static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler!(SHAPE_KEYS, 7);
+static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler!(&SHAPE_KEYS_QAT, 16);
+static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler!(SLIDE_KEYS, 9);
+static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler!(&SLIDE_KEYS_QAT, 18);
 
 /// The engine pointer tool used by the editor canvas.
 pub(crate) struct EngineTool<'a> {

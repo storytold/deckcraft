@@ -781,7 +781,7 @@ fn the_dial_opens_the_angle_editor_from_the_keyboard() {
     h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
     h.run_steps(2);
     // The dial takes the keyboard focus, as any other control does.
-    h.ctx().memory_mut(|m| m.request_focus(egui::Id::unique(super::stencil::DIAL_ID)));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique(super::stencil::DIAL_ID)));
     h.run_steps(2);
     h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
