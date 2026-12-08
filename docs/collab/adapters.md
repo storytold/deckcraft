@@ -329,14 +329,20 @@ is off in a single-user build and the queue is empty.
 - **The translation.** `apps/deckcraft/src/collab/capture.rs` reads the difference between the
   capture's `before` and the document the command left and describes it in the adapter's `Op`
   vocabulary: `slideInsert`/`slideDelete`/`slideMove`, `shapeInsert`/`shapeDelete` for top-level
-  preset shapes, and `textInsert`/`textDelete`/`textSet` (or the cell variants) from a minimal
-  character diff of every shape and cell body. Two commands queued between frames are diffed in
-  sequence: the next command's `before` is this command's `after`.
+  preset shapes, `textInsert`/`textDelete`/`textSet` (or the cell variants) from a minimal
+  character diff of every shape and cell body, and `textFormat`/`cellFormat` for a run-formatting
+  change over a span. The formatting diff compares the adapter's `RunFormat` subset of each run and
+  the paragraph end mark character by character: a maximal span of uniform final formatting becomes
+  one step naming exactly the properties that changed, with their absolute values. A span that
+  reaches the paragraph end also ends at the paragraph offset, so the replica's `ed::format` formats
+  the end mark the same way. Two commands queued between frames are diffed in sequence: the next
+  command's `before` is this command's `after`.
 - **The proof.** Before anything is submitted, a replica of the room's document applies the
   operations through the adapter and must be byte-for-byte equal to the edited document. A command
-  the vocabulary cannot reproduce — geometry, fills, notes, run formatting, a materialised
-  placeholder, a shape the capture cannot name — fails the proof and the room's document is put back
-  into the engine, with the refusal on the status bar. No edit is ever shared half-way or kept
+  the vocabulary cannot reproduce — geometry, fills, notes, a materialised placeholder, a font or
+  colour whose final value has no `RunFormat` string form (a cleared value, a colour with
+  transforms), a shape the capture cannot name — fails the proof and the room's document is put
+  back into the engine, with the refusal on the status bar. No edit is ever shared half-way or kept
   local in a room.
 - **The room is the document.** Structural sets take the room's scope lock for their scopes and
   release it after the verdict. A peer's accepted set moving the head is adopted into the engine
@@ -346,12 +352,13 @@ is off in a single-user build and the queue is empty.
   never had.
 - **Tests.** The application crate's kittest/conformance cases drive real engine commands through
   the room: typing, a shape insert, a slide insert, the journal replay onto a fresh session, a
-  remote text edit adopted into the engine, and a refused `shape.move` that leaves both documents
-  equal with the local document restored. A kittest frame submits a command run between frames with
-  the participants pane still up.
-- **Boundary.** Run formatting has an operation but no capture yet (the proof refuses it), as do
-  geometry, fills and notes. The socket/relay/JWT, the cabinet identity and the shared contracts
-  (`craft-libs#3235`, `craft-crdt`) are next.
+  remote text edit adopted into the engine, a bolded word captured as one `textFormat` step, a
+  colour over a paragraph's last word that carries the end mark, and a refused `shape.move` that
+  leaves both documents equal with the local document restored. A kittest frame submits a command
+  run between frames with the participants pane still up.
+- **Boundary.** Geometry, fills, notes and the run properties outside `RunFormat` (spacing,
+  baseline, links, outlines) still fail the proof and are refused. The socket/relay/JWT, the cabinet
+  identity and the shared contracts (`craft-libs#3235`, `craft-crdt`) are next.
 
 ## Conformance (`tests/conformance.rs`)
 

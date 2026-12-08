@@ -9,15 +9,17 @@
 //! shared half-way or silently kept local.
 //!
 //! The vocabulary is what the adapter models today: slides (insert, delete, move), top-level preset
-//! shapes (insert, delete) and body text (insert, delete, replace), both of a shape and of a table
-//! cell. Geometry, fills, notes and run formatting have no operation yet; they fail the proof and
-//! are refused rather than dropped.
+//! shapes (insert, delete), body text (insert, delete, replace) both of a shape and of a table cell,
+//! and run formatting over a character span (`TextFormat`/`CellFormat`). Geometry, fills, notes and
+//! the formatting properties outside the adapter's `RunFormat` fail the proof and are refused rather
+//! than dropped.
 
 use std::collections::BTreeMap;
 
-use deckcraft_collab_adapter::{CellKey, ChangeSet, Op, Session as CollabSession, ShapeKey, SlideKey};
+use deckcraft_collab_adapter::{CellKey, ChangeSet, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey};
 use deckcraft_engine::{DocState, Session as Engine};
-use deckcraft_model::{Geom, Presentation, ShapeKind, TextBody};
+use deckcraft_model::text::{Caps, Strike};
+use deckcraft_model::{ColorBase, ColorRef, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
 use deckcraft_ui_egui::LocalEdit;
 
 /// A body the adapter can address: one shape's own text, or one table cell's.
@@ -30,6 +32,7 @@ pub(super) fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentat
     let common = common_slides(before, after);
     shape_ops(before, after, &common, &mut ops)?;
     text_ops(before, after, &common, &mut ops)?;
+    format_ops(before, after, &common, &mut ops)?;
     Ok(ops)
 }
 
@@ -236,5 +239,223 @@ fn body_ops(shape: ShapeKey, cell: Option<CellKey>, old: &str, new: &str) -> Vec
                 None => Op::TextSet { shape, text },
             }]
         }
+    }
+}
+
+/// The `RunFormat`-expressible subset of a run's properties, the tuple a formatting step can name:
+/// the same nine properties the adapter's `RunFormat` carries. The full `RunProps` has far more
+/// (spacing, baseline, links, outlines…); a change to one of those is not expressible and fails the
+/// proof, so it is never silently dropped.
+#[derive(Clone, PartialEq)]
+struct Express {
+    font: Option<String>,
+    size: Option<f64>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<String>,
+    strike: Option<Strike>,
+    /// The run's solid fill colour, or the whole fill when it is not a plain solid (`None`,
+    /// gradient, picture…), so a change to any of those is detected as an inexpressible one.
+    fill: Option<Fill>,
+    highlight: Option<ColorRef>,
+    caps: Option<Caps>,
+}
+
+fn express(props: &RunProps) -> Express {
+    Express {
+        font: props.font.clone(),
+        size: props.size,
+        bold: props.bold,
+        italic: props.italic,
+        underline: props.underline.clone(),
+        strike: props.strike,
+        fill: props.fill.clone(),
+        highlight: props.highlight.clone(),
+        caps: props.caps,
+    }
+}
+
+/// A paragraph as one express entry per visible character plus a final entry for the paragraph end
+/// mark (`end_props`), which a step that reaches the paragraph end formats too. The entry count is
+/// the paragraph's `char_len` plus one, matching how the adapter maps a whole-body offset back to
+/// `(paragraph, char)`.
+fn express_line(paragraph: &Paragraph) -> Vec<Express> {
+    let mut line = Vec::with_capacity(paragraph.char_len() + 1);
+    for run in &paragraph.runs {
+        let e = express(&run.props);
+        for _ in 0..run.char_len() {
+            line.push(e.clone());
+        }
+    }
+    line.push(express(&paragraph.end_props));
+    line
+}
+
+/// A body's shape text or table cell text, by address, or `None` when the address holds no body.
+fn body_at<'a>(document: &'a Presentation, key: &Body) -> Option<&'a TextBody> {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.0)?;
+    let shape = slide.shapes.iter().find(|shape| shape.id.0 == key.1)?;
+    match (&shape.kind, &shape.text) {
+        (ShapeKind::Table(table), _) => {
+            let (row, col) = key.2?;
+            Some(&table.rows.get(row as usize)?.cells.get(col as usize)?.text)
+        }
+        (ShapeKind::Shape | ShapeKind::Connector { .. }, Some(body)) if key.2.is_none() => Some(body),
+        _ => None,
+    }
+}
+
+/// Turn run-formatting differences between `before` and `after` into `TextFormat`/`CellFormat` ops.
+/// A body whose text changed is left to [`text_ops`] (two runs of the same body's formatting are a
+/// different step, and the proof refuses the combination). Within a body of equal text every
+/// paragraph is compared one character and its end mark at a time: a maximal span whose final
+/// formatting is uniform becomes one step naming exactly the properties that changed over it, with
+/// the final value, never a relative one. A span that includes the end mark ends at the paragraph
+/// offset, so the replica's engine formats the end mark through `ed::format` the same way.
+fn format_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+    let old = bodies(before);
+    let new = bodies(after);
+    for (key, old_text) in &old {
+        if !common.contains(&key.0) {
+            continue;
+        }
+        let Some(new_text) = new.get(key) else { continue };
+        if old_text != new_text {
+            continue;
+        }
+        let (Some(old_body), Some(new_body)) = (body_at(before, key), body_at(after, key)) else { continue };
+        let shape = ShapeKey::new(slide_id_from(key.0), deckcraft_model::ShapeId(key.1));
+        let cell = key.2.map(|(row, col)| CellKey::new(row, col));
+        // The paragraph's first character, in whole-body offset space: each paragraph adds its
+        // characters and one separator (`\n`).
+        let mut start = 0u32;
+        for (pi, old_par) in old_body.paragraphs.iter().enumerate() {
+            let Some(new_par) = new_body.paragraphs.get(pi) else { break };
+            paragraph_format_ops(start, old_par, new_par, shape, cell, ops)?;
+            start = start.saturating_add(u32::try_from(old_par.char_len() + 1).unwrap_or(u32::MAX));
+        }
+    }
+    Ok(())
+}
+
+fn paragraph_format_ops(
+    start: u32,
+    old_par: &Paragraph,
+    new_par: &Paragraph,
+    shape: ShapeKey,
+    cell: Option<CellKey>,
+    ops: &mut Vec<Op>,
+) -> Result<(), String> {
+    let old = express_line(old_par);
+    let new = express_line(new_par);
+    // Equal text means equal character layout, so the lines line up; a mismatch is a body the
+    // caller should have routed to the text path.
+    if old.len() != new.len() {
+        return Err("the paragraph changed its character layout, not only its formatting".into());
+    }
+    // The last express entry is the end mark: a span that includes it formats the paragraph end.
+    let end_mark = old.len().saturating_sub(1);
+    let mut i = 0;
+    while i < new.len() {
+        let mut j = i + 1;
+        while j < new.len() && new[j] == new[i] {
+            j += 1;
+        }
+        if let Some(format) = run_format(&old[i..j], &new[i])? {
+            let run_end = j.min(end_mark);
+            let from = start.saturating_add(u32::try_from(i).unwrap_or(u32::MAX));
+            let to = start.saturating_add(u32::try_from(run_end).unwrap_or(u32::MAX));
+            if to > from {
+                ops.push(match cell {
+                    Some(cell) => Op::CellFormat { shape, cell, from, to, format },
+                    None => Op::TextFormat { shape, from, to, format },
+                });
+            }
+        }
+        i = j;
+    }
+    Ok(())
+}
+
+/// The step that turns every character in `old` into `target`: one `RunFormat` naming each property
+/// that differs (with `target`'s value) and nothing else, so formatting already shared with a
+/// neighbour stays untouched. `None` when nothing changed. A changed property whose final value the
+/// adapter cannot carry — a cleared value, a colour with transforms or a non-solid fill — is an
+/// error, and the edit is refused rather than sent wrong.
+fn run_format(old: &[Express], target: &Express) -> Result<Option<RunFormat>, String> {
+    let mut f = RunFormat::default();
+    let mut changed = false;
+    // Each named property is assigned only when it changed somewhere in the span, with the final
+    // (absolute) value so a replica that applies the step twice still reaches it. The value is
+    // computed lazily: a property that did not change never asks whether its value is expressible.
+    let differs = |same: fn(&Express, &Express) -> bool| old.iter().any(|o| !same(o, target));
+    set(&mut f.font, &mut changed, differs(|o, t| o.font == t.font), || {
+        target.font.clone().ok_or_else(|| "font was cleared, which the adapter cannot send".to_string())
+    })?;
+    set(&mut f.size, &mut changed, differs(|o, t| o.size == t.size), || {
+        target.size.ok_or_else(|| "font size was cleared, which the adapter cannot send".to_string())
+    })?;
+    set(&mut f.bold, &mut changed, differs(|o, t| o.bold == t.bold), || {
+        target.bold.ok_or_else(|| "bold was cleared, which the adapter cannot send".to_string())
+    })?;
+    set(&mut f.italic, &mut changed, differs(|o, t| o.italic == t.italic), || {
+        target.italic.ok_or_else(|| "italic was cleared, which the adapter cannot send".to_string())
+    })?;
+    set(&mut f.underline, &mut changed, differs(|o, t| o.underline == t.underline), || {
+        target.underline.clone().ok_or_else(|| "underline was cleared, which the adapter cannot send".to_string())
+    })?;
+    set(&mut f.strike, &mut changed, differs(|o, t| o.strike == t.strike), || {
+        Ok(match target.strike.ok_or_else(|| "strike was cleared, which the adapter cannot send".to_string())? {
+            Strike::None => "none".to_string(),
+            Strike::Single => "sng".to_string(),
+            Strike::Double => "dbl".to_string(),
+        })
+    })?;
+    set(&mut f.color, &mut changed, differs(|o, t| o.fill == t.fill), || fill_string(target.fill.as_ref()))?;
+    set(&mut f.highlight, &mut changed, differs(|o, t| o.highlight == t.highlight), || {
+        Ok(match &target.highlight {
+            None => "none".to_string(),
+            Some(color) => color_string(color)?,
+        })
+    })?;
+    set(&mut f.caps, &mut changed, differs(|o, t| o.caps == t.caps), || {
+        Ok(match target.caps.ok_or_else(|| "caps were cleared, which the adapter cannot send".to_string())? {
+            Caps::None => "none".to_string(),
+            Caps::Small => "small".to_string(),
+            Caps::All => "all".to_string(),
+        })
+    })?;
+    Ok(changed.then_some(f))
+}
+
+/// Assign `value` to `slot` (and mark the step as changed) only when the property differs across
+/// the span. A `value` error propagates, so an inexpressible change refuses the whole edit.
+fn set<T>(slot: &mut Option<T>, changed: &mut bool, differs: bool, value: impl FnOnce() -> Result<T, String>) -> Result<(), String> {
+    if differs {
+        *slot = Some(value()?);
+        *changed = true;
+    }
+    Ok(())
+}
+
+/// The adapter's text colour is a string the engine's `color_param` round-trips: an RGB hex or a
+/// theme slot name. A colour with transforms or a non-RGB/system base has no such form.
+fn color_string(color: &ColorRef) -> Result<String, String> {
+    if !color.mods.is_empty() {
+        return Err("the colour has transforms the adapter cannot send".into());
+    }
+    match &color.base {
+        ColorBase::Rgb { rgb } => Ok(format!("#{}", rgb.hex())),
+        ColorBase::Scheme { slot } => Ok(slot.xml_name().to_string()),
+        _ => Err("the colour is not an RGB or theme colour the adapter can send".into()),
+    }
+}
+
+/// A run's text colour is its own solid fill; any other fill (none, gradient, picture…) has no
+/// `RunFormat` form, so it only passes when it did not change.
+fn fill_string(fill: Option<&Fill>) -> Result<String, String> {
+    match fill {
+        Some(Fill::Solid { color }) => color_string(color),
+        _ => Err("the text fill is not a solid colour the adapter can send".into()),
     }
 }

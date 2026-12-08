@@ -617,4 +617,50 @@ mod tests {
         assert_eq!(h.state().room.version(), 1);
         h.get_by_role_and_label(AccessRole::List, "Participants");
     }
+
+    /// The runs of a shape's first paragraph, for the formatting assertions.
+    fn runs_of(app: &SlideApp, shape: u64) -> Vec<deckcraft_model::Run> {
+        let doc = app.session.active().expect("a document");
+        let shape = deckcraft_model::find_shape(&doc.doc.slides[0].shapes, deckcraft_model::ShapeId(shape as u32)).expect("shape");
+        shape.text.as_ref().expect("text").paragraphs[0].runs.clone()
+    }
+
+    /// Run formatting over a span travels as one `TextFormat` step: the bolded word is in the room's
+    /// document and the application's, never kept local and never refused.
+    #[test]
+    fn a_formatted_span_is_shared() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("text.edit", json!({"id": shape, "at": [0, 0]})).unwrap();
+        app.run("text.select", json!({"anchor": [0, 0], "caret": [0, 3]})).unwrap();
+        app.run("format.bold", json!({"on": true})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one formatting step, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room), "the room's document is the application's");
+        let runs = runs_of(&app, shape);
+        assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<String>(), "Hello");
+        assert_eq!(runs[0].text, "Hel");
+        assert_eq!(runs[0].props.bold, Some(true), "the first word is bold");
+        assert_eq!(runs.last().expect("a run").props.bold, None, "the rest is untouched");
+    }
+
+    /// A colour over the last word reaches the paragraph end mark, which `ed::format` formats with
+    /// the runs: the capture ends the span at the paragraph offset so the replica's end mark
+    /// matches, and the solid colour survives the `RunFormat` string round-trip.
+    #[test]
+    fn a_coloured_span_reaches_the_paragraph_end() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("text.edit", json!({"id": shape, "at": [0, 0]})).unwrap();
+        app.run("text.select", json!({"anchor": [0, 2], "caret": [0, 5]})).unwrap();
+        app.run("format.color", json!({"color": "#C00000"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one colour step, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room), "the end mark travels with the runs");
+        let runs = runs_of(&app, shape);
+        let coloured = runs.last().expect("a run");
+        assert_eq!(coloured.text, "llo");
+        assert_eq!(
+            coloured.props.fill,
+            Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xC0, 0x00, 0x00))))
+        );
+    }
 }
