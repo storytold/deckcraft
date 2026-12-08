@@ -531,12 +531,13 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse {
-            show.timings.push((show.state.slide, now - show.slide_start));
-            for (i, secs) in show.timings.clone() {
-                let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-            }
-            app.set_status("Slide timings recorded.");
+        // One close boundary for takes started from the Record view, from control, or from a
+        // rehearsal. A control `show.end` already saved and cleared `captured`, so this cannot
+        // write the same take twice.
+        if (show.rehearse || (show.record && show.record_view.captured))
+            && let Some(doc) = app.session.active().map(|d| d.doc.clone())
+        {
+            crate::show::save_take(app, &mut show, &doc, now);
         }
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));
