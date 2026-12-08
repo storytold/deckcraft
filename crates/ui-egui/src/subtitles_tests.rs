@@ -24,6 +24,8 @@ fn the_starting_provider_supplies_model_readiness() {
     let dir = std::path::PathBuf::from("/models/verified-by-the-provider");
     let verified = ModelStatus { state: ModelState::Ready, dir: Some(dir.clone()), problem: None };
     let mut subs = Subtitles::default();
+    // The provider loaded this folder; the production directory filter still applies to it.
+    subs.set_model_dir(dir.clone());
     subs.install(Box::new(FakeTranscriber::scripted(&["hello"]).verified(verified)), &settings);
     subs.sync(&settings, true);
     assert!(subs.available(), "the provider's check must stand without a second host hash");
