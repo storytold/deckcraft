@@ -8,9 +8,17 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::state::AltTextDraft;
 use crate::theme::Tokens;
-use crate::widgets;
 
 use super::run;
+
+/// The text the field shows: what was typed while the document still holds the description the
+/// draft started from, otherwise the description the document holds.
+fn text_draft(stored: Option<(String, String)>, descr: &str) -> String {
+    match stored {
+        Some((base, text)) if base == descr => text,
+        _ => descr.to_string(),
+    }
+}
 
 /// The object the pane would describe now, if the selection has one.
 fn selected(app: &SlideApp) -> Option<(u64, u32)> {
@@ -73,7 +81,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
     let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
-    let mut draft = widgets::text_draft(stored, &sh.descr);
+    let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))

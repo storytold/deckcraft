@@ -74,6 +74,8 @@ pub(super) fn editor(
 ) -> egui::text_edit::TextEditOutput {
     let before = draft.text.clone();
     let mut edit = configure(egui::TextEdit::multiline(&mut draft.text));
+    // The editor shows the script at the pane's chosen size, like the read-only view does.
+    edit = edit.font(egui::FontSelection::from(egui::FontId::proportional(look.size)));
     if let Some(color) = look.color {
         edit = edit.text_color(color);
     }
