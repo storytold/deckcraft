@@ -120,25 +120,44 @@ pub struct Reject {
     pub message: String,
     pub retryable: bool,
     pub hint: Option<u64>,
+    /// The text an operation carried when its target was removed (RFC-0020 guarantee 1). The
+    /// authoritative room refuses the step and keeps its document; the originator gets the text
+    /// back to paste somewhere else, so typing that lost the race is not thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<RecoveredText>,
+}
+
+/// A copy of text whose target disappeared. It is never applied to another object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveredText {
+    pub shape: ShapeKey,
+    pub text: String,
 }
 
 impl Reject {
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Reject { code: RejectCode::Forbidden, message: message.into(), retryable: false, hint: None }
+        Reject { code: RejectCode::Forbidden, message: message.into(), retryable: false, hint: None, recovered: None }
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
-        Reject { code: RejectCode::Invalid, message: message.into(), retryable: false, hint: None }
+        Reject { code: RejectCode::Invalid, message: message.into(), retryable: false, hint: None, recovered: None }
     }
 
     /// The step was authored against another head; refetch and retry against `hint`.
     pub fn stale(message: impl Into<String>, hint: u64) -> Self {
-        Reject { code: RejectCode::Stale, message: message.into(), retryable: true, hint: Some(hint) }
+        Reject { code: RejectCode::Stale, message: message.into(), retryable: true, hint: Some(hint), recovered: None }
     }
 
     /// The addressed object is gone for good; a retry cannot help.
     pub fn dead(message: impl Into<String>) -> Self {
-        Reject { code: RejectCode::Dead, message: message.into(), retryable: false, hint: None }
+        Reject { code: RejectCode::Dead, message: message.into(), retryable: false, hint: None, recovered: None }
+    }
+
+    /// Carry the typed text back to its author (guarantee 1).
+    pub fn with_recovered(mut self, copy: RecoveredText) -> Self {
+        self.recovered = Some(copy);
+        self
     }
 }
 
