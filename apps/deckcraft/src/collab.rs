@@ -374,7 +374,9 @@ impl Room {
     }
 
     /// Reflect the transport's state in the participants pane and the status line. The host owns
-    /// the socket; this is the one call the link makes when the connection changes.
+    /// the socket; this is the one call the link makes when the connection changes. The app's
+    /// socket wiring is the next step, so today only the tests call it.
+    #[allow(dead_code)]
     pub fn set_link_status(&mut self, status: &LinkStatus) {
         self.link = link_state(status);
     }
