@@ -201,8 +201,8 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     message.extend_from_slice(&bits.to_be_bytes());
 
     let mut words = [0u32; 64];
-    for chunk in message.chunks_exact(64) {
-        for (slot, word) in words.iter_mut().zip(chunk.chunks_exact(4)) {
+    for chunk in message.as_chunks::<64>().0 {
+        for (slot, word) in words.iter_mut().zip(chunk.as_chunks::<4>().0) {
             *slot = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {
@@ -238,7 +238,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     }
 
     let mut out = [0u8; 32];
-    for (slot, word) in out.chunks_exact_mut(4).zip(state) {
+    for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         slot.copy_from_slice(&word.to_be_bytes());
     }
     out
