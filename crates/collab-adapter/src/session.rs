@@ -36,10 +36,16 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(engine: Engine) -> Result<Self, Reject> {
+    pub fn new(mut engine: Engine) -> Result<Self, Reject> {
         if engine.doc().is_err() {
             return Err(Reject::invalid("the session needs an open presentation"));
         }
+        // `shape.insert` paints a new shape with the engine's local "set as default" look.
+        // That look is not part of a change set and differs per replica, so leaving it set
+        // would make the same `ShapeInsert` produce different shapes on the authority and on
+        // a replica. A collaborative session therefore inserts with no default look; a look
+        // that has to travel is a formatting operation, which this increment does not model.
+        engine.default_look = None;
         Ok(Self { engine, version: 0, applied: HashSet::new(), journal: Vec::new(), presence: Presence::default(), commit: Commit::default() })
     }
 
@@ -134,7 +140,17 @@ impl Session {
 
     fn run_op(&mut self, op: &Op) -> Result<(), Reject> {
         match op {
-            Op::SlideInsert { layout, at } => self.call("slide.new", json!({"layout": layout, "at": at})),
+            Op::SlideInsert { layout, at } => {
+                // `slide.new` takes the master from the current selection. The selection is
+                // local, so leaving it alone would let two replicas resolve the same layout
+                // name against different masters. Anchor it on a slide derived from the
+                // document and `at`: both replicas hold the same document, so they pick the
+                // same master.
+                if let Some(index) = self.insert_anchor(*at)? {
+                    self.select_slide(index)?;
+                }
+                self.call("slide.new", json!({"layout": layout, "at": at}))
+            }
             Op::SlideDelete { slide } => {
                 let id = self.slide_id(*slide)?;
                 self.call("slide.delete", json!({"ids": [id.0]}))
@@ -183,13 +199,22 @@ impl Session {
         document.slides.iter().position(|slide| slide.id.0 == key.0).ok_or_else(|| Reject::dead(format!("slide {} is gone", key.0)))
     }
 
+    /// The slide whose master `slide.new` should resolve a layout against: the one before the
+    /// insertion point, clamped to the document. `None` for an empty presentation, where the
+    /// engine falls back to the first master. Both replicas derive the same index from the
+    /// same document and `at`, so the master lookup does not depend on local selection.
+    fn insert_anchor(&self, at: usize) -> Result<Option<usize>, Reject> {
+        let len = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?.slides.len();
+        Ok(if len == 0 { None } else { Some(at.saturating_sub(1).min(len - 1)) })
+    }
+
     fn slide_id(&self, key: SlideKey) -> Result<SlideId, Reject> {
         let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
         document.slides.iter().find(|slide| slide.id.0 == key.0).map(|slide| slide.id).ok_or_else(|| Reject::dead(format!("slide {} is gone", key.0)))
     }
 
     fn shape(&self, key: ShapeKey) -> Result<(usize, ShapeId), Reject> {
-        let index = self.slide_index(key.slide_id())?;
+        let index = self.slide_index(key.slide_id().into())?;
         let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
         let slide = &document.slides[index];
         let id = find_shape(&slide.shapes, key.shape_id())
