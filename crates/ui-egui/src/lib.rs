@@ -1583,8 +1583,12 @@ impl SlideApp {
         {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
-                // The show covers the editor, so a drop there has no slide under the pointer.
-                let anchor = if self.show.is_none() {
+                // The show, the File tab, Slide Sorter and Notes Page draw no canvas, so a drop
+                // there has no slide under the pointer: the canvas geometry is a past frame's.
+                let canvas_shown = self.show.is_none()
+                    && self.backstage.is_none()
+                    && matches!(self.ui.view, ViewMode::Normal | ViewMode::Reading | ViewMode::Outline);
+                let anchor = if canvas_shown {
                     drop_files::drop_pointer(ctx).and_then(|p| drop_files::slide_anchor(self.canvas_rect, self.slide_rect, self.canvas_scale, p))
                 } else {
                     None
