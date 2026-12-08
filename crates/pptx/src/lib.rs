@@ -64,9 +64,10 @@ pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     read::import(bytes)
 }
 
-/// Whether a chart part has an automatic title marker (`autoTitleDeleted val="0"`).
+/// Whether a chart part has an automatic title marker (`autoTitleDeleted val="0"`); `None` when
+/// the part gives no answer (no title and no `autoTitleDeleted`, or not a chart this reader knows).
 pub fn chart_auto_title_state(xml: &str) -> Option<bool> {
-    read::chart::read_chart_xml(xml.as_bytes()).map(|c| c.auto_title.unwrap_or(false))
+    read::chart::read_chart_xml(xml.as_bytes()).and_then(|c| c.auto_title)
 }
 
 /// [`import`], plus the part names of slides the file lists but that couldn't be read and were

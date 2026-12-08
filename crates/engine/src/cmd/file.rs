@@ -182,7 +182,7 @@ fn restore_chart_title_state_in_shapes(shapes: &mut [Shape], depth: usize) {
         if let ShapeKind::Chart(chart) = &mut shape.kind
             && chart.auto_title.is_none()
         {
-            chart.auto_title = Some(chart.raw.as_deref().and_then(deckcraft_pptx::chart_auto_title_state).unwrap_or(false));
+            chart.auto_title = chart.raw.as_deref().and_then(deckcraft_pptx::chart_auto_title_state);
         }
         if let Some(children) = shape.children_mut() {
             restore_chart_title_state_in_shapes(children, depth + 1);
@@ -882,6 +882,19 @@ mod tests {
         let ShapeKind::Chart(chart) = &shapes[0].kind else { panic!("chart") };
         assert_eq!(chart.auto_title, Some(true));
         assert_eq!(chart.title.as_deref(), Some("Old"));
+    }
+
+    #[test]
+    fn missing_native_auto_title_state_stays_unset_without_a_marker_in_chart_xml() {
+        let raw = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:tx><c:v>Old</c:v></c:tx></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let chart = Chart { kind: ChartType::Column, raw: Some(raw.into()), ..Default::default() };
+        let mut value = serde_json::to_value(chart).unwrap();
+        value.as_object_mut().unwrap().remove("autoTitle");
+        let chart: Chart = serde_json::from_value(value).unwrap();
+        let mut shapes = vec![Shape { kind: ShapeKind::Chart(Box::new(chart)), ..Default::default() }];
+        restore_chart_title_state_in_shapes(&mut shapes, 0);
+        let ShapeKind::Chart(chart) = &shapes[0].kind else { panic!("chart") };
+        assert_eq!(chart.auto_title, None);
     }
 
     #[test]
