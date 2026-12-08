@@ -13,7 +13,7 @@ use deckcraft_engine::ToolKind;
 use deckcraft_engine::ruler::{self, RulerState};
 use deckcraft_geom::Point;
 use egui::epaint::TextShape;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, Vec2, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::SlideApp;
 use crate::theme::Tokens;
@@ -53,7 +53,7 @@ pub(super) const DIAL_ID: &str = "deckcraft_stencil_ruler_dial";
 
 /// The temp-store key of the degree dial.
 fn dial_id(_ui: &Ui) -> egui::Id {
-    egui::Id::new(DIAL_ID)
+    egui::Id::unique(DIAL_ID)
 }
 
 /// The temp-store key of the active grab.

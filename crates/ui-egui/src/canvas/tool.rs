@@ -59,17 +59,19 @@ const fn with_quick_access<const N: usize>(base: &[Chord]) -> [Chord; N] {
 /// engine, which turns the ruler's manipulation mode on and off.
 const RULER_CHORD: Chord = Chord::new(KeyMods::SHIFT, Key::F6);
 
-/// `base` followed by the ruler's chord.
-const fn with_ruler<const N: usize>(base: &[Chord]) -> [Chord; N + 1] {
-    assert!(N == base.len());
-    let mut out = [base[0]; N + 1];
-    let mut at = 0;
-    while at < N {
-        out[at] = base[at];
-        at += 1;
-    }
-    out[N] = RULER_CHORD;
-    out
+/// `base` with the ruler's chord at the end.
+macro_rules! with_ruler {
+    ($base:expr) => {{
+        let base = $base;
+        let mut out = [base[0]; base.len() + 1];
+        let mut at = 0;
+        while at < base.len() {
+            out[at] = base[at];
+            at += 1;
+        }
+        out[base.len()] = RULER_CHORD;
+        out
+    }};
 }
 
 /// The keys of a context: the quick-access chords on the Windows-style keys and the plain ones on
@@ -94,12 +96,12 @@ static FINISH_KEYS_QAT: [Chord; 11] = with_quick_access(FINISH_KEYS);
 static SHAPE_KEYS_QAT: [Chord; 15] = with_quick_access(SHAPE_KEYS);
 static SLIDE_KEYS_QAT: [Chord; 17] = with_quick_access(SLIDE_KEYS);
 
-static FINISH_KEYS_RULER: [Chord; 6] = with_ruler::<5>(FINISH_KEYS);
-static FINISH_KEYS_QAT_RULER: [Chord; 12] = with_ruler::<11>(&FINISH_KEYS_QAT);
-static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler::<6>(SHAPE_KEYS);
-static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler::<15>(&SHAPE_KEYS_QAT);
-static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler::<8>(SLIDE_KEYS);
-static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler::<17>(&SLIDE_KEYS_QAT);
+static FINISH_KEYS_RULER: [Chord; 6] = with_ruler!(FINISH_KEYS);
+static FINISH_KEYS_QAT_RULER: [Chord; 12] = with_ruler!(FINISH_KEYS_QAT);
+static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler!(SHAPE_KEYS);
+static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler!(SHAPE_KEYS_QAT);
+static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler!(SLIDE_KEYS);
+static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler!(SLIDE_KEYS_QAT);
 
 /// The engine pointer tool used by the editor canvas.
 pub(crate) struct EngineTool<'a> {

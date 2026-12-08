@@ -486,7 +486,6 @@ mod tests {
         let r = ruler(0.0, 0.0, 45.0);
         let [edge, _] = edges(&r);
         let at = |p: Point| Vec2::new(p.x, p.y);
-        let lo = at(edge.from).dot(edge.dir);
         let hi = at(edge.to).dot(edge.dir);
         let line = at(edge.from).dot(edge.normal);
         // A point 5 pt short of the edge's line and 4 pt past the end of the body: a horizontal
