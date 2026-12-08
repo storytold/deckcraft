@@ -357,6 +357,39 @@ mod tests {
         assert!(!names.iter().any(|n| n.ends_with(".ogv")), "{names:?}");
     }
 
+    /// The audio-only Matroska fixture lives with the media crate's fixtures because that crate
+    /// owns the media test inputs; the engine tests already embed them by relative path. One
+    /// helper keeps that cross-crate path in one place.
+    fn audio_only_mkv() -> &'static [u8] {
+        include_bytes!("../../../media/tests/fixtures/tone-audio.mkv")
+    }
+
+    #[test]
+    fn audio_only_mkv_saves_as_sound() {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.audio", &json!({"name": "tone.mkv", "data": base64_encode(audio_only_mkv())})).expect("insert");
+        assert!(r["probe"]["video"].is_null(), "the fixture is audio-only: {r}");
+        assert_eq!(r["probe"]["audio"]["codec"], "Opus", "{r}");
+        assert!(r["probe"]["durationMs"].as_u64().is_some_and(|ms| ms > 0), "{r}");
+        assert_eq!(r["playable"], true, "{r}");
+        assert_eq!(r["contentType"], "audio/webm", "{r}");
+
+        let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");
+        let zip = base64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        assert!(names.iter().any(|n| n == "ppt/media/media1.mkv"), "{names:?}");
+        let types = std::io::read_to_string(z.by_name("[Content_Types].xml").expect("content types")).expect("read");
+        assert!(types.contains(r#"Extension="mkv" ContentType="audio/webm""#), "{types}");
+        assert!(!types.contains("video/x-matroska"), "{types}");
+
+        s.execute("file.openBytes", &json!({"name": "deck.pptx", "data": saved["data"]})).expect("open");
+        let info = s.execute("media.info", &json!({})).expect("info");
+        assert_eq!(info["video"], false, "{info}");
+        assert_eq!(info["contentType"], "audio/webm", "{info}");
+        assert!(info["durationMs"].as_u64().is_some_and(|ms| ms > 0), "{info}");
+    }
+
     #[test]
     fn a_vp8_webm_is_playable_and_warns_that_only_the_audio_plays() {
         let mut s = Session::with_new();
