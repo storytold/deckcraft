@@ -1009,7 +1009,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let mut model = convert::pres_to_craft(p);
-    project_data::write(p, &mut model.tags)?;
+    project_data::write(p, &mut model)?;
     let bytes = craft_pptx::export(&model, &DeckDefaults)?;
     patch_exported_slides(p, bytes)
 }
@@ -1020,7 +1020,7 @@ pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let mut model = convert::pres_to_craft(p);
-    project_data::write(p, &mut model.tags)?;
+    project_data::write(p, &mut model)?;
     let bytes = craft_pptx::export_as(&model, &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
 }
