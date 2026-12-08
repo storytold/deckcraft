@@ -33,6 +33,12 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f
                         if let Some(size) = paragraph.def_props.size.as_mut() {
                             *size = (*size * k).max(1.0);
                         }
+                        // The paragraph mark sizes empty paragraphs and cells, which have no runs.
+                        if let Some(size) = paragraph.end_props.size.as_mut() {
+                            *size = (*size * k).max(1.0);
+                        } else if paragraph.def_props.size.is_none() && k != 1.0 {
+                            paragraph.end_props.size = Some((18.0 * k).max(1.0));
+                        }
                         for run in &mut paragraph.runs {
                             if let Some(size) = run.props.size.as_mut() {
                                 *size = (*size * k).max(1.0);
@@ -455,6 +461,21 @@ mod table_scale_tests {
         assert_eq!(t.height(), 80.0);
         assert_eq!(t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size), Some(18.0));
         assert_eq!(t.cell(0, 0).and_then(|cell| cell.margins), None);
+    }
+
+    #[test]
+    fn ensure_fit_shrinks_empty_table_cells_so_rows_do_not_grow() {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80.0, 90.0, 400.0, 80.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 270, "scale": "ensureFit"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.shape(deckcraft_model::ShapeId(id as u32)).unwrap();
+        let ShapeKind::Table(t) = &sh.kind else { panic!("not a table") };
+        let stored: Vec<f64> = t.rows.iter().map(|row| row.height).collect();
+        let drawn = crate::cmd::table_drawn_heights(&d.doc, &d.selection, t);
+        for (stored, drawn) in stored.iter().zip(&drawn) {
+            assert!((stored - drawn).abs() < 1e-6, "stored {stored:?} drawn {drawn:?}");
+        }
     }
 
     #[test]
