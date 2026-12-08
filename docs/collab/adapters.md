@@ -349,6 +349,7 @@ so the upstream-shaped branch does not carry the fork-base lint. The third incre
 `gate/adapter-increment4`, head `6841e749`, run `47991844103` — all 8 steps passed. The fifth
 ran on `gate/adapter-increment5`, head `4169966f`, run `48004653313` — all 8 steps passed. The sixth
 ran on `gate/adapter-increment6`, head `e208448b`, run **48009772072** — **success** (font-pin plus
-the gate: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm). No
-`.github/workflows` file is touched (`git diff --name-only <base>..HEAD -- .github/workflows` is
+the gate: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm). The seventh ran on
+`gate/adapter-increment7`, head `eb4daa80`, run **`48015015729`** — **success** (font-pin and the
+gate). No `.github/workflows` file is touched (`git diff --name-only <base>..HEAD -- .github/workflows` is
 empty).

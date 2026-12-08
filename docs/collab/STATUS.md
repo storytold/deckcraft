@@ -232,3 +232,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   join, drops on disconnect and is not replayed.
 - **Budget.** ~434 changed lines (crate, tests, `adapters.md`), within 1 500; `.github/workflows`
   untouched. **Next:** the web host bridge and snapshots; `crdt.*` waits for the shared contract.
+
+## 2026-12-08 — adapter increment 7: snapshots and the web host bridge
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `71312690`, this docs
+  commit is the head); PR #2791 `MERGEABLE`, 0 unresolved. Gate `gate/adapter-increment7`
+  (`eb4daa80`, the head rebased onto `fork/main dcc39cb3`); run **`48015015729`** — **success**
+  (font-pin and gate).
+- **Snapshots (`snapshot.rs`).** `Snapshot` holds the base document, its version, the journal after
+  it, the reached version and the cabinet etag. `Session::snapshot` takes it; `Session::restore`
+  replays the journal onto the stored base through `apply_remote`, rebuilding `Texts` and the
+  per-actor history; a reached head that differs from the image is `Invalid`. `Session::compact`
+  folds the journal into the base at the current version and re-seeds `Texts`, keeping applied ids.
+- **The sink.** `CommitSink` is the host's durable store; `save_session`/`load_session` and
+  `Snapshot::save_to`/`load_from` put the encoded image behind it. `SnapshotError` carries the
+  host's error unchanged and adds encode/replay only. The adapter does no file or network IO.
+- **The host bridge (`host.rs`).** `Host` owns the room (`Session` + `LockTable`). `receive`
+  dispatches a `HostFrame`: join → `Welcome` (version, presence handoff, replayable snapshot),
+  submit → `Accepted`/`Rejected` (a locked structural step or a viewer write is a frame, not an
+  error), presence merge → the current state to fan out, leave → locks and presence dropped.
+  `acquire`/`release` carry the lock lifecycle. Both halves encode to the same bytes; the socket
+  and relay stay outside.
+- **Conformance** (new cases): a snapshot round-trip rebuilds history and keeps the etag; the image
+  stores and loads through an in-memory sink; compaction plus a post-compaction edit converges; a
+  version mismatch is `Invalid`; the host joins, refuses an unlocked structural step and applies
+  it once locked, lets a viewer publish presence, and drops an actor's locks and presence on leave.
+- **Budget.** ~601 changed lines (crate, tests, `adapters.md`), within 1 500; `.github/workflows`
+  untouched. **Next:** lock-free `crdt.*` passthrough, waiting for the shared contract.
+
