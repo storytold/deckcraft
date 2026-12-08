@@ -506,5 +506,5 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   presence, another app's token is refused, and no token reaches a message.
 - **Drift and budget.** `origin/main` is `b08904d1` (64 commits, 677 files ahead, a packaging
   refactor); the fork line stays on `dcc39cb3`, `collab/integration` at `4af59be3`, #2791 at
-  `dc3fa522`. 1 500 changed lines with the suite; `.github/workflows` untouched. **Next:** the JWT
+  `dc3fa522`. ~1 500 changed lines with the suite; `.github/workflows` untouched. **Next:** the JWT
   exchange and cabinet identity, the `wss`/relay link, then `craft-libs#3235`.
