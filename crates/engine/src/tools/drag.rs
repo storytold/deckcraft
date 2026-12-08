@@ -211,19 +211,30 @@ impl Session {
     /// copying the whole stroke twice per event, up to [`MAX_GESTURE_POINTS`].
     fn extend_ink(&mut self, p: Point) {
         let sample = self.ink_sample(p);
-        if let Some(Drag::Ink { points }) = self.tool.drag.as_mut()
+        let mut grown = false;
+        if let Some(Drag::Ink { points, ruler, edges }) = self.tool.drag.as_mut()
             && points.len() < MAX_GESTURE_POINTS
         {
             points.push(sample);
+            // The distances to the ruler's edges are kept as the stroke grows, so the whole-stroke
+            // test does not measure the stroke again on every event.
+            edges.push(points, ruler);
+            grown = true;
+        }
+        if grown {
             self.tool.ink_preview.push(sample);
         }
-        // A shown ruler straightens the preview along the edge the stroke will be committed on, so
-        // the line seen while drawing is the line that lands; the raw samples stay for the commit.
-        if self.view.ruler.visible
-            && let Some(Drag::Ink { points }) = self.tool.drag.as_ref()
-            && let Some(line) = crate::ruler::straighten(points, &self.view.ruler, crate::ruler::SNAP)
-        {
-            self.tool.ink_preview = line;
+        // The live preview follows the stroke: while it can be straightened it shows the line
+        // that will be committed; as soon as a sample leaves the edge it shows the raw samples
+        // again, never a stale straightened line from an earlier sample.
+        let preview = match self.tool.drag.as_ref() {
+            Some(Drag::Ink { points, ruler, edges }) => {
+                crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges).unwrap_or_else(|| points.clone())
+            }
+            _ => Vec::new(),
+        };
+        if matches!(self.tool.drag, Some(Drag::Ink { .. })) {
+            self.tool.ink_preview = preview;
         }
     }
 

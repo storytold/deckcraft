@@ -68,16 +68,23 @@ fn ruler(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = angle {
         st.angle = v;
     }
-    // The first time it shows, centre it on the page (unless a position came with the call).
-    if st.visible && !st.placed {
-        if let Some(d) = s.active() {
-            let page = crate::page_size(d);
-            if x.is_none() {
-                st.x = page.width / 2.0;
-            }
-            if y.is_none() {
-                st.y = page.height / 2.0;
-            }
+    // An explicit position is a placement even while hidden or before any page exists: a later
+    // show must not replace it with the page centre.
+    if x.is_some() || y.is_some() {
+        st.placed = true;
+    }
+    // The first show with a page centres the ruler. Without a page there is no centre to take,
+    // so it stays unplaced until a later show has one.
+    if st.visible
+        && !st.placed
+        && let Some(d) = s.active()
+    {
+        let page = crate::page_size(d);
+        if x.is_none() {
+            st.x = page.width / 2.0;
+        }
+        if y.is_none() {
+            st.y = page.height / 2.0;
         }
         st.placed = true;
     }

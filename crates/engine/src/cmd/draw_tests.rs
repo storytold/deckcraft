@@ -36,10 +36,24 @@ fn the_ribbon_button_toggles_and_the_first_show_centres_the_page() {
     // `on` alone is not a toggle.
     let r = s.execute("draw.ruler", &json!({"on": true})).unwrap();
     assert_eq!(r["visible"], true);
-    // Without a page there is nothing to centre on, and nothing crashes.
+    // Without a page there is nothing to centre on, and nothing crashes. Showing before the page
+    // exists must not consume the placement: the first show with a page centres it.
     let mut empty = Session::new();
     let r = empty.execute("draw.ruler", &json!({})).unwrap();
     assert_eq!((r["visible"].clone(), r["x"].clone(), r["y"].clone()), (json!(true), json!(0.0), json!(0.0)));
+    empty.execute("file.new", &json!({})).unwrap();
+    let r = empty.execute("draw.ruler", &json!({"on": true})).unwrap();
+    assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(480.0), Some(270.0)), "centred once a page exists: {r}");
+}
+
+#[test]
+fn a_position_set_while_hidden_survives_the_first_show() {
+    let mut s = Session::new();
+    let r = s.execute("draw.ruler", &json!({"on": false, "x": 123.0, "y": 456.0})).unwrap();
+    assert_eq!(r["visible"], false);
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("draw.ruler", &json!({"on": true})).unwrap();
+    assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(123.0), Some(456.0)), "the placed position is kept: {r}");
 }
 
 #[test]
@@ -133,6 +147,60 @@ fn ink_near_the_ruler_is_drawn_straight_along_it() {
 }
 
 #[test]
+fn ink_preview_returns_to_the_raw_stroke_when_it_leaves_the_edge() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
+    pen(&mut s);
+    let edge = 300.0 + HALF_WIDTH;
+    s.pointer(ev(PointerKind::Down, 240.0, edge + 2.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 300.0, edge + 2.0)).unwrap();
+    assert_eq!(s.tool.ink_preview.len(), 2, "the preview follows the straightened line");
+    s.pointer(ev(PointerKind::Drag, 360.0, edge + SNAP + 20.0)).unwrap();
+    assert_eq!(s.tool.ink_preview.len(), 3, "the preview is the raw stroke once it leaves the edge: {:?}", s.tool.ink_preview);
+    assert!((s.tool.ink_preview[2].1 as f64 - (edge + SNAP + 20.0)).abs() < 1e-6);
+    s.pointer(ev(PointerKind::Up, 360.0, edge + SNAP + 20.0)).unwrap();
+    assert_eq!(ink_strokes(&s)[0].len(), 3, "the commit is the raw stroke the preview showed");
+}
+
+#[test]
+fn the_eraser_hits_the_middle_of_a_straightened_stroke() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
+    pen(&mut s);
+    let edge = 300.0 + HALF_WIDTH;
+    s.pointer(ev(PointerKind::Down, 240.0, edge + 3.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 300.0, edge + 2.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 360.0, edge + 3.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 360.0, edge + 3.0)).unwrap();
+    let strokes = ink_strokes(&s);
+    assert_eq!(strokes[0].len(), 2, "the stroke is committed as one straight line: {strokes:?}");
+    // The eraser in the middle of that line, far from both of its ends.
+    s.set_tool(ToolKind::Ink { mode: "eraser".into(), color: model::Rgba::BLACK, width: 2.0 });
+    s.pointer(ev(PointerKind::Down, 300.0, edge)).unwrap();
+    s.pointer(ev(PointerKind::Up, 300.0, edge)).unwrap();
+    assert!(ink_strokes(&s).is_empty(), "the eraser hit the line: {:?}", ink_strokes(&s));
+}
+
+#[test]
+fn the_committed_ink_is_the_line_the_preview_showed() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
+    pen(&mut s);
+    let edge = 300.0 + HALF_WIDTH;
+    s.pointer(ev(PointerKind::Down, 240.0, edge + 3.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 300.0, edge + 2.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 360.0, edge + 3.0)).unwrap();
+    let preview = s.tool.ink_preview.clone();
+    assert_eq!(preview.len(), 2, "the preview is the straight line: {preview:?}");
+    // The ruler is hidden before the release: the stroke keeps the line the preview showed.
+    s.execute("draw.ruler", &json!({"on": false})).unwrap();
+    s.pointer(ev(PointerKind::Up, 360.0, edge + 3.0)).unwrap();
+    let strokes = ink_strokes(&s);
+    assert_eq!(strokes[0].len(), 2, "the committed stroke is the line the preview showed: {strokes:?}");
+    assert!((strokes[0][0].1 - edge).abs() < 1e-6 && (strokes[0][1].1 - edge).abs() < 1e-6, "{strokes:?}");
+}
+
+#[test]
 fn ink_away_from_the_ruler_stays_freehand() {
     let mut s = blank();
     s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 100, "angle": 0})).unwrap();
@@ -214,6 +282,41 @@ fn a_multi_selection_snaps_as_one_set() {
     assert!((ba.y + ba.h - top_edge).abs() < 1e-6, "the set's bottom edge is on the ruler: {ba:?}");
     assert!((bb.y - ba.y).abs() < 1e-6, "both moved together: {bb:?}");
     assert!((bb.x - ba.x - 200.0).abs() < 1e-6, "the set keeps its spacing: {bb:?}");
+}
+
+#[test]
+fn a_frame_based_item_snaps_with_its_own_frame() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
+    // A text box: its frame is its edge, so the ruler aligns it by that frame and not by its text.
+    let id = s.execute("insert.textBox", &json!({"rect": [100.0, 100.0, 100.0, 50.0], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    let top_edge = 300.0 - HALF_WIDTH;
+    // Drag it so its bottom (150) comes 3 pt short of the upper edge.
+    let want_dy = top_edge - 3.0 - 150.0;
+    s.pointer(ev(PointerKind::Down, 150.0, 125.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 150.0, 125.0 + want_dy)).unwrap();
+    s.pointer(ev(PointerKind::Up, 150.0, 125.0 + want_dy)).unwrap();
+    let b = box_of(&s, id);
+    assert!((b.y + b.h - top_edge).abs() < 1e-6, "the frame's bottom edge sits on the ruler: {b:?}");
+}
+
+#[test]
+fn text_editing_keeps_the_caret_keys() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 300, "angle": 0})).unwrap();
+    // Manipulation mode owns the arrow keys until text editing begins.
+    s.key("F6", Mods { shift: true, ..Mods::default() }).unwrap();
+    assert_eq!(ruler(&mut s)["manipulate"], true);
+    let id = s.execute("insert.textBox", &json!({"rect": [100.0, 100.0, 200.0, 60.0], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    let caret = |s: &Session| s.doc().unwrap().selection.text.clone().map(|t| t.caret);
+    let before = caret(&s).expect("the text is being edited");
+    // The caret keys belong to the text editor: the caret moves and the ruler does not.
+    let r = s.key("Left", Mods::default()).unwrap();
+    assert_eq!(r["handled"], true, "the text editor took the key: {r}");
+    assert_eq!(caret(&s), Some((before.0, before.1 - 1)), "the caret moved: {before:?}");
+    let st = ruler(&mut s);
+    assert_eq!((st["x"].as_f64(), st["y"].as_f64()), (Some(300.0), Some(300.0)), "the ruler did not move: {st}");
 }
 
 #[test]

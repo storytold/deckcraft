@@ -55,9 +55,51 @@ const fn with_quick_access<const N: usize>(base: &[Chord]) -> [Chord; N] {
     out
 }
 
+/// The ruler's chord: while the ruler is visible the canvas takes Shift+F6 and hands it to the
+/// engine, which turns the ruler's manipulation mode on and off.
+const RULER_CHORD: Chord = Chord::new(KeyMods::SHIFT, Key::F6);
+
+/// `base` followed by the ruler's chord.
+const fn with_ruler<const N: usize>(base: &[Chord]) -> [Chord; N + 1] {
+    assert!(N == base.len());
+    let mut out = [base[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = base[at];
+        at += 1;
+    }
+    out[N] = RULER_CHORD;
+    out
+}
+
+/// The keys of a context: the quick-access chords on the Windows-style keys and the plain ones on
+/// the Mac, with the ruler's chord as well while the ruler is visible.
+fn context_keys(
+    slots: bool,
+    plain: &'static [Chord],
+    plain_ruler: &'static [Chord],
+    qat: &'static [Chord],
+    qat_ruler: &'static [Chord],
+    ruler: bool,
+) -> &'static [Chord] {
+    match (slots, ruler) {
+        (true, true) => qat_ruler,
+        (true, false) => qat,
+        (false, true) => plain_ruler,
+        (false, false) => plain,
+    }
+}
+
 static FINISH_KEYS_QAT: [Chord; 11] = with_quick_access(FINISH_KEYS);
 static SHAPE_KEYS_QAT: [Chord; 15] = with_quick_access(SHAPE_KEYS);
 static SLIDE_KEYS_QAT: [Chord; 17] = with_quick_access(SLIDE_KEYS);
+
+static FINISH_KEYS_RULER: [Chord; 6] = with_ruler::<5>(FINISH_KEYS);
+static FINISH_KEYS_QAT_RULER: [Chord; 12] = with_ruler::<11>(&FINISH_KEYS_QAT);
+static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler::<6>(SHAPE_KEYS);
+static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler::<15>(&SHAPE_KEYS_QAT);
+static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler::<8>(SLIDE_KEYS);
+static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler::<17>(&SLIDE_KEYS_QAT);
 
 /// The engine pointer tool used by the editor canvas.
 pub(crate) struct EngineTool<'a> {
@@ -157,22 +199,28 @@ impl<'a> EngineTool<'a> {
         let Some(st) = self.app.session.active() else { return &[] };
         // Alt+digit slots belong to the Windows-style keys; on a Mac the digits are the app's own chords.
         let slots = !self.app.session.mac_keys;
+        // The ruler's chord belongs to the canvas while the ruler is visible.
+        let ruler = self.app.session.view.ruler.visible;
         if st.selection.text.is_some() || self.blocked() || self.app.anim_preview_active() {
             &[]
         } else if self.app.session.tool.drawing_freeform() || self.app.session.tool.editing_points(st).is_some() {
-            if slots { &FINISH_KEYS_QAT[..] } else { FINISH_KEYS }
+            context_keys(slots, FINISH_KEYS, &FINISH_KEYS_RULER, &FINISH_KEYS_QAT, &FINISH_KEYS_QAT_RULER, ruler)
         } else if st.selection.shapes.is_empty() {
-            if slots { &SLIDE_KEYS_QAT[..] } else { SLIDE_KEYS }
-        } else if slots {
-            &SHAPE_KEYS_QAT[..]
+            context_keys(slots, SLIDE_KEYS, &SLIDE_KEYS_RULER, &SLIDE_KEYS_QAT, &SLIDE_KEYS_QAT_RULER, ruler)
         } else {
-            SHAPE_KEYS
+            context_keys(slots, SHAPE_KEYS, &SHAPE_KEYS_RULER, &SHAPE_KEYS_QAT, &SHAPE_KEYS_QAT_RULER, ruler)
         }
+    }
+
+    /// Whether the ruler's manipulation mode owns the canvas keys.
+    fn ruler_manipulating(&self) -> bool {
+        let ruler = self.app.session.view.ruler;
+        ruler.visible && ruler.manipulate
     }
 
     fn deletes_shapes(&self) -> bool {
         let keys = self.contextual_keys();
-        keys == SHAPE_KEYS || keys == &SHAPE_KEYS_QAT[..]
+        keys == SHAPE_KEYS || keys == &SHAPE_KEYS_QAT[..] || keys == &SHAPE_KEYS_RULER[..] || keys == &SHAPE_KEYS_QAT_RULER[..]
     }
 }
 
@@ -307,11 +355,25 @@ impl CanvasTool for EngineTool<'_> {
                 };
                 (name, *mods)
             }
+            // The ruler's fine rotation: with the ruler in manipulation mode Alt+Ctrl/Cmd+Left and
+            // Alt+Ctrl/Cmd+Right turn it by a degree, so the chord reaches the engine instead of
+            // the shape nudge it would otherwise be.
+            ToolKey::Nudge { direction, mods, .. } if mods.alt && (mods.cmd || mods.ctrl) && self.ruler_manipulating() => {
+                let name = if direction.x < 0.0 {
+                    "Left"
+                } else if direction.x > 0.0 {
+                    "Right"
+                } else {
+                    return false;
+                };
+                (name, *mods)
+            }
             ToolKey::Kept(chord) if claims.keys.contains(chord) => {
                 let name = match chord.key {
                     Key::Enter => "Enter",
                     Key::Escape => "Escape",
                     Key::F2 => "F2",
+                    Key::F6 => "F6",
                     Key::Tab => "Tab",
                     Key::Home => "Home",
                     Key::End => "End",

@@ -37,12 +37,12 @@ pub(crate) fn draw(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             ToggleButton::command(states::tool_ref(&kind, false)).label(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    row.group(RibbonGroup::new("stencils", "Stencils", Icon::Ruler.id().into()), |ui| {
+    row.group(RibbonGroup::new("stencils", tl!("Stencils"), Icon::Ruler.id().into()), |ui| {
         ToggleButton::command("draw.ruler")
-            .label("Ruler")
+            .label(tl!("Ruler"))
             .icon(Icon::Ruler.id())
             .arrangement(Arrangement::Stacked)
-            .tooltip("Ruler: drag to move it, turn it with the wheel, and align ink and shapes to its edge")
+            .tooltip(TooltipSpec::new(tl!("Ruler: drag to move it, turn it with the wheel, and align ink and shapes to its edge")))
             .show(ui);
     });
     row.group(RibbonGroup::new("convert", tl!("Convert"), Icon::InkToShape.id().into()), |ui| {

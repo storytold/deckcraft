@@ -225,8 +225,9 @@ impl Session {
             let aff = x.affine();
             let mut points: Vec<Point> = vec![];
             if box_is_the_edge(sh) {
-                let r = x.rect();
-                for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)] {
+                // The frame's corners in the shape's own space: the affine below places them in
+                // the slide, so the frame's position must not be in them as well.
+                for p in [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h)] {
                     points.push(aff * p);
                 }
             } else {
@@ -291,8 +292,8 @@ impl Session {
 
     /// The stroke as it will be drawn: along the nearest ruler edge when the ruler is on and the
     /// pen came within [`crate::ruler::SNAP`] of it, freehand otherwise.
-    pub(super) fn ink_stroke(&self, points: &[(f64, f64, f32)]) -> Vec<(f64, f64, f32)> {
-        crate::ruler::straighten(points, &self.view.ruler, crate::ruler::SNAP).unwrap_or_else(|| points.to_vec())
+    pub(super) fn ink_stroke(&self, points: &[(f64, f64, f32)], ruler: &crate::ruler::RulerState) -> Vec<(f64, f64, f32)> {
+        crate::ruler::straighten(points, ruler, crate::ruler::SNAP).unwrap_or_else(|| points.to_vec())
     }
 
     pub(super) fn add_ink(&mut self, points: Vec<(f64, f64, f32)>) -> Result<Value> {
@@ -337,7 +338,7 @@ impl Session {
             if let Some(sh) = deckcraft_model::find_shape_mut(list, ink)
                 && let ShapeKind::Ink { strokes } = &mut sh.kind
             {
-                strokes.retain(|s| !s.points.iter().any(|(x, y, _)| (Point::new(*x, *y) - p).hypot() <= tol * 2.0 + s.width));
+                strokes.retain(|s| !stroke_hit(s, p, tol));
             }
             Ok(())
         })?;
@@ -349,11 +350,38 @@ impl Session {
     }
 }
 
-/// Whether the shape's own edge is its frame: a picture, an icon (a stroked custom path), a text
-/// box, or an item whose content fills its box. Everything else is a drawn geometry, and its
-/// outline is the edge that meets a ruler.
+/// Whether the eraser at `p` hits the stroke: near one of its samples, or near the line between
+/// two of them. A stroke drawn straight along a ruler edge is committed as one straight line, and
+/// its middle is far from both of its ends.
+fn stroke_hit(stroke: &deckcraft_model::InkStroke, p: Point, tol: f64) -> bool {
+    let reach = tol * 2.0 + stroke.width;
+    let points: Vec<Point> = stroke.points.iter().map(|(x, y, _)| Point::new(*x, *y)).collect();
+    if points.iter().any(|q| (*q - p).hypot() <= reach) {
+        return true;
+    }
+    points.windows(2).any(|w| segment_distance(p, w[0], w[1]) <= reach)
+}
+
+/// The distance from `p` to the segment between `a` and `b`.
+fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let v = b - a;
+    let len = v.dot(v);
+    if len <= f64::EPSILON {
+        return (p - a).hypot();
+    }
+    let t = ((p - a).dot(v) / len).clamp(0.0, 1.0);
+    (a + v * t - p).hypot()
+}
+
+/// Whether the shape's own edge is its frame: a picture, an icon, a text box, or an item whose
+/// content fills its box. Everything else is a drawn geometry, and its outline is the edge that
+/// meets a ruler.
 fn box_is_the_edge(sh: &Shape) -> bool {
     if sh.text_box {
+        return true;
+    }
+    // An icon from the gallery is line art drawn inside its square: its frame is its edge.
+    if crate::icons::is_inserted_icon(sh) {
         return true;
     }
     match &sh.kind {
@@ -366,10 +394,34 @@ fn box_is_the_edge(sh: &Shape) -> bool {
         | ShapeKind::Opaque { .. }
         | ShapeKind::Ink { .. } => true,
         ShapeKind::Connector { .. } => false,
-        ShapeKind::Shape => match &sh.geom {
-            // A stroked-only custom path is an icon: line art drawn inside its square.
-            deckcraft_model::Geom::Custom { paths } => !paths.is_empty() && paths.iter().all(|p| p.fill == deckcraft_geom::preset::FillMode::None),
-            deckcraft_model::Geom::Preset { .. } => false,
-        },
+        // A drawn geometry: its own outline meets the ruler, so a freeform path (filled or not)
+        // aligns with the line the user sees.
+        ShapeKind::Shape => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckcraft_model::{CustomPath, Geom, Shape};
+
+    /// A freeform path is drawn, so it meets a ruler with its own outline; an icon from the
+    /// gallery is line art inside its square, so its frame is its edge.
+    #[test]
+    fn a_freeform_is_not_an_icon_but_an_inserted_icon_is() {
+        let path = CustomPath {
+            w: 24.0,
+            h: 24.0,
+            d: "M 0 0 L 10 10".into(),
+            fill: deckcraft_geom::preset::FillMode::None,
+            stroke: true,
+        };
+        let freeform = Shape { geom: Geom::Custom { paths: vec![path.clone()] }, ..Default::default() };
+        assert!(!box_is_the_edge(&freeform), "a drawn path meets the ruler with its own outline");
+        let (tag, value) = crate::icons::INSERTED_ICON_TAG;
+        let icon = Shape { geom: Geom::Custom { paths: vec![path] }, tags: vec![(tag.into(), value.into())], ..Default::default() };
+        assert!(box_is_the_edge(&icon), "an icon from the gallery meets the ruler with its frame");
+        let text_box = Shape { text_box: true, ..Default::default() };
+        assert!(box_is_the_edge(&text_box), "a text box meets the ruler with its frame");
     }
 }

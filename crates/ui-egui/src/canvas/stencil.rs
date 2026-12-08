@@ -23,20 +23,37 @@ use crate::theme::Tokens;
 enum Grab {
     /// Dragging the body, from the press point and the position then.
     Move { from: Point, x: f64, y: f64 },
-    /// Dragging the dial around, from the pointer's start bearing, the angle then, and whether the
-    /// pointer moved (a click that did not is a request to type the angle).
-    Turn { bearing: f64, angle: f64, moved: bool },
+    /// Dragging the dial around, from the pointer's start bearing, the angle then, the press point
+    /// and whether the pointer moved past the click threshold (a click that did not is a request
+    /// to type the angle).
+    Turn { bearing: f64, angle: f64, at: Pos2, moved: bool },
 }
+
+/// How far the pointer must move before the dial turns: a press that stays within this distance
+/// of its start is a click, and a click on the dial types the angle.
+const TURN_THRESHOLD: f32 = 3.0;
 
 /// The typed-angle field, in egui's temporary store so it needs no application field.
 #[derive(Clone, Debug, Default)]
 struct AngleEdit {
     text: String,
+    /// Whether the field has asked for the keyboard focus: it asks once, when it opens, so that
+    /// clicking away from it can close it.
+    focused: bool,
 }
 
 /// The temp-store key of the typed-angle field.
 fn edit_id(ui: &Ui) -> egui::Id {
     ui.scope_id().with("stencil_ruler_angle")
+}
+
+/// The temp-store key of the degree dial: a fixed id, so the dial is the same control in every
+/// canvas and can be given the keyboard focus from anywhere.
+pub(super) const DIAL_ID: &str = "deckcraft_stencil_ruler_dial";
+
+/// The temp-store key of the degree dial.
+fn dial_id(_ui: &Ui) -> egui::Id {
+    egui::Id::new(DIAL_ID)
 }
 
 /// The temp-store key of the active grab.
@@ -152,21 +169,34 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         to_pos(view, r.center()),
         vec2(2.0 * ruler::DIAL as f32 * view.zoom as f32, 2.0 * ruler::DIAL as f32 * view.zoom as f32),
     );
+    // The degree dial is a control: it takes the keyboard focus, says what it is, and the
+    // keyboard opens the angle editor just as a click on it does.
+    let dial = ui.interact(dial_rect, dial_id(ui), Sense::click());
+    dial.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Ruler angle"));
+        info.value = Some(r.angle);
+        info
+    });
     if ui.data_mut(|d| d.get_temp::<AngleEdit>(edit_id(ui))).is_some() {
         return angle_editor(app, ui, &dial_rect);
     }
     if app.session.tool.dragging() || app.anim_preview_active() {
         return false;
     }
-    // With a pen, the ruler is a drawing guide: the stroke starts on the slide even over the body.
-    if matches!(app.session.tool.kind, ToolKind::Ink { .. }) {
-        return false;
-    }
-    let (pressed, down, released, at, motion) =
-        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.any_released(), i.pointer.interact_pos(), i.pointer.delta()));
+    let (pressed, down, released, at) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos()));
     let over_canvas = at.is_some_and(|p| avail.contains(p));
     let mut grab: Option<Grab> = ui.data_mut(|d| d.get_temp::<Option<Grab>>(grab_id(ui))).flatten();
     let mut consumed = false;
+    // With a pen, the ruler is a drawing guide: the stroke starts on the slide even over the body.
+    // A grab that is still open is dropped first, and the release that ends it stays the ruler's,
+    // so the slide does not see a click where the ruler was.
+    if matches!(app.session.tool.kind, ToolKind::Ink { .. }) {
+        consumed = released && grab.is_some();
+        grab = None;
+        ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
+        return consumed;
+    }
     if pressed
         && canvas_press
         && over_canvas
@@ -176,7 +206,7 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         let slide = view.to_doc(at);
         grab = Some(if ruler::on_dial(&r, slide) {
             let bearing = atan2_deg(r.center(), slide);
-            Grab::Turn { bearing, angle: r.angle, moved: false }
+            Grab::Turn { bearing, angle: r.angle, at, moved: false }
         } else {
             Grab::Move { from: slide, x: r.x, y: r.y }
         });
@@ -191,10 +221,15 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
                 let d = slide - from;
                 let _ = app.run("draw.ruler", serde_json::json!({"x": x + d.x, "y": y + d.y}));
             }
-            Grab::Turn { bearing, angle, moved } => {
-                let turn = atan2_deg(r.center(), slide) - bearing;
-                let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(angle + turn)}));
-                grab = Some(Grab::Turn { bearing, angle, moved: moved || motion != Vec2::ZERO });
+            Grab::Turn { bearing, angle, at: press, moved } => {
+                // The dial turns only once the pointer has moved away from the press: a press
+                // that stayed put is a click, and a click types the angle.
+                let moved = moved || (at - press).length() > TURN_THRESHOLD;
+                if moved {
+                    let turn = atan2_deg(r.center(), slide) - bearing;
+                    let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(angle + turn)}));
+                }
+                grab = Some(Grab::Turn { bearing, angle, at: press, moved });
             }
         }
     }
@@ -213,6 +248,14 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         // click or a double-click on the text under the body.
         consumed |= grab.is_some();
         grab = None;
+    }
+    // The dial with the keyboard focus opens the angle editor, like a click on it does.
+    if ui.memory(|m| m.has_focus(dial_id(ui)))
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
+    {
+        ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
+        ui.ctx().request_repaint();
+        consumed = true;
     }
     ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
     // While a ruler grab is active every frame is the ruler's, motion or not: the slide's tool
@@ -236,9 +279,12 @@ fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
             .margin(vec2(3.0, 2.0))
             .hint_text("0-360"),
     );
-    if !resp.has_focus() {
+    if !resp.has_focus() && !ed.focused {
+        // The field asks for the keyboard focus until it has it, and then stops: asking again on
+        // every frame would take the focus back from wherever the user clicked.
         resp.request_focus();
     }
+    ed.focused = resp.has_focus() || ed.focused;
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && (resp.has_focus() || resp.lost_focus());
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui.ctx().memory_mut(|m| m.stop_text_input());
@@ -254,6 +300,12 @@ fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
     }
     ui.data_mut(|d| d.insert_temp(edit_id(ui), ed));
     true
+}
+
+/// The degree readout's background and its text: the theme's own colours, so the angle stays
+/// readable in the dark theme as well as in the light one.
+pub(super) fn dial_colours(t: &Tokens) -> (Color32, Color32) {
+    (t.card, t.text)
 }
 
 /// The ruler body, its scale and the degree dial.
@@ -300,7 +352,10 @@ fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: 
     // The degree dial: the rotation grip and the readout.
     let rad = ruler::DIAL as f32 * view.zoom as f32;
     p.circle_filled(c + vec2(1.0, 1.5), rad, Color32::from_rgba_unmultiplied(0, 0, 0, 30));
-    p.circle(c, rad, Color32::from_rgba_unmultiplied(250, 250, 250, 225), Stroke::new(1.0, t.text_faint));
+    // The readout is drawn in the theme's own colours, so the angle stays readable in the dark
+    // theme as well as in the light one.
+    let (dial_bg, dial_fg) = dial_colours(t);
+    p.circle(c, rad, dial_bg, Stroke::new(1.0, t.text_faint));
     let red = Color32::from_rgb(0xC0, 0x39, 0x2B);
     for k in 0..12 {
         let ang = (k as f32) / 12.0 * std::f32::consts::TAU;
@@ -309,7 +364,7 @@ fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: 
             p.line_segment([c + d * (rad - 0.5), c + d * (rad - 4.0)], Stroke::new(1.4, red));
         }
     }
-    p.text(c, Align2::CENTER_CENTER, format!("{:.0}", r.angle), FontId::proportional(12.0), t.text);
+    p.text(c, Align2::CENTER_CENTER, format!("{:.0}", r.angle), FontId::proportional(12.0), dial_fg);
 }
 
 /// Text along the ruler but never upside down, so both edges read.

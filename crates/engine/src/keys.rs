@@ -66,9 +66,8 @@ impl Session {
             self.tool.edit_segment = None;
             return Ok(json!({"handled": true, "command": "shape.editPoints"}));
         }
-        if let Some(v) = self.ruler_key(k, mods)? {
-            return Ok(v);
-        }
+        // The text editor takes the caret keys first: while a text selection is active the ruler
+        // must not move, so the keys it would own go to the text being edited.
         if editing && let Some((id, params)) = self.text_key(k, mods) {
             let r = self.execute(id, &params)?;
             return Ok(json!({"handled": true, "command": id, "result": r}));
@@ -88,6 +87,9 @@ impl Session {
                 r?;
                 return Ok(json!({"handled": true}));
             }
+        }
+        if let Some(v) = self.ruler_key(k, mods)? {
+            return Ok(v);
         }
         if !editing && has_shapes && !mods.cmd && mods.shift && !mods.alt {
             // Shift+arrow grows or shrinks a selected range of table cells.

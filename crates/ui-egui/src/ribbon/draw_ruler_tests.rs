@@ -201,3 +201,26 @@ fn show_turn_and_type_the_ruler_then_draw_a_straight_line_along_it() {
     let line = ink_line(&h);
     assert!(line.len() > 2, "freehand again once the ruler is hidden: {line:?}");
 }
+
+/// #1964: the ruler's ribbon strings go through the translation lookup, so the button and its
+/// group follow the interface language.
+#[test]
+fn the_ruler_ribbon_strings_are_translated() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let de = crate::i18n::fixture_lang("de", "@id\tlanguage.name\tDeutsch\n\tRuler\tLineal\n\tStencils\tSchablonen\n");
+    crate::i18n::set_current(de);
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    h.state_mut().ui.tab = "Draw".into();
+    h.run_steps(3);
+    h.get_by_label("Lineal").click();
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.visible, "the translated ribbon button showed the ruler");
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+}
