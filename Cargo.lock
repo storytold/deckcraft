@@ -1094,9 +1094,12 @@ dependencies = [
  "deckcraft-engine",
  "deckcraft-model",
  "deckcraft-pptx",
+ "js-sys",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

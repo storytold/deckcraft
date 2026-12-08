@@ -7,9 +7,9 @@
 //! it never reads a socket and never encodes a transport message of its own.
 //!
 //! A frame is the data half of one transport message. [`HostFrame`] carries a join, a change set, a
-//! presence batch or a leave inbound, and a welcome, an accept, a reject or a presence fan-out
-//! outbound. Both halves encode to the same JSON bytes, so the host can pass them through a relay
-//! untouched (RFC-0020 constraint 4) and a peer can decode exactly what another encoded.
+//! presence batch or a leave inbound, and a welcome, an accept, an apply, a reject or a presence
+//! fan-out outbound. Both halves encode to the same JSON bytes, so the host can pass them through a
+//! relay untouched (RFC-0020 constraint 4) and a peer can decode exactly what another encoded.
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,10 @@ pub enum HostFrame {
     Submit { set: ChangeSet },
     /// The set was accepted; `version` is the new head.
     Accepted { version: u64, replayed: bool },
+    /// The accepted set, for the other replicas. The author already applied it optimistically
+    /// and gets [`HostFrame::Accepted`] instead; a relay fans this out to every other peer, which
+    /// applies it through `Session::apply_remote`. It is outbound-only on the host.
+    Apply { version: u64, set: ChangeSet },
     /// The set was refused; nothing moved.
     Rejected { reject: Reject },
     /// A presence batch. Inbound it is merged; outbound it is the room's current state to fan out.
@@ -126,9 +130,14 @@ impl Host {
             HostFrame::Submit { set } => {
                 // `submit_locked` checks the role and the room's lock table; a refused set moves
                 // nothing. The two fields are borrowed disjointly, so the session can read the
-                // table it is gated by.
+                // table it is gated by. The same set goes back out as an `Apply` for the other
+                // replicas; a relay delivers it to every peer but the author.
+                let echo = set.clone();
                 match self.session.submit_locked(peer.gate(), &self.locks, set, now) {
-                    Ok(accepted) => vec![HostFrame::Accepted { version: accepted.version, replayed: accepted.replayed }],
+                    Ok(accepted) => vec![
+                        HostFrame::Accepted { version: accepted.version, replayed: accepted.replayed },
+                        HostFrame::Apply { version: accepted.version, set: echo },
+                    ],
                     Err(reject) => vec![HostFrame::Rejected { reject }],
                 }
             }
@@ -143,7 +152,7 @@ impl Host {
                 Vec::new()
             }
             // Outbound-only frames are not inputs.
-            HostFrame::Welcome { .. } | HostFrame::Accepted { .. } | HostFrame::Rejected { .. } => Vec::new(),
+            HostFrame::Welcome { .. } | HostFrame::Accepted { .. } | HostFrame::Apply { .. } | HostFrame::Rejected { .. } => Vec::new(),
         }
     }
 

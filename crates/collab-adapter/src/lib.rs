@@ -1,6 +1,6 @@
 //! DeckCraft live-collaboration adapter: the application side of the RFC-0020 contracts.
 //!
-//! The transport and the authoritative room live elsewhere; this crate owns the document seam.
+//! The crate owns the document seam and the data half of the wire; the sockets are a [`Link`].
 //! A [`ChangeSet`] is the unit of collaboration: it is ordered by the version its author wrote
 //! against, and both the authoritative [`Session`] and a replica run it through the same
 //! `Session::apply` path, so the result does not depend on who applied it. Slides and shapes are
@@ -27,7 +27,9 @@
 //! A change set is applied to a copy of the presentation and kept only if every operation
 //! succeeds, so a refused set leaves the document and the version untouched. A [`Snapshot`] is the
 //! serialisable image of a room — base document, journal and the cabinet etag — and [`Host`] is the
-//! transport seam that turns frames into session calls; the socket and the relay stay outside.
+//! transport seam that turns frames into session calls. [`transport`] adds the shared envelope, the
+//! [`Client`] state machine with its reconnect and pending queue, the [`RoomServer`] dispatch and
+//! the native and browser [`WsLink`]s; the token's signing keys stay with the host.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -42,6 +44,7 @@ mod presence;
 mod session;
 mod snapshot;
 mod texts;
+mod transport;
 
 pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
 pub use host::{Host, HostFrame, Peer};
@@ -51,3 +54,9 @@ pub use ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, History
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind};
 pub use session::{Applied, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};
+#[cfg(feature = "ws")]
+pub use transport::WsLink;
+pub use transport::{
+    APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Endpoint, Link, LinkError, LinkEvent, RETRY_BASE_MS,
+    RETRY_CAP_MS, RoomServer, ServerMsg, Status, Token, WireError, retry_delay,
+};

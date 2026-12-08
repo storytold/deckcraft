@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
     ChangeSet, Host, HostFrame, LockTable, Op, Peer, PresenceEntry, PresenceFrame, PresenceKind, Reject, Role, Scope, Session as CollabSession,
-    Snapshot,
+    Snapshot, Status as LinkStatus,
 };
 use deckcraft_engine::{DocState, Session as Engine, Target};
 use deckcraft_geom::Point;
@@ -68,6 +68,9 @@ pub struct Room {
     /// The last value this peer published per kind, so an unchanged selection is not republished
     /// every frame.
     sent: BTreeMap<PresenceKind, Value>,
+    /// The transport's link state as the panel shows it. The socket and its reconnect live with
+    /// the host; this room only reflects their status, so a build without a link stays `Synced`.
+    link: LinkState,
 }
 
 impl Room {
@@ -94,6 +97,7 @@ impl Room {
             applied: 0,
             seq: 0,
             sent: BTreeMap::new(),
+            link: LinkState::Synced,
         };
         room.roster.insert(actor.into(), Member { name: name.into(), role: ParticipantRole::Owner });
         // The peer that joined is handed the state a transport would send it: the version, the
@@ -364,9 +368,21 @@ impl Room {
         self.view.marks = marks;
         self.view.version = self.host.session().version();
         self.view.enabled = true;
-        self.view.status = LinkState::Synced;
+        self.view.status = self.link;
         self.view.me = Some(self.local.actor.clone());
         self.view.may_write = true;
+    }
+
+    /// Reflect the transport's state in the participants pane and the status line. The host owns
+    /// the socket; this is the one call the link makes when the connection changes.
+    pub fn set_link_status(&mut self, status: &LinkStatus) {
+        self.link = link_state(status);
+    }
+
+    /// The panel's current link state.
+    #[allow(dead_code)]
+    pub fn link_state(&self) -> LinkState {
+        self.link
     }
 }
 
@@ -391,6 +407,19 @@ fn adopt_document(app: &mut SlideApp, document: &Arc<Presentation>) {
     d.selection.shapes.retain(|id| deckcraft_model::find_shape(shapes, *id).is_some());
     d.selection.text = None;
     d.selection.cells = None;
+}
+
+/// The transport's link status in the panel's own vocabulary. A fatal error and a reconnect both
+/// leave the room readable; only `Off` means collaboration is not on for this document.
+fn link_state(status: &LinkStatus) -> LinkState {
+    match status {
+        LinkStatus::Connecting => LinkState::Connecting,
+        LinkStatus::Synced => LinkState::Synced,
+        LinkStatus::Syncing => LinkState::Syncing,
+        LinkStatus::Offline { .. } => LinkState::Offline,
+        LinkStatus::Error { .. } => LinkState::Error,
+        LinkStatus::Closed => LinkState::Off,
+    }
 }
 
 /// The adapter's role for a panel role. `Participant` is a peer the host has not settled yet; it
@@ -442,6 +471,7 @@ fn color_for(actor: &str) -> Color32 {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use deckcraft_collab_adapter::Status as LinkStatus;
     use deckcraft_ui_egui::Services;
     use deckcraft_ui_egui::presence::PANE;
     use egui::accesskit::Role as AccessRole;
@@ -455,11 +485,17 @@ mod tests {
     /// A real application frame with a real room: the local user, one in-process peer on slide 1
     /// with a shape selected and a caret in its text.
     fn panel() -> egui_kittest::Harness<'static, Panel> {
+        panel_with(LinkStatus::Synced)
+    }
+
+    /// The same frame with the link in `status`, as the transport reports it.
+    fn panel_with(status: LinkStatus) -> egui_kittest::Harness<'static, Panel> {
         let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), Services::default());
         let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
         let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
         app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
         let mut room = Room::open(&mut app, "me@example.com", "Me").unwrap();
+        room.set_link_status(&status);
         room.join("mira@example.com", "Mira", ParticipantRole::Editor);
         room.publish("mira@example.com", PresenceKind::Slide, json!(0));
         room.publish("mira@example.com", PresenceKind::Shapes, json!([shape]));
@@ -491,6 +527,16 @@ mod tests {
         h.get_by_role_and_label(AccessRole::ListItem, "Me (you), Owner, Slide 1, 1 shape selected");
         assert!(h.query_all_by_label_contains("Me (you)").next().is_some(), "the local user's row is there once");
         assert!(h.query_all_by_label_contains("Mira").count() >= 1, "the peer is listed");
+    }
+
+    /// The transport's link state reaches the participants pane: a dropped socket is shown as
+    /// Offline, and a fatal error as the sync error, without changing the room's document.
+    #[test]
+    fn the_participants_pane_shows_the_transport_status() {
+        let offline = panel_with(LinkStatus::Offline { reason: "the socket dropped".into(), retry_at: 500, attempt: 1 });
+        assert!(offline.query_all_by_label_contains("Offline").next().is_some(), "the panel says Offline");
+        let error = panel_with(LinkStatus::Error { message: "the token expired".into(), retryable: false });
+        assert!(error.query_all_by_label_contains("Sync error").next().is_some(), "the panel says Sync error");
     }
 
     /// The canvas paints the peer's caret line in their colour, over the real slide.

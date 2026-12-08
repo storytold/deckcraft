@@ -315,7 +315,8 @@ no room is opened, the participants pane command is refused and the canvas adds 
   painted as a 2 px line in their colour. `crates/ui-egui/src/tests.rs` covers the command gate.
 - **Boundary.** The room is opened on a copy of the document; local engine commands are not
   captured into change sets yet, so the wiring is the host, the panel and the carets, not the edit
-  path. That capture, the socket/relay/JWT and the cabinet identity are the next step, and the
+  path. The socket and the wire are the twelfth increment; the JWT exchange and the cabinet
+  identity are the next step, and the
   shared `PresenceBar` and `craft-crdt` still wait for `craft-libs#3235`.
 
 ## Local engine edits as change sets (2026-12-08)
@@ -372,8 +373,53 @@ is off in a single-user build and the queue is empty.
 - **Boundary.** A picture fill, a reflection, a fill overlay, a 3-D camera or material, a custom dash
   and an arrowhead size the engine's command cannot name still fail the proof and are refused, as do
   a slide resize that rescales content and the run properties outside `RunFormat` (spacing, baseline,
-  links, outlines). The socket/relay/JWT, the cabinet identity and the shared contracts
+  links, outlines). The JWT exchange, the cabinet identity and the shared contracts
   (`craft-libs#3235`, `craft-crdt`) are next.
+
+## The WebSocket transport (2026-12-08)
+
+On top of the eleventh increment, still one crate and no new workspace dependency:
+
+- **The wire (`transport/wire.rs`).** `ClientMsg`/`ServerMsg` keep the suite server's names —
+  `auth`, `welcome`, `ping`, `pong`, `left`, `error`, `close` — around an opaque `frame` whose body
+  is the existing [`HostFrame`]. `Token` redacts itself in `Debug`/`Display`, so a token cannot
+  reach a log, a status bar or an error. `Authenticator` is the host's verifier: signing keys and
+  JWT claims stay with the host, and `Claims` names the app, the document, the role and the
+  cabinet session id.
+- **The client state machine (`transport/client.rs`).** `Client` is driven by bytes and logical
+  milliseconds: `begin` writes `auth` with the last version, `receive` folds `welcome`, frames,
+  presence and errors into events, and `tick` returns the auth frame when the deterministic
+  backoff (500 ms doubling to 30 s) has elapsed. Sets authored while the socket is down wait in
+  the pending queue and are resent after the next `welcome`; the room dedups them by change-set
+  id, so a lost answer is a replay, not a second edit. Presence is dropped while offline, not
+  queued.
+- **The room dispatch (`transport/server.rs`).** `RoomServer` owns the authoritative `Host` and
+  turns an auth frame into `Welcome` + the join frame; it addresses the author's `Accepted` and
+  `Rejected`, and fans the other replicas' `Apply` and the presence batch out to everyone else.
+  A reconnect under the same client id keeps the actor's locks; a socket close removes presence
+  only, and `Leave` removes both.
+- **The frames for other replicas.** `HostFrame::Apply { version, set }` is the accepted set as
+  the other peers receive it; it is outbound-only on the host, and a replica applies it through
+  `Session::apply_remote`, the same path the in-process room already used.
+- **The sockets (`transport/ws.rs`, `transport/web.rs`).** Native is an RFC 6455 client over
+  `std::net` (masked writes, ping/pong, close; SHA-1 and base64 have known-vector tests, so the
+  dependency list does not grow); the browser is `WebSocket` with an `ArrayBuffer`, kept in the
+  same `Link` trait, so the state machine and the conformance suite cover both. `wss://` is the
+  host's TLS-terminating link, not this crate's.
+- **The shared wire, measured.** The current `wordcraft-collab-server` wire is WordCraft's own
+  operation document and gates the JWT on `app == "wordcraft"` (`apps/collab-server/src/lib.rs`),
+  so it cannot host a deck room literally. DeckCraft speaks the same auth/welcome/error/close
+  envelope with `app: "deckcraft"` and the opaque host frame; the conformance drives the same
+  bytes through an in-process `RoomServer`. The relay that accepts the second app is the shared
+  contract's piece (`craft-libs#3235`); nothing on this side changes when it lands.
+- **The panel seam.** `Room::set_link_status` maps the transport's `Status` to the participants
+  pane's `LinkState`; a kittest frame shows `Offline` and `Sync error` in the real pane. Presence
+  reaches the same projection through `PresenceFrame`, the bytes the transport carries.
+- **Tests.** `tests/transport.rs` runs two clients over a byte pipe: convergence of both replicas
+  on one accepted set, presence fan-out and `Left`, the reconnect that resends an unconfirmed set
+  and is answered `replayed`, a set queued while offline, a viewer refused `Forbidden` but
+  publishing presence, an app-mismatched token refused, and a token never printed.
+- **Budget.** ~1 500 changed lines including the suite; `.github/workflows` untouched.
 
 ## Conformance (`tests/conformance.rs`)
 
@@ -442,9 +488,9 @@ headless against two `deckcraft-engine` replicas:
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the socket/relay and
-JWT exchange themselves (the `Host` data half is in). They need the contract surface, not a local
-fork; the next increments above are the order.
+fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the token signing and
+cabinet identity themselves (the transport envelope and the `Authenticator` seam are in). They
+need the contract surface, not a local fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 
