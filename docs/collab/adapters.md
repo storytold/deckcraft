@@ -146,10 +146,44 @@ The sequence is deterministic from the ordered journal; the mature shared `craft
 plugs into the same address when it lands. This increment is that seam, not a second CRDT on the
 wire.
 
+## Fifth increment (2026-12-08)
+
+On top of the fourth, still one crate and no wire byte of its own:
+
+- **Per-actor undo and redo over the journal.** Each accepted edit records, for every object it
+  touched, the exact **before** and **after** image: a whole text body (runs, formatting,
+  paragraph properties), a whole top-level shape (its group, text and formatting) or a whole slide
+  (layout, notes, shapes). Undo is a new ordered set that puts the before image back; redo puts the
+  after image back. It is sent with `base = head` and applied through the same `Session::apply`
+  path as any edit, so a replica converges on it.
+- **A crossing edit refuses the undo.** Before an undo (or a redo) applies, every touched object
+  must still hold the image the step left. If another participant changed one of them, the answer
+  is `UndoConflict` and neither the document nor the stack moves. The rule is per object, not per
+  document: two people typing in two table cells do not block each other's undo; two people
+  typing in one body do. A new edit clears its author's redo branch and every other actor's redo
+  entries on the objects it touched.
+- **Restores are reserved.** `SlideRestore`, `ShapeRestore` and `BodyRestore` carry an exact model
+  value, so an ordinary edit may not contain one (it would bypass every command's validation). A
+  history move carries only restores and names the journal step it moves (`HistoryMove`), which
+  lets a room that replays its journal rebuild the same stacks; a replica that joined without the
+  earlier edits applies the restores and keeps no stack.
+- **The text sequence follows the restore.** A restored body is a whole-body replacement for
+  `Texts` too: its live characters are tombstoned at the accepting version and the new ones are
+  born there, so a concurrent offset step is judged against what its author saw instead of
+  landing on a fresh sequence. A restore of a shape nested in a group is a history **barrier**:
+  it keeps its place in the stack (an older step is never undone across it) but cannot restore
+  the nested slot exactly.
+- **Exactness needs the engine's edit path.** A restore writes the model through
+  `deckcraft_engine::Session::edit`, the same copy-on-write path commands use, so group refit and
+  connector routing still run; the whole set is rolled back if a later operation fails. The shared
+  `craft-libs` restore commands (`shape.setField`, `shape.restore`, `slide.restore`) replace this
+  internal call when the contracts land without changing the wire.
+
 ## The six surfaces after this increment
 
-1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in.
-   The scope-lock table and the lock-free `crdt.*` passthrough wait for the session contract.
+1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in;
+   per-actor undo and redo are journal moves whose `UndoConflict` refusal is in. The scope-lock
+   table and the lock-free `crdt.*` passthrough wait for the session contract.
 2. **Presence.** Latest-wins state is in and moves no version; the host transport and the
    `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
 3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete`, run
@@ -190,14 +224,21 @@ headless against two `deckcraft-engine` replicas:
   formatted;
 - two clients typing in one table cell both keep their text and the other cells stay untouched;
   a cell formatting step changes only its own cell's runs; a late cell insert on a deleted table
-  is `Dead` with the text and the cell in `RecoveredText`.
+  is `Dead` with the text and the cell in `RecoveredText`;
+- an author's text insert is undone to the before image and redone, and both replicas converge on
+  each set; a peer's edit in the same body answers `UndoConflict` and moves nothing, while a peer
+  in another table cell does not block the undo; a whole-body set, a formatting step, a shape
+  delete and a slide insert each come back from their exact image; a peer's edit of an inserted
+  shape refuses the undo; a peer's edit clears the author's redo branch; a restore is refused as
+  an ordinary edit; a room that replays its journal reaches the same document, version and
+  per-actor history.
 
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, undo/redo, the shared `craft-crdt` backend, the scope-lock
-table, the presence transport, the web host bridge and snapshots. They need the contract surface,
-not a local fork; the next increments above are the order.
+fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, the scope-lock table, the
+presence transport, the web host bridge and snapshots. They need the contract surface, not a local
+fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 
