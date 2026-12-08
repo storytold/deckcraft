@@ -39,6 +39,19 @@ fn tabs_of(h: &Harness<'_, SlideApp>) -> Vec<(f64, String)> {
         .collect()
 }
 
+fn para_props(h: &Harness<'_, SlideApp>) -> deckcraft_model::text::ParaProps {
+    h.state()
+        .session
+        .active()
+        .unwrap()
+        .selected_shapes()
+        .first()
+        .and_then(|sh| sh.text.as_ref())
+        .and_then(|t| t.paragraphs.first())
+        .map(|p| p.props.clone())
+        .unwrap()
+}
+
 #[test]
 fn paragraph_button_aligns_text_in_one_undo() {
     let mut h = harness();
@@ -135,4 +148,50 @@ fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value
     let ctx = h.ctx.clone();
     super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
     h.run_steps(4);
+}
+
+#[test]
+fn paragraph_dialog_sets_asian_typography_in_one_undo() {
+    let mut h = harness();
+    assert_eq!(para_props(&h).hanging_punct, None);
+    let before = h.state().session.active().unwrap().history.undo.len();
+    h.get_by_label("Paragraph…").click();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "paragraph"));
+    h.get_by_label("Asian Typography").click();
+    h.run_steps(2);
+    h.get_by_label("Allow hanging punctuation").click();
+    h.run_steps(1);
+    h.get_by_label("Allow Latin text to wrap in the middle of a word").click();
+    h.run_steps(1);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+    let p = para_props(&h);
+    assert_eq!(p.hanging_punct, Some(true));
+    assert_eq!(p.latin_line_break, Some(true));
+    // The box opens checked: an absent `eaLnBrk` means on in the layout, so OK writes the
+    // effective value rather than turning Japanese wrapping off as a side effect.
+    assert_eq!(p.east_asian_line_break, Some(true), "the effective default is written");
+    let undo = &h.state().session.active().unwrap().history.undo;
+    assert_eq!(undo.len(), before + 1, "the whole dialog is one undo step");
+}
+
+#[test]
+fn cancelling_the_paragraph_dialog_leaves_asian_typography_alone() {
+    let mut h = harness();
+    let before = h.state().session.active().unwrap().history.undo.len();
+    h.get_by_label("Paragraph…").click();
+    h.run_steps(2);
+    h.get_by_label("Asian Typography").click();
+    h.run_steps(2);
+    h.get_by_label("Allow hanging punctuation").click();
+    h.run_steps(1);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).is_empty());
+    let p = para_props(&h);
+    assert_eq!(p.east_asian_line_break, None);
+    assert_eq!(p.hanging_punct, None);
+    assert_eq!(h.state().session.active().unwrap().history.undo.len(), before, "nothing was applied");
 }
