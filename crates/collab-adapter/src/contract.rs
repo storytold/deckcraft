@@ -116,6 +116,9 @@ pub enum RejectCode {
     /// Undo would overwrite a later edit by someone else: the object no longer holds what the
     /// actor's step left, so the step is refused instead of taking their change back.
     UndoConflict,
+    /// A structural step arrived without the scope lock its author needed (RFC-0020, the
+    /// structured-command path). Retry once the holder releases or its TTL expires.
+    Locked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +169,12 @@ impl Reject {
     /// undo): the undo is refused and their edit stays.
     pub fn undo_conflict(message: impl Into<String>) -> Self {
         Reject { code: RejectCode::UndoConflict, message: message.into(), retryable: false, hint: None, recovered: None }
+    }
+
+    /// A structural step needs a scope lock the author has not taken (or another session holds).
+    /// Retry after the holder releases or the lock expires; the document did not move.
+    pub fn locked(message: impl Into<String>) -> Self {
+        Reject { code: RejectCode::Locked, message: message.into(), retryable: true, hint: None, recovered: None }
     }
 
     /// Carry the typed text back to its author (guarantee 1).

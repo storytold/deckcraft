@@ -1,8 +1,10 @@
-//! Ephemeral presence: latest-wins per (actor, kind).
+//! Ephemeral presence: latest-wins per (actor, kind), and the transport frame around it.
 //!
 //! Presence is never part of the version, the journal or a snapshot: publishing it moves a clock,
 //! not the document. The host renders it through `craft_ui::presence::PresenceBar`; this type is
-//! the projection the adapter hands over.
+//! the projection the adapter hands over. The socket and the relay live outside this crate — what
+//! is here is the data half of the transport: a [`PresenceFrame`] a peer encodes, a relay passes
+//! through opaque, and a joining or reconnecting peer merges with latest-wins semantics.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +30,32 @@ pub struct PresenceEntry {
     pub at: u64,
 }
 
+/// One batch of presence, the unit a peer hands to the relay and the relay fans out. It is opaque
+/// to the relay (RFC-0020 constraint 4) and carries both a publish and a join handoff.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PresenceFrame {
+    pub entries: Vec<PresenceEntry>,
+}
+
+impl PresenceFrame {
+    /// The wire form: a peer's publish and the relay's fan-out carry the same bytes unchanged.
+    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Latest value per participant and kind. A participant that disconnects is removed; it never
 /// lingers as a stale editor.
 #[derive(Debug, Default)]
@@ -50,6 +78,35 @@ impl Presence {
 
     pub fn get(&self, actor: &str, kind: PresenceKind) -> Option<&PresenceEntry> {
         self.entries.get(&(actor.to_string(), kind))
+    }
+
+    /// The batch a joining peer is handed: every current value, never a version. The relay sends
+    /// this on join so a newcomer sees who is on which slide without replaying the journal.
+    pub fn handoff(&self) -> PresenceFrame {
+        PresenceFrame { entries: self.entries.values().cloned().collect() }
+    }
+
+    /// Merge a peer's frame with latest-wins per `(actor, kind)`. An older or equal `at` is
+    /// ignored, so a duplicated or reordered frame is idempotent and cannot move a value
+    /// backwards. Returns how many entries were replaced or added, so the host can skip a redraw
+    /// when nothing changed.
+    pub fn merge(&mut self, frame: PresenceFrame) -> usize {
+        let mut changed = 0;
+        for entry in frame.entries {
+            self.clock = self.clock.max(entry.at);
+            let key = (entry.actor.clone(), entry.kind);
+            let newer = self.entries.get(&key).is_none_or(|held| entry.at > held.at);
+            if newer {
+                self.entries.insert(key, entry);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// The frame an outgoing publish is spread as. It carries only this peer's own entries.
+    pub fn publish_frame(&self, actor: &str) -> PresenceFrame {
+        PresenceFrame { entries: self.entries.values().filter(|entry| entry.actor == actor).cloned().collect() }
     }
 
     pub fn remove_actor(&mut self, actor: &str) {

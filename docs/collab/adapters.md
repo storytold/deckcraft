@@ -179,12 +179,46 @@ On top of the fourth, still one crate and no wire byte of its own:
   `craft-libs` restore commands (`shape.setField`, `shape.restore`, `slide.restore`) replace this
   internal call when the contracts land without changing the wire.
 
+## Sixth increment (2026-12-08)
+
+On top of the fifth, still one crate and no wire byte of its own:
+
+- **The scope-lock table (`locks.rs`).** RFC-0020's structured-command half: a TTL'd,
+  refreshable, opaque [`Scope`] lock the room holds for one session. `LockTable::acquire` grants
+  a free or expired scope to its new holder and extends it for the same session; a live foreign
+  lock answers `LockError { holder, expires_at }` and is left untouched. `refresh` extends only a
+  lock the session already holds — it is not an acquire, so a peer that lost its lock learns that
+  instead of silently taking over. `release` drops one scope, `release_actor` drops every lock of
+  a session and is the *session end*, never a socket close: a reconnect reacquires under the same
+  identity and keeps its locks. The table has no timer — `now` is a caller-supplied tick, so the
+  behaviour is deterministic and the room decides whether its clock is wall time or a counter.
+- **The structured path in the session.** `Session::submit_locked` checks the room's table before
+  it applies a set: every `Class::Structural` operation must be covered by a live lock the
+  authoring session holds, and a set that arrives without it is `Locked` (retryable) with the
+  document and the version untouched. `Class::Command` — text and table-cell offsets, run
+  formatting, a restore — passes freely: that is the lock-free path, and a text step in a shape
+  another session has structurally locked still applies. `Session::acquire_lock` gates a viewer
+  out of a write lock; `apply_remote` never re-checks the table, because a replica applies what
+  the room accepted.
+- **The presence transport frame (`presence.rs`).** The socket stays outside this crate; the data
+  half is here. `PresenceFrame` is the batch a peer encodes, the relay passes through opaque and
+  fans out. `Presence::handoff` is the state a joining peer is handed (no journal replay);
+  `Presence::merge` folds a frame latest-wins per `(actor, kind)`, ignores an older or equal tick,
+  and is idempotent under duplicate or reordered frames; `publish_frame` carries one peer's own
+  values and `remove_actor` drops a disconnected peer. Presence is never journaled, never in a
+  snapshot and never moves the version, and it needs no edit permission — a viewer publishes too.
+- **No local timer and no host.** The wall clock and the `craft_ui::presence::PresenceBar`
+  projection stay with the host. The shared `craft-libs` session contract replaces the lock table
+  and the frame layout without changing the seam.
+
 ## The six surfaces after this increment
 
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in;
    per-actor undo and redo are journal moves whose `UndoConflict` refusal is in. The scope-lock
-   table and the lock-free `crdt.*` passthrough wait for the session contract.
-2. **Presence.** Latest-wins state is in and moves no version; the host transport and the
+   table is in as the room's structured-command gate (`LockTable` + `Session::submit_locked`); the
+   lock-free `crdt.*` passthrough is the remaining session item and waits for the shared contract.
+2. **Presence.** Latest-wins state is in and moves no version; the transport frame (`PresenceFrame`,
+   `handoff`, `merge`) is in as the data half. The socket/relay and the
    `craft_ui::presence::PresenceBar` projection are unchanged and out of this crate.
 3. **Texts.** Whole-body `textSet`/`cellSet`, offset-addressed `textInsert`/`textDelete`, run
    formatting (`textFormat`, `cellFormat`) and the `Texts` sequence behind the address are in
@@ -231,14 +265,22 @@ headless against two `deckcraft-engine` replicas:
   delete and a slide insert each come back from their exact image; a peer's edit of an inserted
   shape refuses the undo; a peer's edit clears the author's redo branch; a restore is refused as
   an ordinary edit; a room that replays its journal reaches the same document, version and
-  per-actor history.
+  per-actor history;
+- a structural step without its scope lock is `Locked`, moves nothing and applies once the lock is
+  taken; a second session is refused while the lock is held and takes it after expiry; a
+  reconnect under the same session refreshes its lock and a refused refresh of a foreign lock
+  moves nothing; a viewer cannot take a write lock; a text step applies while another session holds
+  the shape lock (the lock-free path);
+- a presence frame survives encode/decode, merges latest-wins and ignores a duplicate or older
+  tick; a joining peer is handed the current presence and a disconnected peer is removed; presence
+  never moves the version, needs no edit permission and is not replayed from the journal.
 
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, the scope-lock table, the
-presence transport, the web host bridge and snapshots. They need the contract surface, not a local
-fork; the next increments above are the order.
+fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, the socket/relay and the
+web host bridge, and snapshots. They need the contract surface, not a local fork; the next
+increments above are the order.
 
 ## The fork base (2026-12-08)
 

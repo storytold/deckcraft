@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, Op, Origin, PresenceKind, RejectCode, Role, RunFormat, Session, ShapeKey, SlideKey,
+    CellKey, ChangeSet, Class, CommitError, LockTable, Op, Origin, Presence, PresenceEntry, PresenceFrame, PresenceKind, RejectCode, Role, RunFormat,
+    Scope, Session, ShapeKey, SlideKey,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::{Presentation, ShapeKind, TextBody};
@@ -930,4 +931,117 @@ fn a_restarted_room_replays_undo_and_redo_sets() {
     assert_eq!(server.version(), restarted.version());
     restarted.undo(Role::Editor.into(), "alice").expect("the journal rebuilds the actor's history");
     assert_eq!(text_of(restarted.document().expect("document"), shape), "Hello");
+}
+
+#[test]
+fn a_structural_step_without_its_scope_lock_is_refused() {
+    let document = seed();
+    let mut server = session_from(&document);
+    let slides = LockTable::new(30);
+    let insert = ChangeSet::new("alice:61", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let refused = server.submit_locked(Role::Editor.into(), &slides, insert.clone(), 10).expect_err("no lock, no structural step");
+    assert_eq!(refused.code, RejectCode::Locked);
+    assert!(refused.retryable, "the author retries once the lock is free");
+    assert_eq!(server.version(), 0, "the refused set moves nothing");
+
+    let mut slides = slides;
+    server.acquire_lock(Role::Editor.into(), &mut slides, Scope::presentation(), "alice", 10).expect("alice takes the presentation lock");
+    server.submit_locked(Role::Editor.into(), &slides, insert, 10).expect("with the lock the structural step applies");
+    assert_eq!(server.version(), 1);
+}
+
+#[test]
+fn a_scope_lock_is_keyed_on_the_session_and_freed_by_expiry() {
+    let mut locks = LockTable::new(10);
+    let scope = Scope::presentation();
+    locks.acquire(scope.clone(), "alice", 0).expect("alice takes the lock");
+    let busy = locks.acquire(scope.clone(), "bob", 2).expect_err("alice holds it");
+    assert_eq!(busy.holder, "alice");
+    assert_eq!(busy.expires_at, 10);
+
+    // alice reconnects under the same session identity: a reacquire refreshes, it is not a conflict
+    let refreshed = locks.acquire(scope.clone(), "alice", 5).expect("a reconnect keeps the lock");
+    assert_eq!(refreshed.expires_at, 15, "the TTL restarts from the refresh tick");
+    assert_eq!(locks.holder(&scope, 14), Some("alice"));
+
+    // bob waits out the TTL; an expired lock frees the scope even before a sweep
+    locks.acquire(scope.clone(), "bob", 15).expect("an expired lock frees the scope");
+    assert_eq!(locks.holder(&scope, 15), Some("bob"));
+    assert_eq!(locks.release_actor("bob"), 1, "a session end drops its locks");
+    assert!(locks.holder(&scope, 15).is_none(), "the scope is free again");
+}
+
+#[test]
+fn a_refresh_does_not_take_a_foreign_lock() {
+    let mut locks = LockTable::new(10);
+    let scope = Scope::presentation();
+    locks.acquire(scope.clone(), "alice", 0).expect("alice takes the lock");
+    let refused = locks.refresh(&scope, "bob", 1).expect_err("a refresh is not an acquire");
+    assert_eq!(refused.holder, "alice");
+    assert_eq!(locks.holder(&scope, 1), Some("alice"), "a refused refresh moves nothing");
+}
+
+#[test]
+fn a_viewer_cannot_take_a_write_lock() {
+    let document = seed();
+    let server = session_from(&document);
+    let mut locks = LockTable::new(10);
+    let refused = server.acquire_lock(Role::Viewer.into(), &mut locks, Scope::presentation(), "bob", 0).expect_err("a viewer cannot write");
+    assert_eq!(refused.code, RejectCode::Forbidden);
+    assert!(locks.is_empty(), "no lock was taken");
+}
+
+#[test]
+fn text_steps_take_the_lock_free_path() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut locks = LockTable::new(10);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("alice holds the shape lock");
+
+    // Bob's offset edit in the same shape is a command: alice's structural lock does not gate it.
+    let typed = ChangeSet::new("bob:65", 0, "bob", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+    server.submit_locked(Role::Editor.into(), &locks, typed, 1).expect("text is lock-free");
+    assert_eq!(text_of(server.document().expect("document"), shape), "BHello");
+}
+
+#[test]
+fn a_presence_frame_merges_latest_wins_and_is_idempotent() {
+    let mut presence = Presence::default();
+    presence.publish("alice", PresenceKind::Cursor, json!({"at": [0, 1]}));
+    let frame = presence.publish_frame("alice");
+    let bytes = frame.encode().expect("encode");
+    assert_eq!(PresenceFrame::decode(&bytes).expect("decode"), frame, "the relay passes the frame through unchanged");
+
+    let mut joining = Presence::default();
+    assert_eq!(joining.merge(frame.clone()), 1, "the current value lands on join");
+    assert_eq!(joining.merge(frame), 0, "a duplicated frame is ignored");
+    assert_eq!(joining.get("alice", PresenceKind::Cursor).expect("entry").value, json!({"at": [0, 1]}));
+
+    let stale =
+        PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Cursor, value: json!({"at": [0, 0]}), at: 0 }] };
+    assert_eq!(joining.merge(stale), 0, "an older tick never moves a value backwards");
+    assert_eq!(joining.get("alice", PresenceKind::Cursor).expect("entry").value, json!({"at": [0, 1]}));
+}
+
+#[test]
+fn presence_is_ephemeral_across_join_and_disconnect() {
+    let document = seed();
+    let mut server = session_from(&document);
+    server.presence_mut().publish("alice", PresenceKind::Slide, json!(0));
+    assert_eq!(server.version(), 0, "presence never moves the document version");
+
+    let mut joining = Presence::default();
+    assert_eq!(joining.merge(server.presence().handoff()), 1, "a joining peer is handed the current state");
+    assert_eq!(joining.len(), 1);
+
+    assert!(!Role::Viewer.may_write(), "a viewer cannot edit");
+    server.presence_mut().publish("viewer", PresenceKind::Cursor, json!({"at": [0, 0]}));
+    assert_eq!(server.presence().len(), 2, "presence needs no edit permission");
+    assert_eq!(server.version(), 0);
+
+    server.presence_mut().remove_actor("viewer");
+    assert_eq!(server.presence().len(), 1, "a disconnected peer never lingers");
+    assert!(server.presence().get("viewer", PresenceKind::Cursor).is_none());
+    assert!(session_from(&document).presence().is_empty(), "presence is not replayed from the journal");
 }

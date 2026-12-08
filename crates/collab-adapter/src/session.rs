@@ -12,9 +12,10 @@ use deckcraft_engine::{EngineError, Session as Engine, Target};
 use deckcraft_model::{Presentation, ShapeId, ShapeKind, SlideId, TextBody, find_shape, find_shape_mut};
 use serde_json::{Value, json};
 
-use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, RoleGate};
+use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, RoleGate, Scope};
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
+use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
 use crate::presence::Presence;
 use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
@@ -25,6 +26,13 @@ use crate::texts::{BodyKey, Draft, Texts, bodies_of, seed_document};
 pub struct Applied {
     pub version: u64,
     pub replayed: bool,
+}
+
+/// A lock rejection in words: the holder (or "another session" for a free scope) and the tick its
+/// lock stops being valid at. Shared by the two room-side entry points so the message stays one.
+fn locked_message(busy: &LockError, suffix: &str) -> String {
+    let holder = if busy.holder.is_empty() { "another session" } else { busy.holder.as_str() };
+    format!("the scope {} is held by {holder} until tick {}{suffix}", busy.scope.as_str(), busy.expires_at)
 }
 
 /// One ordered room, or one replica of it.
@@ -141,6 +149,26 @@ impl Session {
     /// journal, and a replica applies what the authoritative room accepted.
     pub fn apply_remote(&mut self, set: ChangeSet) -> Result<Applied, Reject> {
         self.apply(set)
+    }
+
+    /// The room's structured-command path (RFC-0020, the two-model session). A structural set must
+    /// be covered by a live scope lock the authoring session already holds; a command-class set —
+    /// text, run formatting, a table-cell offset, or an undo/redo restore — passes freely, because
+    /// it takes the lock-free path and rebases instead of blocking. The lock table lives on the
+    /// room, not the replica: [`apply_remote`](Self::apply_remote) never re-checks it.
+    pub fn submit_locked(&mut self, gate: RoleGate, locks: &LockTable, set: ChangeSet, now: u64) -> Result<Applied, Reject> {
+        gate.check_write()?;
+        if let Err(busy) = locks.check(&set, now) {
+            return Err(Reject::locked(locked_message(&busy, "; take the lock before a structural step")));
+        }
+        self.apply(set)
+    }
+
+    /// Take a scope lock for an editing session. A viewer may not hold a write lock, so the role is
+    /// checked here as well as on [`submit_locked`](Self::submit_locked).
+    pub fn acquire_lock(&self, gate: RoleGate, locks: &mut LockTable, scope: Scope, actor: &str, now: u64) -> Result<HeldLock, Reject> {
+        gate.check_write()?;
+        locks.acquire(scope, actor, now).map_err(|busy| Reject::locked(locked_message(&busy, "")))
     }
 
     fn apply(&mut self, set: ChangeSet) -> Result<Applied, Reject> {
