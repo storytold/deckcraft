@@ -296,6 +296,16 @@ FreeBSD 15.1-STABLE; older FreeBSD releases are not supported by these binaries.
 | x86_64 | `deckcraft-<ver>-freebsd-x86_64.tar.gz` |
 | aarch64 (ARM64) | `deckcraft-<ver>-freebsd-aarch64.tar.gz` |
 
+The `deckcraft` program links `libasound.so.2`, which the FreeBSD base system does not include.
+It does not start until the `alsa-lib` package is installed; `deckcraft-cli` does not need it.
+Install the runtime packages that `packaging/freebsd/package.sh` lists, then unpack the archive
+into `/usr/local`:
+
+```sh
+pkg install libxkbcommon libX11 mesa-libs vulkan-loader alsa-lib
+tar -xzf deckcraft-<ver>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
+```
+
 ### Web (WebAssembly)
 
 | Build | File | Notes |
