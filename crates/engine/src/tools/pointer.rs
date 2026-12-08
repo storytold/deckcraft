@@ -296,7 +296,7 @@ impl Session {
                 // and the committed stroke follow it, so the line shown is the line drawn.
                 let ruler = self.view.ruler;
                 let edges = crate::ruler::EdgeDistances::measure(&[sample], &ruler);
-                self.tool.drag = Some(Drag::Ink { points: vec![sample], ruler, edges });
+                self.tool.drag = Some(Drag::Ink { points: vec![sample], ruler, edges, straightened: false });
                 self.tool.ink_preview = vec![sample];
                 return Ok(Value::Null);
             }

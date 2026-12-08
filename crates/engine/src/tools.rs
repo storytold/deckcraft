@@ -220,12 +220,14 @@ enum Drag {
         moved: bool,
     },
     /// Drawing an ink stroke: its samples, the ruler as it was when the stroke began (the
-    /// preview and the committed stroke both follow it, so the line shown is the line drawn) and
-    /// the stroke's running distances to the ruler's edges.
+    /// preview and the committed stroke both follow it, so the line shown is the line drawn), the
+    /// stroke's running distances to the ruler's edges, and whether the preview currently holds
+    /// the straightened line rather than the samples.
     Ink {
         points: Vec<(f64, f64, f32)>,
         ruler: crate::ruler::RulerState,
         edges: crate::ruler::EdgeDistances,
+        straightened: bool,
     },
     /// Freeform drawing (`freeform` polygon, `curve`, `scribble`): placed points; `pressed` while
     /// the button is down (dragging adds scribbled points).

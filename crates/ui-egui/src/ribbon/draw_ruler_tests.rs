@@ -217,7 +217,7 @@ fn the_ruler_ribbon_strings_are_translated() {
         |_| {},
     );
     h.state_mut().ui.tab = "Draw".into();
-    h.state_mut().session.execute("app.language", &json!({"language": "de"})).unwrap();
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
     h.run_steps(3);
     assert_eq!(crate::i18n::current(), de, "the app draws in the fixture language");
     h.get_by_label("Lineal").click();

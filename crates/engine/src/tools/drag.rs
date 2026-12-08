@@ -212,7 +212,7 @@ impl Session {
     fn extend_ink(&mut self, p: Point) {
         let sample = self.ink_sample(p);
         let mut grown = false;
-        if let Some(Drag::Ink { points, ruler, edges }) = self.tool.drag.as_mut()
+        if let Some(Drag::Ink { points, ruler, edges, .. }) = self.tool.drag.as_mut()
             && points.len() < MAX_GESTURE_POINTS
         {
             points.push(sample);
@@ -224,21 +224,25 @@ impl Session {
         if grown {
             self.tool.ink_preview.push(sample);
         }
-        // The live preview follows the stroke: while it can be straightened it shows the line
-        // that will be committed; as soon as a sample leaves the edge it shows the raw samples
-        // again, never a stale straightened line from an earlier sample. A freehand stroke (no
-        // visible ruler) is only copied when the preview was a straightened line, so it stays
-        // append-only.
-        let preview = match self.tool.drag.as_ref() {
-            Some(Drag::Ink { points, ruler, edges }) => match crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges) {
-                Some(line) => Some(line),
-                None if self.tool.ink_preview.len() == points.len() => None,
-                None => Some(points.clone()),
-            },
-            _ => None,
+        // The live preview follows the stroke: while it can be straightened it shows the line that
+        // will be committed; when a sample leaves the edge it goes back to the raw samples once,
+        // and a freehand stroke then only grows with the samples instead of being copied again.
+        let (was_straightened, line) = match self.tool.drag.as_ref() {
+            Some(Drag::Ink { points, ruler, edges, straightened }) => {
+                (*straightened, crate::ruler::straighten_with(points, ruler, crate::ruler::SNAP, edges))
+            }
+            _ => (false, None),
         };
-        if let Some(preview) = preview {
-            self.tool.ink_preview = preview;
+        let straightened_now = line.is_some();
+        if let Some(line) = line {
+            self.tool.ink_preview = line;
+        } else if was_straightened {
+            if let Some(Drag::Ink { points, .. }) = self.tool.drag.as_ref() {
+                self.tool.ink_preview = points.clone();
+            }
+        }
+        if let Some(Drag::Ink { straightened, .. }) = self.tool.drag.as_mut() {
+            *straightened = straightened_now;
         }
     }
 
