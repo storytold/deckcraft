@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use deckcraft_engine::{Session as Engine, Target};
-use deckcraft_model::{Presentation, ShapeId, SlideId, find_shape};
+use deckcraft_model::{Presentation, ShapeId, ShapeKind, SlideId, TextBody, find_shape};
 use serde_json::{Value, json};
 
-use crate::contract::{Commit, CommitError, Committed, Reject, RoleGate};
+use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, RoleGate};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::ops::{ChangeSet, Op};
 use crate::presence::Presence;
@@ -31,6 +31,10 @@ pub struct Session {
     version: u64,
     applied: HashSet<String>,
     journal: Vec<ChangeSet>,
+    /// The version each journal entry was accepted at, parallel to `journal`. The head alone is
+    /// not enough to rebase a text offset: the transform needs the operations that arrived after
+    /// the author's base, in room order.
+    accepted: Vec<u64>,
     presence: Presence,
     commit: Commit,
 }
@@ -46,7 +50,21 @@ impl Session {
         // a replica. A collaborative session therefore inserts with no default look; a look
         // that has to travel is a formatting operation, which this increment does not model.
         engine.default_look = None;
-        Ok(Self { engine, version: 0, applied: HashSet::new(), journal: Vec::new(), presence: Presence::default(), commit: Commit::default() })
+        // AutoCorrect and smart quotes read local preferences, so the same typed characters could
+        // become different text on two replicas. A collaborative session types exactly what the
+        // operation carries; a replacement that has to travel is an operation of its own.
+        engine.prefs.autocorrect = false;
+        engine.prefs.smart_quotes = false;
+        engine.prefs.ac_lists = false;
+        Ok(Self {
+            engine,
+            version: 0,
+            applied: HashSet::new(),
+            journal: Vec::new(),
+            accepted: Vec::new(),
+            presence: Presence::default(),
+            commit: Commit::default(),
+        })
     }
 
     /// A room opened from a file store that reported its current etag.
@@ -116,11 +134,67 @@ impl Session {
                 self.version,
             ));
         }
+        let mut set = set;
+        self.rebase_text(&mut set)?;
+        // The journal stores the set as it was applied, not as it was authored: a rebased
+        // offset now sits on the head, so replaying the journal cannot move it a second time.
+        set.version = self.version;
         self.run(&set)?;
-        self.version = self.version.saturating_add(1);
+        let accepted = self.version.saturating_add(1);
+        self.version = accepted;
         self.applied.insert(set.id.clone());
         self.journal.push(set);
+        self.accepted.push(accepted);
         Ok(Applied { version: self.version, replayed: false })
+    }
+
+    /// Move offset-addressed text operations past everything that arrived after their base.
+    ///
+    /// Only the journal tail matters: an entry accepted at or before the author's base is already
+    /// part of that base. Insertions at or before an offset push it right, a deletion before it
+    /// pulls it left, and a point inside a removed range collapses to the range's start, so two
+    /// people typing in one body both keep their text (RFC §4.4). A whole-body replacement makes
+    /// every older offset meaningless; such a step is refused as `Stale` and the author resyncs
+    /// instead of writing in the wrong place.
+    fn rebase_text(&self, set: &mut ChangeSet) -> Result<(), Reject> {
+        if set.version >= self.version || !set.ops.iter().any(|op| matches!(op, Op::TextInsert { .. } | Op::TextDelete { .. })) {
+            return Ok(());
+        }
+        for (accepted, earlier) in self.journal.iter().zip(&self.accepted) {
+            if *accepted <= set.version {
+                continue;
+            }
+            for op in set.ops.iter_mut() {
+                let shape = match op {
+                    Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } => *shape,
+                    _ => continue,
+                };
+                for prior in &earlier.ops {
+                    match prior {
+                        Op::TextSet { shape: target, .. } if *target == shape => {
+                            return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
+                        }
+                        Op::TextInsert { shape: target, .. } | Op::TextDelete { shape: target, .. } if *target == shape => match op {
+                            Op::TextInsert { at, .. } => crate::texts::shift(at, prior),
+                            Op::TextDelete { from, to, .. } => {
+                                crate::texts::shift(from, prior);
+                                crate::texts::shift(to, prior);
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for op in &set.ops {
+            if let Op::TextDelete { from, to, .. } = op
+                && to <= from
+            {
+                return Err(Reject::invalid("the deleted text was already changed"));
+            }
+        }
+        Ok(())
     }
 
     /// All operations or none: the document is restored if a later operation fails, so a refused
@@ -128,7 +202,15 @@ impl Session {
     fn run(&mut self, set: &ChangeSet) -> Result<(), Reject> {
         let before = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
         for op in &set.ops {
-            if let Err(reject) = self.run_op(op) {
+            if let Err(mut reject) = self.run_op(op) {
+                // Guarantee 1: when the target was removed, the typed text comes back to its
+                // author as a copy instead of being dropped with the refused step. Nothing is
+                // written: the document is restored below and the set never enters the journal.
+                if reject.code == RejectCode::Dead
+                    && let Some(copy) = recoverable_text(op)
+                {
+                    reject = reject.with_recovered(copy);
+                }
                 if let Ok(state) = self.engine.doc_mut() {
                     state.doc = before;
                 }
@@ -178,6 +260,41 @@ impl Session {
                 self.select_slide(index)?;
                 self.call("text.set", json!({"id": id.0, "text": text}))
             }
+            Op::TextInsert { shape, at, text } => {
+                let (index, id) = self.shape(*shape)?;
+                self.select_slide(index)?;
+                let body = self.text_body(index, id)?;
+                let (p, c) = crate::texts::offset_position(&body, *at);
+                self.call("text.edit", json!({"id": id.0, "at": [p, c]}))?;
+                self.call("text.insert", json!({"text": text}))
+            }
+            Op::TextDelete { shape, from, to } => {
+                let (index, id) = self.shape(*shape)?;
+                self.select_slide(index)?;
+                let body = self.text_body(index, id)?;
+                let len = u32::try_from(body.char_len()).unwrap_or(u32::MAX);
+                let (from, to) = ((*from).min(len), (*to).min(len));
+                if to <= from {
+                    return Err(Reject::invalid("the deleted text was already changed"));
+                }
+                let (p0, c0) = crate::texts::offset_position(&body, from);
+                let (p1, c1) = crate::texts::offset_position(&body, to);
+                self.call("text.edit", json!({"id": id.0, "at": [p0, c0]}))?;
+                self.call("text.select", json!({"anchor": [p0, c0], "caret": [p1, c1]}))?;
+                self.call("text.delete", json!({}))
+            }
+        }
+    }
+
+    /// The addressed shape's own text body, cloned before the engine call. A table, a picture or
+    /// a group has no body here: a text operation that names one is invalid, not dead.
+    fn text_body(&self, index: usize, id: ShapeId) -> Result<TextBody, Reject> {
+        let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        let slide = document.slides.get(index).ok_or_else(|| Reject::dead(format!("slide at {index} is gone")))?;
+        let shape = find_shape(&slide.shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", id.0)))?;
+        match &shape.kind {
+            ShapeKind::Shape | ShapeKind::Connector { .. } => Ok(shape.text.clone().unwrap_or_default()),
+            _ => Err(Reject::invalid("the shape does not hold text")),
         }
     }
 
@@ -239,5 +356,15 @@ impl Session {
 
     fn call(&mut self, command: &str, args: Value) -> Result<(), Reject> {
         self.engine.execute(command, &args).map(|_| ()).map_err(|e| Reject::invalid(format!("{command}: {e}")))
+    }
+}
+
+/// The text a refused step was carrying when its target was gone. A deletion carries nothing
+/// new (the characters it wanted to remove are already gone); a whole-body set or an insertion
+/// returns exactly what the author typed, so it can be pasted elsewhere.
+fn recoverable_text(op: &Op) -> Option<RecoveredText> {
+    match op {
+        Op::TextInsert { shape, text, .. } | Op::TextSet { shape, text } => Some(RecoveredText { shape: *shape, text: text.clone() }),
+        _ => None,
     }
 }

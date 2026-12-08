@@ -8,10 +8,12 @@
 //! operation delegates to a `deckcraft-engine` command so the model is edited exactly as the
 //! single-user path edits it.
 //!
-//! Only what the first increment needs is here: slide insert/delete/move, shape insert/delete and
-//! a text replacement. Grouping, formatting, media, undo, presence transport and the `Texts` path
-//! arrive with the `craft-libs` contracts; until those land this is a preliminary surface, not a
-//! pin (see `docs/collab/adapters.md`).
+//! Two text paths share the seam: a whole-body replacement (`TextSet`) and offset-addressed
+//! `TextInsert`/`TextDelete` that the session rebases against its journal, so concurrent typing
+//! converges without a lock. When a structural step removed the addressed object, a refused text
+//! step carries its typed copy back to its author (RFC-0020 guarantee 1). Grouping, formatting,
+//! media, undo, presence transport and the `Texts` engine arrive with the `craft-libs` contracts;
+//! until those land this is a preliminary surface, not a pin (see `docs/collab/adapters.md`).
 //!
 //! A change set is applied to a copy of the presentation and kept only if every operation
 //! succeeds, so a refused set leaves the document and the version untouched.
@@ -24,8 +26,9 @@ mod keys;
 mod ops;
 mod presence;
 mod session;
+mod texts;
 
-pub use contract::{Class, Commit, CommitError, Committed, Reject, RejectCode, Role, RoleGate, Scope};
+pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
 pub use keys::{ShapeKey, SlideKey};
 pub use ops::{ChangeSet, Op, Origin};
 pub use presence::{Presence, PresenceEntry, PresenceKind};

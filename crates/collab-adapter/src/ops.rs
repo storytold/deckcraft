@@ -80,12 +80,27 @@ pub enum Op {
         shape: ShapeKey,
         text: String,
     },
+    /// Insert `text` at a whole-body character offset (a paragraph break counts as one
+    /// character). Offsets are rebased against the journal tail, so two authors typing in one
+    /// body both keep their text and no lock is needed.
+    TextInsert {
+        shape: ShapeKey,
+        at: u32,
+        text: String,
+    },
+    /// Remove the characters in `[from, to)` of a shape's whole-body text. A range emptied by a
+    /// concurrent edit is refused, never widened or moved to another object.
+    TextDelete {
+        shape: ShapeKey,
+        from: u32,
+        to: u32,
+    },
 }
 
 impl Op {
     pub fn class(&self) -> Class {
         match self {
-            Op::TextSet { .. } => Class::Command,
+            Op::TextSet { .. } | Op::TextInsert { .. } | Op::TextDelete { .. } => Class::Command,
             _ => Class::Structural,
         }
     }
@@ -95,7 +110,9 @@ impl Op {
         match self {
             Op::SlideInsert { .. } => Scope::presentation(),
             Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
-            Op::ShapeDelete { shape } | Op::TextSet { shape, .. } => Scope::shape(*shape),
+            Op::ShapeDelete { shape } | Op::TextSet { shape, .. } | Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } => {
+                Scope::shape(*shape)
+            }
         }
     }
 }

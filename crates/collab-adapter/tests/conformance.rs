@@ -51,6 +51,12 @@ fn json_of(document: Option<&Presentation>) -> serde_json::Value {
     serde_json::to_value(document.expect("document")).expect("serialise")
 }
 
+fn text_of(document: &Presentation, key: ShapeKey) -> String {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    let shape = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(key.shape)).expect("shape");
+    shape.text.as_ref().map(deckcraft_model::TextBody::text).unwrap_or_default()
+}
+
 #[test]
 fn two_clients_converge_on_slide_and_text() {
     let document = seed();
@@ -192,10 +198,86 @@ fn a_late_text_step_on_a_deleted_slide_is_dead_not_a_panic() {
 }
 
 #[test]
+fn concurrent_text_inserts_at_one_caret_both_survive() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let alice = ChangeSet::new("alice:10", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    let bob = ChangeSet::new("bob:10", 0, "bob", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+
+    server.submit(Role::Editor.into(), alice.clone()).expect("alice types first");
+    replica.apply_remote(alice).expect("the replica applies alice's set");
+    server.submit(Role::Editor.into(), bob.clone()).expect("bob's offset is rebased past alice");
+    replica.apply_remote(bob).expect("the replica rebases bob identically");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas converge");
+    let text = text_of(server.document().expect("document"), shape);
+    assert!(text.contains('A') && text.contains('B'), "both people keep their text: {text:?}");
+    assert_eq!(text.chars().count(), 7, "five seeded characters plus two inserts");
+}
+
+#[test]
+fn a_text_delete_rebases_past_an_earlier_insert() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let insert = ChangeSet::new("alice:11", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    let delete = ChangeSet::new("bob:11", 0, "bob", vec![Op::TextDelete { shape, from: 0, to: 5 }]);
+
+    server.submit(Role::Editor.into(), insert.clone()).expect("an insert lands");
+    replica.apply_remote(insert).expect("the replica applies it");
+    server.submit(Role::Editor.into(), delete.clone()).expect("the delete is rebased past the insert");
+    replica.apply_remote(delete).expect("the replica rebases it identically");
+
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(text_of(server.document().expect("document"), shape), "A", "the old five characters are gone, the new one stays");
+}
+
+#[test]
+fn a_late_text_insert_on_a_deleted_shape_returns_a_recoverable_copy() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let delete = ChangeSet::new("alice:12", 0, "alice", vec![Op::ShapeDelete { shape }]);
+    server.submit(Role::Editor.into(), delete.clone()).expect("the shape is deleted");
+    replica.apply_remote(delete).expect("the replica applies the delete");
+
+    let late = ChangeSet::new("bob:12", 1, "bob", vec![Op::TextInsert { shape, at: 0, text: "typed into the gone box".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the object is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert!(!refused.retryable, "a tombstone is final");
+    let copy = refused.recovered.expect("guarantee 1 keeps the typed text");
+    assert_eq!((copy.shape, copy.text.as_str()), (shape, "typed into the gone box"));
+    assert_eq!(server.version(), 1, "the refused step moves nothing");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "every replica keeps the same document");
+}
+
+#[test]
+fn an_offset_edit_based_before_a_whole_body_replace_is_stale() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let replace = ChangeSet::new("alice:13", 0, "alice", vec![Op::TextSet { shape, text: "replaced".into() }]);
+    server.submit(Role::Editor.into(), replace).expect("the whole body is replaced");
+
+    let late = ChangeSet::new("bob:13", 0, "bob", vec![Op::TextInsert { shape, at: 0, text: "x".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("an offset cannot be placed after a replace");
+    assert_eq!(refused.code, RejectCode::Stale);
+    assert!(refused.retryable);
+    assert_eq!(refused.hint, Some(1), "the client resyncs and retries against the head");
+    assert_eq!(server.version(), 1);
+}
+
+#[test]
 fn the_seam_names_class_scope_and_origin() {
     let document = seed();
     let (slide, shape) = first_slide(&document);
     assert_eq!(Op::TextSet { shape, text: "x".into() }.class(), Class::Command);
+    assert_eq!(Op::TextInsert { shape, at: 0, text: "x".into() }.class(), Class::Command, "typing needs no lock");
+    assert_eq!(Op::TextDelete { shape, from: 0, to: 1 }.class(), Class::Command);
     assert_eq!(Op::SlideMove { slide, to: 1 }.class(), Class::Structural);
     assert_eq!(Op::SlideDelete { slide }.scope().as_str(), format!("slide:{}", slide.0));
     assert_eq!(Op::TextSet { shape, text: "x".into() }.scope().as_str(), format!("shape:{}.{}", shape.slide, shape.shape));
