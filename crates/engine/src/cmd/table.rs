@@ -267,12 +267,31 @@ fn cell_param(p: &Value, key: &str, cmd: &str) -> Result<Option<(usize, usize)>>
     }
 }
 
-/// The table's row/col to act on: params, the edited cell, or the selected cells.
-/// A present but invalid `row`/`col` is an error; only an absent one falls back.
-fn at(s: &Session, p: &Value, cmd: &str) -> Result<(usize, usize)> {
+enum TableIndex {
+    Explicit(usize),
+    Selected(usize),
+    Default,
+}
+
+impl TableIndex {
+    fn value(&self) -> usize {
+        match *self {
+            Self::Explicit(i) | Self::Selected(i) => i,
+            Self::Default => 0,
+        }
+    }
+}
+
+/// Resolve each axis from its parameter, the edited or selected cell, then index zero.
+/// Invalid parameters are rejected before any fallback.
+fn at(s: &Session, p: &Value, cmd: &str) -> Result<(TableIndex, TableIndex)> {
     let st = s.active();
     let cell = st.and_then(|d| d.selection.text.as_ref().and_then(|t| t.cell)).or_else(|| st.and_then(|d| d.selection.cells.map(|c| c.1)));
-    Ok((opt_usize_param(p, "row", cmd)?.or(cell.map(|c| c.0)).unwrap_or(0), opt_usize_param(p, "col", cmd)?.or(cell.map(|c| c.1)).unwrap_or(0)))
+    let resolve = |key, selected: Option<usize>| -> Result<TableIndex> {
+        let explicit = opt_usize_param(p, key, cmd)?;
+        Ok(explicit.map(TableIndex::Explicit).or(selected.map(TableIndex::Selected)).unwrap_or(TableIndex::Default))
+    };
+    Ok((resolve("row", cell.map(|c| c.0))?, resolve("col", cell.map(|c| c.1))?))
 }
 
 fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> Result<()>) -> Result<Value> {
@@ -328,6 +347,7 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
 
 fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result<Value> {
     let (r, c) = at(s, p, name)?;
+    let (r, c) = (r.value(), c.value());
     // Absent: the table grows, as in PowerPoint; present, it must be a bool, so a mistyped value is refused
     // rather than silently taken as the default.
     let keep_width = match (op, p.get("keepWidth")) {
@@ -465,7 +485,10 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let cell = match cell_param(p, "cell", "table.split")? {
         Some(c) => c,
-        None => at(s, p, "table.split")?,
+        None => {
+            let (r, c) = at(s, p, "table.split")?;
+            (r.value(), c.value())
+        }
     };
     with_table(s, p, "table.split", move |t| if t.split(cell.0, cell.1) { Ok(()) } else { Err(bad("table.split", "that cell isn't merged")) })
 }
@@ -725,11 +748,27 @@ fn distribute(s: &mut Session, p: &Value, rows: bool) -> Result<Value> {
     })
 }
 
+/// A row or column the table doesn't have is an error, like a malformed index (#2260): checked
+/// inside the edit, so a refused resize changes nothing and adds no undo step.
+fn index_in_table(cmd: &str, key: &str, index: &TableIndex, n: usize, axis: &str) -> Result<usize> {
+    let i = index.value();
+    if i < n {
+        return Ok(i);
+    }
+    let source = match index {
+        TableIndex::Explicit(_) => format!("`{key}` {i}"),
+        TableIndex::Selected(_) => format!("the selected cell's {axis} {i}"),
+        TableIndex::Default => format!("the default {axis} {i}"),
+    };
+    Err(bad(cmd, format!("{source} is out of range: the table has {n} {axis}s")))
+}
+
 fn column_width(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, c) = at(s, p, "table.columnWidth")?;
     let w = f64_param(p, "width").ok_or_else(|| bad("table.columnWidth", "missing `width`"))?.clamp(4.0, 4000.0);
     let keep_total = bool_or(p, "keepTotal", false);
     with_table(s, p, "table.columnWidth", move |t| {
+        let c = index_in_table("table.columnWidth", "col", &c, t.n_cols(), "column")?;
         // Keeping the table's width, the column to the right gives or takes the difference (dragging
         // an inner border). The last column has none: the table gets wider or narrower.
         let pair = t.cols.get(c).zip(t.cols.get(c.saturating_add(1))).map(|(a, b)| a.max(0.0) + b.max(0.0)).filter(|x| x.is_finite());
@@ -758,6 +797,7 @@ fn row_height(s: &mut Session, p: &Value) -> Result<Value> {
     let (r, _) = at(s, p, "table.rowHeight")?;
     let h = f64_param(p, "height").ok_or_else(|| bad("table.rowHeight", "missing `height`"))?.clamp(4.0, 4000.0);
     with_table(s, p, "table.rowHeight", move |t| {
+        let r = index_in_table("table.rowHeight", "row", &r, t.n_rows(), "row")?;
         if let Some(x) = t.rows.get_mut(r) {
             x.height = h;
         }

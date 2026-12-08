@@ -9,16 +9,17 @@ use crate::SlideApp;
 fn about_info() -> AboutInfo {
     AboutInfo::new(
         crate::flavor::app_name(),
-        concat!(
-            "Presentations and slide shows, rebuilt from scratch in pure Rust.\n",
-            "An open-source, clean-room project. Not affiliated with Microsoft."
+        format!(
+            "{}\n{}",
+            tl!("Presentations and slide shows, rebuilt from scratch in pure Rust."),
+            tl!("An open-source, clean-room project. Not affiliated with Microsoft.")
         ),
         build_version(),
     )
     .mark(AboutImage::svg(crate::flavor::app_name(), include_bytes!("../../../../assets/app-icon/deckcraft-mark.svg")))
-    .community(AboutLink::new("Join our community on Discord", links::DISCORD))
+    .community(AboutLink::new(tl!("Join our community on Discord"), links::DISCORD))
     .links([AboutLink::new("getartcraft.com/apps/deckcraft", links::APP_PAGE), AboutLink::new("Source on GitHub", links::GITHUB)])
-    .built_with("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors")
+    .built_with(tl!("MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors"))
 }
 
 /// "Version X.Y.Z", with the build of [`build_version`].

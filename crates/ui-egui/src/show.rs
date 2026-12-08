@@ -55,6 +55,9 @@ pub struct Show {
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
+    /// When an input cut the slide's transition short (#2084): timed advancement waits until a
+    /// later pass, so the revealed slide is drawn before an elapsed After timing moves on.
+    trans_cut: Option<f64>,
     remote_preview: Option<crate::presenter::Preview>,
     /// All slides thumbnails sent to the web presenter window while its grid is open (#1866).
     remote_grid: Vec<crate::presenter::Preview>,
@@ -82,6 +85,11 @@ pub struct Show {
     notes_px: f32,
     timings: Vec<(usize, f64)>,
     last_move: f64,
+    /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
+    /// fractions of a line, so the delta accumulates here and each whole line is one slide.
+    wheel_carry: f32,
+    /// A discrete wheel line was handled this frame, so the canvas tool must not turn the page too.
+    wheel_taken: bool,
     pub ended: bool,
     /// The slide whose media was last started (auto-play runs once per visit).
     media_slide: Option<usize>,
@@ -125,13 +133,36 @@ pub(crate) struct BackKey {
 struct Transition {
     /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
+    /// The time of the key press. A hidden show, which draws nothing, expires the transition
+    /// from it.
     start: f64,
+    /// Where the drawn transition's clock starts: the frame after the first one (see `progress`),
+    /// because rendering the new slide and the transition's pictures can take longer than the
+    /// whole transition (#1385). `None` until then.
+    clock: Option<f64>,
+    /// The first frame of the transition has been drawn: the new slide and the pictures the
+    /// transition needs exist, so the time they took is not part of the transition.
+    primed: bool,
     kind: String,
     option: String,
     dur: f64,
     /// Going back: the transition of the slide left behind plays from its end to its start, so
     /// the old slide takes the new slide's part (#1531).
     reverse: bool,
+}
+
+impl Transition {
+    /// How far the transition has come at frame time `now`, from 0 to 1. The first frame is the
+    /// one that renders the new slide and the transition's pictures and the second one starts the
+    /// clock, so a slow render never eats the transition's duration (#1385).
+    fn progress(&mut self, now: f64) -> f64 {
+        if !self.primed {
+            self.primed = true;
+            return 0.0;
+        }
+        let clock = *self.clock.get_or_insert(now);
+        ((now - clock) / self.dur.max(0.01)).clamp(0.0, 1.0)
+    }
 }
 
 /// A copy of the show's clock origins for regressions that must not depend on wall time.
@@ -190,6 +221,7 @@ impl Show {
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
+            trans_cut: None,
             remote_preview: None,
             remote_grid: vec![],
             remote_sent: f64::NEG_INFINITY,
@@ -209,6 +241,8 @@ impl Show {
             notes_px: NOTES_DEFAULT,
             timings: vec![],
             last_move: 0.0,
+            wheel_carry: 0.0,
+            wheel_taken: false,
             ended: false,
             media_slide: None,
             last_viewed: None,
@@ -230,7 +264,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, kind, option, dur, reverse: false })
+            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
         } else {
             None
         };
@@ -328,7 +362,8 @@ impl Show {
             let cur_step = self.state.step;
             let n_steps = self.timeline(doc).steps();
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
-            let holding = self.clock_navigation_held();
+            // The pass whose input cut the transition short draws the revealed slide first.
+            let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 actions.push(self.state.next(doc));
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
@@ -336,6 +371,19 @@ impl Show {
             }
         }
         true
+    }
+
+    /// A click, a forward key, the wheel or a Next button while the slide's transition is still
+    /// playing finishes the transition instead of going on, as PowerPoint does (#2084): the slide
+    /// shows in full and the next animation waits for another input. Returns whether a transition
+    /// was cut short.
+    pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
+        let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
+        if playing {
+            self.trans = None;
+            self.trans_cut = Some(now);
+        }
+        playing
     }
 
     /// The clock origins used by the show, for deterministic hidden/resume regressions.
@@ -443,7 +491,7 @@ impl Show {
                 // reversed Morph.
                 let reverse = back && kind != "morph";
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, kind, option, dur, reverse })
+                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
                 } else {
                     None
                 };
@@ -513,21 +561,8 @@ impl Show {
 fn state_for(tl: &Timeline, id: ShapeId, step: usize, t: f64, plays: &[TriggerPlay], stamps: &[StepStamp]) -> ShapeState {
     let a = tl.state_ordered(id, None, step, t, plays, stamps);
     ShapeState {
-        visible: a.visible,
-        opacity: a.opacity,
-        offset: deckcraft_geom::Vec2::new(a.offset_x, a.offset_y),
-        scale: (a.scale_x, a.scale_y),
-        rotate: a.rotate,
-        clip: a.clip,
-        tint: a.tint,
-        paras: tl
-            .paragraph_targets(id)
-            .into_iter()
-            .map(|p| {
-                let a = tl.state(id, Some(p), step, t);
-                (p, ParaState { visible: a.visible, opacity: a.opacity, offset: deckcraft_geom::Vec2::new(a.offset_x, a.offset_y) })
-            })
-            .collect(),
+        paras: tl.paragraph_targets(id).into_iter().map(|p| (p, ParaState::from(tl.state_ordered(id, Some(p), step, t, plays, stamps)))).collect(),
+        ..ShapeState::from(a)
     }
 }
 

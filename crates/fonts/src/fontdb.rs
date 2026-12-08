@@ -428,6 +428,8 @@ pub struct FontDb {
     /// System fallback state: enabled, and characters no system font covers.
     #[cfg(not(target_arch = "wasm32"))]
     sys: Mutex<SysFallback>,
+    #[cfg(not(target_arch = "wasm32"))]
+    coverage: Mutex<CoverageIndex>,
     /// Serializes broad coverage searches so parallel misses do not repeat file loads.
     #[cfg(not(target_arch = "wasm32"))]
     loading: Mutex<()>,
@@ -445,7 +447,140 @@ struct SysFallback {
     misses: std::collections::HashSet<char>,
     plain_misses: std::collections::HashSet<char>,
     color_misses: std::collections::HashSet<char>,
+    tried: std::collections::HashSet<&'static str>,
     generation: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CoverageIndex {
+    generation: u64,
+    files: HashMap<std::path::PathBuf, Option<CodepointRanges>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CodepointRanges(Box<[(u32, u32)]>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CoverageIndex {
+    /// An unavailable or incomplete cmap is not evidence that the family lacks a glyph.
+    fn family_may_cover(&mut self, generation: u64, faces: &[FaceInfo], family: &str, c: char) -> bool {
+        if self.generation != generation {
+            self.generation = generation;
+            self.files.clear();
+        }
+        let cp = u32::from(c);
+        faces.iter().filter(|face| face.family.eq_ignore_ascii_case(family)).any(|face| {
+            let Some(path) = &face.path else { return true };
+            let ranges = match self.files.get(path) {
+                Some(ranges) => ranges,
+                None => self.files.entry(path.clone()).or_insert_with(|| coverage_ranges(path)),
+            };
+            ranges.as_ref().is_none_or(|ranges| {
+                let i = ranges.0.partition_point(|r| r.1 < cp);
+                ranges.0.get(i).is_some_and(|r| r.0 <= cp)
+            })
+        })
+    }
+}
+
+/// Read the SFNT directories and cmap tables, not the glyph/bitmap payload. A collection can
+/// share a cmap across faces; read it once. Leave non-SFNT containers to the catalogue loader.
+#[cfg(not(target_arch = "wasm32"))]
+fn coverage_ranges(path: &std::path::Path) -> Option<CodepointRanges> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX_CMAP_TABLE: usize = 4 << 20;
+    const MAX_PREFLIGHT_BYTES: usize = 16 << 20;
+    const MAX_MAPPINGS: usize = 4 * 0x11_0000;
+    const MAX_RANGES: usize = 1 << 17;
+    // A file may have been replaced since discovery. Opening a FIFO would block.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes_left = MAX_PREFLIGHT_BYTES;
+    let mut read_at = |offset: u64, buf: &mut [u8]| -> Option<()> {
+        bytes_left = bytes_left.checked_sub(buf.len())?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(buf).ok()
+    };
+    let be32 = |bytes: &[u8]| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let is_sfnt = |head: &[u8]| matches!(&head[..4], b"OTTO" | b"\0\x01\0\0" | b"true" | b"typ1");
+    let mut head = [0; 12];
+    read_at(0, &mut head)?;
+    let mut offsets = Vec::new();
+    if head.starts_with(b"ttcf") {
+        let count = be32(&head[8..]);
+        if count == 0 || count > MAX_COLLECTION_FACES {
+            return None;
+        }
+        offsets.resize(count as usize * 4, 0);
+        read_at(12, &mut offsets)?;
+    } else if !is_sfnt(&head) {
+        return None;
+    }
+
+    let mut records = Vec::new();
+    // One-table SFNT header and directory, so preflight uses the same cmap selection as a loaded face.
+    let mut font = b"\0\x01\0\0\0\x01\0\x10\0\0\0\0cmap\0\0\0\0\0\0\0\x1c\0\0\0\0".to_vec();
+    let mut seen_offsets = std::collections::HashSet::new();
+    let mut seen_cmaps = std::collections::HashSet::new();
+    let mut mappings_left = MAX_MAPPINGS;
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for start in offsets.as_chunks::<4>().0.iter().map(|offset| be32(offset)).chain(offsets.is_empty().then_some(0)) {
+        if !seen_offsets.insert(start) {
+            continue;
+        }
+        read_at(u64::from(start), &mut head)?;
+        if !is_sfnt(&head) {
+            return None;
+        }
+        let tables = usize::from(u16::from_be_bytes([head[4], head[5]]));
+        records.resize(tables * 16, 0);
+        read_at(u64::from(start) + 12, &mut records)?;
+        let record = records.as_chunks::<16>().0.iter().find(|r| r.starts_with(b"cmap"))?;
+        let (offset, len) = (be32(&record[8..12]), be32(&record[12..]));
+        if !seen_cmaps.insert((offset, len)) {
+            continue;
+        }
+        if len as usize > MAX_CMAP_TABLE {
+            return None;
+        }
+        font[24..28].copy_from_slice(&len.to_be_bytes());
+        font.resize(28 + len as usize, 0);
+        read_at(offset.into(), &mut font[28..])?;
+        let cmap = skrifa::FontRef::new(&font).ok()?.charmap();
+        if !cmap.has_map() {
+            return None;
+        }
+        for (cp, _) in cmap.mappings() {
+            mappings_left = mappings_left.checked_sub(1)?;
+            if let Some((start, end)) = ranges.last_mut()
+                && cp >= *start
+                && cp <= end.saturating_add(1)
+            {
+                *end = (*end).max(cp);
+                continue;
+            }
+            if ranges.len() == MAX_RANGES {
+                return None;
+            }
+            ranges.push((cp, cp));
+        }
+    }
+    ranges.sort_unstable();
+    let mut used = 0;
+    for i in 0..ranges.len() {
+        let (start, end) = ranges[i];
+        if used > 0 && start <= ranges[used - 1].1.saturating_add(1) {
+            ranges[used - 1].1 = ranges[used - 1].1.max(end);
+        } else {
+            ranges[used] = (start, end);
+            used += 1;
+        }
+    }
+    ranges.truncate(used);
+    Some(CodepointRanges(ranges.into_boxed_slice()))
 }
 
 /// Does face `index` of `data` carry colour glyph tables?
@@ -845,6 +980,8 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
+            coverage: Mutex::new(CoverageIndex::default()),
+            #[cfg(not(target_arch = "wasm32"))]
             loading: Mutex::new(()),
         }
     }
@@ -987,7 +1124,11 @@ impl FontDb {
         *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             (self.catalog.generation(), std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]
-        self.refresh_misses(true);
+        {
+            let mut coverage = self.coverage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            coverage.files.clear();
+            self.refresh_misses(true);
+        }
     }
 
     /// Load the faces of an installed family. A Windows family loads only its own faces.
@@ -1034,15 +1175,17 @@ impl FontDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn refresh_misses(&self, force: bool) {
-        let generation = self.catalog.generation();
+    fn refresh_misses(&self, force: bool) -> u64 {
         let mut sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.catalog.generation();
         if force || sys.generation != generation {
             sys.generation = generation;
             sys.misses.clear();
             sys.plain_misses.clear();
             sys.color_misses.clear();
+            sys.tried.clear();
         }
+        generation
     }
 
     /// Resolve a family + style to a face, falling back to the closest style of the family, then to
@@ -1295,7 +1438,7 @@ impl FontDb {
         if c.is_control() || c.is_whitespace() {
             return false;
         }
-        let cataloged = self.catalog.families();
+        let _ = self.catalog.families();
         self.refresh_misses(false);
         let seen = self.read_faces().len();
         {
@@ -1306,6 +1449,7 @@ impl FontDb {
         }
         let covered = |db: &FontDb| db.read_faces().iter().any(|f| f.covers(c) && accept(f));
         let _loading = self.loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.refresh_misses(false);
         // Another thread may have loaded a face for `c` (faces are only ever added), or found
         // there is none, while this one waited.
         if self.read_faces().len() != seen && covered(self) {
@@ -1314,19 +1458,38 @@ impl FontDb {
         if self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).misses.contains(&c) {
             return false;
         }
-        for fam in SYSTEM_FALLBACKS {
-            if !self.is_system_family_loaded(fam) && cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
-                self.load_cataloged(fam);
-                if covered(self) {
-                    return true;
-                }
+        let cataloged = self.catalog.families();
+        let faces = self.catalog.faces();
+        for &fam in SYSTEM_FALLBACKS {
+            if self.is_system_family_loaded(fam) || !cataloged.iter().any(|f| f.eq_ignore_ascii_case(fam)) {
+                continue;
+            }
+            if self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tried.contains(fam) {
+                continue;
+            }
+            // A negative from a snapshot superseded during preflight is not safe to use.
+            let may_cover = self.coverage.lock().unwrap_or_else(std::sync::PoisonError::into_inner).family_may_cover(generation, &faces, fam, c);
+            if !may_cover && self.catalog.generation() == generation {
+                continue;
+            }
+            self.load_cataloged(fam);
+            let mut sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sys.generation == generation && self.catalog.generation() == generation {
+                sys.tried.insert(fam);
+            }
+            drop(sys);
+            if covered(self) {
+                return true;
             }
         }
         if self.load_covering(c, 40 << 20, accept) {
             return true;
         }
         if remember_miss {
-            self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).misses.insert(c);
+            let mut sys = self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sys.generation == generation && self.catalog.generation() == generation {
+                sys.misses.insert(c);
+            }
         }
         false
     }
@@ -1773,5 +1936,54 @@ mod font_dir_tests {
             assert_fixture_discovered_after_rescan(env.clone(), &root.join(directory));
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod fallback_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn preferred_fallback_skips_uncovered_family_and_rechecks_on_rescan() {
+        const PREFERRED: &str = "Arial Unicode MS";
+        const OTHER: &str = "Noto Color Emoji";
+        let dir = std::env::temp_dir().join(format!("dc-fallback-cov-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let preferred = dir.join("z-preferred.ttf");
+        let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+        let fixture = |family: &str, map_b: bool| {
+            // The CC0 fixture maps only A. Give it an equal-length name and optionally move
+            // that one format-4 segment to B (end, sentinel, pad, start, sentinel, glyph delta).
+            let mut bytes = include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec();
+            let (old, new) = (utf16("DeckCraft Legacy"), utf16(family));
+            while let Some(start) = bytes.windows(old.len()).position(|name| name == old) {
+                bytes[start..start + old.len()].copy_from_slice(&new);
+            }
+            if map_b {
+                let segment = [0, b'A', 255, 255, 0, 0, 0, b'A', 255, 255, 255, 192];
+                let start = bytes.windows(segment.len()).position(|window| window == segment).unwrap();
+                bytes[start + 1] = b'B';
+                bytes[start + 7] = b'B';
+                bytes[start + 11] -= 1;
+                // Ensure catalogue discovery observes a change even on a coarse timestamp filesystem.
+                bytes.push(0);
+            }
+            bytes
+        };
+        std::fs::write(&preferred, fixture(PREFERRED, false)).unwrap();
+        let db = FontDb::with_font_dirs(vec![dir.clone()]);
+        let accept = |face: &FontFace| face.family == PREFERRED || face.family == OTHER;
+        assert!(db.catalog.families().iter().any(|f| f == PREFERRED));
+        assert!(db.fallback_for_filtered('B', u32::MAX, accept).is_none());
+        assert!(!db.is_loaded(PREFERRED), "an uncovered preferred family was loaded");
+
+        std::fs::write(&preferred, fixture(PREFERRED, true)).unwrap();
+        // The broad scan visits this file first, but preferred-family order must win.
+        std::fs::write(dir.join("a-other.ttf"), fixture(OTHER, true)).unwrap();
+        db.load_system_fonts();
+        let selected = db.fallback_for_filtered('B', u32::MAX, accept).unwrap();
+        assert_eq!(selected.family, PREFERRED);
+        assert!(!db.is_loaded(OTHER));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

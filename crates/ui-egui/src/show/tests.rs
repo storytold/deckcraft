@@ -12,7 +12,7 @@ use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
-use deckcraft_anim::{ShowAction, ShowState};
+use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
@@ -40,6 +40,56 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert!(below_playing_video(&doc, 0, &[ids[1]]).is_empty());
     // No video playing.
     assert!(below_playing_video(&doc, 0, &[]).is_empty());
+}
+
+/// #1668: live video inside nested groups must not cover its later siblings or a caption above
+/// the group. The overlay must keep group transforms and inherited fills, but not redraw lower siblings.
+#[test]
+fn grouped_video_preserves_caption_and_sibling_pixels() {
+    use deckcraft_color::Rgba;
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::style::{ColorRef, Fill};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let rect = |id, x, y, w, h, fill| Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(x, y, w, h)), fill: Some(fill), ..Default::default() };
+    let solid = |r, g, b| Fill::solid(ColorRef::rgb(Rgba::rgb(r, g, b)));
+    let below = rect(7000, 0.0, 0.0, 80.0, 40.0, solid(220, 0, 0));
+    let video = Shape {
+        id: ShapeId(7001),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() }),
+        ..Default::default()
+    };
+    let sibling = rect(7002, 10.0, 10.0, 10.0, 10.0, Fill::Group);
+    let inner = Shape {
+        id: ShapeId(7003),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Group { children: vec![below, video, sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let outer_sibling = rect(7004, 30.0, 10.0, 10.0, 10.0, solid(0, 0, 220));
+    let outer = Shape {
+        id: ShapeId(7005),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 160.0, 80.0)),
+        fill: Some(solid(0, 180, 0)),
+        kind: ShapeKind::Group { children: vec![inner, outer_sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let caption = rect(7006, 120.0, 40.0, 20.0, 20.0, solid(220, 180, 0));
+    let mut doc = Presentation { slide_size: deckcraft_geom::Size::new(200.0, 120.0), ..Default::default() };
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![outer, caption];
+    let skip = below_playing_video(&doc, 0, &[ShapeId(7001)]);
+    assert!(skip.contains(&ShapeId(7000)) && skip.contains(&ShapeId(7001)), "lower sibling and video stay below the overlay");
+    assert!(!skip.contains(&ShapeId(7003)) && !skip.contains(&ShapeId(7005)), "ancestors must retain their later descendants");
+    let overlay = super::render::render_overlay(&doc, 0, Timeline::default(), 0, 0.0, (200, 120), vec![], &skip, &[], 0, &[], &[]);
+    let pixel = |x, y| overlay.pixels[y * overlay.size[0] + x];
+    assert_eq!(pixel(30, 30).a(), 0, "the lower sibling must not be redrawn over the video");
+    let green = pixel(50, 50);
+    assert!(green.g() > green.r() && green.g() > green.b() && green.a() > 0, "inner sibling retains the group's fill and scale: {green:?}");
+    let blue = pixel(90, 50);
+    assert!(blue.b() > blue.r() && blue.b() > blue.g() && blue.a() > 0, "outer sibling stays above the video: {blue:?}");
+    let caption = pixel(130, 50);
+    assert!(caption.r() > caption.b() && caption.g() > caption.b() && caption.a() > 0, "caption above the group stays visible: {caption:?}");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
@@ -267,7 +317,7 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
     let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
-    let bar = slide_media_bars(view, &doc, 0, height)[0].3;
+    let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }
@@ -626,6 +676,59 @@ fn animations_start_after_the_slides_transition() {
 }
 
 #[test]
+fn paragraph_animations_follow_the_order_their_triggers_were_clicked() {
+    use deckcraft_model::{AnimClass, Animation, Shape, Slide, TextBody};
+
+    let text = ShapeId(1);
+    let reveal = ShapeId(2);
+    let hide = ShapeId(3);
+    let effect = |class, trigger| Animation { shape: text, paragraph: Some(0), class, trigger: Some(trigger), ..Default::default() };
+    let slide = Slide {
+        shapes: vec![
+            Shape { id: text, text: Some(TextBody::from_text("A paragraph")), ..Default::default() },
+            Shape { id: reveal, ..Default::default() },
+            Shape { id: hide, ..Default::default() },
+        ],
+        animations: vec![effect(AnimClass::Entrance, reveal), effect(AnimClass::Exit, hide)],
+        ..Default::default()
+    };
+    let tl = Timeline::new(&slide, 960.0, 540.0);
+    let visible = |plays: &[TriggerPlay], stamps: &[StepStamp]| {
+        state_for(&tl, text, 0, 0.0, plays, stamps).paras.iter().find(|(paragraph, _)| *paragraph == 0).unwrap().1.visible
+    };
+    let plays = [reveal, hide].map(|trigger| TriggerPlay { trigger, step: 1, t: 0.0 });
+    let clicked = |first, second| [StepStamp { trigger: first, step: 0, at: 1 }, StepStamp { trigger: second, step: 0, at: 2 }];
+
+    assert!(!visible(&[], &[]), "the paragraph waits for its entrance trigger");
+    assert!(visible(&plays[..1], &[]), "the entrance trigger reveals the paragraph");
+    assert!(!visible(&plays, &clicked(reveal, hide)), "the later exit hides the paragraph");
+    assert!(visible(&plays, &clicked(hide, reveal)), "the later entrance reveals the paragraph again");
+}
+
+#[test]
+fn a_slow_first_frame_does_not_use_up_the_transition() {
+    // #1385: the clock started at the key press, so rendering the new slide for longer than the
+    // transition's duration showed the next slide with no transition at all.
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let tr = show.trans.as_mut().expect("the fade plays");
+    assert!((tr.dur - 0.5).abs() < 1e-9);
+    // The first frame renders for two seconds; it still shows the start of the transition.
+    assert_eq!(tr.progress(10.0), 0.0);
+    // The frame after it starts the clock.
+    assert_eq!(tr.progress(12.0), 0.0);
+    assert!((tr.progress(12.25) - 0.5).abs() < 1e-9);
+    assert_eq!(tr.progress(12.5), 1.0);
+    assert_eq!(tr.progress(20.0), 1.0);
+    // A hidden show still expires it from the key press.
+    assert_eq!(tr.start, 10.0);
+}
+
+#[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
     let mut s = deckcraft_engine::Session::with_new();
@@ -752,9 +855,18 @@ fn a_first_animation_after_or_with_previous_plays_when_the_slide_appears() {
 
 /// A running show on the first of three slides, with presenter view off.
 fn show_of_three() -> egui_kittest::Harness<'static, SlideApp> {
+    show_of_with_hidden(3, &[])
+}
+
+/// A running show on the first of `slides`, with `hidden` slides hidden.
+fn show_of_with_hidden(slides: usize, hidden: &[usize]) -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    session.execute("slide.new", &json!({})).unwrap();
+    for _ in 1..slides {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    for &i in hidden {
+        session.execute("slide.hide", &json!({"index": i, "hidden": true})).unwrap();
+    }
     let mut harness =
         harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
     harness.state_mut().ui.presenter_view = false;
@@ -801,8 +913,182 @@ fn ctrl_wheel_zooms_the_show_and_the_plain_wheel_turns_the_page() {
         assert!((show.view.zoom - fit).abs() < fit * 1e-3);
 
         show_wheel(&mut h, centre, -3.0, egui::Modifiers::NONE);
-        assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 1, "the plain wheel turns the page");
+        // #1724: a -3.0 wheel event is three lines, so three slides (clamped to the last of three).
+        assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 2, "the plain wheel turns the page");
     }
+}
+
+/// #1724: two discrete wheel notches inside the trackpad's old 0.35 s cooldown turn two slides.
+/// One notch is one slide; the second notch must not be dropped by a gesture gate.
+#[test]
+fn two_wheel_notches_inside_the_trackpad_cooldown_turn_two_slides() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    let notch = |harness: &mut egui_kittest::Harness<'static, SlideApp>, steps: usize| {
+        harness.input_mut().events.push(egui::Event::PointerMoved(centre));
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(steps);
+    };
+    notch(&mut h, 4);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 1, "one notch turns one slide");
+    notch(&mut h, 4);
+    assert_eq!(
+        h.state().show.as_ref().expect("still showing").state.slide,
+        2,
+        "a second notch inside the old trackpad cooldown still turns the next slide"
+    );
+}
+
+/// #1724: on the end screen a discrete wheel notch keeps the old semantics: forward exits
+/// the show, back resumes the last slide instead of jumping.
+#[test]
+fn wheel_on_the_end_screen_exits_forward_and_resumes_back() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    let line = |harness: &mut egui_kittest::Harness<'static, SlideApp>, y: f32| {
+        harness.input_mut().events.push(egui::Event::PointerMoved(centre));
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(4);
+    };
+    line(&mut h, -1.0);
+    line(&mut h, -1.0);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 2);
+    line(&mut h, -1.0);
+    assert!(h.state().show.as_ref().expect("still showing").ended, "past the last slide: the end screen");
+    // Back resumes the last slide instead of jumping to the one before it.
+    line(&mut h, 1.0);
+    let show = h.state().show.as_ref().expect("still showing");
+    assert!(!show.ended, "a backward notch leaves the end screen");
+    assert_eq!(show.state.slide, 2, "it resumes the last slide");
+    // Forward past the end again, then a forward notch exits.
+    line(&mut h, -1.0);
+    assert!(h.state().show.as_ref().expect("still showing").ended);
+    line(&mut h, -1.0);
+    assert!(h.state().show.is_none(), "a forward notch on the end screen exits the show");
+}
+
+/// Backward from an end screen reached on a hidden tail resumes the last visible slide, not the
+/// hidden slide the show was left on.
+#[test]
+fn wheel_back_on_an_end_screen_from_a_hidden_tail_resumes_the_last_visible_slide() {
+    let mut h = show_of_with_hidden(4, &[3]);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    h.state_mut().show.as_mut().unwrap().state.goto(&doc, 3);
+    h.run_steps(2);
+    show_wheel(&mut h, pos2(500.0, 350.0), -1.0, egui::Modifiers::NONE);
+    assert!(h.state().show.as_ref().expect("still showing").ended, "the hidden tail has no forward slide");
+    show_wheel(&mut h, pos2(500.0, 350.0), 1.0, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().expect("still showing");
+    assert!(!show.ended, "a backward notch leaves the end screen");
+    assert_eq!(show.state.slide, 2, "it resumes the last visible slide, not the hidden one");
+}
+
+/// A looping show wraps a forward wheel notch from the last visible slide to the first instead
+/// of entering the end screen.
+#[test]
+fn wheel_forward_on_the_last_slide_wraps_in_a_looping_show() {
+    let mut h = show_of_three();
+    let st = h.state_mut().session.active_mut().unwrap();
+    std::sync::Arc::make_mut(&mut st.doc).show.loop_until_esc = true;
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 2);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().expect("still showing");
+    assert!(!show.ended, "the looping show does not end");
+    assert_eq!(show.state.slide, 0, "it wraps to the first visible slide");
+}
+
+/// The wheel turns slides through the show's visible order, so a hidden slide is skipped as
+/// ←/→ skip it instead of opening it through `ShowState::goto`.
+#[test]
+fn a_wheel_notch_skips_a_hidden_slide() {
+    let mut h = show_of_with_hidden(3, &[1]);
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 2, "the hidden middle slide is skipped");
+    show_wheel(&mut h, centre, 1.0, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 0, "back also skips it");
+}
+
+/// Two notches in one frame are applied in the order they arrived: a backward then a forward
+/// notch at the first slide still moves forward (a signed net would cancel them out).
+#[test]
+fn a_backward_then_forward_notch_in_one_frame_still_moves_forward() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    for y in [1.0_f32, -1.0] {
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 1, "the forward notch still moves one slide");
+}
+
+/// A backward notch with two lines on the end screen resumes the last slide and still steps one
+/// more back, matching the per-line contract of the ordinary-slide path.
+#[test]
+fn two_backward_lines_on_the_end_screen_reach_the_penultimate_slide() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert!(h.state().show.as_ref().expect("still showing").ended, "at the end screen");
+    show_wheel(&mut h, centre, 2.0, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().expect("still showing");
+    assert!(!show.ended, "two backward lines leave the end screen");
+    assert_eq!(show.state.slide, 1, "the last slide then one more back");
+}
+
+/// A hidden slide after the last visible one has no forward neighbour; a notch there still shows
+/// the end screen instead of doing nothing.
+#[test]
+fn a_forward_notch_on_a_hidden_slide_after_the_last_visible_ones_ends_the_show() {
+    let mut h = show_of_with_hidden(4, &[3]);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    h.state_mut().show.as_mut().unwrap().state.goto(&doc, 3);
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 3);
+    show_wheel(&mut h, pos2(500.0, 350.0), -1.0, egui::Modifiers::NONE);
+    assert!(h.state().show.as_ref().expect("still showing").ended, "no visible slide ahead: the end screen");
+}
+
+/// A completed forward wheel notch past the last slide reaches the end screen and then exits,
+/// the same way a trackpad flick does; a partial line still does nothing.
+#[test]
+fn a_forward_wheel_notch_past_the_last_slide_reaches_the_end_screen() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().expect("still showing").state.slide, 2);
+    // A partial line on the last slide does not end the show.
+    show_wheel(&mut h, centre, -0.4, egui::Modifiers::NONE);
+    assert!(!h.state().show.as_ref().expect("still showing").ended, "a partial notch does not reach the end screen");
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert!(h.state().show.as_ref().expect("still showing").ended, "a completed forward notch reaches the end screen");
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert!(h.state().show.is_none(), "forward on the end screen exits the show");
 }
 
 /// A zoom at the top of the letterboxed slide keeps the slide over the fitted picture, as production's zoom window
@@ -1413,4 +1699,249 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.kind, "fade");
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
+}
+
+/// #1659: an audio clip with "Hide during show" is hidden during the presentation,
+/// does not show a playback bar on hover, and stays hidden in presenter view previews.
+#[test]
+fn audio_with_hide_during_show_stays_hidden_in_presentation_mode() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(5000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("audio.wav", "audio/wav", silent_wav(5)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: false,
+                hide_while_not_playing: true,
+                autoplay: true,
+                loop_play: true,
+                volume: 1.0,
+                duration_ms: 5000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.4, h * 0.4, 48.0, 48.0);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(deckcraft_model::Shape { id, xfrm: Some(xfrm), kind: deckcraft_model::ShapeKind::Media(clip), ..Default::default() });
+            let grouped = deckcraft_model::Shape {
+                id: ShapeId(5001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0)),
+                kind: slide.shapes.last().unwrap().kind.clone(),
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(5002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![grouped], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).expect("frame rendered");
+    assert!(hidden.contains(&id), "audio clip must be hidden in the frame key");
+    assert!(hidden.contains(&ShapeId(5001)), "grouped audio must be hidden too");
+    assert!(harness.state().media.is_playing(id), "autoplay audio is playing while hidden");
+    assert!(harness.state().media.is_playing(ShapeId(5001)), "grouped autoplay audio is playing while hidden");
+
+    let shape_pos = pos2(size.x * 0.4 + 24.0, size.y * 0.4 + 24.0);
+    harness.hover_at(shape_pos);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    let at = show.view.to_doc(shape_pos);
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    assert!(super::media::media_bar_target(&doc, show, show.view, at, height).is_none(), "hidden audio has no active media bar under the cursor");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "hidden audio cannot intercept media clicks");
+    let now = harness.ctx.input(|input| input.time);
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let under = super::media::shapes_under_pointer(show, &doc, at, now).unwrap();
+    assert!(!under.visible(id) && !under.visible(ShapeId(5001)), "hidden audio must not be visible in ordinary shape hit-testing");
+    let preview = super::render::preview_job(doc.clone(), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.size, [480, 270]);
+    let mut without_audio = (*doc).clone();
+    std::sync::Arc::make_mut(&mut without_audio.slides[0]).shapes.retain(|shape| shape.id != id && shape.id != ShapeId(5002));
+    let no_audio_preview = super::render::preview_job(Arc::new(without_audio), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, no_audio_preview.pixels, "hidden audio must not paint the presenter preview");
+}
+
+/// Paused video with "hide while not playing" stays visible and targetable so it can be resumed.
+#[test]
+fn paused_video_with_hide_stays_targetable() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(6000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("clip.wav", "audio/wav", silent_wav(10)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: true,
+                hide_while_not_playing: true,
+                volume: 1.0,
+                duration_ms: 10_000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let video = deckcraft_model::Shape {
+                id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 30.0, 30.0)),
+                kind: deckcraft_model::ShapeKind::Media(clip),
+                ..Default::default()
+            };
+            let inner = deckcraft_model::Shape {
+                id: ShapeId(6001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![video], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(6002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    // Unstarted: video is hidden.
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id));
+
+    // Simulate paused state (mid-playback).
+    let doc_uid = harness.state().session.active().unwrap().uid;
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let clip = crate::media::find_clip(&doc, id, Some(0)).unwrap();
+    harness.state_mut().media.play(doc_uid, &doc, id, &clip, Some(2.0), crate::media::Owner::Show);
+    harness.state_mut().media.pause(id);
+    harness.hover_at(pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+
+    // Paused: video is not hidden, can be targeted and resumed.
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).unwrap();
+    assert!(!hidden.contains(&id));
+    let at = show.view.to_doc(pos2(size.x * 0.5, size.y * 0.5));
+    assert!(
+        super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id),
+        "paused video must remain targetable to resume playback"
+    );
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let bars = slide_media_bars(show.view, &doc, 0, height, hidden);
+    assert!(
+        bars.iter().any(|(bar_id, _, shape, _)| *bar_id == id && shape.contains(pos2(size.x * 0.5, size.y * 0.5))),
+        "paused grouped video keeps its playback bar in slide coordinates"
+    );
+    click_at(&mut harness, pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "clicking the paused grouped video resumes playback");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "resume must not advance the slide");
+    harness.state_mut().media.stop(id);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id), "stopped grouped video is hidden again");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
+}
+
+/// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
+fn show_with_slow_fade(after_ms: Option<u32>) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 3000})).unwrap();
+    session.execute("transition.timing", &json!({"index": 1, "after": after_ms})).unwrap();
+    let id = session.active().unwrap().doc.slides[1].shapes[0].id;
+    session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "onClick", "duration": 500})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness
+}
+
+/// (slide, step, playing, transition still playing) of the running show.
+fn fade_state(harness: &egui_kittest::Harness<'static, SlideApp>) -> (usize, usize, bool, bool) {
+    let show = harness.state().show.as_ref().unwrap();
+    (show.state.slide, show.state.step, show.state.playing, show.trans.is_some())
+}
+
+/// #2084: a click, →/Space or the wheel while the slide's transition plays finishes the
+/// transition and does not start the slide's first On Click animation; the next one does.
+#[test]
+fn a_click_during_a_transition_only_finishes_it() {
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, true), "slide 2 comes in with its 3 s fade");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "→ finishes the fade, the animation waits");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, true, false), "the next → plays the animation");
+
+    // A mouse click does the same.
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, true));
+    let center = pos2(500.0, 350.0);
+    harness.hover_at(center);
+    harness.run_steps(1);
+    click_at(&mut harness, center);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "a click finishes the fade, the animation waits");
+    click_at(&mut harness, center);
+    assert_eq!(fade_state(&harness), (1, 0, true, false), "the next click plays the animation");
+
+    // So does a wheel notch forward.
+    let mut harness = show_with_slow_fade(None);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    harness.hover_at(center);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, false), "the wheel finishes the fade, the animation waits");
+}
+
+/// #2084: with Use Timings and an After timing shorter than the time the fade has run, the
+/// input that cuts the fade short draws the revealed slide before the timing moves on.
+#[test]
+fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
+    let mut harness = show_with_slow_fade(Some(500));
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(4);
+    assert_eq!(fade_state(&harness), (1, 0, false, true), "a second into the 3 s fade");
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let now = show.trans.as_ref().unwrap().start + 1.0;
+    assert!(show.finish_transition(now));
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, now, &mut actions));
+    assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
+    assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
+    assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
