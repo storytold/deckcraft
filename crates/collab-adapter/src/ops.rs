@@ -231,7 +231,7 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell: Option<CellKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body: Option<TextBody>,
+        body: Option<Box<TextBody>>,
     },
 }
 
