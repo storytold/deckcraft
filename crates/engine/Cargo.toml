@@ -42,3 +42,7 @@ craft-metafile = { workspace = true, features = ["write"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 
+
+[features]
+default = ["wingman"]
+wingman = []

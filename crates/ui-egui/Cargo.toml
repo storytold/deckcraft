@@ -48,3 +48,7 @@ memory-stats = "1.2.0"
 [build-dependencies]
 serde_json = { workspace = true }
 toml = "1"
+
+[features]
+default = ["wingman"]
+wingman = []

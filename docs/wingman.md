@@ -11,3 +11,5 @@ Adding or removing the sibling checkout changes Cargo's dependency graph. Run th
 Enable **Show Wingman pane** in Preferences. With a presentation open, select **Wingman** on the ribbon; `@slide` adds the current slide to a request.
 
 [DeckCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/integrations/wingman/editors/deckcraft/docs/wingman.md)
+
+`cargo build --release --features wingman` explicitly selects the default-enabled integration; `--all-features` includes it too. The adjacent checkout is still required: no Wingman code is downloaded or bundled when it is absent, and Cargo reports that the feature was skipped. Plain `cargo build --release` continues to include it automatically when present.

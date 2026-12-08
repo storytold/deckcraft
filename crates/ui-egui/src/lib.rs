@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 /// Interface text in the current language: `tl!("Insert")`. See [`i18n`].
 #[macro_export]
 macro_rules! tl {
@@ -12,7 +13,6 @@ macro_rules! tl {
     };
 }
 
-::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 /// DeckCraft's identity for the update prompt and installed application menu.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {

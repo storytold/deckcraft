@@ -7,9 +7,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod cfb;
 mod convert;
-mod project_data;
 mod xml;
 
 pub use craft_pptx::MAX_TAG_BYTES;
@@ -648,7 +648,6 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
-    project_data::read(&mut pres)?;
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
@@ -668,7 +667,6 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
     let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
-    project_data::read(&mut pres)?;
     post_import_timing(bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
@@ -679,7 +677,6 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
-    project_data::read(&mut pres)?;
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
@@ -1032,9 +1029,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
-    let mut model = convert::pres_to_craft(p);
-    project_data::write(p, &mut model)?;
-    let bytes = craft_pptx::export(&model, &DeckDefaults)?;
+    let bytes = craft_pptx::export(&convert::pres_to_craft(p), &DeckDefaults)?;
     patch_exported_slides(p, bytes)
 }
 
@@ -1043,9 +1038,7 @@ pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
 pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let mut model = convert::pres_to_craft(p);
-    project_data::write(p, &mut model)?;
-    let bytes = craft_pptx::export_as(&model, &DeckDefaults, &ext)?;
+    let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
 }
 
@@ -1276,3 +1269,4 @@ mod group_fill_roundtrip_tests {
         }
     }
 }
+}} // wingman:host

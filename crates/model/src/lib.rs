@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod anim;
 pub mod bidi;
 pub mod chart;
@@ -986,8 +987,6 @@ pub struct KeptPart {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Presentation {
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub extensions: std::collections::BTreeMap<String, Arc<serde_json::Value>>,
     /// Slide size in points (default 16:9, 960 × 540). Read leniently: a missing, null or
     /// non-numeric side becomes NaN for `deckcraft_format::repair` to replace, instead of the
     /// whole file failing to open.
@@ -1150,3 +1149,4 @@ impl Presentation {
 
 #[cfg(test)]
 mod tests;
+}} // wingman:host

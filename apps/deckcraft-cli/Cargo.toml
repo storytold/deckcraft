@@ -26,3 +26,7 @@ craft = { workspace = true, features = ["automation", "automation-agents", "font
 
 [dev-dependencies]
 zip = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = []
