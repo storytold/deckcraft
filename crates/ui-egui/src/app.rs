@@ -138,6 +138,7 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        let camera_in = services.camera_in.take();
         let mut app = Self {
             host,
             control,
