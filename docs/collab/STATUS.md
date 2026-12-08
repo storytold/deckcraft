@@ -342,3 +342,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** ~637 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
   **Next:** capture run formatting (the operation exists, the diff does not), geometry/fills/notes
   with their own operations, then the socket/relay/JWT, cabinet identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 9: run formatting travels as change sets
+
+- **Branch** `collab/adapter-formatting` (fork, from `collab/adapter-capture f342ae5c`; code head
+  `fb8c8f3e`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-formatting` (the head on `fork/main dcc39cb3` plus the gate-only `default =
+  ["collab"]`); run **`48115862356`** — all 8 steps passed (fmt, pdf-deps, clippy, test, doctest,
+  assets, layers, wasm).
+- **Capture in the UI, unchanged.** The command capture is the one increment 8 added; a formatting
+  command replaces the document like any other, so it is queued with its `before` image the same way.
+- **Translation (`apps/deckcraft/src/collab/capture.rs`).** For a body whose text did not change,
+  every paragraph is compared one character and its end mark at a time against the adapter's
+  `RunFormat` subset (font, size, bold, italic, underline, strike, colour, highlight, caps). A
+  maximal span of uniform final formatting becomes one `TextFormat`/`CellFormat` step naming exactly
+  the properties that changed, with absolute values — never relative, so applying it twice still
+  reaches the same runs. A span that includes the paragraph end mark ends at the paragraph offset,
+  so the replica's own `ed::format` formats the end mark to match.
+- **Refusal, not a guess.** A changed property whose final value the adapter cannot carry — a
+  cleared value, a colour with transforms, a non-solid fill — returns an error and the room's
+  document is restored, exactly as geometry and fills are refused; no edit is shared half-way.
+- **Tests.** A bolded word is one accepted set and the room's document equals the application's byte
+  for byte; a colour over the last word reaches the paragraph end mark and survives the `RunFormat`
+  string round-trip.
+- **Budget.** ~291 changed lines over 3 files, within 1 500; `.github/workflows` untouched.
+  **Next:** geometry/fills/notes with their own operations, then the socket/relay/JWT, cabinet
+  identity and `craft-libs#3235`.
