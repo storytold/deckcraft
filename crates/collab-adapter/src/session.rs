@@ -139,7 +139,10 @@ impl Session {
         // The journal stores the set as it was applied, not as it was authored: a rebased
         // offset now sits on the head, so replaying the journal cannot move it a second time.
         set.version = self.version;
-        self.run(&set)?;
+        // `run` clamps each text offset against the body as it stands after the earlier
+        // operations of the same set and writes the effective offset back into the set, so the
+        // journal records the position the text really landed at.
+        self.run(&mut set)?;
         let accepted = self.version.saturating_add(1);
         self.version = accepted;
         self.applied.insert(set.id.clone());
@@ -160,36 +163,61 @@ impl Session {
         if set.version >= self.version || !set.ops.iter().any(|op| matches!(op, Op::TextInsert { .. } | Op::TextDelete { .. })) {
             return Ok(());
         }
-        for (accepted, earlier) in self.journal.iter().zip(&self.accepted) {
+        for (earlier, accepted) in self.journal.iter().zip(&self.accepted) {
             if *accepted <= set.version {
                 continue;
             }
-            for op in set.ops.iter_mut() {
-                let shape = match op {
+            for index in 0..set.ops.len() {
+                let shape = match &set.ops[index] {
                     Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } => *shape,
                     _ => continue,
                 };
+                // Earlier same-body operations in this very set already stand between the
+                // author's base and this offset. The concurrent step below is in base
+                // coordinates, so move it through that prefix first; otherwise a later batch
+                // offset is compared against an insert that has not been shifted yet.
+                let prefix: Vec<Op> = set.ops[..index]
+                    .iter()
+                    .filter(|op| {
+                        matches!(
+                            op,
+                            Op::TextInsert { shape: target, .. } | Op::TextDelete { shape: target, .. } if *target == shape
+                        )
+                    })
+                    .cloned()
+                    .collect();
                 for prior in &earlier.ops {
                     match prior {
                         Op::TextSet { shape: target, .. } if *target == shape => {
-                            return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
-                        }
-                        Op::TextInsert { shape: target, .. } | Op::TextDelete { shape: target, .. } if *target == shape => match op {
-                            Op::TextInsert { at, .. } => crate::texts::shift(at, prior),
-                            Op::TextDelete { from, to, .. } => {
-                                crate::texts::shift(from, prior);
-                                crate::texts::shift(to, prior);
+                            // A removed target is a tombstone, not a stale base: leave the step
+                            // for `run`, which refuses it as `Dead` and hands the typed text
+                            // back (guarantee 1). Only a live body is a `Stale` base.
+                            if self.shape(shape).is_ok() {
+                                return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
                             }
-                            _ => {}
-                        },
+                        }
+                        Op::TextInsert { shape: target, .. } | Op::TextDelete { shape: target, .. } if *target == shape => {
+                            let Some(effective) = crate::texts::rebase_prior(prior, &prefix) else { continue };
+                            match &mut set.ops[index] {
+                                Op::TextInsert { at, .. } => crate::texts::shift(at, &effective),
+                                Op::TextDelete { from, to, .. } => {
+                                    crate::texts::shift(from, &effective);
+                                    crate::texts::shift(to, &effective);
+                                }
+                                _ => {}
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
         }
         for op in &set.ops {
-            if let Op::TextDelete { from, to, .. } = op
+            // A range collapsed by the rebase is `Invalid` on a live body, but a target that was
+            // deleted is a tombstone: leave it for `run`, which refuses it as `Dead`.
+            if let Op::TextDelete { shape, from, to } = op
                 && to <= from
+                && self.shape(*shape).is_ok()
             {
                 return Err(Reject::invalid("the deleted text was already changed"));
             }
@@ -197,11 +225,38 @@ impl Session {
         Ok(())
     }
 
+    /// Clamp a text operation to the body as it stands now — after the set's earlier operations —
+    /// and write the effective offset back. The engine clamps a past-the-end offset when the step
+    /// runs; keeping the authored value would compare a later caret against a position that
+    /// nothing ever occupied, and a whole-set prepass would clamp a later batch offset against the
+    /// body before the earlier insert landed.
+    fn clamp_text_op(&self, op: &mut Op) {
+        match op {
+            Op::TextInsert { shape, at, .. } => {
+                let Ok((index, id)) = self.shape(*shape) else { return };
+                let Ok(body) = self.text_body(index, id) else { return };
+                let len = u32::try_from(body.char_len()).unwrap_or(u32::MAX);
+                *at = (*at).min(len);
+            }
+            Op::TextDelete { shape, from, to } => {
+                let Ok((index, id)) = self.shape(*shape) else { return };
+                let Ok(body) = self.text_body(index, id) else { return };
+                let len = u32::try_from(body.char_len()).unwrap_or(u32::MAX);
+                *from = (*from).min(len);
+                *to = (*to).min(len);
+            }
+            _ => {}
+        }
+    }
+
     /// All operations or none: the document is restored if a later operation fails, so a refused
     /// set cannot leave half a slide insert behind.
-    fn run(&mut self, set: &ChangeSet) -> Result<(), Reject> {
+    fn run(&mut self, set: &mut ChangeSet) -> Result<(), Reject> {
         let before = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
-        for op in &set.ops {
+        for op in set.ops.iter_mut() {
+            // Clamp against the sequential body and journal the effective offset: the offset of a
+            // later operation is expressed after the earlier ones have landed.
+            self.clamp_text_op(op);
             if let Err(mut reject) = self.run_op(op) {
                 // Guarantee 1: when the target was removed, the typed text comes back to its
                 // author as a copy instead of being dropped with the refused step. Nothing is

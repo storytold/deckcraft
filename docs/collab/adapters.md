@@ -67,17 +67,27 @@ On top of the first increment, still one crate and no wire byte:
   commands addressed by a whole-body character offset (a paragraph break is one character, RFC
   §4.4). The session rebases an offset against the journal entries accepted after its base:
   insertions at or before it push it right, a deletion before it pulls it left, a point inside a
-  removed range collapses to the range's start, and ties go to the earlier operation. Two people
-  typing at one caret both keep their text, and an empty range is refused as `Invalid` instead of
-  moving to another span. A whole-body `TextSet` that arrived after the base makes an older
-  offset meaningless, so that step is `Stale` (retryable, hint = head) and the author resyncs.
-  The journal records the set as applied (`version` = the head it was rebased onto), so a replay
-  cannot move an offset twice.
+  removed range collapses to the range's start, and ties go to the earlier operation. An
+  insertion advances an offset by the length the engine writes after normalizing `\r\n`/`\r` to
+  one break, and an insertion past the end is clamped against the body each set step sees and
+  journaled at that effective offset, so a second caret at the end ties with the first. When a set carries several edits to one body, a
+  concurrent step is moved through the earlier steps of the same set before the offsets are
+  compared, so a batch keeps its order. Two people typing at one caret both keep their text, and
+  an empty range is refused as `Invalid` instead of moving to another span. A whole-body
+  `TextSet` that arrived after the base makes an older offset meaningless, so that step is
+  `Stale` (retryable, hint = head) and the author resyncs — unless the target was since deleted,
+  which is a tombstone, not a stale base (see guarantee 1). The journal records the set as
+  applied (`version` = the head it was rebased onto), so a replay cannot move an offset twice.
+  Preserving a concurrent insertion strictly inside an explicitly deleted range needs the CRDT
+  `Texts` contract behind this address; until it lands the transform widens the deletion and
+  every replica still converges on the same (removed) result.
 - **Recoverable copy (guarantee 1).** When a structural step removed the addressed shape or its
   slide, a late text step is still refused as `Dead` and moves nothing, but the refusal carries
-  `RecoveredText { shape, text }` — the characters the author typed (or the whole body of a
-  `TextSet`) — so the host can offer them for pasting elsewhere. A deletion carries nothing new.
-  The typed text is never applied to another object and never enters the journal.
+  `RecoveredText { shape, text }` — the characters the refused step typed (or the whole body of a
+  `TextSet`) — so the host can offer them for pasting elsewhere. A set is atomic: if a later step
+  hits a tombstone, the earlier steps are rolled back and the copy is the refused step's text; the
+  author resubmits the rest. A deletion carries nothing new. The typed text is never applied to
+  another object and never enters the journal.
 - **Determinism.** A collaborative session disables local AutoCorrect, smart quotes and
   as-you-type lists: the same typed characters must not become different text on two replicas.
 
