@@ -16,10 +16,13 @@
 //! and an insertion is placed before its base successor. A concurrent insertion inside a deleted
 //! or formatted span therefore survives as its own run instead of being swallowed. When a
 //! structural step removed the addressed object, a refused text step carries its typed copy back
-//! to its author (RFC-0020 guarantee 1). Grouping, media and presence transport arrive with the
-//! `craft-libs` contracts; per-actor undo and redo are here as journal moves that restore the
-//! exact before/after image of the objects a step touched. The mature shared `craft-crdt`
-//! implementation plugs into the same `Texts` address (see `docs/collab/adapters.md`).
+//! to its author (RFC-0020 guarantee 1). Per-actor undo and redo are journal moves that restore the
+//! exact before/after image of the objects a step touched. The structured-command half of the
+//! two-model session is the room's [`LockTable`]: a TTL'd, refreshable scope lock keyed on the
+//! session, which a structural step must hold and which text never takes. Presence is ephemeral
+//! latest-wins state with a [`PresenceFrame`] the relay passes through opaque; the socket and the
+//! host projection live outside this crate. The mature shared `craft-crdt` implementation plugs
+//! into the same `Texts` address (see `docs/collab/adapters.md`).
 //!
 //! A change set is applied to a copy of the presentation and kept only if every operation
 //! succeeds, so a refused set leaves the document and the version untouched.
@@ -30,6 +33,7 @@
 mod contract;
 mod history;
 mod keys;
+mod locks;
 mod ops;
 mod presence;
 mod session;
@@ -37,6 +41,7 @@ mod texts;
 
 pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
 pub use keys::{ShapeKey, SlideKey};
+pub use locks::{HeldLock, LockError, LockTable};
 pub use ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
-pub use presence::{Presence, PresenceEntry, PresenceKind};
+pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind};
 pub use session::{Applied, Session};
