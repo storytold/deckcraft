@@ -330,22 +330,29 @@ is off in a single-user build and the queue is empty.
   capture's `before` and the document the command left and describes it in the adapter's `Op`
   vocabulary: `slideInsert`/`slideDelete`/`slideMove`, `slideSize` for the canvas, `shapeInsert`/
   `shapeDelete` for top-level preset shapes, `shapeGeometry` for a moved or resized top-level box,
-  `shapeFill` for a solid fill (and an explicit no-fill or a cleared fill), `notes` for the
-  speaker-notes text, `textInsert`/`textDelete`/`textSet` (or the cell variants) from a minimal
-  character diff of every shape and cell body, and `textFormat`/`cellFormat` for a run-formatting
-  change over a span. The formatting diff compares the adapter's `RunFormat` subset of each run and
-  the paragraph end mark character by character: a maximal span of uniform final formatting becomes
-  one step naming exactly the properties that changed, with their absolute values. A span that
-  reaches the paragraph end also ends at the paragraph offset, so the replica's `ed::format` formats
-  the end mark the same way. Two commands queued between frames are diffed in sequence: the next
-  command's `before` is this command's `after`.
+  `shapeRotation` for its angle and flips, `shapeFill` for a solid, gradient or pattern fill (and an
+  explicit no-fill or a cleared fill), `shapeOutline` for the engine's `Line`, `shapeEffects` for a
+  shadow, glow, soft edge or bevel, `notes` for the speaker-notes text, `textInsert`/`textDelete`/
+  `textSet` (or the cell variants) from a minimal character diff of every shape and cell body, and
+  `textFormat`/`cellFormat` for a run-formatting change over a span. Rotation and flips are their own
+  step because a flip mirrors the rotation: the replica flips a changed axis first and writes the
+  absolute angle last, which is exactly the engine's own rule. The formatting diff compares the
+  adapter's `RunFormat` subset of each run and the paragraph end mark character by character: a
+  maximal span of uniform final formatting becomes one step naming exactly the properties that
+  changed, with their absolute values. A span that reaches the paragraph end also ends at the
+  paragraph offset, so the replica's `ed::format` formats the end mark the same way. Two commands
+  queued between frames are diffed in sequence: the next command's `before` is this command's
+  `after`.
 - **The proof.** Before anything is submitted, a replica of the room's document applies the
   operations through the adapter and must be byte-for-byte equal to the edited document. A command
-  the vocabulary cannot reproduce — rotation and flips, outlines, a gradient/pattern/picture fill, a
-  slide resize that rescales content, a materialised placeholder, a font or colour whose final value
-  has no `RunFormat` string form (a cleared value, a colour with transforms), a shape the capture
-  cannot name — fails the proof and the room's document is put back into the engine, with the
-  refusal on the status bar. No edit is ever shared half-way or kept local in a room.
+  the vocabulary cannot reproduce — a picture fill (its media is local to one document), a
+  reflection, a fill overlay, a 3-D camera or material, a custom dash, an arrowhead whose width and
+  length differ, a shadow with a transform the command does not name, a scaled linear gradient or a
+  tile rectangle — fails the proof and the room's document is put back into the engine, with the
+  refusal on the status bar, as do a slide resize that rescales content, a materialised placeholder,
+  a font or colour whose final value has no `RunFormat` string form (a cleared value, a colour with
+  transforms) and a shape the capture cannot name. No edit is ever shared half-way or kept local in a
+  room.
 - **The room is the document.** Structural sets take the room's scope lock for their scopes and
   release it after the verdict. A peer's accepted set moving the head is adopted into the engine
   before the next local edit; a local command typed on that older document is dropped with the
@@ -353,16 +360,20 @@ is off in a single-user build and the queue is empty.
   per-actor history is the undo stack, and the engine would otherwise restore a document the room
   never had.
 - **Tests.** The application crate's kittest/conformance cases drive real engine commands through
-  the room: typing, a shape insert, a slide insert, a shape move and a resize, a solid fill and its
-  clearing, a canvas resize, speaker notes, the journal replay onto a fresh session, a remote text
-  edit adopted into the engine, a bolded word captured as one `textFormat` step, a colour over a
-  paragraph's last word that carries the end mark, and a refused `shape.rotate` that leaves both
-  documents equal with the local document restored. A kittest frame submits a command run between
-  frames with the participants pane still up.
-- **Boundary.** Rotation and flips, outlines and effects, non-solid fills, a slide resize that
-  rescales content, and the run properties outside `RunFormat` (spacing, baseline, links, outlines)
-  still fail the proof and are refused. The socket/relay/JWT, the cabinet identity and the shared
-  contracts (`craft-libs#3235`, `craft-crdt`) are next.
+  the room: typing, a shape insert, a slide insert, a shape move and a resize, a rotation and a flip,
+  a solid fill and its clearing, a gradient fill, an outline, a shadow and a glow, a canvas resize,
+  speaker notes, the journal replay onto a fresh session, a remote text edit adopted into the engine,
+  a bolded word captured as one `textFormat` step, a colour over a paragraph's last word that carries
+  the end mark, a refused reflection and a refused picture fill that leave both documents equal with
+  the local document restored. The adapter's own suite adds a rotation/flip convergence and its exact
+  undo, a gradient and a pattern fill, an outline and an effects step with their undo, and a gradient
+  and a shadow the engine cannot rebuild refused as `Invalid`. A kittest frame submits a command run
+  between frames with the participants pane still up.
+- **Boundary.** A picture fill, a reflection, a fill overlay, a 3-D camera or material, a custom dash
+  and an arrowhead size the engine's command cannot name still fail the proof and are refused, as do
+  a slide resize that rescales content and the run properties outside `RunFormat` (spacing, baseline,
+  links, outlines). The socket/relay/JWT, the cabinet identity and the shared contracts
+  (`craft-libs#3235`, `craft-crdt`) are next.
 
 ## Conformance (`tests/conformance.rs`)
 
@@ -420,7 +431,13 @@ headless against two `deckcraft-engine` replicas:
   undo and redo; a solid `shapeFill` converges and a cleared fill leaves no explicit value; a
   canvas resize (`slideSize`) converges and is a barrier in the per-actor history (a canvas has no
   exact image), so its undo is refused rather than wrong; a `notes` text step converges, and a
-  notes step on a slide a peer deleted is `Dead` and moves no version.
+  notes step on a slide a peer deleted is `Dead` and moves no version;
+- a rotation and a flip (`shapeRotation`) converge and come back from their exact image, because a
+  flip mirrors the rotation and a relative replay would not; a gradient fill and a pattern fill
+  converge and undo to the old fill; an outline (`shapeOutline`) and a shadow-and-glow step
+  (`shapeEffects`) converge and come back from their shape image; a gradient with a tile rectangle
+  and a shadow with a scale the engine's command cannot rebuild are refused as `Invalid` and move
+  no version.
 
 ## Deliberately not here
 

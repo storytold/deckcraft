@@ -399,3 +399,35 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** ~425 changed lines over 8 files, within 1 500; `.github/workflows` untouched.
   **Next:** rotation/flips, outlines and effects, non-solid fills, then the socket/relay/JWT, the
   cabinet identity and `craft-libs#3235`.
+
+## 2026-12-08 — adapter increment 11: rotation, flips, outlines, effects and gradient/pattern fills
+
+- **Branch** `collab/adapter-appearance` (fork, from `collab/adapter-geometry ee859e97`; code head
+  `cfb5ddee`, this docs commit the head). PR #2791 stays untouched at `dc3fa522`. Gate
+  `gate/collab-appearance` (`658b5b5d`: the head on `fork/main dcc39cb3` plus the gate-only
+  `default = ["collab"]`); run **`48140583402`** — all 8 steps passed (fmt, pdf-deps, clippy, test,
+  doctest, assets, layers, wasm).
+- **New operations.** `ShapeRotation` is the absolute angle and both flip bits; the replica flips a
+  changed axis first and writes the angle last, because the engine's flip mirrors the rotation
+  (`rot` becomes `360 - rot`). `ShapeOutline` carries the model `Line` (or none for a clear);
+  `ShapeEffects` carries a field-by-field change — shadow, glow, soft edge, bevel — with an explicit
+  `Clear` per field and a whole-set `reset`. `FillValue` gains `Gradient` and `Pattern`. All are
+  `Class::Command` on the shape scope; the shape image already makes their undo exact.
+- **Refusals.** The replica builds every value through the engine's own command and refuses what the
+  command cannot name: a custom dash, a non-solid outline fill, an arrowhead whose width and length
+  differ, a shadow with a scale/offset/align the command does not set, a non-positive soft edge, a
+  scaled linear gradient and a non-zero tile rectangle are `Invalid` on apply and move no version.
+  The capture's proof is the second gate.
+- **Capture.** `apps/deckcraft/src/collab/capture.rs` diffs `xfrm.rot`/`flip_h`/`flip_v`,
+  `shape.line`, `shape.effects` and non-solid fills into those operations and still proves the set
+  byte for byte before submitting. A picture fill (its media is local to one document), a
+  reflection, a fill overlay, a 3-D camera or material and the run properties outside `RunFormat`
+  still fail the proof: the room's document is restored and the refusal is on the status bar.
+- **Tests.** Adapter: rotation+flip convergence and exact undo/redo; gradient and pattern fills; an
+  outline and a shadow+glow step with their undo; a tiled gradient and a scaled shadow refused as
+  `Invalid`. Application: real commands `shape.rotate`, `shape.flip`, `shape.fill` (gradient),
+  `shape.line`, `shape.effects` travel through the room with both documents equal, while
+  `shape.effects` (reflection) and a picture fill are refused and restored.
+- **Budget.** ~797 changed lines over 6 files, within 1 500; `.github/workflows` untouched.
+  **Next:** socket/relay/JWT and cabinet identity, then the shared contracts (`craft-libs#3235`,
+  `craft-crdt`).
