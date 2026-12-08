@@ -136,6 +136,18 @@ Grouping, z-order, formatting, tables, charts, SmartArt, media, notes, undo/redo
 `Texts` engine, the scope-lock table, the presence transport, the web host bridge and snapshots.
 They need the contract surface, not a local fork; the next increments above are the order.
 
+## The fork base (2026-12-08)
+
+The lint that kept the fork CI red lived in the base, not the adapter. `fork/main` now carries it
+(fork PR `copoka/deckcraft#3`, merge `dcc39cb3`): `needless_bool` in `crates/hevc/src/filter.rs`
+and `crates/pptx/src/opc.rs` is fixed with no behaviour change, and the push CI on `main` is green.
+`gate/adapter-increment1`, rebased onto that base (`git rebase --onto fork/main 48e22031`), is
+**8/8** in run `47968155044` (head `0d3b6763`) — the adapter is green once the base is fixed.
+
+The PR branch keeps the upstream-shaped, mergeable diff: `origin/main 680f2bb9` deleted
+`crates/hevc` and `crates/pptx/src/opc.rs`, so folding the base fix into #2791 would be a
+modify/delete conflict. The next increment starts from `fork/main`; #2791 stays the click artifact.
+
 ## Verification
 
 `cargo xtask ci` was not run for either increment: the build host `agents` refused the configured

@@ -80,3 +80,23 @@ protocol branch (`collab/pr16`) stays the source and is not pushed.
 - **Next.** First unticked item in `adapters.md`: the CRDT `Texts` contract behind the offset
   address, then run formatting and table-cell text; undo/redo, scope-lock table, presence
   transport, host bridge.
+
+## 2026-12-08 — the base lint on fork main and the gate on the fixed base
+
+- **Fork base fixed.** `fork/main` now carries the `needless_bool` fix the gate branch had been
+  carrying alone: fork PR `copoka/deckcraft#3`, merge `dcc39cb3`, returns `!` directly in
+  `crates/hevc/src/filter.rs` and `crates/pptx/src/opc.rs` (2 insertions, 8 deletions, no
+  behaviour change). The push CI on `main` is green (run `47967981251`), so a branch carved from
+  `fork/main` no longer pays for the old-base lint. Upstream deleted both files, so this fix is a
+  fork-base property, not an upstream change.
+- **Gate on the fixed base.** `gate/adapter-increment1` = `collab/adapter-increment1` rebased onto
+  `dcc39cb3` (`git rebase --onto fork/main 48e22031`); the seven adapter commits replayed with no
+  conflict. `workflow_dispatch` run **`47968155044`** on head **`0d3b6763`** is **success** —
+  `cargo xtask ci` (fmt, clippy, tests, doctests, layering, assets, wasm) passed on the fixed base.
+- **#2791 stays the mergeable artifact.** The PR branch itself is *not* rebased onto the fixed
+  base: the fix touches `crates/hevc` and `crates/pptx/src/opc.rs`, which `origin/main 680f2bb9`
+  has deleted, so folding it into the PR diff is a modify/delete conflict (`git merge-tree` rc 1
+  on both paths) and #2791 would turn CONFLICTING. Head stays `MERGEABLE` with 0 unresolved
+  threads; the next increment is cut from `fork/main`, and #2791 remains the click artifact.
+- **Docs only in this pass.** Two lines of production code in the base fix; this branch gets the
+  status note and the plan note. `.github/workflows` and the `AGENTS.md` sync PR #2790 untouched.
