@@ -139,6 +139,7 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        let camera_in = services.camera_in.take();
         let mut app = Self {
             host,
             control,
@@ -181,7 +182,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
@@ -189,7 +190,7 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
-            camera: camera::CameraHost::new(services.camera_in.take()),
+            camera: camera::CameraHost::new(camera_in),
             record: crate::record::Recorder::default(),
             status: None,
             toast: None,

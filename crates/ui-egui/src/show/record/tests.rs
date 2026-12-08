@@ -246,3 +246,54 @@ fn a_shell_snapshot() {
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
+
+/// One take's microphone: a successful start feeds samples to `take_narration`, a refused or
+/// disabled one leaves timing-only recording without claiming narration was captured.
+#[test]
+fn taking_a_show_starts_microphone_capture_or_stays_timing_only() {
+    use crate::show::MicSlot;
+    use deckcraft_media::MicIn;
+
+    struct OneMic {
+        started: bool,
+        samples: Vec<f32>,
+        fail: Option<String>,
+    }
+    impl MicIn for OneMic {
+        fn start(&mut self) -> Result<(), String> {
+            if let Some(e) = &self.fail {
+                return Err(e.clone());
+            }
+            self.started = true;
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            if self.started { (8_000, std::mem::take(&mut self.samples)) } else { (0, Vec::new()) }
+        }
+        fn stop(&mut self) {
+            self.started = false;
+        }
+    }
+
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    let mut mic: MicSlot = Some(Box::new(OneMic { started: false, samples: vec![0.0; 16], fail: None }));
+    show.begin_recording_with_mic(&mut mic, true, 1.0);
+    assert!(show.mic_tried && show.mic_ok && show.mic_error.is_none());
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    assert_eq!(show.narration.len(), 1, "the take has narration samples");
+    assert_eq!(show.narration[0].1, 8_000);
+
+    let mut mic: MicSlot = Some(Box::new(OneMic { started: false, samples: vec![0.0; 16], fail: None }));
+    show.begin_recording_with_mic(&mut mic, false, 2.0);
+    assert!(!show.mic_tried && !show.mic_ok, "a switched-off microphone is not opened");
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    assert_eq!(show.narration.len(), 0, "no samples arrive while the device is off");
+
+    show.begin_recording_with_mic(&mut None, true, 3.0);
+    assert!(!show.mic_ok && show.mic_error.is_none(), "timing-only recording on a host without a microphone");
+
+    let mut mic: MicSlot = Some(Box::new(OneMic { started: false, samples: Vec::new(), fail: Some("denied".into()) }));
+    show.begin_recording_with_mic(&mut mic, true, 4.0);
+    assert!(!show.mic_ok && show.mic_error.as_deref() == Some("denied"), "a refused start is reported");
+}

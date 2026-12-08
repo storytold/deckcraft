@@ -1736,3 +1736,29 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
+
+/// A recorded take is indexed by slide place: changing the slide list while it is captured must
+/// be refused, and a change that bypasses the command guard must discard the take at save time.
+#[test]
+fn a_take_never_writes_to_slides_inserted_during_the_capture() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut harness = harness(session, Services::default());
+    harness.state_mut().run("show.start", &json!({"record": true})).expect("start the recorded show");
+    assert!(harness.state().show.as_ref().expect("show").has_unsaved_take());
+
+    let before = harness.state().session.active().unwrap().doc.slides.len();
+    let refused = harness.state_mut().run("slide.new", &json!({"layout": "blank"})).unwrap_err();
+    assert!(refused.contains("recorded take"), "{refused}");
+    assert_eq!(harness.state().session.active().unwrap().doc.slides.len(), before, "the slide was not inserted");
+    let refused = harness.state_mut().run("edit.batch", &json!({"commands": [{"id": "slide.delete", "params": {}}]})).unwrap_err();
+    assert!(refused.contains("recorded take"), "a batch cannot hide a structural edit: {refused}");
+
+    // Simulate a client that reached the engine without the app command guard.
+    harness.state_mut().session.execute("slide.new", &json!({"layout": "blank"})).expect("direct engine edit");
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let app = harness.state_mut();
+    let mut show = app.show.take().expect("show");
+    super::save_take(app, &mut show, &doc, 10.0);
+    assert!(app.status.as_ref().is_some_and(|s| s.0.contains("slides changed")), "{:?}", app.status);
+    assert!(!show.record_view.captured, "a discarded take is not saved twice");
+}

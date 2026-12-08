@@ -592,37 +592,130 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     }
 }
 
-/// Private laser-trace extension: PowerPoint ignores it, DeckCraft reads the recording back.
+/// Private recording extensions: PowerPoint ignores them, DeckCraft reads the take back.
 const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
+const INK_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710002}";
 const NS_DC: &str = "https://deckcraft.app/ns/laser";
+const NS_DC_INK: &str = "https://deckcraft.app/ns/ink";
+
+/// Add one private extension to the slide's extension list. Both recording extensions may be
+/// present: the list is created once and every later extension is appended inside it.
+fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
+    if xml.contains(uri) {
+        return;
+    }
+    if let Some(start) = xml.find("<p:extLst>")
+        && let Some(end) = xml[start..].find("</p:extLst>")
+    {
+        xml.insert_str(start + end, ext);
+        return;
+    }
+    let Some(at) = xml.find("<p:cSld") else { return };
+    let Some(end) = xml[at..].find('>') else { return };
+    xml.insert_str(at + end + 1, &format!("<p:extLst>{ext}</p:extLst>"));
+}
 
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
-    let Some(at) = xml.find("<p:cSld") else { return xml.into_bytes() };
-    let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
-    let close = at + end + 1;
-    if xml[..close].contains("dc:laser") {
-        return xml.into_bytes();
-    }
     let mut body = String::new();
     for p in trace.points.iter().take(4096) {
         if !p.x.is_finite() || !p.y.is_finite() {
             continue;
         }
+        use std::fmt::Write as _;
         let x = p.x.clamp(-1.0e7, 1.0e7);
         let y = p.y.clamp(-1.0e7, 1.0e7);
-        use std::fmt::Write as _;
         let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"/>", p.t_ms.min(3_600_000));
     }
-    if body.is_empty() {
+    if !body.is_empty() {
+        let ext = format!(
+            "<p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"{}\" g=\"{}\" b=\"{}\">{body}</dc:laser></p:ext>",
+            trace.color.r, trace.color.g, trace.color.b
+        );
+        insert_slide_ext(&mut xml, LASER_EXT_URI, &ext);
+    }
+    xml.into_bytes()
+}
+
+/// Stroke times in export order. `None` is written as an empty sample so a recorded stroke
+/// never inherits the time of the stroke before it; ordinary ink writes no extension at all.
+fn collect_ink_times(shapes: &[deckcraft_model::Shape], out: &mut Vec<Option<u32>>) {
+    for shape in shapes {
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => out.extend(strokes.iter().map(|s| s.at_ms)),
+            deckcraft_model::ShapeKind::Group { children, .. } => collect_ink_times(children, out),
+            _ => {}
+        }
+    }
+}
+
+fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    if times.is_empty() || times.iter().all(Option::is_none) {
         return xml.into_bytes();
     }
-    let ext = format!(
-        "<p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"{}\" g=\"{}\" b=\"{}\">{body}</dc:laser></p:ext></p:extLst>",
-        trace.color.r, trace.color.g, trace.color.b
-    );
-    xml.insert_str(close, &ext);
+    let mut body = String::new();
+    for time in times.iter().take(10_000) {
+        use std::fmt::Write as _;
+        match time {
+            Some(ms) => {
+                let _ = write!(body, "<dc:s t=\"{}\"/>", ms.min(3_600_000));
+            }
+            None => body.push_str("<dc:s/>"),
+        }
+    }
+    let ext = format!("<p:ext uri=\"{INK_EXT_URI}\"><dc:ink xmlns:dc=\"{NS_DC_INK}\">{body}</dc:ink></p:ext>");
+    insert_slide_ext(&mut xml, INK_EXT_URI, &ext);
     xml.into_bytes()
+}
+
+fn read_slide_ink_times(bytes: &[u8]) -> Option<Vec<Option<u32>>> {
+    let xml = String::from_utf8_lossy(bytes);
+    let at = xml.find("<dc:ink")?;
+    let tag_end = xml[at..].find('>')? + at;
+    let inner_end = xml[tag_end..].find("</dc:ink>")? + tag_end;
+    let mut rest = &xml[tag_end..inner_end];
+    let mut times = Vec::new();
+    while let Some(i) = rest.find("<dc:s") {
+        let Some(end) = rest[i..].find("/>") else { break };
+        let tag = &rest[i..i + end];
+        let t = tag.find("t=\"").and_then(|j| tag[j + 3..].find('"').map(|k| &tag[j + 3..j + 3 + k]));
+        times.push(t.and_then(|v| v.parse::<u32>().ok()).map(|ms| ms.min(3_600_000)));
+        rest = &rest[i + end + 2..];
+    }
+    (!times.is_empty()).then_some(times)
+}
+
+fn count_ink_strokes(shapes: &[deckcraft_model::Shape]) -> usize {
+    shapes
+        .iter()
+        .map(|shape| match &shape.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => strokes.len(),
+            deckcraft_model::ShapeKind::Group { children, .. } => count_ink_strokes(children),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Restore recorded times only when the extension has exactly one sample per imported stroke.
+fn apply_ink_times(shapes: &mut [deckcraft_model::Shape], times: &[Option<u32>]) {
+    if count_ink_strokes(shapes) != times.len() {
+        return;
+    }
+    fn walk(shapes: &mut [deckcraft_model::Shape], times: &mut impl Iterator<Item = Option<u32>>) {
+        for shape in shapes {
+            match &mut shape.kind {
+                deckcraft_model::ShapeKind::Ink { strokes } => {
+                    for stroke in strokes {
+                        stroke.at_ms = times.next().flatten();
+                    }
+                }
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, times),
+                _ => {}
+            }
+        }
+    }
+    walk(shapes, &mut times.iter().copied());
 }
 
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
@@ -698,6 +791,9 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         }
         if let Some(trace) = read_slide_laser(&sb) {
             std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
+        }
+        if let Some(times) = read_slide_ink_times(&sb) {
+            apply_ink_times(&mut std::sync::Arc::make_mut(slide_arc).shapes, &times);
         }
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
         if need_media && has_media_shapes(&slide_arc.shapes) {
@@ -1148,10 +1244,20 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             out
         })
         .collect();
+    let slide_inks: Vec<Vec<Option<u32>>> = p
+        .slides
+        .iter()
+        .map(|s| {
+            let mut times = Vec::new();
+            collect_ink_times(&s.shapes, &mut times);
+            times
+        })
+        .collect();
     if slide_media.iter().all(Vec::is_empty)
         && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
         && slide_adjs.iter().all(Vec::is_empty)
         && slide_cameos.iter().all(Vec::is_empty)
+        && slide_inks.iter().all(Vec::is_empty)
         && p.slides.iter().all(|s| s.laser.is_none())
     {
         return Ok(bytes);
@@ -1174,6 +1280,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 && !need_grp
                 && adjs.is_empty()
                 && slide_cameos.get(i).is_none_or(Vec::is_empty)
+                && slide_inks.get(i).is_none_or(Vec::is_empty)
                 && p.slides.get(i).and_then(|sl| sl.laser.as_ref()).is_none()
             {
                 continue;
@@ -1196,6 +1303,10 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 }
                 if let Some(trace) = p.slides.get(i).and_then(|sl| sl.laser.as_ref()) {
                     patched = patch_slide_laser(&patched, trace);
+                }
+                let times = slide_inks.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                if !times.is_empty() {
+                    patched = patch_slide_ink_times(&patched, times);
                 }
                 patches.insert(target.to_string(), patched);
             }
@@ -1455,5 +1566,52 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod ink_time_tests {
+    use super::*;
+    use deckcraft_model::{InkStroke, LaserSample, LaserTrace, Shape, ShapeKind};
+
+    fn slide_xml() -> Vec<u8> {
+        b"<p:sld><p:cSld name=\"Test\"><p:spTree/></p:cSld></p:sld>".to_vec()
+    }
+
+    fn strokes(n: usize) -> Vec<InkStroke> {
+        (0..n).map(|i| InkStroke { points: vec![(i as f64, 0.0, 0.5), (i as f64, 10.0, 0.5)], width: 2.0, ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn recorded_stroke_times_survive_the_extension() {
+        let times = vec![Some(1500), None, Some(3000)];
+        let xml = patch_slide_ink_times(&slide_xml(), &times);
+        let text = String::from_utf8(xml.clone()).unwrap();
+        assert!(text.contains(INK_EXT_URI), "{text}");
+        assert_eq!(text.matches("<p:extLst>").count(), 1);
+        assert_eq!(read_slide_ink_times(&xml).as_deref(), Some(times.as_slice()));
+        let mut shapes = vec![Shape { kind: ShapeKind::Ink { strokes: strokes(3) }, ..Default::default() }];
+        apply_ink_times(&mut shapes, &read_slide_ink_times(&xml).unwrap());
+        let ShapeKind::Ink { strokes } = &shapes[0].kind else { panic!("ink shape") };
+        assert_eq!(strokes.iter().map(|s| s.at_ms).collect::<Vec<_>>(), times);
+    }
+
+    #[test]
+    fn a_mismatched_extension_is_not_applied_to_other_ink() {
+        let mut shapes = vec![Shape { kind: ShapeKind::Ink { strokes: strokes(2) }, ..Default::default() }];
+        apply_ink_times(&mut shapes, &[Some(10), None, Some(20)]);
+        let ShapeKind::Ink { strokes } = &shapes[0].kind else { panic!("ink shape") };
+        assert!(strokes.iter().all(|s| s.at_ms.is_none()), "times from a different deck must not land here");
+    }
+
+    #[test]
+    fn laser_and_ink_share_one_extension_list_and_ordinary_ink_writes_none() {
+        let trace = LaserTrace { color: deckcraft_model::Rgba::rgb(1, 2, 3), points: vec![LaserSample { x: 1.0, y: 2.0, t_ms: 250 }] };
+        let xml = patch_slide_ink_times(&patch_slide_laser(&slide_xml(), &trace), &[Some(1500)]);
+        let text = String::from_utf8(xml.clone()).unwrap();
+        assert_eq!(text.matches("<p:extLst>").count(), 1, "{text}");
+        assert!(read_slide_laser(&xml).is_some());
+        assert_eq!(read_slide_ink_times(&xml), Some(vec![Some(1500)]));
+        assert_eq!(patch_slide_ink_times(&slide_xml(), &[None, None]), slide_xml(), "ordinary ink needs no extension");
     }
 }

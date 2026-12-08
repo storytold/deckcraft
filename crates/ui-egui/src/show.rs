@@ -8,7 +8,7 @@ use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, So
 use deckcraft_color::Rgba;
 use deckcraft_media::MicIn;
 use deckcraft_model::text::Hyperlink;
-use deckcraft_model::{Presentation, ShapeId};
+use deckcraft_model::{Presentation, ShapeId, SlideId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
 use egui::Pos2;
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
@@ -148,6 +148,9 @@ pub struct Show {
     /// Raw narration samples by slide, encoded once when the take is saved.
     narration: Vec<(usize, u32, Vec<f32>)>,
     narration_cut: bool,
+    /// Slide identities when this show opened: recorded data is indexed by place, so a
+    /// structure change during the take must never write it onto different slides.
+    take_slides: Vec<SlideId>,
     pub(crate) mic_tried: bool,
     pub(crate) mic_ok: bool,
     /// Digits typed for Go to Slide, shown until Enter, Esc, or a short pause.
@@ -337,6 +340,7 @@ impl Show {
             timer: PresenterTimer::start(0.0),
             notes_px: NOTES_DEFAULT,
             timings: vec![],
+            take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
             last_move: 0.0,
             wheel_carry: 0.0,
             wheel_taken: false,
@@ -593,6 +597,31 @@ impl Show {
         self.narration_cut = false;
         self.ink_strokes.clear();
         self.laser_live.clear();
+    }
+
+    /// Open the microphone for the take when the host supplies one and the control is on.
+    /// A failed start is kept for the status line; a missing or disabled device leaves a
+    /// timing-only take, so no samples reach `take_narration` and none are reported as lost.
+    pub(crate) fn start_mic(&mut self, mic: &mut MicSlot, enabled: bool) {
+        self.mic_tried = false;
+        self.mic_ok = false;
+        self.mic_error = None;
+        let Some(mic) = mic.as_deref_mut() else { return };
+        if !enabled {
+            return;
+        }
+        self.mic_tried = true;
+        match mic.start() {
+            Ok(()) => self.mic_ok = true,
+            Err(e) => self.mic_error = Some(e),
+        }
+    }
+
+    /// A control-only take has no shell frame to connect the device control first: treat an
+    /// unavailable control as on, and only an explicit Off as permission not to capture.
+    pub(crate) fn begin_recording_with_mic(&mut self, mic: &mut MicSlot, enabled: bool, now: f64) {
+        self.begin_recording(now);
+        self.start_mic(mic, enabled);
     }
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
@@ -1165,6 +1194,16 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
     if !(show.rehearse || (show.record && show.record_view.captured)) {
+        return;
+    }
+    // The take's timings, ink and narration are keyed by slide index. If the deck's slide
+    // identities changed while it was captured, those indices now name different slides.
+    if doc.slides.iter().map(|slide| slide.id).collect::<Vec<_>>() != show.take_slides {
+        if show.mic_tried {
+            app.stop_mic();
+        }
+        show.record_view.captured = false;
+        app.set_status("Recording discarded: the slides changed during the take.");
         return;
     }
     let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;

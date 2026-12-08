@@ -232,3 +232,9 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
         "the audio lands on the slide in view"
     );
 }
+
+#[test]
+fn a_microphone_supplied_by_the_platform_reaches_the_app() {
+    let app = crate::test_harness::test_app(Session::new(), Services { mic: Some(Box::new(FakeMic::ok(8_000, Vec::new()))), ..Default::default() });
+    assert!(app.has_mic(), "the platform's microphone must not be replaced with empty services");
+}

@@ -143,6 +143,12 @@ impl RecordView {
         self.timer.elapsed(now)
     }
 
+    /// Whether a take may open the microphone. Only an explicit Off refuses it; a control
+    /// the shell has not connected yet is treated as on when the host supplies a device.
+    pub(crate) fn mic_enabled(&self) -> bool {
+        !matches!(self.devices.mic.status, devices::DeviceStatus::Off)
+    }
+
     /// The deck's timed length, or zero when no slide carries a recorded advance.
     pub(super) fn total_seconds(&self) -> f64 {
         if self.total.is_finite() && self.total >= 0.0 { self.total } else { 0.0 }
@@ -333,13 +339,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     devices::connect(&mut rec, &app.services);
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
-    let mut keep = true;
+    let was_status = rec.status;
     ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
+    // Record/Resume opens the shared microphone here, after the device toggle has been read.
+    // Pause/Stop drain and stop it below; a missing or switched-off device stays timing-only.
+    if was_status != RecordStatus::Recording && rec.status == RecordStatus::Recording {
+        show.start_mic(&mut app.services.mic, rec.mic_enabled());
+    }
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);

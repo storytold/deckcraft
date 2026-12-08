@@ -542,11 +542,14 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     };
     let (rehearse, transition_preview, presenter, record, preview) =
         (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
+    // Only a take that can capture audio needs the microphone. A transition-only preview
+    // plays timings and animations, so an active Record ▸ Audio take must not block it.
+    let mic_preview = preview;
     let preview = preview || transition_preview;
     if preview && (rehearse || presenter) {
         return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
     }
-    if (record || preview) && app.audio_recording() {
+    if (record || mic_preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }
 
@@ -578,7 +581,8 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
-            show.begin_recording(ctx.input(|input| input.time));
+            let enabled = show.record_view.mic_enabled();
+            show.begin_recording_with_mic(&mut app.services.mic, enabled, ctx.input(|input| input.time));
             // The shell's Record button sets this too: save_take gates on it, so a control-only
             // take would otherwise be discarded at show.end.
             show.record_view.captured = true;
@@ -1336,5 +1340,30 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
         Ok(())
+    }
+
+    #[test]
+    fn a_transition_only_preview_starts_during_an_audio_take() {
+        use deckcraft_media::MicIn;
+
+        struct SilentMic;
+        impl MicIn for SilentMic {
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn take(&mut self) -> (u32, Vec<f32>) {
+                (0, Vec::new())
+            }
+            fn stop(&mut self) {}
+        }
+
+        let session = deckcraft_engine::Session::with_new();
+        let mut app = crate::test_harness::test_app(session, crate::Services { mic: Some(Box::new(SilentMic)), ..Default::default() });
+        app.start_audio_recording().expect("audio take");
+        let ctx = egui::Context::default();
+        let refused = start_show(&mut app, &ctx, &json!({"preview": true})).unwrap_err();
+        assert!(refused.contains("microphone"), "{refused}");
+        start_show(&mut app, &ctx, &json!({"transitionPreview": true})).expect("transition preview does not capture audio");
+        assert!(app.show.as_ref().expect("show").recording_preview);
     }
 }

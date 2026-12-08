@@ -22,11 +22,31 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
+/// Commands that change which slide is at an index. A captured take stores its timings, ink,
+/// narration and laser by index, so none of these may run until the take has been saved.
+fn changes_slide_layout(id: &str, params: &Value) -> bool {
+    match id {
+        "slide.new" | "slide.duplicate" | "slide.delete" | "slide.move" | "file.new" | "file.open" | "app.open" | "edit.undo" | "edit.redo" => true,
+        "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let id = command.get("id").and_then(Value::as_str).unwrap_or_default();
+                changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null))
+            })
+        }),
+        _ => false,
+    }
+}
+
 impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && changes_slide_layout(id, &params) {
+            let error = "finish or cancel the recorded take before changing slides".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
         let r = if is_ui_command(id) {
