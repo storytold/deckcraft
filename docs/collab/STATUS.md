@@ -51,3 +51,32 @@ protocol branch (`collab/pr16`) stays the source and is not pushed.
 - **Open, not in this increment.** The CRDT `Texts` contract behind the offset address, run
   formatting at an offset and table-cell text; undo/redo, scope-lock table, presence transport,
   host bridge.
+
+## 2026-12-08 — increment 2 review round and the first green gate
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`); code head `bdc4bc82`, this
+  docs commit is the branch head. PR #2791 stays `MERGEABLE`.
+- **A compile bug the earlier gate could not see.** Increment 2 bound the journal loop as
+  `(accepted, earlier)` against `journal.zip(accepted)`, so `rebase_text` compared a `ChangeSet`
+  with a version and read `.ops` on a `u64`. The fork CI never reached the crate: `deckcraft-pptx`
+  failed `clippy` first. Bindings swapped; the crate compiles (gate below).
+- **Review round — 9 CodeRabbit threads, each verified and covered by a test.** Fixed: the loop
+  bindings; a batch's later offset is rebased through the set's earlier same-body steps; an
+  insertion is counted by the engine's normalized length (`\r\n` = one break); each text offset
+  is clamped against the sequential body it is applied to and journaled there; a tombstoned
+  target after a `TextSet` is `Dead` with the copy; a range collapsed on a deleted target is
+  `Dead`, not `Invalid`. Documented, not coded: a concurrent insert strictly inside an explicit
+  deletion needs the CRDT `Texts` contract, and guarantee 1 covers the refused step (a set is
+  atomic). `docs/collab/adapters.md` narrowed to match; cases in `tests/conformance.rs` and
+  `src/texts.rs`.
+- **Gate.** Host `agents` still refuses the key, so the verdict is fork CI on the gate branch
+  `gate/adapter-increment1` = code head + a two-line fix of the pre-existing `needless_bool` in
+  `crates/hevc` and `crates/pptx/src/opc.rs` (not in the PR diff). Run **47964482798** on
+  `130b08bc`: all 8 steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm).
+  Upstream removed both offending files (`crates/hevc` gone, `crates/pptx/src/opc.rs` gone on
+  `origin/main 680f2bb9`), so there is nothing to fix there; the red base gate on `48e22031`
+  (run `47938224235`) is a property of `fork/main`. Gate PR `copoka/deckcraft#2` is closed; the
+  branch's own fork CI is a manual dispatch and upstream #2791 shows only the bot.
+- **Next.** First unticked item in `adapters.md`: the CRDT `Texts` contract behind the offset
+  address, then run formatting and table-cell text; undo/redo, scope-lock table, presence
+  transport, host bridge.
