@@ -292,8 +292,13 @@ fn a_frame_based_item_snaps_with_its_own_frame() {
     let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
     let top_edge = 300.0 - HALF_WIDTH;
     // Drag from inside a cell, not from a column border, so the table itself moves, and take the
-    // distance from the frame the table really has: its rows give it the height they need.
-    let before = box_of(&s, id);
+    // distance from the frame the drag works on: the stored rect is the requested one, while the
+    // rows give the table the height it is actually drawn at.
+    let before = {
+        let st = s.doc().unwrap();
+        let shape = st.shapes().iter().find(|x| u64::from(x.id.0) == id).expect("the table");
+        crate::cmd::xfrm_of(&st.doc, &st.selection, shape)
+    };
     let grip = (before.x + before.w * 0.25, before.y + before.h * 0.25);
     let want_dy = top_edge - 3.0 - (before.y + before.h);
     s.pointer(ev(PointerKind::Down, grip.0, grip.1)).unwrap();

@@ -236,10 +236,8 @@ impl Session {
         let straightened_now = line.is_some();
         if let Some(line) = line {
             self.tool.ink_preview = line;
-        } else if was_straightened {
-            if let Some(Drag::Ink { points, .. }) = self.tool.drag.as_ref() {
-                self.tool.ink_preview = points.clone();
-            }
+        } else if was_straightened && let Some(Drag::Ink { points, .. }) = self.tool.drag.as_ref() {
+            self.tool.ink_preview = points.clone();
         }
         if let Some(Drag::Ink { straightened, .. }) = self.tool.drag.as_mut() {
             *straightened = straightened_now;
