@@ -221,6 +221,7 @@ pub mod thumbs;
 
 #[cfg(test)]
 mod alt_text_tests;
+#[cfg(test)]
 mod background_tests;
 #[cfg(test)]
 mod effect_presets_tests;

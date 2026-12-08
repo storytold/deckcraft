@@ -188,7 +188,7 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
-            camera: camera::CameraHost::new(services.camera_in.take()),
+            camera: camera::CameraHost::new(camera_in),
             record: crate::record::Recorder::default(),
             status: None,
             toast: None,

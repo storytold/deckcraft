@@ -1,6 +1,5 @@
 //! Title bar, ribbon tabs and the ribbon card with every tab's groups.
 
-use craft::menu::ribbon::RibbonGroup;
 use craft::menu::ribbon::{RibbonBody, RibbonFit, RibbonLook};
 use craft::menu::{Ribbon, RibbonMenuRequest, RibbonTab};
 use craft::ui::contract::{Bind, BodyCx, Show as _};
