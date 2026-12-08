@@ -17,12 +17,21 @@ const SLIDE_RELS: &str = r#"<Relationship Id="rIdVml" Type="http://schemas.openx
 /// An ActiveX control as PowerPoint writes it: a VML-only choice, and a fallback with its picture.
 const CONTROLS: &str = r#"<p:controls><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:v="urn:schemas-microsoft-com:vml" Requires="v"><p:control spid="1137" name="CheckBox1" r:id="rIdX" imgW="1933560" imgH="514440"/></mc:Choice><mc:Fallback><p:control name="CheckBox1" r:id="rIdX" imgW="1933560" imgH="514440"><p:pic><p:nvPicPr><p:cNvPr id="4" name="CheckBox1"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPic"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="12700" y="25400"/><a:ext cx="127000" cy="63500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:control></mc:Fallback></mc:AlternateContent><p:control name="NoPicture" r:id="rIdY"/></p:controls>"#;
 
-fn png(v: u8) -> Vec<u8> {
+fn image_bytes(v: u8, format: image::ImageFormat) -> Vec<u8> {
     let mut out = Cursor::new(vec![]);
-    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([v, v, v])))
-        .write_to(&mut out, image::ImageFormat::Png)
-        .expect("png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([v, v, v]))).write_to(&mut out, format).expect("image");
     out.into_inner()
+}
+
+fn png(v: u8) -> Vec<u8> {
+    image_bytes(v, image::ImageFormat::Png)
+}
+
+/// [`VML`] inside a conditional comment. The shared reader cannot parse the comment, so the
+/// adapter's own fallback has to find the preview.
+fn conditional_vml() -> String {
+    let head = &VML[..VML.find('>').expect("xml start") + 1];
+    format!(r#"{head}<!--[if gte vml 1]><v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape><![endif]--></xml>"#)
 }
 
 /// A new deck whose first slide holds [`FRAME`], with the VML drawing, its rels and two pictures.
@@ -37,6 +46,12 @@ fn deck_with(frames: &str) -> Vec<u8> {
 
 /// [`deck`] with `frames` in place of [`FRAME`] and `vml` as the drawing.
 fn deck_with_vml(frames: &str, vml: &str) -> Vec<u8> {
+    deck_with_vml_preview(frames, vml, "preview.png", png(200), "")
+}
+
+/// [`deck`] with `vml` as the drawing, its preview picture at `ppt/media/{preview}`, and
+/// `extra_types` appended inside `[Content_Types].xml`.
+fn deck_with_vml_preview(frames: &str, vml: &str, preview: &str, preview_bytes: Vec<u8>, extra_types: &str) -> Vec<u8> {
     let bytes = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("export");
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -55,16 +70,26 @@ fn deck_with_vml(frames: &str, vml: &str) -> Vec<u8> {
         } else if name == "ppt/slides/_rels/slide1.xml.rels" {
             let s = String::from_utf8(d).expect("utf8");
             d = s.replace("</Relationships>", &format!("{SLIDE_RELS}</Relationships>")).into_bytes();
+        } else if name == "[Content_Types].xml" && !extra_types.is_empty() {
+            let s = String::from_utf8(d).expect("utf8");
+            d = s.replace("</Types>", &format!("{extra_types}</Types>")).into_bytes();
         }
         out.start_file(name, o).expect("start");
         out.write_all(&d).expect("write");
     }
+    let vml_rels = VML_RELS.replace("../media/preview.png", &format!("../media/{preview}"));
+    let mut media = vec![("ppt/media/other.png".to_string(), png(10)), ("ppt/media/preview.png".to_string(), png(200))];
+    if preview != "preview.png" {
+        media.push((format!("ppt/media/{preview}"), preview_bytes));
+    }
     for (name, data) in [
-        ("ppt/drawings/vmlDrawing1.vml", vml.as_bytes().to_vec()),
-        ("ppt/drawings/_rels/vmlDrawing1.vml.rels", VML_RELS.as_bytes().to_vec()),
-        ("ppt/media/other.png", png(10)),
-        ("ppt/media/preview.png", png(200)),
+        ("ppt/drawings/vmlDrawing1.vml".to_string(), vml.as_bytes().to_vec()),
+        ("ppt/drawings/_rels/vmlDrawing1.vml.rels".to_string(), vml_rels.into_bytes()),
     ] {
+        out.start_file(name, o).expect("start");
+        out.write_all(&data).expect("write");
+    }
+    for (name, data) in media {
         out.start_file(name, o).expect("start");
         out.write_all(&data).expect("write");
     }
@@ -84,14 +109,121 @@ fn an_ole_object_without_a_picture_shows_its_vml_preview() {
 
 #[test]
 fn a_vml_preview_inside_a_conditional_comment_is_found_by_its_o_spid() {
-    let head = &VML[..VML.find('>').expect("xml start") + 1];
-    let vml = format!(
-        r#"{head}<!--[if gte vml 1]><v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape><![endif]--></xml>"#
-    );
-    let p = deckcraft_pptx::import(&deck_with_vml(FRAME, &vml)).expect("import");
+    let p = deckcraft_pptx::import(&deck_with_vml(FRAME, &conditional_vml())).expect("import");
     let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
     let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
     assert_eq!(p.media.iter().find(|x| x.id == *m).map(|x| x.name.as_str()), Some("preview.png"));
+}
+
+#[test]
+fn a_vml_preview_uses_the_packages_declared_content_type() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(
+        FRAME,
+        &conditional_vml(),
+        "preview.dat",
+        image_bytes(200, image::ImageFormat::Bmp),
+        r#"<Override PartName="/ppt/media/preview.dat" ContentType="image/bmp"/>"#,
+    ))
+    .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.dat");
+    assert_eq!(media.content_type, "image/bmp");
+}
+
+#[test]
+fn a_declared_type_wins_over_its_extension() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(
+        FRAME,
+        &conditional_vml(),
+        "preview.bmp",
+        image_bytes(202, image::ImageFormat::Bmp),
+        r#"<Default Extension="bmp" ContentType="image/x-ms-bmp"/>"#,
+    ))
+    .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.bmp");
+    assert_eq!(media.content_type, "image/x-ms-bmp");
+}
+
+#[test]
+fn a_declared_octet_stream_wins_over_its_extension() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(
+        FRAME,
+        &conditional_vml(),
+        "preview2.png",
+        png(203),
+        r#"<Default Extension="png" ContentType="application/octet-stream"/>"#,
+    ))
+    .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview2.png");
+    assert_eq!(media.content_type, "application/octet-stream");
+}
+
+#[test]
+fn an_empty_declaration_falls_back_to_the_extension() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(
+        FRAME,
+        &conditional_vml(),
+        "preview2.png",
+        png(204),
+        r#"<Override PartName="/ppt/media/preview2.png" ContentType=""/>"#,
+    ))
+    .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview2.png");
+    assert_eq!(media.content_type, "image/png");
+}
+
+#[test]
+fn a_vml_preview_without_a_declaration_falls_back_to_its_extension() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.jpe", image_bytes(201, image::ImageFormat::Jpeg), ""))
+        .expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.jpe");
+    assert_eq!(media.content_type, "image/jpeg");
+}
+
+#[test]
+fn a_vml_preview_without_a_declaration_falls_back_for_the_added_image_extensions() {
+    for (i, (ext, content_type, format)) in [
+        ("bmp", "image/bmp", image::ImageFormat::Bmp),
+        ("tif", "image/tiff", image::ImageFormat::Tiff),
+        ("tiff", "image/tiff", image::ImageFormat::Tiff),
+        ("webp", "image/webp", image::ImageFormat::WebP),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preview = format!("preview.{ext}");
+        let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), &preview, image_bytes(210 + i as u8, format), ""))
+            .expect("import");
+        let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+        let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{ext}: {:?}", s.kind) };
+        let media = p.media.iter().find(|x| x.id == *m).expect("media");
+        assert_eq!(media.name, preview);
+        assert_eq!(media.content_type, content_type, "{ext}");
+    }
+}
+
+#[test]
+fn a_vml_preview_without_a_known_type_keeps_octet_stream() {
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.unknown", png(220), "")).expect("import");
+    let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
+    let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    let media = p.media.iter().find(|x| x.id == *m).expect("media");
+    assert_eq!(media.name, "preview.unknown");
+    assert_eq!(media.content_type, "application/octet-stream");
 }
 
 #[test]
