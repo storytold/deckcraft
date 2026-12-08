@@ -55,11 +55,10 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, host: &mut Dialog
     let from = result.fields.text("from").unwrap_or_default();
     let to = result.fields.text("to").unwrap_or_default().trim();
     let answer = app.run("font.replace", json!({"from": from, "to": to}))?;
-    // PLAN: plan error: the app has no Words table or WordTemplate source for these notes; they stay plain strings until one exists
     let note = if answer["replaced"].as_u64().unwrap_or(0) == 0 {
-        format!("“{from}” isn't used explicitly.")
+        crate::i18n::fmt(tl!("“{font}” isn't used explicitly."), &[("font", from)])
     } else {
-        format!("Replaced “{from}” with “{to}”.")
+        crate::i18n::fmt(tl!("Replaced “{font}” with “{replacement}”."), &[("font", from), ("replacement", to)])
     };
     dialog.set_notes(vec![note.into()]);
     // The Replace list is the fonts used now, the replacement among them, and starts on the first as on open.
