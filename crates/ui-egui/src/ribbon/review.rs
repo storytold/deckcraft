@@ -23,7 +23,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.language", "Language", Icon::Language.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.language", tl!("Language"), Icon::Language.id().into()), |ui| {
         Button::new(tl!("Translate"))
             .icon(Icon::Translate.id())
             .arrangement(Arrangement::Stacked)
@@ -36,7 +36,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("review.compare", "Compare", Icon::Compare.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.compare", tl!("Compare"), Icon::Compare.id().into()), |ui| {
         Button::command("app.compareDialog").icon(Icon::Compare.id()).label(tl!("Compare")).arrangement(Arrangement::Stacked).show(ui);
         let comparing = commands::resolve(ui.ctx(), "review.endCompare").enabled;
         Button::command(CommandRef::with_params("review.accept", json!({"all": true})))
@@ -52,7 +52,7 @@ pub(crate) fn review(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let _ = commands::fire(ui.ctx(), CommandRef::with_params("view.pane", json!({"pane": null})), commands::FireSource::Pointer);
         }
     });
-    row.group(RibbonGroup::new("review.comments", "Comments", Icon::ShowComments.id().into()), |ui| {
+    row.group(RibbonGroup::new("review.comments", tl!("Comments"), Icon::ShowComments.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
             .icon(Icon::NewComment.id())
             .label(tl!("New Comment"))
