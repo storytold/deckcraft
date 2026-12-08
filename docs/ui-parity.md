@@ -181,6 +181,7 @@ consistency is open (#73, #56).
 |---|---|---|
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
+| 2026-11-03 | trivial | Record ▸ Edit offers Clear Recording and Reset to Cameo on the current slide or all slides (#1817, #1818); scores unchanged |
 | 2026-10-31 | trivial | No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged |
 | 2026-10-29 | trivial | Picture Format: Picture Styles uses a fixed `tiles(6, 2)` strip at each group level and the gallery's More grid for all 24 styles; Crop and Size are in view in the default window (#1232) |
 | 2026-10-26 | trivial | Thumbnail pane and Slide Sorter: dragging one of several selected slides moves the whole selection |

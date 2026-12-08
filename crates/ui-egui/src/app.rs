@@ -1,7 +1,7 @@
 pub(crate) mod catalog;
 pub(crate) mod scheme;
 
-use super::services::Services;
+use super::camera;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -9,6 +9,7 @@ use super::{
     AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
     media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
+use crate::screen;
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
 use craft::ui::runtime::env::{Scale, WindowKey};
@@ -88,11 +89,17 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
         .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
 }
 
+/// The context key holding whether a close request waits for a screen take.
+fn pending_close_key() -> egui::Id {
+    egui::Id::new("deckcraft-pending-close")
+}
+
 impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, mut services, control, frame, at_exit } = platform;
+        let camera = services.camera.take().unwrap_or_else(|| Box::new(deckcraft_media::camera::NoCamera));
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -129,6 +136,10 @@ impl SlideApp {
         let saved = store.get().clone().sanitized();
         let mut session = Session::default();
         session.prefs = saved.prefs;
+        // The screen-capture device belongs to the engine: the session owns the take.
+        session.set_screen_host(services.screen_in.take());
+        // Commands that come from this window may capture the screen; an automation caller may not.
+        session.set_ui_caller(true);
         let catalog = catalog::build(&session, 1).map_err(AppError::Catalog)?;
         let wake_ctx = ctx.clone();
         let wake = craft::host::Wake::new(move || wake_ctx.request_repaint());
@@ -180,7 +191,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
@@ -188,7 +199,12 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
+            camera_preview: camera::Preview::new(camera),
+            record: crate::record::Recorder::default(),
+            screen: Default::default(),
             status: None,
+            toast: None,
+            toast_queue: Vec::new(),
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -382,6 +398,26 @@ impl SlideApp {
         });
     }
 
+    /// A screen take is still on the encoder: recording, or having its file written after Stop.
+    /// Either state needs [`Session::screen_tick`], since the finished take is only inserted there.
+    fn screen_take_busy(&self) -> bool {
+        self.session.screen.is_recording() || self.session.screen.is_finishing()
+    }
+
+    /// A close request is waiting for a screen take to land (see [`Self::logic_pass`]).
+    fn pending_close(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|d| d.get_temp::<bool>(pending_close_key()).unwrap_or(false))
+    }
+
+    fn set_pending_close(&self, ctx: &egui::Context, pending: bool) {
+        ctx.data_mut(|d| d.insert_temp(pending_close_key(), pending));
+    }
+
+    /// The UI clock in seconds, the take's own time base.
+    fn monotonic_secs() -> f64 {
+        craft::platform::clock::monotonic_ms() as f64 / 1000.0
+    }
+
     /// Pumps background work even while the window is hidden, then runs its one close path.
     pub fn logic(&mut self, ctx: &egui::Context) {
         let roots = self.agent_scope();
@@ -403,6 +439,46 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
+        // A take keeps the encoder busy until its file is written: tick it while it records or
+        // finishes, so a stopped take is collected and inserted instead of being left behind in
+        // the worker. The repaint keeps the UI live while the worker writes the file.
+        if self.screen_take_busy() {
+            self.session.screen_tick(Self::monotonic_secs());
+            // While a take captures, wake at its own interval instead of a fixed 60 fps: the
+            // encoder has nothing new to give faster than that. Finishing is a short wait for the
+            // worker's file, so it keeps the quick repaint.
+            let ms = if self.session.screen.is_recording() { u64::from(1000 / self.session.screen.fps().max(1)).max(16) } else { 16 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
+        }
+        // A screen recording is not part of the document until it is inserted: stop it here, so
+        // closing the window keeps the take and the insert makes the deck dirty (which then asks
+        // the user), instead of dropping the worker with an unfinished MP4 in the temp folder.
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        let pending = self.pending_close(ctx);
+        if self.screen_take_busy() || pending {
+            if closing {
+                self.set_pending_close(ctx, true);
+            }
+            if self.session.screen.is_recording() {
+                let _ = self.session.execute("show.screenRecord", &serde_json::json!({"action": "stop"}));
+            }
+            self.session.screen_tick(Self::monotonic_secs());
+            if self.session.screen.is_recording() || self.session.screen.is_finishing() {
+                // The take has not landed yet: keep the window and wait for the next pass.
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return;
+            }
+        }
+        if pending || closing {
+            self.set_pending_close(ctx, false);
+            if self.session.screen_insert_failed {
+                // The take landed but could not be inserted: keep the window up over the kept file.
+                self.set_status("The screen recording could not be inserted; the take is kept on disk");
+                return;
+            }
+        }
+        self.poll_camera(ctx);
+        self.tick_audio_recording();
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
@@ -435,9 +511,14 @@ impl SlideApp {
             self.host.clone().install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
+        // The Alt Text pane commits its draft when it is not drawn: a closed pane, a view that
+        // hides it or a pane that took another object must not drop a typed description.
+        self.ui.alt_text_shown = false;
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
+        // The screen recorder's own window (the capture controls) rides on the app's pass.
+        screen::window(self, &ctx);
         self.sync_backstage();
         // The preview clock reads the frame's time once, in the pass that receives the frame's input; a rerun pass of
         // the same frame shows the same moment.
@@ -482,6 +563,9 @@ impl SlideApp {
                 app.shell_body_end(ui);
             })
             .show(ui, self);
+        if !self.ui.alt_text_shown {
+            crate::panels::flush_alt_text(self);
+        }
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
     }
@@ -492,6 +576,8 @@ impl SlideApp {
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);
+        toast::show(self, &ctx);
+        crate::record::bar(self, &ctx);
         if self.palette_open {
             let entries = menus::palette_entries(&self.session);
             let env = craft::ui::runtime::env::Env::of(ui);

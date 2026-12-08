@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, run_media_cues, shapes_under_pointer, show_media};
+use super::media::{media_bar_height, media_bar_target, run_media_cues, run_pending_media, shapes_under_pointer, show_media};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -106,6 +106,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         && let Some(wake) = wake
     {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
+    }
+    show.last_now = now;
+    if show.record && !show.recording_preview {
+        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
     }
     finish(app, show, now, out.keep);
 }
@@ -495,6 +500,7 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
     // A step started by this click restarts its clock before the clock is read.
     for a in out.actions.drain(..) {
+        super::before_slide_change(app, show, &a);
         if !show.apply(a, doc, now) {
             out.keep = false;
         }
@@ -503,6 +509,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {
+        super::before_slide_change(app, show, &a);
         if !show.apply(a, doc, now) {
             out.keep = false;
         }
@@ -511,7 +518,8 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc);
+    show_media(app, show, doc_uid, doc, now);
+    run_pending_media(app, show, doc_uid, doc, now);
     run_media_cues(app, show, doc_uid, doc);
 }
 

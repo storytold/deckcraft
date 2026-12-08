@@ -29,6 +29,7 @@ mod nightly_session;
 mod platform_dir;
 mod process_identity;
 mod profile_root;
+mod screen;
 
 use std::sync::{Arc, OnceLock};
 
@@ -50,7 +51,7 @@ use craft::ui::shell::app::{AppSpec, native_options};
 use craft::ui::shell::embed;
 use craft::window::Prefix;
 use craft::window::policy::{Frame, TitleBarPref, decide_for};
-use deckcraft_ui_egui::{Platform, SlideApp};
+use deckcraft_ui_egui::{Platform, Services, SlideApp};
 
 const NAMES: LogNames = LogNames::new("deckcraft");
 const PREFIX: Prefix = Prefix::new("DECKCRAFT");
@@ -88,6 +89,7 @@ impl eframe::App for App {
 }
 
 fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exit: Option<Box<dyn FnOnce()>>) -> (Platform, FilePanels) {
+    let screen_in = screen::host(wake.clone());
     let (service, panels) = FileService::new(wake);
     let host = Host::builder(AppInfo {
         id: "deckcraft",
@@ -100,7 +102,12 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    let services = Services {
+        mic: std::env::var_os("DECKCRAFT_NO_AUDIO").is_none().then(|| Box::new(audio::CpalIn::default()) as Box<dyn deckcraft_media::MicIn>),
+        screen_in,
+        ..Default::default()
+    };
+    (Platform { install, host, settings, intake: None, audio_out: None, services, control: None, frame, at_exit }, panels)
 }
 
 /// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a

@@ -37,6 +37,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // `media` (probe, decode, playback mixer) at L2. Containers, the Opus decoder and the video
     // decoders come from craft-libs (craft-media, craft-audio, craft-video).
     ("media", Class::Layer(2)),
+    ("screen", Class::Layer(2)),
     ("color", Class::Layer(0)),
     ("model", Class::Layer(1)),
     ("fonts", Class::Layer(1)),
