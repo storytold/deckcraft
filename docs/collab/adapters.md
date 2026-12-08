@@ -291,6 +291,31 @@ adapter is not either), so single-user mode is unchanged.
   rows, the view-only note, keyboard focus and Enter activation, the painted frame/caret/label in
   the peer's colour, and no panel when the projection is off.
 
+## The in-process room and the participants pane (2026-12-08)
+
+The host and the pane are wired into the application now, behind the `collab` feature of
+`apps/deckcraft` (off by default, native only). An ordinary build is the single-user editor:
+no room is opened, the participants pane command is refused and the canvas adds nothing.
+
+- **The room.** `apps/deckcraft/src/collab.rs` opens a real `Host` — an authoritative `Session`
+  and the room's `LockTable` — on a copy of the document in front of the user, and the local user
+  is one `Peer`. There is no socket and no relay: a second actor joins by handing `HostFrame`s
+  straight to `Host::receive`, and presence travels the same `PresenceFrame` bytes a relay will
+  pass through. Each frame it publishes the local slide, selection and text caret (through the
+  engine's own `caret_line`) when they change, then rebuilds the projection.
+- **The pane and the canvas.** `SlideApp` carries an adapter-free `PresenceView`.
+  `panels::show` renders it as the `participants` task pane through `presence::show`, and
+  `canvas::show` paints remote frames, carets and name labels through `presence::paint`. A row
+  activated with Enter, Space or a click leaves a `FocusRequest`; the host drains it and selects
+  that participant's slide. The pane command is refused while no host can open a room.
+- **Tests.** kittest cases in `apps/deckcraft/src/collab.rs` drive the real application frame and
+  task pane with a second in-process actor: the named list and its rows, and the peer's caret
+  painted as a 2 px line in their colour. `crates/ui-egui/src/tests.rs` covers the command gate.
+- **Boundary.** The room is opened on a copy of the document; local engine commands are not
+  captured into change sets yet, so the wiring is the host, the panel and the carets, not the edit
+  path. That capture, the socket/relay/JWT and the cabinet identity are the next step, and the
+  shared `PresenceBar` and `craft-crdt` still wait for `craft-libs#3235`.
+
 ## Conformance (`tests/conformance.rs`)
 
 Ported by name and assertion from the branch's `two_clients.rs` and `restarted_room.rs`, run

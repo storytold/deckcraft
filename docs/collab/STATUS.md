@@ -265,9 +265,9 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 
 - **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `6844cd2e`, this
   docs commit is the head); PR #2791 stays `MERGEABLE` with 0 unresolved threads. Gate
-  `gate/accessibility-panel` (`b56dc3c4`, the head rebased onto `fork/main dcc39cb3`); run
-  **`48043769807`** — RESULT (font-pin plus fmt, pdf-deps, clippy, test, doctest, assets, layers,
-  wasm).
+  `gate/accessibility-panel` (`3d0852d7`, the head rebased onto `fork/main dcc39cb3`); run
+  **`48044190179`** — success (font-pin plus fmt, pdf-deps, clippy, test, doctest, assets, layers,
+  wasm). The first gate head `b56dc3c4` (run `48043769807`) failed; `3d0852d7` cleared it.
 - **What landed.** `crates/ui-egui/src/presence.rs` is the presentation half of the adapter's
   presence: a host-built `PresenceView` — `LinkState` and version, the write gate, the local
   actor, a row per peer (name, role, colour, 1-based slide, focus) and `RemoteMark`s (a selected
@@ -285,3 +285,30 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   an existing file is the two-line module registration in `lib.rs`; `.github/workflows` untouched.
   **Next:** the lock-free `crdt.*` passthrough, waiting for the shared contract (`craft-libs#3235`);
   the presence projection is what the shared `PresenceBar` will replace.
+
+## 2026-12-08 — the in-process room and the participants pane wired
+
+- **Branches.** The wiring lives on **`collab/adapter-wiring`** (fork; base `fork/main dcc39cb3`, code
+  head `f010577a`, this docs commit the head). PR #2791 is deliberately left at `dc3fa522` and stays
+  `MERGEABLE`, 0 unresolved: the new commit touches files whose `main` side has moved, so advancing
+  that head would turn the PR `CONFLICTING`, and a main-based branch cannot be pushed under the
+  token's missing `workflow` scope. Gate `gate/collab-wiring` is that head on `fork/main` (`f579b3c0`,
+  one gate-only commit sets the app feature on because CI builds default features); run
+  **`48058431552`** — all 8 steps passed (fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm).
+- **What landed.** `apps/deckcraft/src/collab.rs` (feature `collab`, off by default, native only) opens
+  a real `Host` — the authoritative `Session` and the room's `LockTable` — on a copy of the open deck;
+  the local user is one `Peer`. There is no socket: a second actor joins by handing `HostFrame`s to
+  `Host::receive`, and presence travels the same `PresenceFrame`. Each frame it publishes the local
+  slide, selection and text caret (the engine's `caret_line`) when they change, then rebuilds the
+  projection.
+- **The pane and the canvas.** `SlideApp` carries the adapter-free `PresenceView`; `panels::show`
+  renders the `participants` task pane through `presence::show`, `canvas::show` paints remote frames,
+  carets and labels through `presence::paint`, and an activated row leaves a `FocusRequest` the host
+  drains to `slide.selectSlides`. The pane command is refused without a host, so single-user is
+  unchanged.
+- **Conformance.** kittest on the real application frame and task pane with a second in-process actor:
+  the named list and its rows, and the caret as a 2 px line in the peer's colour.
+  `crates/ui-egui/src/tests.rs` covers the command gate (refused, then opens and toggles).
+- **Budget and boundary.** ~470 changed lines (room, UI wiring, tests, docs), within 1 500;
+  `.github/workflows` untouched. Local engine commands are not captured into change sets yet;
+  that capture, the socket/relay/JWT and the shared contracts (`craft-libs#3235`) are next.
