@@ -70,7 +70,7 @@ impl AudioOut for CpalOut {
         };
         let channels = cfg.channels() as usize;
         let rate = cfg.sample_rate();
-        let config: cpal::StreamConfig = cfg.clone().into();
+        let config: cpal::StreamConfig = cfg.into();
         let slot = self.error.clone();
         let dead = Arc::new(AtomicBool::new(false));
         self.dead = dead.clone();
