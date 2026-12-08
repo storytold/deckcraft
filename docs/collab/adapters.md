@@ -304,6 +304,8 @@ and again on 2026-12-08 (`~/.ssh/id_craft_build` is absent and the password path
 so the upstream-shaped branch does not carry the fork-base lint. The third increment ran on
 `gate/adapter-increment3`, head `4e6b73cc`, run `47979439051` — `8/8: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm`. The fourth increment ran on
 `gate/adapter-increment4`, head `6841e749`, run `47991844103` — all 8 steps passed. The fifth
-ran on `gate/adapter-increment5`, head `4169966f`, run `48004653313` — all 8 steps passed. No
+ran on `gate/adapter-increment5`, head `4169966f`, run `48004653313` — all 8 steps passed. The sixth
+ran on `gate/adapter-increment6`, head `e208448b`, run **48009772072** — **success** (font-pin plus
+the gate: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm). No
 `.github/workflows` file is touched (`git diff --name-only <base>..HEAD -- .github/workflows` is
 empty).
