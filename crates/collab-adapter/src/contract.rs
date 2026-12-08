@@ -174,8 +174,10 @@ impl Commit {
         self.etag.as_deref()
     }
 
-    /// A commit with an expected etag is a compare-and-set; `None` means "the session is the only
-    /// writer", which is the case when the file was opened for a live session.
+    /// A commit with an expected etag is a compare-and-set. `None` means "the caller holds no
+    /// token": it matches only while the session has not stored an etag. After `accept` the
+    /// session's `etag()` is the token to pass on later commits; passing `None` again is a
+    /// conflict, not a claim of sole ownership.
     pub fn check(&self, expected: Option<&str>) -> Result<(), CommitError> {
         if expected == self.etag() {
             Ok(())

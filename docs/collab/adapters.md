@@ -50,7 +50,13 @@ sees them.
 
 Delegation is the rule: the adapter resolves the key to the model id, puts the engine selection on
 the addressed slide (so a replica whose own active slide differs applies the same operation), and
-runs the command. It never edits the model itself and never re-encodes a part it does not model.
+runs the command. A slide insert has no addressed slide, so it anchors the selection on the slide
+before the insertion point (`at - 1`, clamped to the document): `slide.new` takes the master from
+the selection, and a document-derived index resolves the same layout name to the same master on
+every replica. The session also clears the engine's local "set as default" shape look, because
+`shape.insert` would otherwise paint a new shape with a look that is local and absent from the
+change set; a look that has to travel is a formatting operation, not part of this increment.
+It never edits the model itself and never re-encodes a part it does not model.
 A refused set is rolled back to the `Arc<Presentation>` taken before its first operation.
 
 ## The six surfaces after this increment
