@@ -206,3 +206,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   the 1 500 line budget; `.github/workflows` untouched. Host `agents` still refuses the key, so
   the verdict is fork CI on the gate branch.
 - **Next.** The scope-lock table, the presence transport and the host bridge, per `adapters.md`.
+
+## 2026-12-08 — adapter increment 6: the scope-lock table and the presence frame
+
+- **Branch** `collab/adapter-increment1` (base `fork/main 48e22031`; code head `0f693f2b`, this
+  docs commit is the head); PR #2791 `MERGEABLE`, 0 unresolved, +4246/−0, 15 files. Gate
+  `gate/adapter-increment6` (`e208448b`, the head rebased onto `fork/main dcc39cb3`, two base lint
+  lines); run **`48009772072`** — **success** (font-pin plus fmt, pdf-deps, clippy, tests,
+  doctests, assets, layers, wasm).
+- **What landed.** `src/locks.rs`: a TTL'd `LockTable` on `Scope`, keyed on the session not the
+  socket. `acquire` grants free/expired or extends the same session; a live foreign lock is a
+  `LockError`; `refresh` extends only its own; `release_actor` drops all at session end (never a
+  socket close); `now` is a caller tick, so no timer.
+- **The structured path.** `Session::submit_locked` refuses a structural set without every scope
+  its author needs, as `Locked` (retryable, nothing moves). `Class::Command` — text, cell offsets,
+  formatting, a restore — is lock-free, so text applies while another session holds a shape lock.
+  `acquire_lock` keeps a viewer out; `apply_remote` never re-checks the table.
+- **Presence frame.** `PresenceFrame` encode/decode, `handoff` on join, idempotent latest-wins
+  `merge`, `publish_frame`, `remove_actor`. Presence is never journaled or snapshotted, moves no
+  version and needs no edit permission; the socket and `PresenceBar` stay with the host.
+- **Conformance** (new cases): a structural step without its lock is `Locked` and applies once the
+  lock is taken; a second session waits for expiry; a reconnect refreshes its own lock and a
+  foreign refresh moves nothing; a viewer cannot take a write lock; text applies through a held
+  shape lock; a presence frame round-trips, merges latest-wins, ignores a stale tick, hands off on
+  join, drops on disconnect and is not replayed.
+- **Budget.** ~434 changed lines (crate, tests, `adapters.md`), within 1 500; `.github/workflows`
+  untouched. **Next:** the web host bridge and snapshots; `crdt.*` waits for the shared contract.
