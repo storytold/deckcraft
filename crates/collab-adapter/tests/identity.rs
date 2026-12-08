@@ -263,6 +263,7 @@ fn a_socket_that_outlives_its_token_is_retired() {
 
 #[test]
 fn a_presence_publish_is_filtered_to_the_authenticated_actor() {
+    let auth = cabinet();
     let mut server = room(cabinet());
     server.accept(&auth_frame(&auth.issue(&alice(2_000)).expect("alice"), "alice"), 1_000).expect("alice");
     server.accept(&auth_frame(&auth.issue(&claims("bob", Role::Editor, 2_000), "bob"), "bob"), 1_000).expect("bob");
