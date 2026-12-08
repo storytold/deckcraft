@@ -126,7 +126,11 @@ fn a_tampered_signature_is_refused() {
     let token = auth.issue(&alice(2_000)).expect("issue");
     let mut parts: Vec<&str> = token.expose().split('.').collect();
     let signature = parts.pop().expect("signature");
-    let flipped = if signature.starts_with('A') { format!("B{}", &signature[1..]) } else { format!("A{}", &signature[1..]) };
+    let mut flipped: Vec<char> = signature.chars().collect();
+    if let Some(first) = flipped.first_mut() {
+        *first = if *first == 'A' { 'B' } else { 'A' };
+    }
+    let flipped: String = flipped.into_iter().collect();
     parts.push(flipped.as_str());
     let forged = Token::new(parts.join("."));
     assert!(matches!(auth.verify(&forged, 1_000), Err(AuthError { code: "signature", .. })));
