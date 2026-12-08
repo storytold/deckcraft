@@ -60,20 +60,15 @@ pub enum CameraPosition {
 }
 
 /// A pixel layout a camera can deliver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PixelFormat {
+    #[default]
     Bgra8,
     Rgba8,
     Rgb8,
     Yuyv,
     Nv12,
     Mjpeg,
-}
-
-impl Default for PixelFormat {
-    fn default() -> Self {
-        PixelFormat::Bgra8
-    }
 }
 
 /// One format the Camera Format tab can offer. Mirrors the platform descriptor without naming it.
@@ -671,13 +666,6 @@ impl CameoRecorder {
         self.capped
     }
 
-    /// Lower the clip's byte budget (tests only).
-    #[cfg(test)]
-    fn with_max_bytes(mut self, bytes: usize) -> Self {
-        self.max_bytes = bytes;
-        self
-    }
-
     /// Sample bytes the clip may hold, leaving room for the MP4 container's own boxes.
     fn byte_budget(&self) -> u64 {
         let margin = (self.max_bytes / 64).max(1 << 10);
@@ -869,7 +857,7 @@ impl CameraSession {
             }
         }
         if events.len() == MAX_DRAIN {
-            truncated = matches!(self.events.try_recv(), Ok(_));
+            truncated = self.events.try_recv().is_ok();
         }
         Drained { events, truncated }
     }
