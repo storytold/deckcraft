@@ -46,6 +46,65 @@ impl ChangeSet {
     }
 }
 
+/// One cell of a table shape, addressed by row and column. A cell body has its own character
+/// offsets (§`CellInsert`), and the cell can be removed by a structural row/column step while the
+/// table shape itself stays alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellKey {
+    pub row: u32,
+    pub col: u32,
+}
+
+impl CellKey {
+    pub fn new(row: u32, col: u32) -> Self {
+        CellKey { row, col }
+    }
+}
+
+/// Final run properties a formatting step writes, one `Option` per property it names. Values are
+/// absolute, never relative: a replica that applies the step twice or applies it after a
+/// concurrent one still reaches the same runs. `underline`/`strike`/`caps` carry the engine's own
+/// names (`none`, `sng`, `dbl`, `small`, `all`); `highlight: "none"` clears a highlight.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunFormat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caps: Option<String>,
+}
+
+impl RunFormat {
+    /// A step that names no property would apply nothing; the session refuses it as `Invalid`
+    /// instead of acknowledging an empty change.
+    pub fn is_empty(&self) -> bool {
+        self.font.is_none()
+            && self.size.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strike.is_none()
+            && self.color.is_none()
+            && self.highlight.is_none()
+            && self.caps.is_none()
+    }
+}
+
 /// One operation. The payload is the final model value, not a derived one: group frames, routes
 /// and autofit stay with the engine on each replica.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,12 +154,57 @@ pub enum Op {
         from: u32,
         to: u32,
     },
+    /// Apply `format` to the characters in `[from, to)` of a shape's whole-body text. Like a
+    /// delete, the span is rebased past the journal tail, so a concurrent insert before it does
+    /// not move the formatting to other characters; an empty span is refused.
+    TextFormat {
+        shape: ShapeKey,
+        from: u32,
+        to: u32,
+        format: RunFormat,
+    },
+    /// Replace one table cell's whole text.
+    CellSet {
+        shape: ShapeKey,
+        cell: CellKey,
+        text: String,
+    },
+    /// Insert `text` at a character offset of a table cell's own body (a paragraph break counts
+    /// as one character, the same coordinates `TextInsert` uses).
+    CellInsert {
+        shape: ShapeKey,
+        cell: CellKey,
+        at: u32,
+        text: String,
+    },
+    /// Remove the characters in `[from, to)` of a table cell's body.
+    CellDelete {
+        shape: ShapeKey,
+        cell: CellKey,
+        from: u32,
+        to: u32,
+    },
+    /// Apply run formatting to `[from, to)` of a table cell's body.
+    CellFormat {
+        shape: ShapeKey,
+        cell: CellKey,
+        from: u32,
+        to: u32,
+        format: RunFormat,
+    },
 }
 
 impl Op {
     pub fn class(&self) -> Class {
         match self {
-            Op::TextSet { .. } | Op::TextInsert { .. } | Op::TextDelete { .. } => Class::Command,
+            Op::TextSet { .. }
+            | Op::TextInsert { .. }
+            | Op::TextDelete { .. }
+            | Op::TextFormat { .. }
+            | Op::CellSet { .. }
+            | Op::CellInsert { .. }
+            | Op::CellDelete { .. }
+            | Op::CellFormat { .. } => Class::Command,
             _ => Class::Structural,
         }
     }
@@ -110,9 +214,62 @@ impl Op {
         match self {
             Op::SlideInsert { .. } => Scope::presentation(),
             Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
-            Op::ShapeDelete { shape } | Op::TextSet { shape, .. } | Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } => {
-                Scope::shape(*shape)
-            }
+            Op::ShapeDelete { shape }
+            | Op::TextSet { shape, .. }
+            | Op::TextInsert { shape, .. }
+            | Op::TextDelete { shape, .. }
+            | Op::TextFormat { shape, .. }
+            | Op::CellSet { shape, .. }
+            | Op::CellInsert { shape, .. }
+            | Op::CellDelete { shape, .. }
+            | Op::CellFormat { shape, .. } => Scope::shape(*shape),
         }
+    }
+
+    /// The text body this operation writes: a shape's own body, or one table cell's body. Two
+    /// operations edit the same body only when both this key and the cell match.
+    pub fn text_body_key(&self) -> Option<(ShapeKey, Option<CellKey>)> {
+        match self {
+            Op::TextSet { shape, .. } | Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } | Op::TextFormat { shape, .. } => {
+                Some((*shape, None))
+            }
+            Op::CellSet { shape, cell, .. }
+            | Op::CellInsert { shape, cell, .. }
+            | Op::CellDelete { shape, cell, .. }
+            | Op::CellFormat { shape, cell, .. } => Some((*shape, Some(*cell))),
+            _ => None,
+        }
+    }
+
+    /// The character span this operation addresses, in its body's offsets. An insertion is a
+    /// point (`from == to`); a whole-body replacement has no span.
+    pub fn offsets(&self) -> Option<(u32, u32)> {
+        match self {
+            Op::TextInsert { at, .. } | Op::CellInsert { at, .. } => Some((*at, *at)),
+            Op::TextDelete { from, to, .. } | Op::TextFormat { from, to, .. } | Op::CellDelete { from, to, .. } | Op::CellFormat { from, to, .. } => {
+                Some((*from, *to))
+            }
+            _ => None,
+        }
+    }
+
+    /// Write a rebased span back. A point keeps `from`; a range keeps both ends.
+    pub fn set_offsets(&mut self, from: u32, to: u32) {
+        match self {
+            Op::TextInsert { at, .. } | Op::CellInsert { at, .. } => *at = from,
+            Op::TextDelete { from: f, to: t, .. }
+            | Op::TextFormat { from: f, to: t, .. }
+            | Op::CellDelete { from: f, to: t, .. }
+            | Op::CellFormat { from: f, to: t, .. } => {
+                *f = from;
+                *t = to;
+            }
+            _ => {}
+        }
+    }
+
+    /// A span operation, as opposed to an insertion point or a whole-body replacement.
+    pub fn is_span(&self) -> bool {
+        matches!(self, Op::TextDelete { .. } | Op::TextFormat { .. } | Op::CellDelete { .. } | Op::CellFormat { .. })
     }
 }

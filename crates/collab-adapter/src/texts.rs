@@ -54,36 +54,28 @@ pub fn inserted_len(text: &str) -> usize {
 /// operations a set applies before the one being rebased. Without this, a later operation in a
 /// batch is compared against a concurrent step in the batch's base coordinates.
 pub fn rebase_prior(prior: &Op, prefix: &[Op]) -> Option<Op> {
-    let mut moved = prior.clone();
-    match &mut moved {
-        Op::TextInsert { at, .. } => {
-            for op in prefix {
-                shift(at, op);
-            }
-        }
-        Op::TextDelete { from, to, .. } => {
-            for op in prefix {
-                shift(from, op);
-                shift(to, op);
-            }
-        }
-        _ => return None,
+    let (mut from, mut to) = prior.offsets()?;
+    for op in prefix {
+        shift(&mut from, op);
+        shift(&mut to, op);
     }
+    let mut moved = prior.clone();
+    moved.set_offsets(from, to);
     Some(moved)
 }
 
 /// Move an offset past a journal entry that edited the same body. Insertions at or before the
 /// point push it right; a deletion fully before it pulls it left and a point inside a removed
-/// range collapses to the range's start. Ties go to the earlier operation, so two people typing
-/// at one caret both keep their text.
+/// range collapses to the range's start. Formatting changes no characters, so it moves no offset.
+/// Ties go to the earlier operation, so two people typing at one caret both keep their text.
 pub fn shift(point: &mut u32, prior: &Op) {
     match prior {
-        Op::TextInsert { at, text, .. } => {
+        Op::TextInsert { at, text, .. } | Op::CellInsert { at, text, .. } => {
             if *at <= *point {
                 *point = point.saturating_add(u32::try_from(inserted_len(text)).unwrap_or(u32::MAX));
             }
         }
-        Op::TextDelete { from, to, .. } => {
+        Op::TextDelete { from, to, .. } | Op::CellDelete { from, to, .. } => {
             if *to <= *point {
                 *point = point.saturating_sub(to.saturating_sub(*from));
             } else if *from < *point {
@@ -140,5 +132,16 @@ mod tests {
         assert_eq!(inserted_len("a\r\nb"), 3, "CRLF is one break, as the engine writes it");
         assert_eq!(inserted_len("a\rb"), 3, "a lone CR is one break too");
         assert_eq!(inserted_len("ab"), 2);
+    }
+
+    #[test]
+    fn a_format_step_moves_no_offset() {
+        let shape = ShapeKey { slide: 0, shape: 0 };
+        let mut from = 2;
+        let mut to = 4;
+        let format = Op::TextFormat { shape, from: 0, to: 5, format: Default::default() };
+        shift(&mut from, &format);
+        shift(&mut to, &format);
+        assert_eq!((from, to), (2, 4), "formatting changes no characters, so no span moves");
     }
 }
