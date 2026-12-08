@@ -244,6 +244,25 @@ pub fn location(loc: &str) -> String {
     loc.split(" › ").map(t).collect::<Vec<_>>().join(" › ")
 }
 
+/// The English keys of the macOS app menu's items, as craft-menu's `mac::app_menu` asks for them:
+/// About, Services, Hide, Hide Others, Show All and Quit. `{app}` stands for the app's name.
+pub const MAC_APP_MENU: [&str; 6] = ["About {app}", "Services", "Hide {app}", "Hide Others", "Show All", "Quit {app}"];
+
+/// A macOS app menu key ([`MAC_APP_MENU`]) in `lang`, `{app}` left for craft-menu to fill in.
+/// About falls back to the `About DeckCraft` row (the `app.about` command's label) when the
+/// catalogs have no `About {app}` row. A key without a translation comes back in English: for
+/// Services, Hide Others and Show All craft-menu then shows the system's own title, but Hide and
+/// Quit stay English, so they need `Hide {app}` and `Quit {app}` rows in craft-i18n, which the
+/// pinned catalogs do not have yet.
+pub fn mac_app_menu_label(lang: Lang, english: &str) -> String {
+    const ABOUT: &str = "About {app}";
+    const ABOUT_DECKCRAFT: &str = "About DeckCraft";
+    if english == ABOUT && !has(lang, ABOUT) && has(lang, ABOUT_DECKCRAFT) {
+        return tr(lang, ABOUT_DECKCRAFT).to_owned();
+    }
+    tr(lang, english).to_owned()
+}
+
 /// A test language whose DeckCraft catalog is `source` (catalog format), so tests of lookup code
 /// don't depend on the embedded catalogs' wording.
 #[cfg(test)]
