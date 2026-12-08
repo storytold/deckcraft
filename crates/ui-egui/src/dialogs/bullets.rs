@@ -68,14 +68,14 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                 tl!("Color"),
                 ParamKind::choice(
                     vec![
-                        ("".into(), "Automatic".into()),
-                        ("tx1".into(), "Text".into()),
-                        ("accent1".into(), "Accent 1".into()),
-                        ("accent2".into(), "Accent 2".into()),
-                        ("accent3".into(), "Accent 3".into()),
-                        ("accent4".into(), "Accent 4".into()),
-                        ("accent5".into(), "Accent 5".into()),
-                        ("accent6".into(), "Accent 6".into()),
+                        ("".into(), tl!("Automatic").into()),
+                        ("tx1".into(), tl!("Text").into()),
+                        ("accent1".into(), tl!("Accent 1").into()),
+                        ("accent2".into(), tl!("Accent 2").into()),
+                        ("accent3".into(), tl!("Accent 3").into()),
+                        ("accent4".into(), tl!("Accent 4").into()),
+                        ("accent5".into(), tl!("Accent 5").into()),
+                        ("accent6".into(), tl!("Accent 6").into()),
                     ],
                     Some(String::new()),
                 ),
@@ -83,7 +83,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
         ];
         let tabs = vec![
             ParamTab::new(
-                "Bulleted",
+                tl!("Bulleted"),
                 vec![
                     styles(
                         "char",
@@ -97,7 +97,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                 ],
             ),
             ParamTab::new(
-                "Numbered",
+                tl!("Numbered"),
                 vec![
                     styles(
                         "scheme",
