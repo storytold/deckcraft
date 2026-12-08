@@ -277,6 +277,8 @@ fn consecutive_delete_in_the_pane_removes_all_animations_and_keeps_shape() {
 #[test]
 fn held_delete_repeats_after_the_last_animation_do_not_delete_the_shape() {
     let mut h = harness();
+    // The framework suppresses shortcut repeats by default; exercise its repeat-enabled route.
+    h.state_mut().root.shortcuts_repeat = true;
     let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.len();
     click_row(&mut h, 1, egui::PointerButton::Primary);
     let key = |pressed, repeat| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
@@ -362,27 +364,30 @@ fn fired_delete_latches_only_its_own_key() {
         let ctx = egui::Context::default();
         let mut fired = Fired::new(CommandRef::new("edit.delete"), FireSource::Key, FirePhase::Press, 0.0);
         fired.place = Some(0);
-        let _ =
-            ctx.run(egui::RawInput { events: vec![delete_event(key, true, false), delete_event(other, true, true)], ..Default::default() }, |ctx| {
-                // The runtime withdraws consumed shortcuts from egui's mutable event list.
-                ctx.input_mut(|input| input.events.clear());
-                h.state_mut().fire(ctx, &fired);
-            });
+        ctx.run_ui(egui::RawInput { events: vec![delete_event(key, true, false), delete_event(other, true, true)], ..Default::default() }, |ui| {
+            let ctx = ui.ctx();
+            // The runtime withdraws consumed shortcuts from egui's mutable event list.
+            ctx.input_mut(|input| input.events.clear());
+            h.state_mut().fire(ctx, &fired);
+        })
+        .drop_without_applying_deltas();
         assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().animations.len(), 1, "the command removes an effect");
         h.state_mut().run("view.pane", json!({"pane": "selection"})).unwrap();
         if key != egui::Key::K {
             fired.phase = FirePhase::Repeat;
-            let _ = ctx.run(egui::RawInput { events: vec![delete_event(key, true, true)], ..Default::default() }, |ctx| {
-                ctx.input_mut(|input| input.events.clear());
-                h.state_mut().fire(ctx, &fired);
-            });
+            ctx.run_ui(egui::RawInput { events: vec![delete_event(key, true, true)], ..Default::default() }, |ui| {
+                ui.ctx().input_mut(|input| input.events.clear());
+                h.state_mut().fire(ui.ctx(), &fired);
+            })
+            .drop_without_applying_deltas();
             assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes, "{key:?}: its repeat stays with the pane");
         }
         fired.phase = FirePhase::Press;
-        let _ = ctx.run(egui::RawInput { events: vec![delete_event(other, true, false)], ..Default::default() }, |ctx| {
-            ctx.input_mut(|input| input.events.clear());
-            h.state_mut().fire(ctx, &fired);
-        });
+        ctx.run_ui(egui::RawInput { events: vec![delete_event(other, true, false)], ..Default::default() }, |ui| {
+            ui.ctx().input_mut(|input| input.events.clear());
+            h.state_mut().fire(ui.ctx(), &fired);
+        })
+        .drop_without_applying_deltas();
         assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes.len(), shapes - 1, "{key:?}: the other key was not latched");
     }
 }
@@ -400,6 +405,8 @@ fn routed_away_releases_allow_fresh_delete_presses() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {
         for route in [Route::Field, Route::Modal, Route::Palette, Route::File] {
             let mut h = harness();
+            // This scenario removes both effects before routing the held key's release away.
+            h.state_mut().root.shortcuts_repeat = true;
             click_row(&mut h, 1, egui::PointerButton::Primary);
             h.event(delete_event(key, true, false));
             h.run_steps(1);
@@ -427,6 +434,9 @@ fn routed_away_releases_allow_fresh_delete_presses() {
             h.state_mut().palette_open = false;
             h.state_mut().close_backstage();
             h.state_mut().ui.pane = None;
+            // DialogHost queues close_by_id; let it close before sending a fresh canvas key.
+            h.run_steps(2);
+            assert!(!crate::dialogs::modal_open(&h.ctx));
             if let Some(id) = h.ctx.memory(|m| m.focused()) {
                 h.ctx.memory_mut(|m| m.surrender_focus(id));
             }

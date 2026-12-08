@@ -6,7 +6,7 @@ use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, IconSpec};
@@ -86,12 +86,20 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .collect();
             let mut more_pick = None;
             let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-                if let Some(index) =
-                    grid_pick(ui, TileGrid::new(tl!("Animations")).groups(&groups).card_columns(7).enabled(has_sel), all.len(), more_selected, |i| {
+                // At the large thumbnail, as the Transitions popup beside it, not the card size: at card size
+                // only a few rows stand in the window and the rest of the list is a long blind scroll (#2692).
+                // The row cap keeps the popup itself inside the window on tall screens; the window's room
+                // bounds it on short ones, and the grid scrolls the remaining rows.
+                if let Some(index) = grid_pick(
+                    ui,
+                    TileGrid::new(tl!("Animations")).groups(&groups).card_columns(7).thumb_size(ThumbSize::Large).max_rows(8).enabled(has_sel),
+                    all.len(),
+                    more_selected,
+                    |i| {
                         let a = all[i];
                         Tile::new(a.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_anim_tile(cx, r, a.0, a.2))
-                    })
-                {
+                    },
+                ) {
                     more_pick = Some(index);
                     cx.request_close();
                 }

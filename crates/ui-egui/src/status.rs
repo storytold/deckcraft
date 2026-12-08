@@ -9,6 +9,7 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::text::ZoomField;
 use craft::ui::value_drag::{Slider, SliderScale};
 use egui::Ui;
@@ -21,6 +22,7 @@ craft::ui::words! {
     /// Status readouts and the names of the view and zoom controls.
     struct StatusWords {
         status_bar: plain = "Status Bar";
+        window_status_bar: plain = "Window status bar";
         slide_count: template "status.slideCount" = "Slide {slide} of {count}";
         slide_master: plain = "Slide Master";
         language_unchecked: template "status.languageUnchecked" = "{language} (not checked)";
@@ -86,6 +88,56 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     if open_language {
         app.open_dialog("language", json!({}));
     }
+    // On macOS the empty status bar moves the window, as the title bar does. egui gives a drag to the top widget that
+    // senses one, so a surface over the whole bar would take the zoom slider's drag, and one under the bar is covered
+    // by the bar's own widget. The surface is split into the stretches where no control lies instead.
+    if app.inset_titlebar {
+        // The surfaces of the last pass are in the widget table; they are not controls.
+        let memory = ui.scope_id().with("statusdrags");
+        let last: Vec<egui::Id> = ui.ctx().data(|d| d.get_temp(memory)).unwrap_or_default();
+        let mut surfaces = Vec::new();
+        for (i, stretch) in free_stretches(ui, &last).into_iter().enumerate() {
+            let drag = ui.interact(stretch, ui.scope_id().with(("statusdrag", i)), egui::Sense::DRAG);
+            surfaces.push(drag.id);
+            if i == 0 {
+                // The drag surface is not a button: a full-width Button would be announced as one.
+                drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, words.window_status_bar.as_str()));
+            }
+            if drag.drag_started() {
+                WindowHost::of(ui.ctx()).act(ui.ctx().viewport_id(), WindowAction::StartMove);
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(memory, surfaces));
+    }
+}
+
+/// The parts of the status bar's strip that no button, link or slider covers, as last drawn (`own` are the drag
+/// surfaces themselves): the bar's own background and its whole-width widgets are not controls.
+fn free_stretches(ui: &Ui, own: &[egui::Id]) -> Vec<egui::Rect> {
+    let strip = ui.max_rect();
+    let mut covered: Vec<(f32, f32)> = ui.ctx().viewport(|v| {
+        v.prev_pass
+            .widgets
+            .get_layer(ui.layer_id())
+            .filter(|w| !own.contains(&w.id))
+            .filter(|w| (w.sense.senses_click() || w.sense.senses_drag()) && w.interact_rect.width() < strip.width() * 0.9)
+            .filter(|w| w.interact_rect.min.y < strip.max.y && w.interact_rect.max.y > strip.min.y)
+            .map(|w| (w.interact_rect.min.x, w.interact_rect.max.x))
+            .collect()
+    });
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut stretches = Vec::new();
+    let mut from = strip.min.x;
+    for (start, end) in covered {
+        if start > from {
+            stretches.push(egui::Rect::from_min_max(egui::pos2(from, strip.min.y), egui::pos2(start, strip.max.y)));
+        }
+        from = from.max(end);
+    }
+    if strip.max.x > from {
+        stretches.push(egui::Rect::from_min_max(egui::pos2(from, strip.min.y), strip.max));
+    }
+    stretches
 }
 
 fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, document: Size) {

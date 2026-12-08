@@ -1,6 +1,6 @@
 # Transitions and animations: parity with PowerPoint
 
-> **Last reviewed:** 2026-12-07 · **Last updated:** 2026-12-07 · **Change:** trivial (batched Delete/Backspace taps retire their held-key ownership after press handling; framework commands latch only the firing deletion key; scores unchanged)
+> **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** trivial (merge current main's bounded animation-gallery popup while retaining None and Animation Pane deletion ownership; scores unchanged)
 
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-09 · **Change:** minor (Animation Pane Delete/Backspace retains held-key ownership across stale picks and input-route changes, #1725; previous: trivial, animation Effect Options translate stored codes into readable labels) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -96,6 +96,7 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-08 | trivial | Merge current main's large-thumbnail animation-gallery popup and eight-row cap without losing the None tile or its distinct icon. Pane/canvas ownership, Play From outline, text-edit protection and independent held-key retirement remain unchanged |
 | 2026-12-07 | trivial | Retire held pane keys after their input pass's presses, including batched taps and releases routed away from the slide. App commands use the firing event rather than the frame's global Backspace state; rebinding deletion to another key does not latch either deletion key. Regression coverage in `animpane_tests`; scores unchanged |
 | 2026-11-30 | trivial | Canvas clicks clear Animation Pane deletion ownership even for the same shape; stale picks allow a fresh shape Delete. Held-key and text editing protections remain. Accent outline again identifies the Play From target; scores unchanged |
 | 2026-11-09 | minor | Animation Pane deletion arms its held-key latch even for a stale pick; Delete and Backspace release independently across input routes so fresh presses regain normal slide behavior (#1725). Scores unchanged |
