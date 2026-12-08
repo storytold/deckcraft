@@ -44,11 +44,7 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
 pub(super) fn open(app: &mut SlideApp) -> String {
     let mut settings = app.session.prefs.subtitles.clone();
     let normalize = |list: &[(&str, &str)], tag: &str, fallback: &str| {
-        if list.iter().any(|(known, _)| *known == tag) {
-            tag.to_string()
-        } else {
-            fallback.to_string()
-        }
+        if list.iter().any(|(known, _)| *known == tag) { tag.to_string() } else { fallback.to_string() }
     };
     settings.spoken = normalize(SPOKEN_LANGUAGES, &settings.spoken, "auto");
     settings.subtitle = normalize(SUBTITLE_LANGUAGES, &settings.subtitle, "en");
