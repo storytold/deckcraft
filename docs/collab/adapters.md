@@ -256,7 +256,9 @@ On top of the sixth, still one crate and no wire byte the host owns:
    formatted span survive. The shared mature CRDT backend is the remaining step; the local
    sequence is the seam it plugs into.
 4. **The deck model.** Edits go through engine commands only; opaque content, kept parts and
-   inheritance stay with the engine. File identity and session identity stay separate.
+   inheritance stay with the engine. File identity and session identity stay separate. In a room
+   the UI records every document-changing engine command with the copy-on-write document it
+   started from and hands it to the host, which turns it into a change set (below).
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
    and applies the etag compare-and-set; `Conflict` keeps the previous version. A snapshot carries
    the base document, journal and etag behind a `CommitSink`, and `Session::compact` bounds the
@@ -315,6 +317,41 @@ no room is opened, the participants pane command is refused and the canvas adds 
   captured into change sets yet, so the wiring is the host, the panel and the carets, not the edit
   path. That capture, the socket/relay/JWT and the cabinet identity are the next step, and the
   shared `PresenceBar` and `craft-crdt` still wait for `craft-libs#3235`.
+
+## Local engine edits as change sets (2026-12-08)
+
+The application's own edit path now goes through the room. The UI stays adapter-free: `SlideApp`
+keeps, for every engine command that replaced the document, the command id, its parameters, its
+answer and the copy-on-write `Arc<Presentation>` it started from (`crates/ui-egui/src/local_edit.rs`).
+A command that only moved a selection leaves the same `Arc` in place and is not recorded. The flag
+is off in a single-user build and the queue is empty.
+
+- **The translation.** `apps/deckcraft/src/collab/capture.rs` reads the difference between the
+  capture's `before` and the document the command left and describes it in the adapter's `Op`
+  vocabulary: `slideInsert`/`slideDelete`/`slideMove`, `shapeInsert`/`shapeDelete` for top-level
+  preset shapes, and `textInsert`/`textDelete`/`textSet` (or the cell variants) from a minimal
+  character diff of every shape and cell body. Two commands queued between frames are diffed in
+  sequence: the next command's `before` is this command's `after`.
+- **The proof.** Before anything is submitted, a replica of the room's document applies the
+  operations through the adapter and must be byte-for-byte equal to the edited document. A command
+  the vocabulary cannot reproduce — geometry, fills, notes, run formatting, a materialised
+  placeholder, a shape the capture cannot name — fails the proof and the room's document is put back
+  into the engine, with the refusal on the status bar. No edit is ever shared half-way or kept
+  local in a room.
+- **The room is the document.** Structural sets take the room's scope lock for their scopes and
+  release it after the verdict. A peer's accepted set moving the head is adopted into the engine
+  before the next local edit; a local command typed on that older document is dropped with the
+  adoption. The engine's own undo stack goes with a replaced document: in a room the adapter's
+  per-actor history is the undo stack, and the engine would otherwise restore a document the room
+  never had.
+- **Tests.** The application crate's kittest/conformance cases drive real engine commands through
+  the room: typing, a shape insert, a slide insert, the journal replay onto a fresh session, a
+  remote text edit adopted into the engine, and a refused `shape.move` that leaves both documents
+  equal with the local document restored. A kittest frame submits a command run between frames with
+  the participants pane still up.
+- **Boundary.** Run formatting has an operation but no capture yet (the proof refuses it), as do
+  geometry, fills and notes. The socket/relay/JWT, the cabinet identity and the shared contracts
+  (`craft-libs#3235`, `craft-crdt`) are next.
 
 ## Conformance (`tests/conformance.rs`)
 

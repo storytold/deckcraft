@@ -50,6 +50,8 @@ impl SlideApp {
             presence: presence::PresenceView::default(),
             presence_focus: None,
             collab_ready: false,
+            local_edits: Vec::new(),
+            capture_local_edits: false,
             textures: textures::Textures::default(),
             control_rx: None,
             squiggles: Default::default(),
@@ -132,6 +134,13 @@ impl SlideApp {
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), now_ms()));
+    }
+
+    /// Take the document-changing engine commands run since the last call, oldest first. The
+    /// collaboration host drains this each frame and turns each into a change set; without a host
+    /// the queue stays empty because [`Self::capture_local_edits`] is off.
+    pub fn take_local_edits(&mut self) -> Vec<super::local_edit::LocalEdit> {
+        std::mem::take(&mut self.local_edits)
     }
 
     /// Turn on the automatic check for a newer release at start-up (desktop shell only; tests and

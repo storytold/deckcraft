@@ -12,14 +12,21 @@
 //! editor unchanged: no room, no presence, the participants pane refused.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use deckcraft_collab_adapter::{Host, HostFrame, LockTable, Peer, PresenceEntry, PresenceFrame, PresenceKind, Role, Session as CollabSession};
+use deckcraft_collab_adapter::{
+    ChangeSet, Host, HostFrame, LockTable, Op, Peer, PresenceEntry, PresenceFrame, PresenceKind, Reject, Role, Scope, Session as CollabSession,
+    Snapshot,
+};
 use deckcraft_engine::{DocState, Session as Engine, Target};
 use deckcraft_geom::Point;
+use deckcraft_model::Presentation;
 use deckcraft_ui_egui::SlideApp;
 use deckcraft_ui_egui::presence::{LinkState, Participant, ParticipantRole, PresenceView, RemoteMark};
 use egui::Color32;
 use serde_json::{Value, json};
+
+mod capture;
 
 /// The colour a peer's frame, caret and label use, chosen from the actor id alone so a replica or
 /// a restart shows the same colour.
@@ -53,19 +60,28 @@ pub struct Room {
     uid: u64,
     /// The transport's logical tick: presence order and lock expiry.
     now: u64,
+    /// The room version the application's engine already holds. A head beyond it is a peer's edit
+    /// to adopt; a head at it means the local document is the room's.
+    applied: u64,
+    /// The suffix that makes each set this room builds unique in the session.
+    seq: u64,
     /// The last value this peer published per kind, so an unchanged selection is not republished
     /// every frame.
     sent: BTreeMap<PresenceKind, Value>,
 }
 
 impl Room {
-    /// Open a room on the document the application has in front of it. The host gets a copy: the
-    /// single-user editor keeps editing its own engine session, which is the local surface this
-    /// increment wires without intercepting commands yet.
-    pub fn open(app: &SlideApp, actor: &str, name: &str) -> Result<Room, String> {
-        let d = app.session.active().ok_or_else(|| "no presentation is open".to_string())?;
+    /// Open a room on the document the application has in front of it. The host gets a copy and
+    /// the application keeps its own engine, which now captures every document-changing command
+    /// into a change set (`capture_local_edits`): the room is the edit log from here on, and an
+    /// edit the adapter cannot express is refused instead of silently staying local.
+    pub fn open(app: &mut SlideApp, actor: &str, name: &str) -> Result<Room, String> {
+        let (document, path, title, uid) = {
+            let d = app.session.active().ok_or_else(|| "no presentation is open".to_string())?;
+            ((*d.doc).clone(), d.path.clone(), d.title(), d.uid)
+        };
         let mut engine = Engine::new();
-        engine.add_document(DocState::new((*d.doc).clone(), d.path.clone(), d.title()));
+        engine.add_document(DocState::new(document, path, title));
         let session = CollabSession::new(engine).map_err(|reject| reject.message)?;
         let local = Peer::new(actor, Role::Owner);
         let mut room = Room {
@@ -73,8 +89,10 @@ impl Room {
             local: local.clone(),
             roster: BTreeMap::new(),
             view: PresenceView { enabled: true, status: LinkState::Synced, may_write: true, me: Some(actor.into()), ..PresenceView::default() },
-            uid: d.uid,
+            uid,
             now: 0,
+            applied: 0,
+            seq: 0,
             sent: BTreeMap::new(),
         };
         room.roster.insert(actor.into(), Member { name: name.into(), role: ParticipantRole::Owner });
@@ -82,12 +100,33 @@ impl Room {
         // presence handoff and a snapshot. This local surface keeps no second replica yet.
         room.now = room.now.saturating_add(1);
         let _ = room.host.receive(&local, HostFrame::Join, room.now);
+        room.applied = room.host.session().version();
+        app.capture_local_edits = true;
+        app.local_edits.clear();
         Ok(room)
     }
 
     /// The document the room belongs to.
     pub fn uid(&self) -> u64 {
         self.uid
+    }
+
+    /// The authoritative room version the application's document holds.
+    #[allow(dead_code)]
+    pub fn version(&self) -> u64 {
+        self.applied
+    }
+
+    /// The authoritative session, for the host's own bookkeeping.
+    #[allow(dead_code)]
+    pub fn session(&self) -> &CollabSession {
+        self.host.session()
+    }
+
+    /// The room's current image, as a checkpoint or a newcomer would get it.
+    #[allow(dead_code)]
+    pub fn snapshot(&self) -> Snapshot {
+        self.host.snapshot()
     }
 
     pub fn view(&self) -> &PresenceView {
@@ -119,7 +158,23 @@ impl Room {
 
     /// Publish this peer's slide, selection and text caret when they changed, then rebuild the
     /// projection the panel and the canvas read. Called once per frame, before the UI pass.
-    pub fn observe(&mut self, app: &SlideApp) {
+    ///
+    /// The edit path comes first: every captured engine command is described as change set and
+    /// submitted to the authoritative room, and a room version beyond the one the engine holds is
+    /// a peer's edit, adopted into it. Presence is the last step because the projection reads the
+    /// document the two steps settled on.
+    pub fn observe(&mut self, app: &mut SlideApp) {
+        if self.host.session().version() != self.applied {
+            // A peer's accepted edit moved the head: it wins over anything this frame typed on the
+            // older document, because those operations were authored against bytes that moved.
+            self.adopt(app);
+            if !app.local_edits.is_empty() {
+                app.local_edits.clear();
+                app.set_status("Not shared: the document changed under this edit; it was restored.");
+            }
+        } else {
+            self.flush(app);
+        }
         let Some(d) = app.session.active() else { return };
         let slide = d.selection.slide;
         let shapes = if d.selection.target == Target::Slides { json!(d.selection.shapes) } else { json!([]) };
@@ -134,6 +189,102 @@ impl Room {
             .unwrap_or(Value::Null);
         self.publish_local(PresenceKind::Cursor, caret);
         self.rebuild(d);
+    }
+
+    /// Submit every engine command the UI captured since the last frame. A command the adapter's
+    /// vocabulary cannot reproduce, or one the room refuses, puts the room's document back: in a
+    /// room the shared model is the document, so a local-only edit is not allowed to survive.
+    fn flush(&mut self, app: &mut SlideApp) {
+        let edits = app.take_local_edits();
+        for (index, edit) in edits.iter().enumerate() {
+            // The document right after this command is the one the next command started from; the
+            // engine's current document only answers for the last command in the queue.
+            let after = edits.get(index + 1).map(|next| next.before.clone()).or_else(|| app.session.active().map(|d| d.doc.clone()));
+            let Some(after) = after else { return };
+            let ops = match capture::ops_for(edit, &edit.before, &after) {
+                Ok(ops) => ops,
+                Err(reason) => {
+                    self.restore(app, &reason);
+                    return;
+                }
+            };
+            if ops.is_empty() {
+                // No operation describes the change. If the document actually moved (geometry, a
+                // fill, a run), the edit is refused; a command that only settled a selection or a
+                // composition leaves it equal and needs no change set.
+                if !capture::reproduces(&edit.before, &[], &after) {
+                    self.restore(app, &format!("`{}` changes content the adapter cannot send yet", edit.command));
+                    return;
+                }
+                continue;
+            }
+            if !capture::reproduces(&edit.before, &ops, &after) {
+                self.restore(app, &format!("`{}` changes content the adapter cannot send yet", edit.command));
+                return;
+            }
+            match self.submit(&self.local.clone(), ops) {
+                Ok(version) => self.applied = version,
+                Err(reject) => {
+                    self.restore(app, &reject.message);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Submit one ordered set for `peer`, taking the room's structural locks for the scopes the set
+    /// touches and releasing them once the answer is in. A command-class set needs no lock.
+    fn submit(&mut self, peer: &Peer, ops: Vec<Op>) -> Result<u64, Reject> {
+        let mut scopes: Vec<Scope> = ops.iter().filter(|op| op.class().is_structural()).map(Op::scope).collect();
+        scopes.sort();
+        scopes.dedup();
+        for scope in &scopes {
+            self.now = self.now.saturating_add(1);
+            self.host.acquire(peer, scope.clone(), self.now)?;
+        }
+        self.seq = self.seq.saturating_add(1);
+        let set = ChangeSet::new(format!("{}:{}", peer.actor, self.seq), self.host.session().version(), peer.actor.clone(), ops);
+        self.now = self.now.saturating_add(1);
+        let answer = self.host.receive(peer, HostFrame::Submit { set }, self.now);
+        for scope in &scopes {
+            self.host.release(peer, scope);
+        }
+        match answer.into_iter().next() {
+            Some(HostFrame::Accepted { version, .. }) => Ok(version),
+            Some(HostFrame::Rejected { reject }) => Err(reject),
+            _ => Err(Reject::invalid("the room answered a submit with no verdict")),
+        }
+    }
+
+    /// Put the room's document back after an edit the shared model cannot hold, and say why.
+    fn restore(&mut self, app: &mut SlideApp, reason: &str) {
+        if let Some(document) = self.host.session().document_arc() {
+            adopt_document(app, &document);
+        }
+        app.set_status(format!("Not shared: {reason}. The document was restored."));
+        self.applied = self.host.session().version();
+    }
+
+    /// Adopt a peer's accepted edits: the room head beyond the one the engine holds replaces the
+    /// engine document. The engine's own undo stack is cleared with it — in a room the adapter's
+    /// per-actor history is the undo stack, not the engine's.
+    fn adopt(&mut self, app: &mut SlideApp) {
+        if self.host.session().version() == self.applied {
+            return;
+        }
+        if let Some(document) = self.host.session().document_arc() {
+            adopt_document(app, &document);
+        }
+        self.applied = self.host.session().version();
+    }
+
+    /// A peer's edit, as the relay will hand it over: a roster entry and one ordered set through
+    /// the host, locks included. The kittest second actor and the remote-edit cases use it.
+    #[allow(dead_code)]
+    pub fn edit_as(&mut self, actor: &str, ops: Vec<Op>) -> Result<u64, String> {
+        let Some(member) = self.roster.get(actor) else { return Err(format!("{actor} is not in the room")) };
+        let peer = Peer::new(actor, adapter_role(member.role));
+        self.submit(&peer, ops).map_err(|reject| reject.message)
     }
 
     fn publish_local(&mut self, kind: PresenceKind, value: Value) {
@@ -219,6 +370,29 @@ impl Room {
     }
 }
 
+/// Put the room's document into the application's engine and clamp what the old document selected.
+/// The engine's undo stack goes with the replaced document: a collaborative session's undo is the
+/// adapter's per-actor history, and an engine entry would restore a document the room never had.
+fn adopt_document(app: &mut SlideApp, document: &Arc<Presentation>) {
+    let Some(d) = app.session.active_mut() else { return };
+    if Arc::ptr_eq(&d.doc, document) {
+        return;
+    }
+    d.doc = document.clone();
+    d.revision = d.revision.saturating_add(1);
+    d.history = Default::default();
+    d.composition = None;
+    let slides = d.doc.slides.len();
+    d.selection.slide = d.selection.slide.min(slides.saturating_sub(1));
+    d.selection.slides.clear();
+    d.selection.target = Target::Slides;
+    let Some(slide) = d.doc.slides.get(d.selection.slide) else { return };
+    let shapes = &slide.shapes;
+    d.selection.shapes.retain(|id| deckcraft_model::find_shape(shapes, *id).is_some());
+    d.selection.text = None;
+    d.selection.cells = None;
+}
+
 /// The adapter's role for a panel role. `Participant` is a peer the host has not settled yet; it
 /// is treated as an editor while it is in the roster.
 fn adapter_role(role: ParticipantRole) -> Role {
@@ -285,18 +459,18 @@ mod tests {
         let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
         let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
         app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
-        let mut room = Room::open(&app, "me@example.com", "Me").unwrap();
+        let mut room = Room::open(&mut app, "me@example.com", "Me").unwrap();
         room.join("mira@example.com", "Mira", ParticipantRole::Editor);
         room.publish("mira@example.com", PresenceKind::Slide, json!(0));
         room.publish("mira@example.com", PresenceKind::Shapes, json!([shape]));
         room.publish("mira@example.com", PresenceKind::Cursor, json!({"slide": 0, "x": 240.0, "y0": 160.0, "y1": 204.0}));
         app.collab_ready = true;
         app.run("view.pane", json!({"pane": PANE})).unwrap();
-        room.observe(&app);
+        room.observe(&mut app);
         app.presence = room.view().clone();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, panel: &mut Panel| {
-                panel.room.observe(&panel.app);
+                panel.room.observe(&mut panel.app);
                 panel.app.presence = panel.room.view().clone();
                 panel.app.logic(ui.ctx());
                 panel.app.ui(ui);
@@ -331,5 +505,116 @@ mod tests {
             )),
             "the peer's caret is a 2 px line in their colour"
         );
+    }
+
+    /// Every document-changing engine command the application runs is submitted to the room, and
+    /// the room's document is the application's: the edit path, not a copy of it.
+    fn typing_app() -> (SlideApp, Room, u64) {
+        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), Services::default());
+        let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0], "text": "Hello"})).unwrap();
+        let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
+        let room = Room::open(&mut app, "me@example.com", "Me").unwrap();
+        (app, room, shape)
+    }
+
+    fn app_document(app: &SlideApp) -> Value {
+        json!(&*app.session.active().expect("a document").doc)
+    }
+
+    fn room_document(room: &Room) -> Value {
+        json!(room.session().document().expect("a document"))
+    }
+
+    fn body_text(app: &SlideApp, shape: u64) -> String {
+        let doc = app.session.active().expect("a document");
+        let shape = deckcraft_model::find_shape(&doc.doc.slides[0].shapes, deckcraft_model::ShapeId(shape as u32)).expect("shape");
+        shape.text.as_ref().map(deckcraft_model::TextBody::text).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_typed_character_becomes_one_change_set() {
+        let (mut app, mut room, shape) = typing_app();
+        app.run("text.edit", json!({"id": shape, "at": [0, 5]})).unwrap();
+        app.run("text.insert", json!({"text": "!"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1, "one typed character, one accepted set");
+        assert_eq!(app_document(&app), room_document(&room), "the application holds the room's document");
+        assert_eq!(body_text(&app, shape), "Hello!");
+    }
+
+    #[test]
+    fn a_local_shape_insert_is_shared() {
+        let (mut app, mut room, _) = typing_app();
+        let before = app.session.active().expect("a document").doc.slides[0].shapes.len();
+        app.run("shape.insert", json!({"preset": "ellipse", "rect": [400.0, 80.0, 120.0, 100.0]})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        let shapes = app_document(&app)["slides"][0]["shapes"].as_array().unwrap().len();
+        assert_eq!(shapes, before + 1, "the ellipse is in the shared document");
+    }
+
+    #[test]
+    fn a_local_slide_insert_is_shared() {
+        let (mut app, mut room, _) = typing_app();
+        app.run("slide.new", json!({"layout": "blank", "at": 1})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        assert_eq!(app_document(&app)["slides"].as_array().unwrap().len(), 2);
+    }
+
+    /// The adapter has no operation for geometry yet: the edit must not survive locally while the
+    /// room stays behind. It is refused and the room's document comes back.
+    #[test]
+    fn an_edit_the_adapter_cannot_send_is_refused_and_restored() {
+        let (mut app, mut room, shape) = typing_app();
+        app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        app.run("shape.move", json!({"dx": 40.0})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 0, "nothing entered the room");
+        assert_eq!(app_document(&app), room_document(&room), "the local document was restored");
+        let status = app.status.as_ref().expect("a status note").0.clone();
+        assert!(status.starts_with("Not shared:"), "the refusal is explained: {status}");
+    }
+
+    /// A peer's accepted edit is adopted into the application's engine, not only into the room.
+    #[test]
+    fn a_remote_edit_is_adopted_into_the_engine() {
+        let (mut app, mut room, shape) = typing_app();
+        room.join("mira@example.com", "Mira", ParticipantRole::Editor);
+        let slide = app.session.active().unwrap().doc.slides[0].id;
+        let key = deckcraft_collab_adapter::ShapeKey::new(slide, deckcraft_model::ShapeId(shape as u32));
+        room.edit_as("mira@example.com", vec![Op::TextInsert { shape: key, at: 5, text: " from Mira".into() }]).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        assert_eq!(app_document(&app), room_document(&room));
+        assert_eq!(body_text(&app, shape), "Hello from Mira");
+    }
+
+    /// Replaying the room's journal onto its base reaches the same document the application holds:
+    /// the captured sets are a complete, ordered record of the edits.
+    #[test]
+    fn replaying_the_captured_journal_reaches_the_same_document() {
+        let (mut app, mut room, _) = typing_app();
+        app.run("shape.insert", json!({"preset": "ellipse", "rect": [400.0, 80.0, 120.0, 100.0]})).unwrap();
+        room.observe(&mut app);
+        app.run("slide.new", json!({"layout": "blank", "at": 1})).unwrap();
+        room.observe(&mut app);
+        let restored = CollabSession::restore(room.snapshot()).expect("the journal replays");
+        assert_eq!(restored.version(), room.version());
+        assert_eq!(json!(restored.document()), room_document(&room));
+        assert_eq!(room_document(&room), app_document(&app));
+    }
+
+    /// The frame loop is the client: a command run between frames is captured and submitted by the
+    /// next `observe`, with the panel and carets still up.
+    #[test]
+    fn a_frame_submits_the_captured_edit() {
+        let mut h = panel();
+        h.state_mut().app.run("shape.insert", json!({"preset": "ellipse", "rect": [560.0, 300.0, 80.0, 60.0]})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().room.version(), 1);
+        h.get_by_role_and_label(AccessRole::List, "Participants");
     }
 }

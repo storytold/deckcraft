@@ -86,12 +86,15 @@ impl App {
         self.ui.collab_ready = true;
         let uid = self.ui.session.active().map(|d| d.uid);
         if uid.is_none() || self.room.as_ref().is_some_and(|room| Some(room.uid()) != uid) {
-            // A closed or replaced document ends the room: its locks and presence go with it.
+            // A closed or replaced document ends the room: its locks and presence go with it, and
+            // the engine stops capturing edits (nobody would send them).
             self.room = None;
+            self.ui.capture_local_edits = false;
+            self.ui.local_edits.clear();
             self.ui.presence = Default::default();
         }
         if uid.is_some() && self.ui.ui.pane.as_deref() == Some(PANE) && self.room.is_none() {
-            match collab::Room::open(&self.ui, "me", "Me") {
+            match collab::Room::open(&mut self.ui, "me", "Me") {
                 Ok(room) => self.room = Some(room),
                 Err(error) => {
                     log::warn!("collab: could not open the room: {error}");
@@ -100,7 +103,7 @@ impl App {
             }
         }
         if let Some(room) = self.room.as_mut() {
-            room.observe(&self.ui);
+            room.observe(&mut self.ui);
             self.ui.presence = room.view().clone();
         }
         // A row activated with Enter, Space or a click asks to show that participant's slide.

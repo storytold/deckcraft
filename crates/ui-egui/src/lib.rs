@@ -51,6 +51,7 @@ pub use control::{ControlRequest, ControlResponse};
 mod app;
 mod clock;
 mod ime_hooks;
+pub mod local_edit;
 pub mod panels;
 mod services;
 mod state;
@@ -66,6 +67,7 @@ pub use dialogs::credits;
 #[cfg(not(target_arch = "wasm32"))]
 use dialogs::updates_ui;
 pub use ime_hooks::install_ime_pass_hooks;
+pub use local_edit::LocalEdit;
 pub use panels as panes;
 pub use panels::animtimeline;
 pub use panels::fillui;
@@ -234,6 +236,12 @@ pub struct SlideApp {
     /// The host has a collaboration room to offer, so the participants pane may open. The host
     /// sets it every frame; a build without one leaves it false and the pane command is refused.
     pub collab_ready: bool,
+    /// Document-changing engine commands the host has not drained yet, oldest first. Empty while
+    /// [`Self::capture_local_edits`] is off, which is the single-user default.
+    pub local_edits: Vec<local_edit::LocalEdit>,
+    /// The host asked for engine edits to be captured into change sets. It is turned on while a
+    /// room is open and off again when the room closes.
+    pub capture_local_edits: bool,
     pub textures: textures::Textures,
     pub control_rx: Option<Receiver<ControlRequest>>,
     /// Spelling squiggles, checked on a worker thread.
