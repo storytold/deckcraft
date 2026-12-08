@@ -539,3 +539,32 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   scope), then `git push fork 82b6ae38:refs/heads/agents/sync-bb36ef2` and a PR
   against `main`; #2790 closes as superseded. Alternative: grant the token
   `workflow` scope; until then it is a queued platform-rights item, not a project step.
+
+## 2026-12-08 — adapter increment 13: the JWT exchange and the cabinet identity
+
+- **Branch** `collab/adapter-identity` (fork, from the transport head `4f8b686b`; code head
+  `f1d1b0e0`, this docs commit the head). Gate `gate/collab-identity` (`52a5800e`: the head plus a
+  gate-only `default = ["collab"]`); run **`48188311874`** — all 8 steps passed, 2559 tests.
+- **The exchange (`transport/jwt.rs`).** `JwtAuthenticator` signs a compact JWS with HS256
+  (`issue`) and verifies the room's tokens (`identify`); SHA-256, HMAC and base64url are in the
+  module with the FIPS 180-4, RFC 4231 and base64url vectors as tests, so no dependency is added.
+  The claims are `sub` (account), `sid` (cabinet session), `app`, `doc`, `role`, `iat`, `exp`.
+- **The refusals.** The signature is checked before the payload is parsed: a tampered signature is
+  `signature`, an unsigned or non-HS256 header is `unsupported`, another app or document is
+  `wrong_app`/`wrong_doc`, and `exp <= now` is `expired` and non-retryable (a refreshed token is a
+  new connection). A token over `MAX_TOKEN_LEN` is refused before decoding.
+- **The identity is binding.** `Welcome` carries the resolved `actor` and `expires_at`;
+  `ClientEvent::Ready` exposes them to the application. The room refuses a `Submit` under another
+  actor with a `Forbidden` rejection that moves no version, and filters a presence batch to the
+  peer's own actor. A socket that outlives its token is retired with a retryable `Close` and a
+  `Left`; its locks and presence leave with it. The clock is seconds since the Unix epoch, the unit
+  of `exp`.
+- **Tests.** `tests/identity.rs`: a signed token round-trips into `Claims`; a tampered signature, an
+  unsigned header, an expired token and another app/deck are each refused with their code; the
+  welcome and client carry the identity; an expired token is refused at the door; an actor-spoofed
+  set is `Forbidden` and moves no version; a socket that outlives its token is closed retryably and
+  its presence leaves; a spoofed presence entry is dropped.
+- **Drift and budget.** `fork/main` stays `dcc39cb3`, `collab/integration` `4af59be3`, #2791
+  `dc3fa522`; ~750 changed lines with the suite; `.github/workflows` untouched. **Next:** the
+  relay/`wss` link, then the shared contracts (`craft-libs#3235`, `craft-crdt`). The 15 CodeRabbit
+  Major threads on #2791 stay a separate queued item (`deckcraft-2791-coderabbit-major`).

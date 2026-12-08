@@ -421,6 +421,42 @@ On top of the eleventh increment, still one crate and no new workspace dependenc
   publishing presence, an app-mismatched token refused, and a token never printed.
 - **Budget.** ~1 500 changed lines including the suite; `.github/workflows` untouched.
 
+## The JWT exchange and the cabinet identity (2026-12-08)
+
+The thirteenth increment closes the `Authenticator` seam the transport left open. Still one crate,
+still no new workspace dependency:
+
+- **The signer and verifier (`transport/jwt.rs`).** `JwtAuthenticator` signs a compact JWS with
+  HS256 (`issue`) and verifies the room's tokens (`identify`). The claims are the cabinet identity:
+  `sub` (account), `sid` (cabinet session), `app`, `doc`, `role`, `iat` and `exp`. SHA-256, HMAC
+  and base64url are implemented in the module with the FIPS 180-4, RFC 4231 and base64url vectors
+  as unit tests, so the dependency list does not grow.
+- **The refusals.** The signature is checked before the payload is parsed; a tampered signature is
+  `signature`, an unsigned or non-HS256 header is `unsupported`, and a token for another app or
+  document is `wrong_app`/`wrong_doc`. An expired token (`exp <= now`) is `expired` and
+  non-retryable: the cabinet must issue a new one, so the client stops instead of resending it. A
+  token over `MAX_TOKEN_LEN` is refused before decoding.
+- **The identity is binding.** `ServerMsg::Welcome` now carries the resolved `actor` and the
+  token's `expires_at`; `ClientEvent::Ready` exposes the same to the application. The room refuses
+  a `Submit` whose `set.actor` is not the authenticated subject with a `Forbidden` rejection that
+  moves no version, and it filters a presence batch to the peer's own actor. A socket that outlives
+  its token is retired at the next frame with a retryable `Close` and a `Left`; its locks and
+  presence leave with it. The cabinet `sid` is unchanged by a reconnect, so a fresh token under the
+  same subject keeps the session identity.
+- **The clock.** `Authenticator::identify` takes `now` in seconds since the Unix epoch, the unit of
+  `exp`, and the socket loop passes the same tick to `accept`/`receive`. The in-process room's
+  logical tick and the token clock are the caller's choice; the app keeps its counter.
+- **Tests.** `tests/identity.rs` drives the real verifier and a real `Host`: a signed token
+  round-trips into `Claims`, a tampered signature, an unsigned header, an expired token, and a
+  token for another app or deck are each refused with their code; a welcome carries the actor, the
+  session id and the expiry; the client records the identity; an expired token is refused at the
+  door; a set authored under another actor is `Forbidden` and moves no version; a socket that
+  outlives its token is closed retryably and its presence leaves; a presence publish under another
+  actor is dropped.
+- **Budget.** ~700 changed lines including the suite; `.github/workflows` untouched; #2791 stays at
+  `dc3fa522` and `collab/integration` at `4af59be3`. **Next:** the relay/`wss` link and the shared
+  contracts (`craft-libs#3235`, `craft-crdt`).
+
 ## Conformance (`tests/conformance.rs`)
 
 Ported by name and assertion from the branch's `two_clients.rs` and `restarted_room.rs`, run
@@ -488,9 +524,9 @@ headless against two `deckcraft-engine` replicas:
 ## Deliberately not here
 
 Grouping, z-order, paragraph and shape-level formatting, table structure (rows, columns, merges,
-fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the token signing and
-cabinet identity themselves (the transport envelope and the `Authenticator` seam are in). They
-need the contract surface, not a local fork; the next increments above are the order.
+fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the relay/`wss` link
+(the transport, the JWT exchange and the cabinet identity are in). They need the contract surface,
+not a local fork; the next increments above are the order.
 
 ## The fork base (2026-12-08)
 
