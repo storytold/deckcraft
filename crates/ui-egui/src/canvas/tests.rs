@@ -880,3 +880,22 @@ fn the_pen_draws_over_the_ruler_body_and_drops_an_open_grab() {
     h.run_steps(2);
     assert_eq!(h.state().session.view.ruler.x, after.x, "the stale grab did not move the ruler: {after:?}");
 }
+
+/// #1964: the angle field asks for the keyboard focus until it has it and then stops, so clicking
+/// away commits the typed angle and closes the field.
+#[test]
+fn clicking_away_from_the_angle_field_commits_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    click(&mut h, dial);
+    h.run_steps(2);
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    // Clicking away from the field leaves it: the angle is committed and the field closes.
+    let away = screen(h.state(), 100.0, 100.0);
+    click(&mut h, away);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the angle was committed: {:?}", h.state().session.view.ruler);
+}

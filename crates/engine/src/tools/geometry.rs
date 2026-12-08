@@ -403,7 +403,7 @@ fn box_is_the_edge(sh: &Shape) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deckcraft_model::{CustomPath, Geom, Shape};
+    use deckcraft_model::{CustomPath, Geom};
 
     /// A freeform path is drawn, so it meets a ruler with its own outline; an icon from the
     /// gallery is line art inside its square, so its frame is its edge.
