@@ -101,7 +101,7 @@ impl Image {
         match self {
             Image::Slide { id, index, value } => Op::SlideRestore { id: *id, index: *index, value: value.clone() },
             Image::Shape { slide, shape, index, value } => Op::ShapeRestore { slide: *slide, shape: *shape, index: *index, value: value.clone() },
-            Image::Body { shape, cell, body } => Op::BodyRestore { shape: *shape, cell: *cell, body: body.clone() },
+            Image::Body { shape, cell, body } => Op::BodyRestore { shape: *shape, cell: *cell, body: body.clone().map(Box::new) },
         }
     }
 }

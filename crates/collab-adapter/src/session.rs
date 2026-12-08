@@ -537,9 +537,9 @@ impl Session {
                 Ok(())
             }
             Op::BodyRestore { shape, cell, body } => {
-                self.restore_body(*shape, *cell, body.as_ref())?;
+                self.restore_body(*shape, *cell, body.as_deref())?;
                 let key = (*shape, *cell);
-                match body {
+                match body.as_deref() {
                     Some(body) => seed_body_text(&mut self.texts, key, &body.text(), accepted),
                     None => {
                         if let Some(texts) = self.texts.get_mut(&key) {
@@ -770,9 +770,7 @@ impl Session {
         match op {
             Op::SlideInsert { at, .. } => {
                 let known: HashSet<u32> = before.slides.iter().map(|slide| slide.id.0).collect();
-                let fresh = after.slides.iter().find(|slide| {
-                    !known.contains(&slide.id.0) && !touched.contains(&Touch::Slide(slide.id.0))
-                });
+                let fresh = after.slides.iter().find(|slide| !known.contains(&slide.id.0) && !touched.contains(&Touch::Slide(slide.id.0)));
                 match fresh {
                     Some(slide) => touched.push(Touch::Slide(slide.id.0)),
                     None => {
@@ -909,7 +907,7 @@ impl Touch {
 /// cannot image (a structural step on a shape nested in a group) turns the whole step into a
 /// barrier: it keeps its place in the history but cannot be undone.
 fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation, after: Option<&Presentation>) -> Step {
-    let keys = || touched.iter().map(|touch| touch.key()).collect::<Vec<_>>();
+    let keys = || touched.iter().map(|touch| touch.key()).collect::<Vec<ObjectKey>>();
     let Some(after) = after else { return Step::barrier(id.to_string(), actor.to_string(), keys()) };
     // A whole slide image already carries every shape and body on it; a whole shape image carries
     // its own body. Drop the narrower images so a restore never writes one object twice.
