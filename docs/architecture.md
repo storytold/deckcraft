@@ -52,6 +52,8 @@ or absent; an empty plain-text-only offer may still use the local internal objec
 Textless object copies publish a per-copy identity through the installed clipboard's plain-text
 flavor, including HTML offers. Only the current local identity selects the internal objects;
 foreign, retired and legacy identities are rejected. This does not transfer objects between windows.
+Paste and Match Formatting recognizes that same identity family: a current textless copy is a
+no-op, while foreign, retired and legacy identities cannot insert marker text or select stale local text.
 
 ## Rendering and the show
 
