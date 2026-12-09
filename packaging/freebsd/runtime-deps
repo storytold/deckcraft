@@ -1,0 +1,5 @@
+alsa-lib
+libX11
+libxkbcommon
+mesa-libs
+vulkan-loader
