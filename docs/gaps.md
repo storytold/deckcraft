@@ -64,6 +64,7 @@ revision history.
 - **Impact:** long-session crash rate is sampled in CI. The Linux workflow (`ci.yml`) covers the
   soaks, and `freebsd.yml` calls the shared FreeBSD test workflow. The Windows and macOS code
   paths have never run in CI. The engine soak has no wall-time budget.
+  FreeBSD soak RSS readings have not been confirmed in CI output.
 - **Estimate:** 1 h (a Windows and macOS test job; a timing budget).
 
 ## File formats
