@@ -277,7 +277,7 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
             if ellipsis && i + 1 == shown {
-                emit_ellipsis_line(&mut out, p, &pl, ox + g.col_x(pl.info.column), g.col_w);
+                emit_ellipsis_line(&mut out, p, &pl, ox, &g);
             } else {
                 emit_line_runs(&mut out, p, &pl.info, &pl.place);
             }
@@ -653,8 +653,9 @@ fn shown_lines(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps) -> usize {
 /// Emits the last line `vertOverflow="ellipsis"` leaves drawn: its text up to the last whole word
 /// that leaves room for "…" (any grapheme when no word does), then the ellipsis.
 /// ponytail: the cut text keeps the place its alignment gave the full line.
-fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col_x: f64, col_w: f64) {
+fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, ox: f64, g: &BoxGeom) {
     let line = &pl.info;
+    let (col_x, col_w) = (ox + g.col_x(line.column), g.col_w);
     let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
     let Some(st) = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()) else {
         return emit_line_runs(out, p, line, &pl.place);
@@ -702,7 +703,7 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
         alpha: st.alpha,
         gradient: st.gradient.clone(),
         effects: st.effects,
-        upright: false,
+        upright: g.upright() == Upright::All,
     });
 }
 

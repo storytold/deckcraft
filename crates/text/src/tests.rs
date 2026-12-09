@@ -2332,3 +2332,15 @@ fn ellipsis_after_mixed_direction_text_stays_inside_the_box() {
     let marker_end = marker.glyphs[0].1 + measure_str(&marker.face, marker.size, "\u{2026}").0;
     assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
 }
+
+#[test]
+fn ellipsis_stands_upright_in_stacked_text() {
+    for vert in [deckcraft_model::text::TextDir::Stacked, deckcraft_model::text::TextDir::StackedRtl] {
+        let (l, _, ellipsis) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| tb.body.vert = Some(vert));
+        let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+        assert!(marker.upright, "{vert:?}");
+    }
+    let (l, _, ellipsis) = overflow_box(Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+    assert!(!marker.upright);
+}
