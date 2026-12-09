@@ -2395,3 +2395,28 @@ fn ellipsis_on_a_line_of_spaces_takes_their_style() {
     let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
     assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
 }
+
+#[test]
+fn ellipsis_in_a_centred_block_stays_inside_the_box() {
+    // anchorCtr moves the line right, not the box's right edge.
+    let (p, mut sh) = setup("abc def\nnext", 1000.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(Align::Left));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.anchor_ctr, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let wide = lay(&p, &sh, 1000.0, 1000.0);
+    let line = &wide.lines[0];
+    let run = wide.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&run.face, run.size, "\u{2026}").0;
+    let w = line.extent.1 - line.extent.0 + ell_w * 1.6;
+    let l = lay(&p, &sh, w, (line.bottom - line.top) * 1.5);
+    let ellipsis = run.face.glyph_for('\u{2026}');
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == ellipsis)).unwrap();
+    let marker_end = marker.glyphs[0].1 + ell_w;
+    assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
+}
