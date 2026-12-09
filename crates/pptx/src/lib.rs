@@ -536,7 +536,7 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
                 if doc.local() != "liveFeedProps" {
                     return None;
                 }
-                if craft_drawingml::xmlx::has_rel_refs(&doc) {
+                if feed_has_rel_refs(&doc) {
                     return None;
                 }
                 Some(doc.to_xml())
@@ -547,6 +547,24 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
         xml.insert_str(close_tag, &ext);
     }
     xml.into_bytes()
+}
+
+
+/// Does this feed (or anything under it) use a relationship id in the `r:` namespace?
+/// Only `r:`-prefixed attributes are relationship references; other prefixed attributes
+/// (e.g. `v:id`) are ordinary data and must be preserved.
+fn feed_has_rel_refs(el: &craft_xml::El) -> bool {
+    if el.attrs.iter().any(|(k, v)| {
+        !v.is_empty()
+            && k.starts_with("r:")
+            && matches!(
+                k.rsplit(':').next(),
+                Some("id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href")
+            )
+    }) {
+        return true;
+    }
+    el.elements().any(feed_has_rel_refs)
 }
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
