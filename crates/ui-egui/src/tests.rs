@@ -1435,6 +1435,8 @@ fn input_target_changes_retract_a_queued_click() {
         "scroll",
         "document",
         "document return",
+        // Translated labels have other widths, so the same point can be another ribbon button (#2236 review).
+        "language",
     ] {
         let mut h = crate::test_harness::harness_with(
             Session::with_new(),
@@ -1506,6 +1508,10 @@ fn input_target_changes_retract_a_queued_click() {
                     }
                 }
                 assert_ne!(crate::ribbon::scroll_position(h.state(), &ctx), before, "the real ribbon arrow scrolls its row");
+            }
+            "language" => {
+                crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tInsert\tEinfügen\n");
+                h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
             }
             "document" | "document return" => {
                 h.state_mut().run("file.new", json!({})).unwrap();
@@ -1820,4 +1826,213 @@ fn interface_text_in_every_shipped_script_has_ink() {
         }
     }
     h.run_steps(1);
+}
+
+/// #2128: the ribbon reads the installed system clipboard, not the internal copy.
+#[test]
+fn ribbon_paste_pastes_the_system_clipboard_over_the_selection() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("From another app".into())]).unwrap(), Written::Written);
+    // The stacked split button's icon is its main action; its label below opens the menu.
+    let paste = h.get_by_role_and_label(egui::accesskit::Role::Button, "Paste").rect();
+    let at = egui::pos2(paste.center().x, paste.top() + paste.height() * 0.25);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.event(button(true));
+    h.event(button(false));
+    // The click asks the window for the clipboard; the platform answers with a Paste event.
+    h.run_steps(2);
+    h.event(egui::Event::Paste("From another app".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "From another app");
+}
+
+#[test]
+fn requested_paste_and_match_formatting_takes_no_picture_and_keeps_copied_text() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Keep me".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(
+        clipboard.offer(&[ClipItem::Html("<p><b>Plain words</b></p>".into()), ClipItem::Text("Plain words".into())]).unwrap(),
+        Written::Written
+    );
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    let body = h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap();
+    assert_eq!(body.text(), "Plain words");
+    assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold != Some(true)));
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
+    let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Plain words");
+    // No request survives the command: this independent paste, with text editing ended, is an ordinary picture paste.
+    h.state_mut().session.execute("text.exit", &json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
+}
+
+#[test]
+fn an_unanswered_text_only_request_does_not_drop_a_later_picture_and_textless_copies_delete_nothing() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    assert_eq!(clipboard.offer(&[ClipItem::Text("".into())]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Keep me".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Text("\u{2060}".into())]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Keep me");
+}
+
+/// A host with no readable system clipboard (the web app) still pastes the text last copied inside DeckCraft.
+#[test]
+fn paste_and_match_formatting_falls_back_to_the_text_copied_inside_the_app() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let _ = ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("".into())]).unwrap();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Copied");
+}
+
+/// A picture copied elsewhere after text was copied inside the app is not replaced by the stale in-app text.
+#[test]
+fn paste_and_match_formatting_ignores_the_in_app_text_when_the_clipboard_holds_a_picture() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let image = ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[image]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Replaced");
+}
+
+/// On macOS a press on the empty status bar and a drag moves the window, as the title bar does.
+#[test]
+fn a_drag_on_the_macos_status_bar_moves_the_window() {
+    // A native window can take window commands; the default test shell cannot, so it would refuse the move.
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    // The free stretch after the slide counter, before the language link and the controls.
+    let from = egui::pos2(150.0, h.get_by_label("Window status bar").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("the home window's output")
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
+    }
+    assert!(started, "the status bar starts the window drag");
+}
+
+/// Where the system or the app's own title bar moves the window (Windows, Linux), the status bar does not.
+#[test]
+fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Window status bar").is_none(), "no drag surface without the macOS frame");
+    let from = egui::pos2(150.0, h.get_by_label("Zoom").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "the status bar does not start a window drag");
+}
+
+/// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
+/// window keeps its place.
+#[test]
+fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    let from = h.get_by_label("Zoom").rect().center();
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(from + egui::vec2(30.0, 0.0)),
+        egui::Event::PointerMoved(from + egui::vec2(60.0, 0.0)),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "a drag on the zoom slider does not move the window");
+    assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
 }

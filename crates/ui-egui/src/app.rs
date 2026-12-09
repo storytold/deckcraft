@@ -16,7 +16,7 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod files;
@@ -195,6 +195,7 @@ impl SlideApp {
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
