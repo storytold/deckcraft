@@ -24,6 +24,16 @@ pub struct SlidePicture {
     /// Milliseconds spent on the most recent render; an idle pass keeps this value.
     pub last_render_ms: f64,
     source: Option<Reach>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tiled: Option<super::tiles::TiledCanvas>,
+}
+
+impl SlidePicture {
+    /// Cached whole-slide overview texture for the poster minimap, when tiled rendering is active.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn overview_view(&self) -> Option<super::tiles::OverviewView> {
+        self.tiled.as_ref()?.overview_view()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +95,14 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let doc = d.doc.clone();
     let (uid, index, target) = (d.uid, d.selection.slide, d.selection.target);
     let editing_text = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
+    #[cfg(not(target_arch = "wasm32"))]
+    let drag_ids = if target == Target::Slides
+        && d.interaction.as_ref().is_some_and(|i| matches!(i.label.as_str(), "Move" | "Duplicate" | "Size" | "Rotate" | "Rotation"))
+    {
+        d.selection.shapes.clone()
+    } else {
+        Vec::new()
+    };
     let (page, slide, master, layout) = match target {
         Target::Slides => {
             let Some(slide) = doc.slides.get(index).cloned() else { return };
@@ -126,6 +144,72 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         *source = Reach { uid, page, dimensions, slide, master, estimate, drawn };
     }
     let limit = texture_side(ui.ctx());
+    #[cfg(not(target_arch = "wasm32"))]
+    let use_tiled = !cfg!(test)
+        && anim.is_none()
+        && gifs.is_empty()
+        && (size.0 > super::tiles::TILED_THRESHOLD_PX
+            || size.1 > super::tiles::TILED_THRESHOLD_PX
+            || page_size.width * page_size.height > 1_000_000.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    if use_tiled {
+        let extent = source.estimate.union(source.drawn);
+        let tiled = picture.tiled.get_or_insert_with(super::tiles::TiledCanvas::default);
+        let prev_renders = tiled.renders;
+        tiled.prepare(super::tiles::TiledFrame {
+            ctx: ui.ctx(),
+            doc: page_doc.map(Arc::new).unwrap_or_else(|| Arc::clone(&doc)),
+            uid,
+            slide_index: index,
+            layout,
+            slide: source.slide.clone(),
+            master: source.master.clone(),
+            dimensions,
+            extent,
+            scale,
+            visible_doc: space.view.visible(),
+            editing_text,
+            drag_ids,
+            grayscale: app.ui.grayscale,
+        });
+        if tiled.renders > prev_renders {
+            picture.canvas_renders += tiled.renders - prev_renders;
+            picture.last_render_ms = tiled.last_render_ms;
+        }
+        let area = DocRect::new(extent.x0, extent.y0, extent.x1, extent.y1);
+        picture.region = Some(egui::Rect::from_points(&picture_quad(space.view, area, ppp)));
+        let notes = notes_overlay(&doc, target, index);
+        let thumbs = notes.map(|_| thumb_source::thumbnails(ui.ctx()));
+        let thumb_src = notes.map(|_| thumb_source::DeckThumbs::new(doc.clone(), app.ui.grayscale));
+        let boxes = handout_overlay(&doc, target, app.ui.handout_per_page);
+        let tiled_ref = picture.tiled.as_ref();
+        RasterDisplay::painted(
+            "Slide picture",
+            PixelSize::new(page_size.width.ceil().max(1.0) as u32, page_size.height.ceil().max(1.0) as u32),
+            AppPaint::new(|cx, view| {
+                cx.with_draw(|draw| {
+                    if let Some(tiled) = tiled_ref {
+                        tiled.paint(draw, view, ppp, scale);
+                    }
+                });
+                if let (Some((key, area)), Some(thumbs), Some(source)) = (notes, &thumbs, &thumb_src) {
+                    thumb_source::paint(cx, egui::Rect::from_points(&view.quad(area)), key, thumbs, source);
+                }
+                let style = cx.style_cx();
+                let line = style.color(style.tokens.color.overlay.line);
+                cx.with_draw(|draw| {
+                    for b in &boxes {
+                        let corners = view.quad(DocRect::new(b.x0, b.y0, b.x1, b.y1));
+                        draw.dashed(&[corners[0], corners[1], corners[2], corners[3], corners[0]], draw.dashes(), StrokeWidth::Thin, line);
+                    }
+                });
+            }),
+        )
+        .picture()
+        .extent(Extent::Region(PixelRect::new(area.x0.floor() as i32, area.y0.floor() as i32, area.x1.ceil() as i32, area.y1.ceil() as i32)))
+        .show_at(ui, space.view.rect);
+        return;
+    }
     let region_for = |reach| fit_texture(deckcraft_render::pasteboard_region(size, scale, reach, visible), visible, limit);
     let mut region = region_for(source.estimate.union(source.drawn));
     let revision_of = |region| {
@@ -185,35 +269,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         (f64::from(region.y) + f64::from(region.h)) / scale,
     );
     picture.region = Some(egui::Rect::from_points(&picture_quad(space.view, area, ppp)));
-    let notes = (target == Target::NotesMaster)
-        .then(|| {
-            let frame = doc.notes_master.as_ref()?.shapes.iter().find(|s| s.ph_type() == Some(deckcraft_model::PhType::SlideImage))?.xfrm?;
-            let slide = doc.slides.get(index.min(doc.slides.len().saturating_sub(1)))?;
-            if frame.w <= 1.0 || frame.h <= 1.0 {
-                return None;
-            }
-            let aspect = doc.slide_size.width / doc.slide_size.height.max(1.0);
-            let (w, h) = if frame.w / frame.h > aspect { (frame.h * aspect, frame.h) } else { (frame.w, frame.w / aspect) };
-            let area = DocRect::new(
-                frame.x + (frame.w - w) / 2.0,
-                frame.y + (frame.h - h) / 2.0,
-                frame.x + (frame.w + w) / 2.0,
-                frame.y + (frame.h + h) / 2.0,
-            );
-            Some((thumb_source::ThumbKey::Slide(slide.id), area))
-        })
-        .flatten();
+    let notes = notes_overlay(&doc, target, index);
     let thumbs = notes.map(|_| thumb_source::thumbnails(ui.ctx()));
     let source = notes.map(|_| thumb_source::DeckThumbs::new(doc.clone(), app.ui.grayscale));
-    let boxes = if target == Target::Handout {
-        deckcraft_engine::pdf::handout_boxes(
-            app.ui.handout_per_page,
-            (doc.notes_size.width, doc.notes_size.height),
-            doc.slide_size.width / doc.slide_size.height.max(1.0),
-        )
-    } else {
-        vec![]
-    };
+    let boxes = handout_overlay(&doc, target, app.ui.handout_per_page);
     RasterDisplay::painted(
         "Slide picture",
         PixelSize::new(page_size.width.ceil().max(1.0) as u32, page_size.height.ceil().max(1.0) as u32),
@@ -235,6 +294,39 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     .picture()
     .extent(Extent::Region(PixelRect::new(area.x0.floor() as i32, area.y0.floor() as i32, area.x1.ceil() as i32, area.y1.ceil() as i32)))
     .show_at(ui, space.view.rect);
+}
+
+fn notes_overlay(doc: &deckcraft_model::Presentation, target: Target, index: usize) -> Option<(thumb_source::ThumbKey, DocRect)> {
+    (target == Target::NotesMaster)
+        .then(|| {
+            let frame = doc.notes_master.as_ref()?.shapes.iter().find(|s| s.ph_type() == Some(deckcraft_model::PhType::SlideImage))?.xfrm?;
+            let slide = doc.slides.get(index.min(doc.slides.len().saturating_sub(1)))?;
+            if frame.w <= 1.0 || frame.h <= 1.0 {
+                return None;
+            }
+            let aspect = doc.slide_size.width / doc.slide_size.height.max(1.0);
+            let (w, h) = if frame.w / frame.h > aspect { (frame.h * aspect, frame.h) } else { (frame.w, frame.w / aspect) };
+            let area = DocRect::new(
+                frame.x + (frame.w - w) / 2.0,
+                frame.y + (frame.h - h) / 2.0,
+                frame.x + (frame.w + w) / 2.0,
+                frame.y + (frame.h + h) / 2.0,
+            );
+            Some((thumb_source::ThumbKey::Slide(slide.id), area))
+        })
+        .flatten()
+}
+
+fn handout_overlay(doc: &deckcraft_model::Presentation, target: Target, per_page: u8) -> Vec<Rect> {
+    if target == Target::Handout {
+        deckcraft_engine::pdf::handout_boxes(
+            per_page,
+            (doc.notes_size.width, doc.notes_size.height),
+            doc.slide_size.width / doc.slide_size.height.max(1.0),
+        )
+    } else {
+        vec![]
+    }
 }
 
 fn picture_quad(view: CanvasView, area: DocRect, ppp: f32) -> [egui::Pos2; 4] {

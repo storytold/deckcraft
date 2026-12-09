@@ -20,20 +20,34 @@ pub(crate) mod context_menu;
 pub(crate) mod guides;
 pub(crate) mod handles;
 mod media;
+#[cfg(not(target_arch = "wasm32"))]
+mod minimap;
 pub(crate) mod picture;
 pub(crate) mod previews;
 mod rulers;
 pub(crate) mod text_host;
+#[cfg(not(target_arch = "wasm32"))]
+mod tiles;
 pub(crate) mod tool;
 
 pub(crate) use rulers::doc_unit;
 
-fn navigation() -> NavigationOptions {
+pub(crate) fn navigation() -> NavigationOptions {
     let mut navigation = NavigationOptions::default();
+    // Two-finger touchpad swipe pans in all directions (up/down/left/right); two-finger pinch
+    // zooms smoothly around the cursor without holding Ctrl (Ctrl+wheel also zooms for mice).
     navigation.wheel = WheelScheme::Document;
     navigation.pinch_zooms = true;
+    navigation.touch_gestures = true;
     navigation.overscroll = false;
     navigation.trackpad_rotate = false;
+    navigation.flick_panning = true;
+    // Smooth eased wheel panning/zooming and inertial trackpad glide powered by the async tiled canvas.
+    if !cfg!(test) {
+        navigation.eased_wheel = true;
+        navigation.eased_wheel_zoom = true;
+        navigation.touchpad_glide = true;
+    }
     navigation
 }
 
@@ -78,6 +92,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         canvas = canvas.jumped();
     }
     let mut body_view = None;
+    let mut fit_requested = false;
     let shown = canvas.show_at(ui, room, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
         let mut ask = None;
@@ -115,8 +130,16 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
                 result
             } else {
                 let env = Env::of(ui);
-                let mut engine = tool::EngineTool::new(app, ui.ctx(), &env);
-                ToolHost::new().run(ui, &pass, &mut engine)
+                let editing_text = app.session.active().is_some_and(|st| st.selection.text.is_some());
+                if !editing_text && let Some(mut momentary) = app.momentary.take() {
+                    let mut engine = tool::EngineTool::new(app, ui.ctx(), &env);
+                    let result = ToolHost::new().momentary(&mut momentary).run(ui, &pass, &mut engine);
+                    app.momentary = Some(momentary);
+                    result
+                } else {
+                    let mut engine = tool::EngineTool::new(app, ui.ctx(), &env);
+                    ToolHost::new().run(ui, &pass, &mut engine)
+                }
             };
             ask = result.context.map(|request| request.at).or(ask);
             if let Some(next) = result.view {
@@ -133,6 +156,21 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         if let Some(next) = bars.view.value() {
             view = *next;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !cfg!(test)
+            && !empty
+            && !app.anim_preview_active()
+            && let Some(overview) = app.picture.overview_view()
+        {
+            let zoom_pct = ((zoom::device(&view, ppp) / scheme.hundred) * 100.0).round().clamp(1.0, 9999.0) as u32;
+            let (next_view, fit) = minimap::show(ui, space.view.rect, view, document, &overview, zoom_pct, crate::i18n::current());
+            if let Some(next) = next_view {
+                view = next;
+            }
+            if fit {
+                fit_requested = true;
+            }
+        }
         body_view = Some(view);
     });
     if let Some(view) = body_view.or(shown.output.view) {
@@ -140,6 +178,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     }
     if shown.output.zoomed {
         app.ui.zoom = Some((zoom::device(&app.canvas_view, ppp) / scheme.hundred) as f32);
+    }
+    if fit_requested {
+        app.ui.zoom = None;
     }
 }
 

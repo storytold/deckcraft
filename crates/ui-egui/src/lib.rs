@@ -197,6 +197,8 @@ pub struct SlideApp {
     pub(crate) icon_sheet: Option<String>,
     /// The editor canvas's authoritative view and geometry.
     pub canvas_view: craft::behavior::CanvasView,
+    /// Momentary Hand (Space) and Zoom tools for smooth canvas panning and zooming.
+    pub(crate) momentary: Option<craft::ui::canvas::Momentary>,
     /// The document picture and its rendered region.
     pub picture: canvas::picture::SlidePicture,
     /// Alignment of the next tab stop inserted with the ruler.
