@@ -1890,3 +1890,23 @@ fn an_unanswered_text_only_request_does_not_drop_a_later_picture_and_textless_co
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Keep me");
 }
+
+/// A host with no readable system clipboard (the web app) still pastes the text last copied inside DeckCraft.
+#[test]
+fn paste_and_match_formatting_falls_back_to_the_text_copied_inside_the_app() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let _ = ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("".into())]).unwrap();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Copied");
+}
