@@ -228,19 +228,29 @@ impl Session {
             if box_is_the_edge(sh) {
                 // The frame's corners in the shape's own space: the affine below places them in
                 // the slide, so the frame's position must not be in them as well.
-                let points = [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h), Point::new(0.0, 0.0)].map(|p| aff * p);
+                let points =
+                    [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h), Point::new(0.0, 0.0)].map(|p| aff * p);
                 subpaths.push(points.to_vec());
             } else {
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
                 let mut points: Vec<Point> = Vec::new();
+                let mut start: Option<Point> = None;
                 deckcraft_geom::preset_flatten(&geo.outline(), &mut |el| match el {
                     deckcraft_geom::PathEl::MoveTo(p) => {
                         if !points.is_empty() {
                             subpaths.push(std::mem::take(&mut points));
                         }
+                        start = Some(aff * p);
                         points.push(aff * p);
                     }
                     deckcraft_geom::PathEl::LineTo(p) => points.push(aff * p),
+                    // A closed path ends with `Z` without repeating its first point: restore it so
+                    // the closing side is available to the snap and contact checks.
+                    deckcraft_geom::PathEl::ClosePath => {
+                        if let Some(first) = start {
+                            points.push(first);
+                        }
+                    }
                     _ => {}
                 });
                 if !points.is_empty() {
@@ -427,5 +437,27 @@ mod tests {
         assert!(box_is_the_edge(&icon), "an icon from the gallery meets the ruler with its frame");
         let text_box = Shape { text_box: true, ..Default::default() };
         assert!(box_is_the_edge(&text_box), "a text box meets the ruler with its frame");
+    }
+
+    /// A closed freeform keeps its last-to-first side, so a ruler beside that side can snap it
+    /// even when both ends of the side are past the ruler body.
+    #[test]
+    fn a_closed_freeform_keeps_its_closing_side_in_the_ruler_outline() {
+        let mut s = crate::Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let id = deckcraft_model::ShapeId(
+            s.execute("shape.freeform", &json!({"points": [[330.0, -200.0], [400.0, -200.0], [400.0, 800.0], [330.0, 800.0]], "closed": true}))
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap() as u32,
+        );
+        let x = {
+            let st = s.doc().unwrap();
+            let sh = st.shape(id).unwrap();
+            xfrm_of(&st.doc, &st.selection, sh)
+        };
+        let outlines = s.ruler_outlines(&[(id, x)], Vec2::new(0.0, 0.0));
+        let outline = outlines.first().unwrap();
+        assert_eq!(outline.first(), outline.last(), "the closing side is part of the outline: {outline:?}");
     }
 }

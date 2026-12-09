@@ -288,17 +288,16 @@ impl Session {
             None
         } else {
             match axis {
-                // A Shift drag meets a turned edge along its own axis: projected onto the axis, the
-                // edge's normal correction would leave part of the gap, so solve for the contact
-                // the axis allows. A normal correction with no part along the axis is no snap.
-                Some(a) => crate::ruler::snap_outlines_along(&outlines, &self.view.ruler, tol * 1.5, usize::from(a)).or_else(|| {
-                    crate::ruler::snap_outlines(&outlines, &self.view.ruler, tol * 1.5)
-                        .map(|snap| along_axis(snap, axis))
-                        .filter(|snap| snap.x.abs() > 1e-6 || snap.y.abs() > 1e-6)
-                }),
+                // A Shift drag meets a turned edge along its own axis: only a correction that
+                // reaches the finite edge along that axis is a snap. A projected normal correction
+                // can stop short of the edge and still clear the guides as if contact succeeded.
+                Some(a) => crate::ruler::snap_outlines_along(&outlines, &self.view.ruler, tol * 1.5, usize::from(a)),
                 None => crate::ruler::snap_outlines(&outlines, &self.view.ruler, tol * 1.5),
             }
         };
+        // An outline that already touches the ruler keeps its contact: `snap_outlines` ignores a
+        // zero gap, so a nearby second outline could otherwise pull the first one off the edge.
+        let ruler_snap = if ruler_contact { ruler_snap.filter(|snap| snap.x.abs() <= 1e-6 && snap.y.abs() <= 1e-6) } else { ruler_snap };
         if let Some(snap) = ruler_snap {
             // A Shift drag takes the snap along its axis; an axis-aware snap already is.
             d += along_axis(snap, axis);

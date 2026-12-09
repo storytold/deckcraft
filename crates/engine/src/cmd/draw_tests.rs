@@ -403,6 +403,45 @@ fn shift_keeps_a_drag_on_its_axis_when_a_turned_ruler_snaps() {
 }
 
 #[test]
+fn a_rejected_axis_snap_does_not_become_a_partial_normal_snap() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45})).unwrap();
+    let id = rect(&mut s, [100.0, 100.0, 100.0, 100.0]);
+    let [edge, _] = crate::ruler::edges(&s.view.ruler);
+    let n = edge.normal;
+    let line = edge.from.x * n.x + edge.from.y * n.y;
+    let c0 = deckcraft_geom::Point::new(150.0, 150.0);
+    let reach = 50.0 * (n.x.abs() + n.y.abs());
+    // A 4 pt normal gap is inside the 4.5 pt normal tolerance, but closing it horizontally would
+    // take ~5.66 pt: the axis solver rejects it and no projected normal snap may take its place.
+    let dx = (line + reach + 4.0 - (c0.x * n.x + c0.y * n.y)) / n.x;
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let shift = |kind, x, y| PointerEvent { kind, x, y, mods: Mods { shift: true, ..Mods::default() }, tol: 3.0, pressure: None };
+    s.pointer(ev(PointerKind::Down, c0.x, c0.y)).unwrap();
+    s.pointer(shift(PointerKind::Drag, c0.x + dx, c0.y)).unwrap();
+    s.pointer(shift(PointerKind::Up, c0.x + dx, c0.y)).unwrap();
+    let b = box_of(&s, id);
+    assert!((b.x - (100.0 + dx)).abs() < 1e-6, "no projected normal snap: {b:?}, dx {dx}");
+    assert!((b.y - 100.0).abs() < 1e-6, "the Shift drag stayed on its axis: {b:?}");
+}
+
+#[test]
+fn a_ruler_snap_does_not_pull_an_outline_that_already_touches() {
+    let mut s = blank();
+    s.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 300.0, "angle": 0})).unwrap();
+    // After the 3 pt raw drag A touches the upper edge (274) and B is 4 pt from the lower (326).
+    let touching = rect(&mut s, [100.0, 221.0, 100.0, 50.0]);
+    let near = rect(&mut s, [300.0, 327.0, 100.0, 50.0]);
+    s.execute("edit.select", &json!({"ids": [touching, near]})).unwrap();
+    s.pointer(ev(PointerKind::Down, 150.0, 246.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 150.0, 249.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 150.0, 249.0)).unwrap();
+    let (a, b) = (box_of(&s, touching), box_of(&s, near));
+    assert!((a.y - 224.0).abs() < 1e-6, "the touching outline kept its contact: {a:?}");
+    assert!((b.y - 330.0).abs() < 1e-6, "the second outline was not snapped either: {b:?}");
+}
+
+#[test]
 fn only_left_and_right_turn_the_ruler() {
     let mut s = blank();
     s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 200, "angle": 0})).unwrap();

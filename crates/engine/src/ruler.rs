@@ -458,9 +458,13 @@ fn snap_points(points: &[Point], r: &RulerState, tol: f64) -> Option<(f64, Vec2)
 
 /// Whether any outline already lies on a ruler edge (gap ~ 0) with contact on the body.
 pub fn ruler_contact(outlines: &[Vec<Point>], r: &RulerState) -> bool {
-    if !r.visible { return false; }
+    if !r.visible {
+        return false;
+    }
     for points in outlines {
-        if points.is_empty() { continue; }
+        if points.is_empty() {
+            continue;
+        }
         for e in edges(r) {
             let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
             for p in points {
@@ -470,8 +474,16 @@ pub fn ruler_contact(outlines: &[Vec<Point>], r: &RulerState) -> bool {
             }
             let (lo, hi) = (Vec2::new(e.from.x, e.from.y).dot(e.dir), Vec2::new(e.to.x, e.to.y).dot(e.dir));
             let line = Vec2::new(e.from.x, e.from.y).dot(e.normal);
-            let contact = if (off_hi - line).abs() <= 1e-6 { off_hi } else if (off_lo - line).abs() <= 1e-6 { off_lo } else { continue; };
-            if (contact - line).abs() > 1e-6 { continue; }
+            let contact = if (off_hi - line).abs() <= 1e-6 {
+                off_hi
+            } else if (off_lo - line).abs() <= 1e-6 {
+                off_lo
+            } else {
+                continue;
+            };
+            if (contact - line).abs() > 1e-6 {
+                continue;
+            }
             if side_reaches(points, &e, contact, lo, hi, 0.0) {
                 return true;
             }
@@ -485,7 +497,13 @@ pub fn snap_rect(rect: Rect, r: &RulerState, tol: f64) -> Option<Vec2> {
     if !(rect.x0.is_finite() && rect.y0.is_finite() && rect.x1.is_finite() && rect.y1.is_finite()) {
         return None;
     }
-    let corners = [Point::new(rect.x0, rect.y0), Point::new(rect.x1, rect.y0), Point::new(rect.x1, rect.y1), Point::new(rect.x0, rect.y1), Point::new(rect.x0, rect.y0)];
+    let corners = [
+        Point::new(rect.x0, rect.y0),
+        Point::new(rect.x1, rect.y0),
+        Point::new(rect.x1, rect.y1),
+        Point::new(rect.x0, rect.y1),
+        Point::new(rect.x0, rect.y0),
+    ];
     snap_outline(&corners, r, tol)
 }
 

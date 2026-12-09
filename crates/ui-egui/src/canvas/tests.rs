@@ -774,6 +774,26 @@ fn a_wobbling_click_on_the_dial_types_the_angle() {
     assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the typed angle: {:?}", h.state().session.view.ruler);
 }
 
+/// #1964: a drag that starts on the degree dial turns the ruler, whether or not the canvas's
+/// own press winner saw the press on that raw egui widget.
+#[test]
+fn dragging_the_dial_turns_the_ruler() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(dial + vec2(60.0, 0.0)));
+    h.run_steps(3);
+    h.event(Event::PointerButton { pos: dial + vec2(60.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 45.0).abs() > 1e-6, "the dial drag turned the ruler: {after:?}");
+}
+
 /// #1964: the degree dial is a control: the keyboard opens the angle editor as a click does.
 #[test]
 fn the_dial_opens_the_angle_editor_from_the_keyboard() {
