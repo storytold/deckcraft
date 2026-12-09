@@ -133,6 +133,11 @@ pub(crate) struct BackKey {
 struct Transition {
     /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
+    /// The frame the departing slide was shown with when the transition started: it leaves with
+    /// that picture, so shapes whose entrance animations were never triggered do not flash while
+    /// the slide fades out. `None` when no picture was prepared for it (a preview, or the show's
+    /// first frames): the slide then leaves fully built.
+    old: Option<frames::FrameKey>,
     /// The time of the key press. A hidden show, which draws nothing, expires the transition
     /// from it.
     start: f64,
@@ -264,7 +269,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition { from, old: None, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
         } else {
             None
         };
@@ -491,7 +496,10 @@ impl Show {
                 // reversed Morph.
                 let reverse = back && kind != "morph";
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    // Capture the departing slide's picture before the next prepare overwrites
+                    // it: the transition must carry the slide off in the state it was shown in.
+                    let old = self.frames.shown_frame(from);
+                    Some(Transition { from, old, start: now, clock: None, primed: false, kind, option, dur, reverse })
                 } else {
                     None
                 };

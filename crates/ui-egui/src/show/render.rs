@@ -204,7 +204,17 @@ pub(super) fn part_textures(doc: &Presentation, from: Option<usize>, to: usize, 
     use deckcraft_render::SlidePart;
     let threads = render_threads();
     let tex = |i: usize, part: SlidePart| {
-        let hidden = hidden_on_entry(doc, i);
+        let media_hidden = hidden_on_entry(doc, i);
+        let slide = doc.slides.get(i).map(|s| s.shapes.iter().map(|s| s.id).collect::<Vec<_>>()).unwrap_or_default();
+        let tl = ShowState::timeline(doc, i);
+        let step = tl.steps();
+        let hidden: Vec<ShapeId> = slide
+            .into_iter()
+            .filter(|id| {
+                let state = state_for(&tl, *id, step, 0.0, &[], &[]);
+                !state.visible || state.opacity <= 0.0 || media_hidden.contains(id)
+            })
+            .collect();
         let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
         let opts =
             RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), state: Some(&state), threads, ..Default::default() };

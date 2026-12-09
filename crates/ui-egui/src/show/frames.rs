@@ -299,6 +299,14 @@ impl ShowFrames {
         self.shown
     }
 
+    /// The frame the shown slide was last prepared under, when it is slide `slide`: the picture a
+    /// departing transition carries the slide off with, so it leaves in the state it was shown in
+    /// and shapes with untriggered entrance animations do not flash.
+    pub(super) fn shown_frame(&self, slide: Option<usize>) -> Option<FrameKey> {
+        let slide = slide?;
+        self.current.as_ref().filter(|(key, _)| matches!(key, FrameKey::Frame(k) if k.slide == slide)).map(|(key, _)| key.clone())
+    }
+
     /// Media excluded from the prepared frame of `slide`, shared by painting and hit testing.
     pub(super) fn hidden(&self, slide: usize) -> Option<&[ShapeId]> {
         self.prepared.as_ref().filter(|frame| frame.key.slide == slide).map(|frame| frame.hidden.as_slice())
@@ -559,12 +567,35 @@ fn prepare_transition(
             frame.parts = std::array::from_fn(|part| (part >= 2 || tr.from.is_some()).then(|| keys[part].clone()));
         } else if let Some(from) = tr.from {
             let timeline = ShowState::timeline(doc, from);
-            let step = timeline.steps();
-            let mut key = entry_key(doc, from, size);
-            key.step = step;
-            let key = FrameKey::Frame(key);
+            // The departing slide leaves with the picture it was shown with: a slide left
+            // mid-build must not flash shapes whose entrance animations were never triggered.
+            // Without a captured picture (a preview) it leaves fully built.
+            let key = tr.old.clone().unwrap_or_else(|| {
+                let step = timeline.steps();
+                let media_hidden = hidden_on_entry(doc, from);
+                let hidden: Vec<ShapeId> = doc
+                    .slides
+                    .get(from)
+                    .map(|s| s.shapes.iter().map(|s| s.id).collect::<Vec<_>>())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| {
+                        let state = state_for(&timeline, *id, step, 0.0, &[], &[]);
+                        !state.visible || state.opacity <= 0.0 || media_hidden.contains(id)
+                    })
+                    .collect();
+                let mut key = entry_key(doc, from, size);
+                key.step = step;
+                key.hidden = hidden;
+                FrameKey::Frame(key)
+            });
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let hidden = hidden_on_entry(doc, from);
+                // The captured picture is gone: redraw the departing slide in the state it was
+                // shown in, from the captured key.
+                let (step, hidden) = match &key {
+                    FrameKey::Frame(k) => (k.step, k.hidden.clone()),
+                    _ => (timeline.steps(), hidden_on_entry(doc, from)),
+                };
                 let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &[], &[], None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
@@ -690,6 +721,132 @@ mod tests {
         let hidden = render_frame(&doc, 0, timeline, step, 0.0, size, vec![audio], &[], 0, &[], &[], None);
         assert_ne!(visible.pixels, hidden.pixels, "the fixture's audio glyph must be visible without the hidden mask");
         assert_eq!(source.image.pixels, hidden.pixels, "the fade must not reveal audio hidden on the departing slide");
+        Ok(())
+    }
+
+    /// Entrance animations triggered by a later click must not flash on the arriving slide while
+    /// the transition brings it in: it is cached in its entry state, with those shapes hidden.
+    #[test]
+    fn entrance_animations_hidden_during_transition() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{ColorRef, Fill, Line, Rgba, Shape, ShapeKind};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        // Two click groups of entrance effects on visibly filled shapes, like a real build slide:
+        // click 1 brings in shapes 10 and 17 together, click 2 brings in 16 and 18.
+        let ids = [ShapeId(10), ShapeId(17), ShapeId(16), ShapeId(18)];
+        let colors = [Rgba::rgb(0xE0, 0x20, 0x20), Rgba::rgb(0x20, 0xC0, 0x20), Rgba::rgb(0x20, 0x40, 0xE0), Rgba::rgb(0xE0, 0xC0, 0x20)];
+        session.edit(|doc, _| {
+            let slide = Arc::make_mut(&mut doc.slides[1]);
+            slide.shapes = ids
+                .iter()
+                .enumerate()
+                .map(|(k, &id)| Shape {
+                    id,
+                    xfrm: Some(Xfrm::new(60.0 + 160.0 * k as f64, 60.0 + 140.0 * k as f64, 90.0, 70.0)),
+                    kind: ShapeKind::Shape,
+                    fill: Some(Fill::solid(ColorRef::rgb(colors[k]))),
+                    line: Some(Line::none()),
+                    ..Default::default()
+                })
+                .collect();
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [10], "start": "onClick", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [17], "start": "withPrevious", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [16], "start": "onClick", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [18], "start": "withPrevious", "duration": 300}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.1, &[], egui::vec2(480.0, 270.0));
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let key = FrameKey::Frame(prepared.key.clone());
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, &key, key.revision()).ok_or("arriving pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let timeline = ShowState::timeline(&doc, 1);
+        let entry = render_frame(&doc, 1, timeline.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+        let steps = timeline.steps();
+        let built = render_frame(&doc, 1, timeline, steps, 0.0, size, vec![], &[], 0, &[], &[], None);
+        // Fixture guard: the entrance shapes must draw, so the comparison is not blank against blank.
+        assert_ne!(entry.pixels, built.pixels, "fixture: the entrance shapes must draw");
+        assert_eq!(source.image.pixels, entry.pixels, "the arriving slide must be cached in its entry state, untriggered shapes hidden");
+        Ok(())
+    }
+
+    /// A slide left mid-build must leave in the state it was shown in: the departing picture keeps
+    /// the triggered group and hides the never-triggered one, instead of flashing them fully built
+    /// for the transition's duration.
+    #[test]
+    fn departing_slide_leaves_in_its_shown_state() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{ColorRef, Fill, Line, Rgba, Shape, ShapeKind};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let ids = [ShapeId(10), ShapeId(17), ShapeId(16), ShapeId(18)];
+        let colors = [Rgba::rgb(0xE0, 0x20, 0x20), Rgba::rgb(0x20, 0xC0, 0x20), Rgba::rgb(0x20, 0x40, 0xE0), Rgba::rgb(0xE0, 0xC0, 0x20)];
+        session.edit(|doc, sel| {
+            // The animations must land on the slide the selection points at.
+            sel.slide = 0;
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes = ids
+                .iter()
+                .enumerate()
+                .map(|(k, &id)| Shape {
+                    id,
+                    xfrm: Some(Xfrm::new(60.0 + 160.0 * k as f64, 60.0 + 140.0 * k as f64, 90.0, 70.0)),
+                    kind: ShapeKind::Shape,
+                    fill: Some(Fill::solid(ColorRef::rgb(colors[k]))),
+                    line: Some(Line::none()),
+                    ..Default::default()
+                })
+                .collect();
+            Ok(())
+        })?;
+        // The fade belongs to the arriving slide 1, as a transition always does.
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [10], "start": "onClick", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [17], "start": "withPrevious", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [16], "start": "onClick", "duration": 300}))?;
+        session.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [18], "start": "withPrevious", "duration": 300}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        // Display slide 0 mid-build: the first click group has played, the second has not.
+        let play = show.state.next(&doc);
+        assert!(show.apply(play, &doc, 0.0));
+        let done = show.state.step_done(&doc);
+        assert!(show.apply(done, &doc, 0.02));
+        assert_eq!(show.state.step, 1, "fixture: the show must be mid-build");
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.05, &[], egui::vec2(480.0, 270.0));
+        // Leave through the fade, as the wheel or a slide jump does.
+        let leave = show.state.goto(&doc, 1);
+        assert!(show.apply(leave, &doc, 0.06));
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.1, &[], egui::vec2(480.0, 270.0));
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let old = prepared.old.as_ref().ok_or("fade has no departing texture")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, old, old.revision()).ok_or("departing pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let timeline = ShowState::timeline(&doc, 0);
+        let entry = render_frame(&doc, 0, timeline.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+        let mid = render_frame(&doc, 0, timeline.clone(), 1, 0.0, size, vec![], &[], 0, &[], &[], None);
+        let steps = timeline.steps();
+        let built = render_frame(&doc, 0, timeline, steps, 0.0, size, vec![], &[], 0, &[], &[], None);
+        // Fixture guards: the three states must differ, so the comparison is not blank against blank.
+        assert_ne!(entry.pixels, mid.pixels, "fixture: click group 1 must differ from the entry state");
+        assert_ne!(mid.pixels, built.pixels, "fixture: click group 2 must differ from click group 1");
+        assert_ne!(source.image.pixels, built.pixels, "the never-triggered group must not flash on the departing slide");
+        assert_eq!(source.image.pixels, mid.pixels, "the departing slide must leave in the state it was shown in");
         Ok(())
     }
 }
