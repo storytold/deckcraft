@@ -1659,7 +1659,8 @@ mod accessibility_contrast_tests {
             Ok(())
         })
         .unwrap();
-        s.execute("insert.hyperlink", &json!({"ids": [60], "url": url})).unwrap();
+        s.execute("edit.select", &json!({"ids": [60]})).unwrap();
+        s.execute("insert.hyperlink", &json!({"url": url})).unwrap();
         let before = Arc::clone(&s.doc().unwrap().doc);
         let issues = s.execute("review.accessibility", &json!({})).unwrap();
         assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
