@@ -2739,6 +2739,36 @@ fn save_refuses_to_overwrite_an_externally_changed_open_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Saving outputs must not require public read authority over the independent write root.
+#[test]
+fn repeated_saves_under_disjoint_automation_roots_preserve_external_changes() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-write-only-save-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    let input = dir.join("input");
+    let output = dir.join("output");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(&[input], &[output.clone()]).unwrap().unwrap();
+    let path = output.join("deck.deckcraft");
+    let path_text = path.to_string_lossy().to_string();
+    let mut s = session();
+    crate::file_access::confine(Some(&roots), || {
+        s.execute("file.saveAs", &json!({"path": path_text})).unwrap();
+        for _ in 0..2 {
+            s.execute("slide.new", &json!({})).unwrap();
+            s.execute("file.save", &json!({})).unwrap();
+            assert!(!s.doc().unwrap().is_dirty());
+            assert!(crate::io::read_file(&path_text).is_err(), "write authority must not grant public reads");
+        }
+        s.execute("slide.new", &json!({})).unwrap();
+        std::fs::write(&path, b"external version").unwrap();
+        let error = s.execute("file.save", &json!({})).unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert!(s.doc().unwrap().is_dirty());
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"external version");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn export_to_the_open_file_refreshes_the_save_baseline_without_clearing_edits() {
     let dir = std::env::temp_dir().join(format!("deckcraft-export-baseline-{}-{}", std::process::id(), crate::recovery::instance_id()));

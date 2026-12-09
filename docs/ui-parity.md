@@ -19,6 +19,17 @@ indent, including the first click into a content placeholder and the paragraph a
 Typing gives the marker its normal text color. These temporary markers are hidden when editing
 ends and are omitted from thumbnails, slide shows and exports.
 
+## System clipboard paste
+
+Ribbon, menu, palette and Quick Access Toolbar Paste use the shared command-board pipeline,
+including platform-delivered clipboard events. Paste and Match Formatting currently reads
+text synchronously and ignores HTML formatting and pictures; when no text is readable it can
+fall back to an older in-app copy. That fallback is not external browser clipboard support and
+can also affect an empty plain-text clipboard. Completing #2128 requires a command-specific
+asynchronous request/completion contract in craft-libs, preserving the board's ordinary Paste
+and focused-component routing. There is no app-local timed request, but that alone does not
+establish correct native Wayland/browser paste behavior.
+
 ## Shell
 
 | Element | PowerPoint for Mac | DeckCraft | Gap |
@@ -67,13 +78,16 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Options | Opens the PowerPoint Options dialog | Opens Preferences |
 
 Native Save and presentation-format export compare the destination with the opened or last-saved
-baseline. Engine path writes also compare again after writing the temporary sibling, immediately
-before rename. Desktop file-service tickets now apply the baseline comparison and refresh it after
-a successful write, including a deferred Save As to the open file while another document is active.
-**An external write after the final comparison can still be overwritten.** Neither the engine's
-`std::fs::rename` nor the current host `Files::write(path, bytes, intent)` API supports conditional
-replacement by content version. Normal in-place Save remains enabled; this data-loss race is
-unresolved and requires an approved file-service/platform design, not a claim of atomic protection.
+baseline. Engine path writes use write authority for internal comparisons without returning output
+bytes through public reads; they compare again after writing the temporary sibling, immediately before
+rename. Native UI presentation Save performs one comparison before calling the file service's
+`Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends from that check
+through replacement; the engine's window extends from its final recheck through rename.
+**An external write within either window can still be overwritten.** Maintainers must accept this
+data-loss risk or require conditional replacement before merge. Normal in-place Save remains enabled.
+Successful writes refresh a live source document's baseline. Deferred presentation exports retain
+their source path and baseline, so a separate-path copy can finish after the source closes without
+updating another document's baseline; snapshot saves still reject a closed source.
 
 ## Panes and dialogs
 

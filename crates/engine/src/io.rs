@@ -1,8 +1,9 @@
 //! Reading and writing the files a command names by path.
 //!
-//! Every such read and write goes through [`read_file`] and [`write_file`], so the automation
-//! roots ([`crate::file_access`]) are checked in one place. A command module that called
-//! `std::fs` itself would bypass them; a test in `file_access` keeps that from happening.
+//! Public byte reads and writes go through [`read_file`] and [`write_file`]; saved-file comparisons
+//! use [`file_matches_baseline`] under write authority without exposing bytes. Automation roots
+//! ([`crate::file_access`]) are checked here. A command module calling `std::fs` itself would bypass
+//! them; a test in `file_access` keeps that from happening.
 
 /// The destination behind an existing file path, recorded while the file is still open.
 pub fn resolved_path(path: &str) -> Option<String> {
@@ -31,6 +32,44 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Compare a saved baseline using write authority, without returning the destination's bytes.
+/// Public reads still require the independent automation read root.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn file_matches_baseline(path: &str, expected: u64) -> Result<bool, String> {
+    use std::hash::{Hash, Hasher};
+    use std::io::Read;
+
+    crate::file_access::check_write(path)?;
+    let err = |e: std::io::Error| format!("{path}: {e}");
+    let mut file = std::fs::File::open(path).map_err(err)?;
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() {
+        return Err(format!("{path}: not a regular file"));
+    }
+    let len = metadata.len();
+    check_read_size(path, len)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // Match the slice length prefix in `fingerprint` without allocating the file's bytes.
+    (len as usize).hash(&mut hasher);
+    let mut buffer = [0; 8192];
+    let mut read = 0;
+    loop {
+        let count = file.read(&mut buffer).map_err(err)?;
+        if count == 0 {
+            break;
+        }
+        read += count as u64;
+        check_read_size(path, read)?;
+        hasher.write(&buffer[..count]);
+    }
+    Ok(read == len && hasher.finish() == expected)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn file_matches_baseline(path: &str, _expected: u64) -> Result<bool, String> {
+    Err(format!("{path}: files are accessed through the browser on the web"))
 }
 
 /// The bytes of the file at `path`, inside the automation read root when there is one.
@@ -96,9 +135,9 @@ pub fn write_file_if_unchanged(path: &str, bytes: &[u8], expected: Option<u64>) 
     if let Some(expected) = expected
         && written.is_ok()
     {
-        match read_file(path) {
-            Ok(current) if fingerprint(&current) == expected => {}
-            Ok(_) => {
+        match file_matches_baseline(path, expected) {
+            Ok(true) => {}
+            Ok(false) => {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(format!("{path}: file changed on disk since it was opened or saved; use Save As to keep both versions"));
             }
@@ -223,5 +262,23 @@ mod tests {
         assert!(res.unwrap_err().contains("outside the write root"));
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "only the root is there");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Streaming comparisons must agree with opened-byte baselines across buffer boundaries.
+    #[test]
+    fn baseline_comparison_handles_empty_files_and_buffer_boundaries() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-baseline-chunks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for len in [0, 8192, 8193] {
+            let path = dir.join(format!("{len}.deckcraft"));
+            let path = path.to_str().unwrap();
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            std::fs::write(path, &bytes).unwrap();
+            assert!(file_matches_baseline(path, fingerprint(&bytes)).unwrap());
+            let mut changed = bytes;
+            changed.push(1);
+            assert!(!file_matches_baseline(path, fingerprint(&changed)).unwrap());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

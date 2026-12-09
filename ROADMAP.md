@@ -162,13 +162,27 @@ Every command is reachable from `deckcraft-cli` (`run`, `describe`, `commands`, 
 window, `render`, `convert`), from MCP (`deckcraft-cli mcp`, optionally `--connect PORT`), and from the
 app's JSON control channel (`deckcraft --control PORT`).
 
+## Pending clipboard integration
+
+Menu Paste uses the current shared command-board pipeline. Paste and Match Formatting
+(#2128, PR #2139) still needs a command-specific asynchronous clipboard contract in
+craft-libs before its browser/system-clipboard behavior can be considered complete.
+The current synchronous fallback cannot distinguish an unreadable host from an empty
+plain-text clipboard; in the latter case it can reuse stale in-app text. An in-memory
+clipboard test is not browser transport evidence. The app must preserve the shared
+board's ordinary pending Paste and focused-component routing while this is addressed.
+Native request provenance also awaits adoption of merged storytold/egui#74; no
+unmerged dependency revision is pinned here.
+
 ## Progress log
 
 | Date | What landed |
 |---|---|
 | 2026-12-09 | Save conflict checks follow current main's native file-service tickets, including deferred Save As to the open path and baseline refresh after successful writes. Native loads through the host transport retain the resolved destination. Normal Save remains available; atomic content-conditional replacement is still unsupported by the current file-service API and remains a merge blocker (#2233). |
+| 2026-12-09 | Save baseline comparisons respect independent automation write roots without exposing output bytes through public reads. Deferred presentation exports retain their source identity and can finish at a separate destination after the source closes; snapshot saves still require the original document. Native UI Save has one pre-write comparison, not an atomic commit check (#2233). |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
-| 2026-11-30 | Save retains ordinary in-place replacement and both fingerprint checks (#2233). A write from another process after the final comparison but before rename can still be overwritten: the check is not atomic conditional replacement. This documented data-loss race remains open for explicit maintainer acceptance; the second check only narrows the window. No behavior change. |
+| 2026-11-30 | Normal in-place Save remains enabled (#2233). Native UI presentation Save checks its baseline once before calling the file service's write API, which takes no baseline; its data-loss race extends from that check through replacement. Engine path writes separately recheck after writing the temporary sibling, but can still overwrite an external edit after that recheck. Maintainers must accept these residual risks or require conditional replacement before merge. |
+| 2026-11-30 | Hyperlink contrast recovery rejects nonopaque automatic theme ink, including transparent text/background fallback slots; opaque highlights remain the contrast background, translucent highlights retain the theme hyperlink colour, and explicit run colours are preserved (#2345). |
 | 2026-11-22 | Save detects when another program changed the open file and refuses to overwrite it; Save As keeps the edited DeckCraft version separately (#2233) |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
@@ -372,7 +386,8 @@ app's JSON control channel (`deckcraft --control PORT`).
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
-| 2026-11-30 | trivial | Document the unresolved Save comparison/rename race and retain normal Save; explicit maintainer acceptance remains required (#2233). No behavior change. |
+| 2026-11-30 | trivial | Document the unresolved Save comparison/replacement races separately for native UI and engine paths; explicit maintainer acceptance remains required (#2233). |
+| 2026-11-30 | trivial | Progress log: opaque automatic hyperlink ink (#2345); scores unchanged |
 | 2026-11-20 | trivial | Progress log: WMF scale and offset mapping records (#2069); scores unchanged |
 | 2026-11-16 | trivial | Progress log: export all slides as PNG or JPEG from the File tab (#2019); scores unchanged |
 | 2026-11-15 | trivial | Progress log: animated GIFs keep every frame (#873); parity scores unchanged |

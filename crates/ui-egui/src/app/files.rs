@@ -40,10 +40,19 @@ pub(crate) enum FileOperation {
 #[derive(Clone)]
 pub(crate) struct SaveTransfer {
     snapshot: Option<Arc<Presentation>>,
+    export_source: Option<ExportSource>,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
+}
+
+/// The source identity of an exported copy, retained even after its document closes.
+#[derive(Clone)]
+struct ExportSource {
+    path: Option<String>,
+    resolved_path: Option<String>,
+    fingerprint: Option<u64>,
 }
 
 struct SaveBatch {
@@ -854,8 +863,14 @@ impl SlideApp {
             && let Some(path) = own.as_ref()
         {
             let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
-            let transfer =
-                SaveTransfer { snapshot: Some(snapshot), files: vec![(name, bytes)], write_on_answer: true, save_as: false, batch: batch.clone() };
+            let transfer = SaveTransfer {
+                snapshot: Some(snapshot),
+                export_source: None,
+                files: vec![(name, bytes)],
+                write_on_answer: true,
+                save_as: false,
+                batch: batch.clone(),
+            };
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
             return batch.borrow().outcome.clone();
         }
@@ -903,6 +918,15 @@ impl SlideApp {
             return self.file_failure("There are no slides to export".into());
         }
         let browser = self.host.files().browser_saves();
+        let export_source = if snapshot.is_none() && !browser {
+            self.session.documents().iter().find(|d| d.uid == uid).map(|d| ExportSource {
+                path: d.path.clone(),
+                resolved_path: d.file_resolved_path.clone(),
+                fingerprint: d.file_fingerprint,
+            })
+        } else {
+            None
+        };
         let batch = Rc::new(RefCell::new(SaveBatch {
             uid,
             remaining: if browser { files.len() } else { 1 },
@@ -924,6 +948,7 @@ impl SlideApp {
                     target,
                     operation: FileOperation::Save(SaveTransfer {
                         snapshot: snapshot.clone(),
+                        export_source: None,
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
                         save_as,
@@ -937,7 +962,7 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { snapshot, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { snapshot, export_source, files, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -1044,14 +1069,26 @@ impl SlideApp {
                 transfer.snapshot.is_some() || matches!(format_for_path(name), "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf");
             let uid = transfer.batch.borrow().uid;
             let same_open_file = if protects_presentation {
-                let st = self.session.documents().iter().find(|d| d.uid == uid).ok_or("the presentation is closed")?;
-                check_save_destination_with(st, &out.to_string_lossy(), |path| self.host.files().read(Path::new(path)).map_err(|e| e.to_string()))
-                    .map_err(|e| e.to_string())?
+                let (open_path, resolved_path, fingerprint) = if transfer.snapshot.is_some() {
+                    let st = self.session.documents().iter().find(|d| d.uid == uid).ok_or("the presentation is closed")?;
+                    (st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)
+                } else {
+                    let source = transfer.export_source.as_ref().ok_or("the export has no source baseline")?;
+                    (source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)
+                };
+                check_save_destination_with(open_path, resolved_path, fingerprint, &out.to_string_lossy(), |path, expected| {
+                    self.host
+                        .files()
+                        .read(Path::new(path))
+                        .map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(|e| e.to_string())?
             } else {
                 false
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
-            if transfer.snapshot.is_some() || same_open_file {
+            if transfer.snapshot.is_some() || (same_open_file && self.session.documents().iter().any(|d| d.uid == uid)) {
                 record_file_baseline(&mut self.session, uid, &out.to_string_lossy(), bytes).map_err(|e| e.to_string())?;
             }
         }

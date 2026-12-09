@@ -598,19 +598,23 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     crate::io::write_file(path, bytes).map_err(EngineError::Other)
 }
 
-/// Check a presentation destination through the installed transport before writing.
+/// Check a presentation destination against its saved identity through the installed transport.
 /// This detects existing changes, not writes racing the later replacement.
-pub fn check_save_destination_with<R>(st: &crate::DocState, path: &str, read: R) -> Result<bool>
+pub fn check_save_destination_with<R>(
+    open_path: Option<&str>,
+    opened_resolved: Option<&str>,
+    expected: Option<u64>,
+    path: &str,
+    matches: R,
+) -> Result<bool>
 where
-    R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
+    R: FnOnce(&str, u64) -> std::result::Result<bool, String>,
 {
-    let same = st.path.as_deref().is_some_and(|open_path| crate::io::same_file_path(open_path, st.file_resolved_path.as_deref(), path));
+    let same = open_path.is_some_and(|open_path| crate::io::same_file_path(open_path, opened_resolved, path));
     if same {
-        let expected = st
-            .file_fingerprint
+        let expected = expected
             .ok_or_else(|| EngineError::Other(format!("{path}: the opened file has no saved baseline; use Save As to keep both versions")))?;
-        let current = read(path).map_err(EngineError::Other)?;
-        if crate::io::fingerprint(&current) != expected {
+        if !matches(path, expected).map_err(EngineError::Other)? {
             return Err(EngineError::Other(format!("{path}: file changed on disk since it was opened or saved; use Save As to keep both versions")));
         }
     }
@@ -627,7 +631,14 @@ pub fn record_file_baseline(s: &mut Session, uid: u64, path: &str, bytes: &[u8])
 
 /// Export changes the file baseline, but does not mark the document itself saved.
 fn write_checked(s: &mut Session, path: &str, bytes: &[u8]) -> Result<()> {
-    let same_open_file = check_save_destination_with(s.doc()?, path, crate::io::read_file)?;
+    let st = s.doc()?;
+    let same_open_file = check_save_destination_with(
+        st.path.as_deref(),
+        st.file_resolved_path.as_deref(),
+        st.file_fingerprint,
+        path,
+        crate::io::file_matches_baseline,
+    )?;
     let expected = same_open_file.then(|| s.active().and_then(|st| st.file_fingerprint)).flatten();
     crate::io::write_file_if_unchanged(path, bytes, expected).map_err(EngineError::Other)?;
     if same_open_file {
