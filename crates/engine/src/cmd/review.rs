@@ -374,6 +374,44 @@ fn alt_is_file_name(doc: &deckcraft_model::Presentation, sh: &deckcraft_model::S
     is_file_name(&sh.descr, file) || (matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) && is_media_file_name(&sh.descr, file))
 }
 
+fn raw_web_url(label: &str) -> bool {
+    let Some((scheme, rest)) = label.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && rest.split(['/', '?', '#']).next().is_some_and(|host| !host.is_empty())
+        && !rest.contains(char::is_whitespace)
+}
+
+fn non_descriptive_link(label: &str) -> bool {
+    let label = label.trim();
+    ["here", "click here", "link", "more", "read more"].iter().any(|phrase| label.eq_ignore_ascii_case(phrase)) || raw_web_url(label)
+}
+
+fn non_descriptive_link_count(text: &deckcraft_model::TextBody) -> usize {
+    let mut count = 0;
+    let mut label = String::new();
+    for paragraph in &text.paragraphs {
+        let mut link = None;
+        for run in &paragraph.runs {
+            let content = run.content();
+            if content.is_empty() {
+                continue;
+            }
+            // A formatting change alone does not end the link.
+            if link != run.props.link.as_ref() {
+                count += usize::from(non_descriptive_link(&label));
+                label.clear();
+                link = run.props.link.as_ref();
+            }
+            if link.is_some() {
+                label.push_str(content);
+            }
+        }
+        count += usize::from(non_descriptive_link(&label));
+        label.clear();
+    }
+    count
+}
+
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut out = vec![];
@@ -382,6 +420,19 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
             out.push(json!({"slide": i, "issue": "Missing slide title"}));
         }
         deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+            let mut links = sh.text.as_ref().map_or(0, non_descriptive_link_count);
+            if let deckcraft_model::ShapeKind::Table(table) = &sh.kind {
+                links += table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .filter(|cell| !cell.is_covered())
+                    .map(|cell| non_descriptive_link_count(&cell.text))
+                    .sum::<usize>();
+            }
+            for _ in 0..links {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Link text is not descriptive"}));
+            }
             let needs_alt = matches!(
                 sh.kind,
                 deckcraft_model::ShapeKind::Picture { .. }
@@ -1456,5 +1507,72 @@ mod accessibility_contrast_tests {
             "the alt text survives the round trip: {slide}"
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "the spaced media name is still reported after the round trip");
+    }
+
+    #[test]
+    fn accessibility_checks_the_complete_visible_label_of_each_text_link() {
+        use deckcraft_model::Table;
+        use deckcraft_model::text::{Action, Hyperlink};
+
+        let props = RunProps {
+            link: Some(Hyperlink {
+                action: Action::Url { url: "https://example.org/syllabus".into() },
+                tooltip: String::new(),
+                highlight_click: false,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            }),
+            ..Default::default()
+        };
+        let linked = |label| Run::with(label, props.clone());
+        let bold = |label| Run::with(label, RunProps { bold: Some(true), ..props.clone() });
+        let mut other = linked("Read more");
+        other.props.link.as_mut().unwrap().action = Action::Url { url: "https://example.org/reading".into() };
+        let cases = [
+            (vec![linked(" HERE ")], 1),
+            (vec![bold("ClIcK "), linked("HeRe")], 1),
+            (vec![linked("link")], 1),
+            (vec![linked("More")], 1),
+            (vec![linked("read more")], 1),
+            (vec![linked("HTTPS://"), bold("example.org/reading?term=2026")], 1),
+            (vec![bold("click here"), Run::new(""), linked(" for the syllabus")], 0),
+            (vec![Run::new("here"), Run::new("https://example.org/")], 0),
+            (vec![linked("https://example.org/"), bold(" is the course website")], 0),
+            (vec![linked("Here"), other], 2),
+            (vec![linked("Link"), Run::new(" / "), bold("More")], 2),
+        ];
+        let mut s = Session::with_new();
+        let mut expected = Vec::new();
+        s.edit(|doc, _| {
+            let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+            let mut add_case = |id, kind, text, count| {
+                let name = format!("Link {id}");
+                for _ in 0..count {
+                    expected.push(json!({"slide": 0, "shape": id, "name": name, "issue": "Link text is not descriptive"}));
+                }
+                sl.shapes.push(Shape { id: ShapeId(id), name, kind, text, ..Default::default() });
+            };
+            for (index, (runs, count)) in cases.into_iter().enumerate() {
+                let text = TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() };
+                add_case(index as u32 + 10, ShapeKind::Shape, Some(text), count);
+            }
+            let mut table = Table::new(1, 2, 80.0, 20.0);
+            let cells = &mut table.rows[0].cells;
+            cells[0].grid_span = 2;
+            cells[1].h_merge = true;
+            for cell in cells {
+                cell.text.paragraphs = vec![Paragraph { runs: vec![linked("Here")], ..Default::default() }];
+            }
+            add_case(30, ShapeKind::Table(table), None, 1);
+            Ok(())
+        })
+        .unwrap();
+
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let actual: Vec<_> = issues.as_array().unwrap().iter().filter(|issue| issue["issue"] == "Link text is not descriptive").cloned().collect();
+        assert_eq!(actual, expected);
     }
 }
