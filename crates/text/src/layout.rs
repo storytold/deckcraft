@@ -385,7 +385,7 @@ fn line_extent(p: &ParaShaped, rl: &RawLine) -> (f64, f64, f64) {
         let brk = p.cells.get(rl.end).filter(|c| c.ch == '\u{b}').and_then(|c| p.styles.get(c.style));
         let (face, sz) = match brk {
             Some(st) => (&st.face, st.size),
-            None if rl.end >= p.cells.len() => (&p.end_face, p.end_size),
+            None if rl.end >= p.cells.len() => (&p.end_style.face, p.end_style.size),
             // Anything else empty (a line of tabs alone) keeps the old measure.
             None => (&p.lead_face, p.lead_size),
         };
@@ -657,9 +657,7 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, ox:
     let line = &pl.info;
     let (col_x, col_w) = (ox + g.col_x(line.column), g.col_w);
     let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
-    let Some(st) = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()) else {
-        return emit_line_runs(out, p, line, &pl.place);
-    };
+    let st = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()).unwrap_or(&p.end_style);
     let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
     let base_y = line.baseline - st.baseline * st.size;
     let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");

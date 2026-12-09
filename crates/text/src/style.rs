@@ -101,8 +101,7 @@ pub(crate) struct ParaShaped {
     pub(crate) lead_size: f64,
     pub(crate) lead_face: Arc<FontFace>,
     /// Size of the paragraph mark (`a:endParaRPr`): what an empty last line is sized by.
-    pub(crate) end_size: f64,
-    pub(crate) end_face: Arc<FontFace>,
+    pub(crate) end_style: Style,
     pub(crate) bullet: Option<(String, Style)>,
     #[allow(dead_code)]
     pub(crate) level: u8,
