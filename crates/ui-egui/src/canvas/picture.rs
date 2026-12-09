@@ -142,6 +142,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             let t0 = craft::platform::clock::monotonic_ms();
             let state_of = |id: ShapeId| anim.map(|(tl, time)| crate::preview::shape_state_at(tl, id, time)).unwrap_or_default();
             let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = if anim.is_some() { Some(&state_of) } else { None };
+            let translate_prompt = |s: &str| crate::i18n::t(s).to_string();
             let render = |region: Region| {
                 let opts = RenderOpts {
                     scale,
@@ -152,6 +153,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     size: Some(region.size()),
                     state,
                     editing_text,
+                    prompt_translate: Some(&translate_prompt),
                     ..Default::default()
                 };
                 match layout {

@@ -30,11 +30,17 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         }
         Button::command("view.reading").icon(Icon::ViewReading.id()).arrangement(Arrangement::Stacked).show(ui);
     });
-    row.group(RibbonGroup::new("masters", "Master Views", Icon::SlideMaster.id().into()), |ui| {
-        for (icon, id) in
-            [(Icon::SlideMaster, "view.slideMaster"), (Icon::HandoutMaster, "view.handoutMaster"), (Icon::NotesMaster, "view.notesMaster")]
-        {
-            ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true}))).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
+    row.group(RibbonGroup::new("masters", tl!("Master Views"), Icon::SlideMaster.id().into()), |ui| {
+        for (icon, id, label) in [
+            (Icon::SlideMaster, "view.slideMaster", "Slide\nMaster"),
+            (Icon::HandoutMaster, "view.handoutMaster", "Handout\nMaster"),
+            (Icon::NotesMaster, "view.notesMaster", "Notes\nMaster"),
+        ] {
+            ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true})))
+                .label(tl!(label))
+                .icon(icon.id())
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
         }
     });
     row.group(RibbonGroup::new("show", "Show", Icon::Gridlines.id().into()), |ui| {
@@ -98,7 +104,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 /// Chooses slide or section destinations for an inserted zoom.
 pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
-    let entries = [Entry::new(0u8, "Slide Zoom"), Entry::new(1, "Section Zoom"), Entry::new(2, "Summary Zoom")];
+    let entries = [Entry::new(0u8, tl!("Slide Zoom")), Entry::new(1, tl!("Section Zoom")), Entry::new(2, tl!("Summary Zoom"))];
     let previous = app.insert_zoom.kind;
     Segmented::new("Zoom kind", Bind::bound(&mut app.insert_zoom.kind), &entries).show(ui);
     if previous != app.insert_zoom.kind {
@@ -111,7 +117,12 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         doc.slides.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.title().lines().next().unwrap_or("").trim())).collect()
     };
     if items.is_empty() {
-        Text::new(if app.insert_zoom.kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." }).show(ui);
+        Text::new(if app.insert_zoom.kind == 1 {
+            tl!("The presentation has no sections. Add one with Home › Section.")
+        } else {
+            tl!("No slides.")
+        })
+        .show(ui);
     }
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         Stack::new().show(ui, |ui, _| {

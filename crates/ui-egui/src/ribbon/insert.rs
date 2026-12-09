@@ -115,7 +115,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let entries: Vec<_> = chart_menu_types()
             .into_iter()
             .map(|kind| match kind {
-                Some(kind) => Entry::new(format!("{kind:?}"), kind.label()),
+                Some(kind) => Entry::new(format!("{kind:?}"), tl!(kind.label())),
                 None => Entry::separator(),
             })
             .collect();
