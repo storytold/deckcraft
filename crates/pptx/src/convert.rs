@@ -1280,7 +1280,11 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
 }
 
 fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
+    // PLAN: plan error: the sheet assigns these Chart fields here, but their P3(unowned) marker forbids replacing their initializer.
     let mut out = cd_chart::Chart {
+        // P3(unowned): earlier framework Chart fields (no contract id)
+        category_format: Default::default(),
+        date_1904: Default::default(),
         kind: chart_type_to(c.kind),
         title: c.title.clone(),
         categories: c.categories.clone(),
@@ -1337,6 +1341,8 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         && let Some(raw) = &c.raw
         && let Some(parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
     {
+        out.category_format = parsed.category_format;
+        out.date_1904 = parsed.date_1904;
         out.data_table = parsed.data_table;
         out.first_slice_angle = parsed.first_slice_angle;
         out.pivot_source = parsed.pivot_source;
@@ -2161,6 +2167,8 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
         media: p.media.iter().map(media_item_to).collect(),
         first_slide_number: p.first_slide_number,
         next_id: p.next_id,
+        // The model keeps no subset choice: a save writes whole embedded faces, as before craft-pptx read the flag.
+        save_subset_fonts: false,
         embedded_fonts: p
             .embedded_fonts
             .iter()

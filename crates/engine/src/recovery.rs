@@ -139,7 +139,13 @@ pub fn discard(dir: &Path, uid: u64) {
 /// Write entries for the unsaved presentations (and drop those of saved ones). Returns how many
 /// were written.
 pub fn save(s: &Session, dir: &Path) -> Result<usize> {
-    std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    // On Unix every folder made here is owner-only (`0o700`), like the entries in it: with the
+    // default mode other accounts could list them. A folder that already exists keeps its mode.
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     claim_dir(dir);
     let mut n = 0;
     for d in s.documents() {
@@ -415,6 +421,29 @@ mod tests {
         let v = s.execute("file.recovery.list", &json!({})).unwrap();
         assert_eq!(v.as_array().map(Vec::len), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On Unix the recovery folder is owner-only like its entries, and a folder that already
+    /// exists keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn the_recovery_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let base = temp("recovery-modes");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let new = base.join("recovery");
+        save(&s, &new).unwrap();
+        assert_eq!(mode(&new) & 0o077, 0, "the new recovery folder has group or other bits");
+        let picked = base.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        std::fs::set_permissions(&picked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = mode(&picked);
+        save(&s, &picked).unwrap();
+        assert_eq!(mode(&picked), before, "an existing folder keeps its mode");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A FIFO where an entry or its metadata belongs is skipped rather than read (that blocked
