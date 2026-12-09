@@ -6,7 +6,7 @@ use super::{
     render_slide, trim_ends,
 };
 use deckcraft_color::Rgba;
-use deckcraft_model::style::ColorRef;
+use deckcraft_model::style::{ColorRef, GradientFlip};
 use deckcraft_model::{CustomPath, Geom, Presentation, Shape, ShapeId, Xfrm};
 use kurbo::Shape as _;
 
@@ -340,6 +340,38 @@ fn children_filled_with_the_group_fill_show_one_fill_across_the_group() {
 }
 
 #[test]
+fn a_stretched_picture_on_a_group_spans_the_group_not_each_member() {
+    use deckcraft_model::style::{PictureFill, PictureMode};
+    // Regression coverage for #1798: a picture fill set on the group itself is resolved once
+    // against the group's bounds, and members filled with grpFill show their slice of that one
+    // image — not a copy of the whole picture in each member.
+    let mut p = Presentation::default();
+    let media = p.add_media("t.png", "image/png", half_red_half_blue()).expect("media");
+    let member = |id: u32, x: f64| Shape {
+        id: ShapeId(id),
+        xfrm: Some(Xfrm::new(x, 0.0, 120.0, 60.0)),
+        fill: Some(Fill::Group),
+        line: no_line(),
+        ..Default::default()
+    };
+    let g = Shape {
+        id: ShapeId(31),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 240.0, 60.0)),
+        fill: Some(Fill::Picture(PictureFill { media, mode: PictureMode::Stretch { fill_rect: [0.0; 4] }, ..Default::default() })),
+        kind: ShapeKind::Group { children: vec![member(32, 0.0), member(33, 120.0)], child: Xfrm::new(0.0, 0.0, 240.0, 60.0) },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![g];
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let blue = Rgba::rgb(0, 0, 255);
+    // The samples sit where the two readings disagree: had each member stretched its own
+    // copy, the left member would turn blue at x=160 and the right member would start red
+    // until x=280; under one mapping across the group, the turn is at the group's middle.
+    assert!(close(img.pixel(190, 130), RED, 30), "the left member is still in the picture's left half: {:?}", img.pixel(190, 130));
+    assert!(close(img.pixel(250, 130), blue, 30), "the right member is already in the picture's right half: {:?}", img.pixel(250, 130));
+}
+
+#[test]
 fn open_freeforms_take_arrowheads_even_when_filled() {
     // An open custom path with a fill and a tail arrow: PowerPoint draws the arrow.
     let end = deckcraft_model::style::LineEnd { kind: "triangle".into(), w: "med".into(), len: "med".into() };
@@ -395,6 +427,92 @@ fn a_linear_gradient_spans_its_tile_rect() {
     let img = render(vec![sh]);
     assert!(img.pixel(102, 150)[0] > 240);
     assert!(img.pixel(305, 150)[0] < 15 && img.pixel(495, 150)[0] < 15, "{:?}", img.pixel(305, 150));
+}
+
+#[test]
+fn a_rectangular_gradient_spans_its_tile_rect() {
+    let mut sh = radial([0.5; 4]);
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.5; 4] };
+        g.tile = [0.25, 0.0, 0.25, 0.0];
+    }
+    let img = render(vec![sh]);
+    assert!(img.pixel(300, 200)[0] > 240, "center {:?}", img.pixel(300, 200));
+    assert!(img.pixel(395, 200)[0] < 80, "tile edge {:?}", img.pixel(395, 200));
+    assert!(img.pixel(450, 200)[0] > 80, "next tile {:?}", img.pixel(450, 200));
+}
+
+#[test]
+fn a_shape_gradient_spans_its_tile_rect() {
+    let mut sh = radial([0.5; 4]);
+    sh.geom = Geom::Preset { name: "ellipse".into(), adj: vec![] };
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.shape = deckcraft_model::style::GradientShape::Path { path: "shape".into(), focus: [0.5; 4] };
+        g.tile = [0.25, 0.0, 0.25, 0.0];
+    }
+    let img = render(vec![sh]);
+    assert!(img.pixel(300, 200)[0] > 240, "center {:?}", img.pixel(300, 200));
+    assert!(img.pixel(395, 200)[0] < 80, "tile edge {:?}", img.pixel(395, 200));
+    assert!(img.pixel(450, 200)[0] > 80, "next tile {:?}", img.pixel(450, 200));
+}
+
+#[test]
+fn a_rectangular_gradient_reflects_alternate_tiles() {
+    let mut sh = radial([0.5; 4]);
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.25, 0.5, 0.75, 0.5] };
+        g.tile = [0.25, 0.0, 0.25, 0.0];
+    }
+    let repeated = render(vec![sh.clone()]).pixel(450, 200)[0];
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.flip = Some(GradientFlip::X);
+    }
+    let reflected = render(vec![sh]).pixel(450, 200)[0];
+    assert!(repeated > reflected + 60, "repeat {repeated}, reflected {reflected}");
+}
+
+#[test]
+fn small_rectangular_gradient_tiles_remain_distinct_in_a_large_shape() {
+    let mut sh = radial([0.5; 4]);
+    sh.xfrm = Some(Xfrm::new(100.0, 100.0, 4000.0, 200.0));
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.5; 4] };
+        g.tile = [0.4995, 0.0, 0.4995, 0.0];
+    }
+    let img = render(vec![sh]);
+    let edge = img.pixel(150, 200)[0];
+    let center = img.pixel(152, 200)[0];
+    assert!(i32::from(center) > i32::from(edge) + 100, "edge {edge}, center {center}");
+}
+
+#[test]
+fn narrow_rectangular_gradient_tiles_keep_their_horizontal_ramp() {
+    let mut sh = radial([0.5; 4]);
+    sh.xfrm = Some(Xfrm::new(100.0, 100.0, 400.0, 4000.0));
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.5, 0.025, 0.5, 0.975] };
+        g.tile = [0.495, 0.0, 0.495, 0.0];
+    }
+    let img = render(vec![sh]);
+    let edge = img.pixel(150, 200)[0];
+    let center = img.pixel(152, 200)[0];
+    assert!(i32::from(center) > i32::from(edge) + 100, "edge {edge}, center {center}");
+}
+
+#[test]
+fn a_scaled_group_keeps_detail_across_a_narrow_gradient_tile() {
+    let img = in_a_scaled_group(8.0, 0.125, Presentation::default(), |w, h| {
+        let mut sh = radial([0.5, 0.025, 0.5, 0.975]);
+        sh.xfrm = Some(Xfrm::new(0.0, 0.0, w, h));
+        if let Some(Fill::Gradient(g)) = &mut sh.fill {
+            g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.5, 0.025, 0.5, 0.975] };
+            g.tile = [0.491_666_666_666_666_64, 0.0, 0.491_666_666_666_666_64, 0.0];
+        }
+        sh
+    });
+    let edge = img.pixel(110, 130)[0];
+    let center = img.pixel(112, 130)[0];
+    assert!(i32::from(center) > i32::from(edge) + 60, "edge {edge}, center {center}");
 }
 
 #[test]
