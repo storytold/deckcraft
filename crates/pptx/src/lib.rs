@@ -488,14 +488,11 @@ const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
 const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
 
 fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
-    for s in shapes {
+    assign_spids(shapes, |spid, s| {
         if let Some(c) = s.cameo.clone() {
-            out.push((s.id.0, c));
+            out.push((spid, c));
         }
-        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-            collect_cameos(children, out);
-        }
-    }
+    });
 }
 
 fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcraft_model::Cameo) -> bool {
@@ -531,64 +528,41 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
         if xml[at..close].contains("liveFeedProps") {
             continue;
         }
-        // A raw feed is only safe to splice when it carries its own namespace declaration and no
-        // relationship references or ext markup that would dangle or close the wrapping a:ext.
         let feed = cameo
             .raw
             .as_deref()
-            .filter(|raw| {
-                raw.contains("xmlns:alf=")
-                    && !raw.contains("r:id")
-                    && !raw.contains("r:embed")
-                    && !raw.contains("a:ext")
-                    && raw.starts_with("<alf:liveFeedProps")
+            .and_then(|raw| {
+                let doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+                if doc.local() != "liveFeedProps" {
+                    return None;
+                }
+                Some(doc.to_xml())
             })
-            .map(str::to_owned)
             .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
         let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
-        xml.insert_str(close, &ext);
+        let close_tag = xml[open..].find("</p:cNvPicPr>").map(|o| open + o).unwrap_or(close);
+        xml.insert_str(close_tag, &ext);
     }
     xml.into_bytes()
 }
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
-    let xml = String::from_utf8_lossy(bytes);
-    let mut rest = xml.as_ref();
-    while let Some(start) = rest.find("<p:pic>") {
-        let block_start = start + "<p:pic>".len();
-        let Some(end) = rest[block_start..].find("</p:pic>") else { break };
-        let block = &rest[block_start..block_start + end];
-        let Some(id_at) = block.find("<p:cNvPr id=\"") else {
-            rest = &rest[block_start + end + "</p:pic>".len()..];
+    let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
+    for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
+        let id = pic
+            .child(craft_xml::Local("nvPicPr"))
+            .and_then(|n| n.child(craft_xml::Local("cNvPr")))
+            .and_then(|c| c.attr_u32("id"));
+        let Some(id) = id else { continue };
+        let feed_el = pic.find_all(craft_xml::Local("liveFeedProps")).next();
+        let Some(feed_el) = feed_el else { continue };
+        let raw = feed_el.to_xml();
+        if raw.is_empty() {
             continue;
-        };
-        let digits = &block[id_at + "<p:cNvPr id=\"".len()..];
-        let Some(quote) = digits.find('"') else {
-            rest = &rest[block_start + end + "</p:pic>".len()..];
-            continue;
-        };
-        let Ok(id) = digits[..quote].parse::<u32>() else {
-            rest = &rest[block_start + end + "</p:pic>".len()..];
-            continue;
-        };
-        if let Some(feed_at) = block.find("<alf:liveFeedProps") {
-            let feed = &block[feed_at..];
-            let raw = if let Some(close) = feed.find("</alf:liveFeedProps>") {
-                feed[..close + "</alf:liveFeedProps>".len()].to_string()
-            } else if let Some(end) = feed.find('>') {
-                // A nested self-closing element (`<alf:Blur/>`) must not be mistaken for the
-                // self-closing root: only accept `/>` that ends the opening tag itself.
-                if feed[..=end].ends_with("/>") { feed[..end + 1].to_string() } else { String::new() }
-            } else {
-                String::new()
-            };
-            if !raw.is_empty() {
-                let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
-                set_cameo_by_id(shapes, id, cameo);
-            }
         }
-        rest = &rest[block_start + end + "</p:pic>".len()..];
+        let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
+        set_cameo_by_id(shapes, id, cameo);
     }
 }
 
@@ -735,7 +709,9 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
     let mut points = Vec::new();
-    let mut rest = &xml[tag_end..];
+    let scan = &xml[tag_end..];
+    let bound = scan.find("</dc:laser>").unwrap_or(scan.len());
+    let mut rest = &scan[..bound];
     while let Some(i) = rest.find("<dc:pt") {
         let Some(end) = rest[i..].find("/>") else { break };
         let pt = &rest[i..i + end];
