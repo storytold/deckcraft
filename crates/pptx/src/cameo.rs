@@ -39,31 +39,48 @@ fn is_feed_uri(uri: &str) -> bool {
 /// declaration in scope from the picture down to the feed. `keep_with` needs those declarations:
 /// the feed is detached from its ancestors before it is written back.
 pub fn live_feed_props(pic: Option<&craft_xml::El>) -> Option<(craft_xml::El, Vec<(String, String)>)> {
-    fn walk(el: &craft_xml::El, inherited: &[(String, String)], in_feed: bool) -> Option<(craft_xml::El, Vec<(String, String)>)> {
-        // A child-local copy lets a nearer declaration override an ancestor without leaking a
-        // binding from an earlier sibling into a later feed.
-        let mut ns = inherited.to_vec();
+    fn restore(ns: &mut Vec<(String, String)>, undo: &mut Vec<(usize, Option<String>)>) {
+        for (i, previous) in undo.drain(..).rev() {
+            match previous {
+                // A nearer declaration replaced an ancestor's binding.
+                Some(value) => ns[i].1 = value,
+                // The declaration was new in this scope.
+                None => ns.truncate(i),
+            }
+        }
+    }
+    fn walk(el: &craft_xml::El, ns: &mut Vec<(String, String)>, in_feed: bool) -> Option<(craft_xml::El, Vec<(String, String)>)> {
+        let mut undo = Vec::new();
         for (k, v) in &el.attrs {
             if k == "xmlns" || k.starts_with("xmlns:") {
-                if let Some((_, bound)) = ns.iter_mut().find(|(name, _)| name == k) {
-                    *bound = v.clone();
-                } else {
-                    ns.push((k.clone(), v.clone()));
+                match ns.iter().position(|(name, _)| name == k) {
+                    Some(i) => {
+                        undo.push((i, Some(ns[i].1.clone())));
+                        ns[i].1 = v.clone();
+                    }
+                    None => {
+                        undo.push((ns.len(), None));
+                        ns.push((k.clone(), v.clone()));
+                    }
                 }
             }
         }
         let in_feed = in_feed || (el.is(craft_xml::Local("ext")) && el.attr("uri").is_some_and(is_feed_uri));
         if in_feed && el.is(craft_xml::Local("liveFeedProps")) {
-            return Some((el.clone(), ns.clone()));
+            let found = Some((el.clone(), ns.clone()));
+            restore(ns, &mut undo);
+            return found;
         }
         for c in el.elements() {
-            if let Some(found) = walk(c, &ns, in_feed) {
+            if let Some(found) = walk(c, ns, in_feed) {
+                restore(ns, &mut undo);
                 return Some(found);
             }
         }
+        restore(ns, &mut undo);
         None
     }
-    walk(pic?, &[], false)
+    walk(pic?, &mut Vec::new(), false)
 }
 
 /// The feed's extension list for a slide's XML: `raw` is the kept feed element, re-serialized
