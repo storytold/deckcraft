@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
+use deckcraft_model::{ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
 use super::{
@@ -17,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Animation Styles",
             ["Animations", "Animation"],
             None,
-            "{effect: fade|fly|zoom|wipe|appear|spin|pulse|fadeOut|lines|… (animation.list), class?: entrance|emphasis|exit|path, option?, path?: [[x,y],…] or OOXML string, closed?: bool, ids?} — replaces the shapes' animations. path (motion paths): points in slide points, as offsets from where the shape sits, or the OOXML path string (slide fractions) animation.get answers",
+            "{effect: fade|fly|zoom|wipe|appear|spin|pulse|fadeOut|lines|… (animation.list), class?: entrance|emphasis|exit|path|media (play|pause|stop, video and audio only), option?, path?: [[x,y],…] or OOXML string, closed?: bool, ids?} — replaces the shapes' animations. path (motion paths): points in slide points, as offsets from where the shape sits, or the OOXML path string (slide fractions) animation.get answers",
             has_selection,
             set
         ),
@@ -279,6 +280,7 @@ pub fn default_path(effect: &str, option: &str) -> String {
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
     let a = build(p, slide_extent(s)?)?;
+    media_effect_targets(s, "animation.set", &a, &ids)?;
     s.edit(|doc, sel| {
         let sl = doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.set", "no slide"))?;
         let sl = Arc::make_mut(sl);
@@ -308,6 +310,19 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Play, Pause and Stop act on a video or audio clip: refuse them for any other shape, so no slide,
+/// and no file saved from it, holds a media effect that nothing plays.
+fn media_effect_targets(s: &Session, cmd: &str, a: &Animation, ids: &[ShapeId]) -> Result<()> {
+    if a.class != AnimClass::Media {
+        return Ok(());
+    }
+    let st = s.doc()?;
+    match ids.iter().find(|id| !matches!(st.shape(**id).map(|sh| &sh.kind), Some(ShapeKind::Media(_)))) {
+        Some(id) => Err(bad(cmd, format!("`{}` applies only to video and audio clips, and shape {} is not one", a.effect, id.0))),
+        None => Ok(()),
+    }
+}
+
 /// The slide's width and height in points.
 fn slide_extent(s: &mut Session) -> Result<(f64, f64)> {
     let size = &s.doc()?.doc.slide_size;
@@ -328,6 +343,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         bounce_end: easing_fraction(p, "bounceEnd", "animation.add")?.unwrap_or_default(),
         ..build(p, slide_extent(s)?)?
     };
+    media_effect_targets(s, "animation.add", &a, &ids)?;
     let path = a.path.clone();
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.add", "no slide"))?);
@@ -799,6 +815,30 @@ mod tests {
 
     fn shape(s: &mut Session) -> u64 {
         s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100.0, 400.0, 20.0, 20.0]})).unwrap().get("id").unwrap().as_u64().unwrap()
+    }
+
+    /// Play, Pause and Stop go on video and audio clips (#973). For any other shape they are
+    /// refused, also when it is selected with a clip, and add nothing: a Play on a rectangle
+    /// would do nothing in the show and would be saved into the file.
+    #[test]
+    fn media_effects_go_on_clips_only() {
+        let mut s = Session::with_new();
+        let clip =
+            s.execute("insert.audio", &json!({"name": "a.wav", "data": crate::cmd::base64_encode(b"RIFF\0\0\0\0WAVE")})).unwrap()["id"].clone();
+        let rect = shape(&mut s);
+        let count = |s: &mut Session| s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len();
+        s.execute("animation.add", &json!({"effect": "play", "class": "media", "ids": [clip]})).unwrap();
+        assert_eq!(count(&mut s), 1);
+        for cmd in ["animation.add", "animation.set"] {
+            for ids in [json!([rect]), json!([clip, rect])] {
+                let r = s.execute(cmd, &json!({"effect": "stop", "class": "media", "ids": ids}));
+                assert!(r.is_err(), "{cmd} put a media effect on {ids}");
+            }
+        }
+        assert_eq!(count(&mut s), 1, "a refused media effect added or replaced an animation");
+        s.execute("animation.set", &json!({"effect": "stop", "class": "media", "ids": [clip]})).unwrap();
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!((anims[0]["effect"].as_str(), anims[0]["class"].as_str()), (Some("stop"), Some("media")));
     }
 
     /// #1576: points in slide points, as offsets from the shape, become the slide-fraction path.
