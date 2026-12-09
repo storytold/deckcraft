@@ -195,6 +195,7 @@ impl SlideApp {
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -323,7 +324,6 @@ impl SlideApp {
         let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
         if self.ui.hide_filetab || (has_doc && stale) {
             // Hidden File chrome also closes an already-open view, including the start screen.
-            // A host must not be handed a presentation it never asked for.
             self.backstage = None;
         } else if !has_doc && (stale || self.backstage.is_none()) {
             self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));
