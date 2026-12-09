@@ -1953,6 +1953,34 @@ fn paste_and_match_formatting_ignores_the_in_app_text_when_the_clipboard_holds_a
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Replaced");
 }
 
+/// #2831: Ctrl+Shift+V reads the system clipboard like the menu does, not the text last copied
+/// inside DeckCraft, and the pasted words take the destination's formatting, not the source's.
+#[test]
+fn paste_and_match_formatting_chord_pastes_the_system_clipboard() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("OLD".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    // The in-app clipboard holds OLD; the system clipboard does not (this bypasses publishing).
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Keep me".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(
+        clipboard.offer(&[ClipItem::Html("<p><b>Plain words</b></p>".into()), ClipItem::Text("Plain words".into())]).unwrap(),
+        Written::Written
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::V);
+    h.run_steps(2);
+    let body = h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap();
+    assert_eq!(body.text(), "Plain words", "the chord pastes what another app copied, not the in-app copy");
+    assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold != Some(true)), "destination formatting, not the source's bold");
+}
+
 /// On macOS a press on the empty status bar and a drag moves the window, as the title bar does.
 #[test]
 fn a_drag_on_the_macos_status_bar_moves_the_window() {
