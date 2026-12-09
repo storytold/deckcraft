@@ -190,6 +190,11 @@ Detail in [file-format-parity.md](file-format-parity.md).
   drops it rather than writing a stale spreadsheet. The workbook and other retained chart parts
   also survive `.deckcraft` save/reopen (`crates/engine/tests/it/chart_native.rs`), with binary
   payloads in bounded ZIP entries sharing the media load budget (`crates/format` tests).
+  A scatter chart draws its lines and markers as `c:scatterStyle` and each series' own line
+  and `c:marker` say (a filled circle of the marker's `c:size` stands in for every symbol),
+  and its horizontal value axis keeps its `c:min`/`c:max`, `c:majorUnit` and `c:numFmt`, with
+  points beyond the bounds cut off at the plot's edge (#2829, `crates/pptx/tests/scatter_lines.rs`).
+  Marker shapes (#2463), line dash styles and a scatter's `c:dLbls` are still not drawn.
 - **Impact:** most business decks have charts; editing their data is routine.
 - **Estimate:** 12–20 h. Data and elements are **beta blockers** (6–10 h).
 

@@ -3,8 +3,8 @@ use super::{
     crop_dest, dpi_for_scale, gif_frame, image_dpi, images, morph_path, morph_text, needs_filters, parse_path, pasteboard_region, place_slide,
     place_slide_with, render_blend, render_shapes, render_slide, render_slide_drawn, slide_extent, text_transform,
 };
-use deckcraft_model::chart::{ChartType, Trendline, TrendlineType};
-use deckcraft_model::style::ColorRef;
+use deckcraft_model::chart::{ChartType, ScatterStyle, Trendline, TrendlineType};
+use deckcraft_model::style::{ColorRef, Line};
 use deckcraft_model::text::TextBody;
 use deckcraft_model::{Chart, Geom, PhType, Placeholder, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle, Table, Xfrm};
 
@@ -3528,4 +3528,110 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(red(img.get_pixel(50, 50)), "red circle in the left half: {:?}", img.get_pixel(50, 50));
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
+}
+
+/// A one-series scatter in a 400 × 300 frame with no title, legend or gridlines: four points
+/// at x 1…4, all at y 2 (a level line), the series red in fill and line (`line_off`: its line
+/// is `a:noFill`), so every red pixel is the series' own ink.
+struct ScatterInk {
+    style: ScatterStyle,
+    marker: Option<&'static str>,
+    marker_size: Option<f64>,
+    line_off: bool,
+    x_bounds: Option<(f64, f64)>,
+    y_bounds: Option<(f64, f64)>,
+}
+
+fn scatter_ink(s: ScatterInk) -> Image {
+    let red = ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let mut c = Chart::sample(ChartType::Scatter);
+    c.title = None;
+    c.legend = None;
+    c.gridlines = false;
+    c.scatter_style = s.style;
+    (c.x_min, c.x_max) = s.x_bounds.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+    (c.y_min, c.y_max) = s.y_bounds.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+    c.series.truncate(1);
+    let ser = &mut c.series[0];
+    ser.values = vec![Some(2.0); 4];
+    ser.x_values = (1..=4).map(|x| Some(x as f64)).collect();
+    ser.fill = Some(Fill::solid(red.clone()));
+    ser.line = Some(if s.line_off { Line { fill: Some(Fill::None), ..Default::default() } } else { Line::solid(red, 2.25) });
+    ser.marker = s.marker.map(String::from);
+    ser.marker_size = s.marker_size;
+    let sh = Shape { id: ShapeId(640), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+}
+
+/// The columns with red ink: (x, top row, bottom row).
+fn red_columns(img: &Image) -> Vec<(u32, u32, u32)> {
+    let is_red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    (0..img.width)
+        .filter_map(|x| {
+            let rows: Vec<u32> = (0..img.height).filter(|y| is_red(img.pixel(x, *y))).collect();
+            Some((x, *rows.first()?, *rows.last()?))
+        })
+        .collect()
+}
+
+/// Separate stretches of inked columns (a gap of three or more columns ends one).
+fn column_runs(cols: &[(u32, u32, u32)]) -> usize {
+    let mut runs = 0;
+    let mut last: Option<u32> = None;
+    for &(x, _, _) in cols {
+        if last.is_none_or(|l| x >= l + 3) {
+            runs += 1;
+        }
+        last = Some(x);
+    }
+    runs
+}
+
+/// The most red rows one column holds: a line's width, or a marker's height.
+fn max_thickness(cols: &[(u32, u32, u32)]) -> u32 {
+    cols.iter().map(|&(_, t, b)| b - t + 1).max().unwrap_or(0)
+}
+
+/// #2829: a `lineMarker` scatter whose series says `symbol none` draws one continuous line and
+/// no markers; the automatic marker adds a blob at each point; `marker` draws the four points
+/// and no line; `line` draws no markers even when a symbol is given; a series with `a:noFill`
+/// on its line draws no line whatever the style; `none` draws nothing.
+#[test]
+fn scatter_style_decides_lines_and_markers() {
+    let ink = |style, marker, line_off| {
+        red_columns(&scatter_ink(ScatterInk { style, marker, marker_size: Some(12.0), line_off, x_bounds: None, y_bounds: None }))
+    };
+    let line_only = ink(ScatterStyle::LineMarker, Some("none"), false);
+    assert_eq!(column_runs(&line_only), 1, "one continuous line");
+    assert!(max_thickness(&line_only) <= 5, "no markers on it: {}", max_thickness(&line_only));
+    let with_markers = ink(ScatterStyle::LineMarker, None, false);
+    assert_eq!(column_runs(&with_markers), 1);
+    assert!(max_thickness(&with_markers) >= 10, "the automatic marker is drawn: {}", max_thickness(&with_markers));
+    let markers_only = ink(ScatterStyle::Marker, None, false);
+    assert_eq!(column_runs(&markers_only), 4, "four points, no line between them");
+    let line_style = ink(ScatterStyle::Line, Some("circle"), false);
+    assert_eq!(column_runs(&line_style), 1);
+    assert!(max_thickness(&line_style) <= 5, "`line` has no markers: {}", max_thickness(&line_style));
+    let no_line = ink(ScatterStyle::LineMarker, None, true);
+    assert_eq!(column_runs(&no_line), 4, "a `noFill` line is not drawn");
+    assert!(ink(ScatterStyle::None, Some("circle"), false).is_empty(), "`none` draws nothing");
+}
+
+/// #2829: the x axis' fixed bounds set the scale (the line of a series running 1…4 fills the
+/// plot's width when the axis is 1.5…3.5, where the automatic 0…4 axis leaves room), and what
+/// lies beyond them is cut off: the two outer points go, and a line whose y is below the
+/// y axis' fixed minimum is not pinned to the plot's edge but gone.
+#[test]
+fn scatter_x_axis_bounds_scale_and_clip() {
+    let ink = |style, x_bounds, y_bounds| {
+        red_columns(&scatter_ink(ScatterInk { style, marker: None, marker_size: Some(12.0), line_off: false, x_bounds, y_bounds }))
+    };
+    let auto = ink(ScatterStyle::Line, None, None);
+    let fixed = ink(ScatterStyle::Line, Some((1.5, 3.5)), None);
+    let span = |cols: &[(u32, u32, u32)]| cols.last().map_or(0, |l| l.0) - cols.first().map_or(0, |f| f.0);
+    assert!(fixed.first().map_or(0, |f| f.0) < auto.first().map_or(0, |f| f.0), "the line reaches the left edge of the plot");
+    assert!(span(&fixed) > span(&auto), "and spans more of it: {} vs {}", span(&fixed), span(&auto));
+    let clipped = ink(ScatterStyle::Marker, Some((1.5, 3.5)), None);
+    assert_eq!(column_runs(&clipped), 2, "the points at x 1 and 4 are beyond the bounds");
+    assert!(ink(ScatterStyle::Line, None, Some((3.0, 5.0))).is_empty(), "a line below the y axis' minimum is not drawn");
 }

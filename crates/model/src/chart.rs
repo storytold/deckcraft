@@ -217,6 +217,68 @@ impl Default for Trendline {
     }
 }
 
+/// How a scatter chart joins its points (`c:scatterStyle`): with straight or smooth lines,
+/// with markers, or both. A series' own `c:spPr/a:ln/a:noFill` still removes its line and its
+/// `c:marker/c:symbol none` its markers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScatterStyle {
+    None,
+    Line,
+    LineMarker,
+    /// Markers only: PowerPoint's plain "Scatter", and what a new DeckCraft scatter starts as.
+    #[default]
+    Marker,
+    Smooth,
+    SmoothMarker,
+}
+
+impl ScatterStyle {
+    /// The style a `c:scatterStyle` value names (`ST_ScatterStyle`).
+    pub fn parse(v: &str) -> Option<Self> {
+        Some(match v {
+            "none" => Self::None,
+            "line" => Self::Line,
+            "lineMarker" => Self::LineMarker,
+            "marker" => Self::Marker,
+            "smooth" => Self::Smooth,
+            "smoothMarker" => Self::SmoothMarker,
+            _ => return None,
+        })
+    }
+
+    /// The `c:scatterStyle` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Line => "line",
+            Self::LineMarker => "lineMarker",
+            Self::Marker => "marker",
+            Self::Smooth => "smooth",
+            Self::SmoothMarker => "smoothMarker",
+        }
+    }
+
+    /// Does the style join the points with a line?
+    pub fn lines(self) -> bool {
+        matches!(self, Self::Line | Self::LineMarker | Self::Smooth | Self::SmoothMarker)
+    }
+
+    /// Is that line smooth?
+    pub fn smooth(self) -> bool {
+        matches!(self, Self::Smooth | Self::SmoothMarker)
+    }
+
+    /// Does the style put a marker on each point?
+    pub fn markers(self) -> bool {
+        matches!(self, Self::LineMarker | Self::Marker | Self::SmoothMarker)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Series {
@@ -231,7 +293,11 @@ pub struct Series {
     pub point_fills: Vec<(usize, Fill)>,
     pub data_labels: Option<bool>,
     pub smooth: bool,
+    /// The point symbol (`c:marker/c:symbol`): `none` for no marker, `None` for the automatic one.
     pub marker: Option<String>,
+    /// The marker's size in points (`c:marker/c:size`; PowerPoint's default is 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_size: Option<f64>,
     /// Combo charts: this series' own type.
     pub kind: Option<ChartType>,
     pub secondary_axis: bool,
@@ -369,6 +435,21 @@ pub struct Chart {
     pub y2_major: Option<f64>,
     pub y2_format: Option<String>,
     pub y2_hidden: bool,
+    /// How a scatter chart joins its points (`c:scatterStyle`). A file without the element
+    /// means `lineMarker`; a new chart starts with markers only.
+    #[serde(skip_serializing_if = "ScatterStyle::is_default")]
+    pub scatter_style: ScatterStyle,
+    /// A scatter or bubble chart's horizontal value axis: its bounds and major unit when the
+    /// chart fixes them (`c:scaling/c:min|max`, `c:majorUnit`), else automatic from the data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_major: Option<f64>,
+    /// That axis' own number format (`c:numFmt` not linked to the source), else `General`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_format: Option<String>,
     /// The chart's language (`c:lang`, e.g. `ru-RU`): digit grouping and decimal mark.
     pub lang: Option<String>,
     /// A waterfall's total points (`cx:subtotals`): bars that stand on the axis and restart
@@ -500,6 +581,11 @@ impl Default for Chart {
             y2_major: None,
             y2_format: None,
             y2_hidden: false,
+            scatter_style: ScatterStyle::default(),
+            x_min: None,
+            x_max: None,
+            x_major: None,
+            x_format: None,
             lang: None,
             subtotals: vec![],
             category_levels: vec![],
@@ -769,6 +855,29 @@ impl Chart {
     /// explicit `false` hides them even when the chart-wide setting is on (#868).
     pub fn series_data_labels(&self, s: &Series) -> bool {
         s.data_labels.unwrap_or(self.data_labels)
+    }
+
+    /// Does scatter series `s` draw a line through its points? The chart's style decides, unless
+    /// the series' own line is `a:noFill`.
+    pub fn scatter_series_line(&self, s: &Series) -> bool {
+        self.scatter_style.lines() && !matches!(s.line.as_ref().and_then(|l| l.fill.as_ref()), Some(crate::style::Fill::None))
+    }
+
+    /// Is that line smooth: the chart's style says so, or the series' own `c:smooth`.
+    pub fn scatter_series_smooth(&self, s: &Series) -> bool {
+        self.scatter_style.smooth() || s.smooth
+    }
+
+    /// Does scatter series `s` mark its points? The chart's style decides, unless the series'
+    /// own symbol is `none`.
+    pub fn scatter_series_markers(&self, s: &Series) -> bool {
+        self.scatter_style.markers() && s.marker.as_deref() != Some("none")
+    }
+
+    /// A horizontal value axis label in the axis' own number format and the chart's language;
+    /// `None` when the axis has no format of its own.
+    pub fn x_axis_label(&self, v: f64) -> Option<String> {
+        self.x_format.as_deref().filter(|f| !f.is_empty()).map(|f| crate::numfmt::format(f, v, self.lang.as_deref()))
     }
 
     fn waterfall_value_range(&self) -> (f64, f64) {
