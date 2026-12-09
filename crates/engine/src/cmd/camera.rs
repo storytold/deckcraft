@@ -654,7 +654,7 @@ mod tests {
             deckcraft_model::ShapeKind::Picture { fill } => fill.media,
             _ => panic!("picture"),
         };
-        assert_eq!(doc.doc.media(media).map(|m| m.content_type.as_str()), Some("image/svg+xml"));
+        assert_eq!(doc.doc.media(media).map(|m| m.content_type.as_str()), Some("image/png"));
     }
 
     #[test]

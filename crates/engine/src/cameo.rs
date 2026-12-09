@@ -590,7 +590,7 @@ mod tests {
         let camera = Box::new(Fake { events, fail_start: Some(CameraError::PermissionDenied), stopped: Arc::new(AtomicBool::new(false)) });
         let mut run = CameoRun::start(Some(camera), &CameraConfig::default());
         assert_eq!(run.status(), CameoStatus::NoCamera);
-        assert_eq!(run.reason(), Some("camera access was denied"));
+        assert_eq!(run.reason(), Some("camera access is denied"));
         run.enter_slide(0, (32, 32), 0);
         assert!(run.finish(100).is_empty());
     }
