@@ -2640,6 +2640,7 @@ dependencies = [
  "image",
  "kurbo",
  "log",
+ "rayon",
  "skrifa 0.47.0",
  "vello_common",
  "vello_cpu",

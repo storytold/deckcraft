@@ -37,6 +37,194 @@ pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
     any
 }
 
+/// Vertical pixel overlap each parallel strip needs so blur/glow/shadow filters do not show seams
+/// across strip boundaries (0 when the slide has no filter-based effects).
+#[cfg(not(target_arch = "wasm32"))]
+fn max_filter_pad_px(pres: &Presentation, slide: &Slide, scale: f64) -> u32 {
+    if !needs_filters(pres, slide) || !scale.is_finite() || scale <= 0.0 {
+        return 0;
+    }
+    let Some(rctx) = Ctx::for_slide(pres, slide) else { return 0 };
+    let mut max_pts: f64 = 0.0;
+    let mut inspect = |shapes: &[Shape]| {
+        deckcraft_model::walk(shapes, &mut |s, _| {
+            let (e, _) = resolve::effects(&rctx, s);
+            if let Some(e) = e {
+                if let Some(sh) = &e.outer_shadow {
+                    max_pts = max_pts.max(sh.blur.abs());
+                }
+                if let Some(sh) = &e.inner_shadow {
+                    max_pts = max_pts.max(sh.blur.abs());
+                }
+                if let Some(g) = &e.glow {
+                    max_pts = max_pts.max(g.radius.abs() * 0.6);
+                }
+                if let Some(rf) = &e.reflection {
+                    max_pts = max_pts.max(rf.blur.abs() * 1.5);
+                }
+                if let Some(se) = e.soft_edge {
+                    max_pts = max_pts.max(se.abs());
+                }
+            }
+            if let Some(t) = &s.text {
+                for p in &t.paragraphs {
+                    for r in &p.runs {
+                        if let Some(sh) = r.props.shadow.as_ref().filter(|sh| !sh.inner) {
+                            max_pts = max_pts.max(sh.blur.abs() * 1.5);
+                        }
+                        if let Some(g) = &r.props.glow {
+                            max_pts = max_pts.max(g.radius.abs() * 0.6);
+                        }
+                    }
+                }
+            }
+        });
+    };
+    inspect(&slide.shapes);
+    if let Some(l) = rctx.layout {
+        inspect(&l.shapes);
+    }
+    inspect(&rctx.master.shapes);
+    // Gaussian blur uses sigma ≈ radius / 3; 3*sigma ≈ radius, plus a small safety margin.
+    ((max_pts * scale).ceil() as u32).saturating_add(8).clamp(16, 128)
+}
+
+/// Whether rendering `(w, h)` with `opts` should split into parallel horizontal strips via rayon.
+#[cfg(not(target_arch = "wasm32"))]
+fn use_parallel_strips(opts: &RenderOpts, w: u16, h: u16) -> bool {
+    opts.threads > 1 && opts.state.is_none() && u64::from(w) * u64::from(h) >= 262_144 && h >= 256
+}
+
+/// Sync subset of [`RenderOpts`] captured by parallel strip workers (`state` is always `None`).
+#[cfg(not(target_arch = "wasm32"))]
+struct StripBase<'a> {
+    scale: f64,
+    edit: bool,
+    show_hidden: bool,
+    skip: &'a [ShapeId],
+    skip_text: Option<ShapeId>,
+    editing_text: Option<ShapeId>,
+    gif_times: &'a [(ShapeId, f64)],
+    offset: (f64, f64),
+    clear: Option<deckcraft_color::Rgba>,
+    date_text: Option<&'a str>,
+    now: Option<deckcraft_text::datetime::DateTime>,
+    transparent_background: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> StripBase<'a> {
+    fn from_opts(opts: &'a RenderOpts<'a>) -> Self {
+        Self {
+            scale: opts.scale,
+            edit: opts.edit,
+            show_hidden: opts.show_hidden,
+            skip: opts.skip,
+            skip_text: opts.skip_text,
+            editing_text: opts.editing_text,
+            gif_times: opts.gif_times,
+            offset: opts.offset,
+            clear: opts.clear,
+            date_text: opts.date_text.as_deref(),
+            now: opts.now,
+            transparent_background: opts.transparent_background,
+        }
+    }
+
+    fn strip(&self, w: u16, py0: u32, ph: u32) -> RenderOpts<'a> {
+        RenderOpts {
+            scale: self.scale,
+            edit: self.edit,
+            show_hidden: self.show_hidden,
+            state: None,
+            skip: self.skip,
+            skip_text: self.skip_text,
+            editing_text: self.editing_text,
+            gif_times: self.gif_times,
+            threads: 0,
+            offset: (self.offset.0, self.offset.1 - f64::from(py0)),
+            size: Some((u32::from(w), ph)),
+            clear: self.clear,
+            date_text: self.date_text.map(str::to_string),
+            now: self.now,
+            transparent_background: self.transparent_background,
+        }
+    }
+}
+
+/// Render `slide` in parallel horizontal strips on the rayon pool, each strip using a single-
+/// threaded `vello_cpu::RenderContext` (safe with blur filters and scaling across all cores).
+#[cfg(not(target_arch = "wasm32"))]
+fn render_slide_striped(pres: &Presentation, slide: &Slide, index: usize, opts: &RenderOpts, w: u16, h: u16) -> (Image, Option<Rect>) {
+    use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
+    let pad = max_filter_pad_px(pres, slide, opts.scale);
+    let n_strips = (opts.threads as usize).min((h as usize) / 128).clamp(2, 8);
+    let strip_h = (h as usize).div_ceil(n_strips).max(128);
+    let row_bytes = w as usize * 4;
+    let base = StripBase::from_opts(opts);
+    let mut pixels = vec![0u8; h as usize * row_bytes];
+    let drawn: Option<Rect> = pixels
+        .par_chunks_mut(strip_h * row_bytes)
+        .enumerate()
+        .map(|(si, dst)| {
+            let y0 = (si * strip_h) as u32;
+            let out_h = (dst.len() / row_bytes) as u32;
+            let y1 = y0 + out_h;
+            let py0 = y0.saturating_sub(pad);
+            let py1 = (y1 + pad).min(u32::from(h));
+            let ph = py1.saturating_sub(py0).max(1);
+            let strip_opts = base.strip(w, py0, ph);
+            let (strip_img, strip_drawn) = RENDERER.with(|r| {
+                let mut r = r.borrow_mut();
+                r.drawn = None;
+                let img = r.slide(pres, slide, index, &strip_opts);
+                (img, r.drawn.take())
+            });
+            let src_start = (y0 - py0) as usize * row_bytes;
+            let src_end = src_start + dst.len();
+            if let Some(slice) = strip_img.pixels.get(src_start..src_end) {
+                dst.copy_from_slice(slice);
+            }
+            strip_drawn.map(|d| Rect::new(d.x0, d.y0 + f64::from(py0), d.x1, d.y1 + f64::from(py0)))
+        })
+        .reduce(
+            || None,
+            |a, b| match (a, b) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or(b),
+            },
+        );
+    (Image { width: u32::from(w), height: u32::from(h), pixels }, drawn)
+}
+
+/// Render one part of `slide` (backdrop or content) in parallel horizontal strips on the rayon pool.
+#[cfg(not(target_arch = "wasm32"))]
+fn render_part_striped(pres: &Presentation, slide: &Slide, index: usize, part: SlidePart, opts: &RenderOpts, w: u16, h: u16) -> Image {
+    use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
+    let pad = max_filter_pad_px(pres, slide, opts.scale);
+    let n_strips = (opts.threads as usize).min((h as usize) / 128).clamp(2, 8);
+    let strip_h = (h as usize).div_ceil(n_strips).max(128);
+    let row_bytes = w as usize * 4;
+    let base = StripBase::from_opts(opts);
+    let mut pixels = vec![0u8; h as usize * row_bytes];
+    pixels.par_chunks_mut(strip_h * row_bytes).enumerate().for_each(|(si, dst)| {
+        let y0 = (si * strip_h) as u32;
+        let out_h = (dst.len() / row_bytes) as u32;
+        let y1 = y0 + out_h;
+        let py0 = y0.saturating_sub(pad);
+        let py1 = (y1 + pad).min(u32::from(h));
+        let ph = py1.saturating_sub(py0).max(1);
+        let strip_opts = base.strip(w, py0, ph);
+        let strip_img = RENDERER.with(|r| r.borrow_mut().slide_part(pres, slide, index, part, &strip_opts));
+        let src_start = (y0 - py0) as usize * row_bytes;
+        let src_end = src_start + dst.len();
+        if let Some(slice) = strip_img.pixels.get(src_start..src_end) {
+            dst.copy_from_slice(slice);
+        }
+    });
+    Image { width: u32::from(w), height: u32::from(h), pixels }
+}
+
 /// Does the shape's text have a shadow or glow (on a run, in its paragraph's `defRPr`, in its list
 /// style, or in the master's or presentation's text styles it inherits)? Such text is blurred,
 /// which needs filters.
@@ -66,6 +254,13 @@ pub fn render_slide_drawn(pres: &Presentation, index: usize, opts: &RenderOpts) 
     let page = Rect::new(0.0, 0.0, pres.slide_size.width, pres.slide_size.height);
     let Some(slide) = pres.slides.get(index) else { return (Image::default(), page) };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (w, h) = output_size(pres, opts);
+            if use_parallel_strips(opts, w, h) {
+                return render_slide_striped(pres, slide, index, opts, w, h);
+            }
+        }
         RENDERER.with(|r| {
             let mut r = r.borrow_mut();
             r.drawn = None;
@@ -106,7 +301,16 @@ pub enum SlidePart {
 /// A panic inside the renderer becomes a transparent image (logged), never a crash.
 pub fn render_slide_part(pres: &Presentation, index: usize, part: SlidePart, opts: &RenderOpts) -> Image {
     let Some(slide) = pres.slides.get(index) else { return Image::default() };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| RENDERER.with(|r| r.borrow_mut().slide_part(pres, slide, index, part, opts)))) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (w, h) = output_size(pres, opts);
+            if use_parallel_strips(opts, w, h) {
+                return render_part_striped(pres, slide, index, part, opts, w, h);
+            }
+        }
+        RENDERER.with(|r| r.borrow_mut().slide_part(pres, slide, index, part, opts))
+    })) {
         Ok(img) => img,
         Err(_) => {
             log::error!("rendering part of slide {index} panicked; showing nothing");

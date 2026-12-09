@@ -178,7 +178,15 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
     let pdf = writer.document_mut();
 
     let (sw, sh) = (pres.slide_size.width.max(1.0), pres.slide_size.height.max(1.0));
-    let mut ex = Exporter { pres, opts, fonts: HashMap::new(), backdrops: Backdrops::default() };
+    let mut ex = Exporter {
+        pres,
+        opts,
+        fonts: HashMap::new(),
+        backdrops: Backdrops::default(),
+        // Large single-slide posters (e.g. A0/A1) gain zero deduplication from splitting backdrop
+        // and content rasters while doubling peak RAM and lossless PNG/flate compression time.
+        single_slide: slides.len() == 1 && sw * sh > 1_000_000.0,
+    };
     // Page plan: per page, the slides on it with their boxes (page points).
     let pages = plan_pages(pres, opts, &slides, sw, sh);
     // Bookmarks and slide → page lookup for internal links.
@@ -388,6 +396,7 @@ struct Exporter<'a> {
     opts: &'a PdfOptions,
     fonts: HashMap<u32, Font>,
     backdrops: Backdrops,
+    single_slide: bool,
 }
 
 fn tf(a: Affine) -> Transform {
@@ -522,31 +531,47 @@ impl Exporter<'_> {
         // Raster at the requested dpi relative to the box size on paper.
         let scale = raster_scale(b.width(), (sw, sh), self.opts.dpi);
         // One clock reading for the raster and the text layer, so a date field cannot differ between them.
-        let ropts = RenderOpts { scale, threads: 4, now: deckcraft_text::datetime::DateTime::now_local(), ..Default::default() };
-        // Two rasters per slide: the backdrop (background, master and layout graphics) is the same
-        // on every slide that shares its layout, so the writer stores it once, and the slide's own
-        // shapes draw over it (#845).
-        let mut back = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Backdrop, &ropts);
-        opaque(&mut back.pixels);
-        let front = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Content, &ropts);
-        let (w, h) = (back.width, back.height);
-        if w > 0
-            && h > 0
-            && let Some(size) = Size::from_wh(b.width() as f32, b.height() as f32)
-        {
-            s.push_transform(&Transform::from_translate(b.x0 as f32, b.y0 as f32));
-            // Taken, not copied: a print-resolution slide is ~16 MB.
-            let mut rgba = front.pixels;
-            let content = rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
-            if content {
-                fill_clear(&mut rgba, &back.pixels);
-                straight(&mut rgba);
+        let threads =
+            if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(16) as u16).unwrap_or(4) };
+        let ropts = RenderOpts { scale, threads, now: deckcraft_text::datetime::DateTime::now_local(), ..Default::default() };
+        if self.single_slide {
+            let mut img = deckcraft_render::render_slide(pres, i, &ropts);
+            let (w, h) = (img.width, img.height);
+            if w > 0
+                && h > 0
+                && let Some(size) = Size::from_wh(b.width() as f32, b.height() as f32)
+            {
+                opaque(&mut img.pixels);
+                s.push_transform(&Transform::from_translate(b.x0 as f32, b.y0 as f32));
+                s.draw_image(Image::from_rgba8(img.pixels, w, h), size);
+                s.pop();
             }
-            s.draw_image(self.backdrops.image(back), size);
-            if content {
-                s.draw_image(Image::from_rgba8(rgba, w, h), size);
+        } else {
+            // Two rasters per slide: the backdrop (background, master and layout graphics) is the same
+            // on every slide that shares its layout, so the writer stores it once, and the slide's own
+            // shapes draw over it (#845).
+            let mut back = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Backdrop, &ropts);
+            opaque(&mut back.pixels);
+            let front = deckcraft_render::render_slide_part(pres, i, deckcraft_render::SlidePart::Content, &ropts);
+            let (w, h) = (back.width, back.height);
+            if w > 0
+                && h > 0
+                && let Some(size) = Size::from_wh(b.width() as f32, b.height() as f32)
+            {
+                s.push_transform(&Transform::from_translate(b.x0 as f32, b.y0 as f32));
+                // Taken, not copied: a print-resolution slide is ~16 MB.
+                let mut rgba = front.pixels;
+                let content = rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+                if content {
+                    fill_clear(&mut rgba, &back.pixels);
+                    straight(&mut rgba);
+                }
+                s.draw_image(self.backdrops.image(back), size);
+                if content {
+                    s.draw_image(Image::from_rgba8(rgba, w, h), size);
+                }
+                s.pop();
             }
-            s.pop();
         }
         if self.opts.frame_slides && self.opts.layout != PageLayout::Slides {
             let p = kurbo::Shape::to_path(&b, 0.1);
