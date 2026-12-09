@@ -186,6 +186,10 @@ Detail in [file-format-parity.md](file-format-parity.md).
   moving average, with forecast and the equation and R² label. A moving average is drawn with
   neither label. A combo chart's secondary value axis is read (`y2_*`,
   `Series.secondary_axis`) and is not written back when the chart is rebuilt.
+  Pie data labels say what their `c:dLbls` ask for (category name, percentage, series name,
+  joined by the separator), a point's own `c:dLbl` text, delete, style and manual offset are
+  honoured, a label moved outside its slice gets a leader line, and a slice's `a:gradFill` paints
+  in its last stop (#1366); the rounded percentages are not yet adjusted to sum to 100.
   An unchanged chart's embedded workbook now survives save (#335); editing the chart still
   drops it rather than writing a stale spreadsheet. The workbook and other retained chart parts
   also survive `.deckcraft` save/reopen (`crates/engine/tests/it/chart_native.rs`), with binary

@@ -74,11 +74,11 @@ fn color_base_from(b: cd_style::ColorBase) -> dm_style::ColorBase {
     }
 }
 
-fn color_ref_to(c: &dm_style::ColorRef) -> cd_style::ColorRef {
+pub(crate) fn color_ref_to(c: &dm_style::ColorRef) -> cd_style::ColorRef {
     cd_style::ColorRef { base: color_base_to(&c.base), mods: c.mods.clone() }
 }
 
-fn color_ref_from(c: cd_style::ColorRef) -> dm_style::ColorRef {
+pub(crate) fn color_ref_from(c: cd_style::ColorRef) -> dm_style::ColorRef {
     dm_style::ColorRef { base: color_base_from(c.base), mods: c.mods }
 }
 
@@ -1235,6 +1235,7 @@ fn series_from(s: cd_chart::Series) -> dm_chart::Series {
             minus: e.minus,
             end_cap: e.end_cap,
         }),
+        labels: None,
     }
 }
 
@@ -1424,6 +1425,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, &mut out.series);
+        crate::chart_labels::apply_pie_labels(raw, &mut out.series);
     }
     out
 }
