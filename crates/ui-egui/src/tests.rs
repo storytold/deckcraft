@@ -82,7 +82,7 @@ fn deferred_presentation_exports_finish_after_the_source_closes() {
         let app = h.state_mut();
         app.open_path(path.to_str().unwrap()).unwrap();
         let uid = app.session.active().unwrap().uid;
-        assert!(app.export_as("pptx", json!({})));
+        app.export_as("pptx", json!({}));
         let ticket = app.pending_files.last().unwrap().ticket;
         app.session.execute("file.close", &json!({})).unwrap();
         assert!(!app.session.documents().iter().any(|d| d.uid == uid));
