@@ -663,7 +663,13 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
     let base_y = line.baseline - st.baseline * st.size;
     let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");
     let avail = col_w - line.start_offset - p.props.margin_right.unwrap_or(0.0).max(0.0);
-    let width_to = |cut: usize| line.edges.iter().take(cut).map(|e| e.1 - e.0).sum::<f64>();
+    let prefix: Vec<f64> = std::iter::once(0.0)
+        .chain(line.edges.iter().scan(0.0, |w, e| {
+            *w += e.1 - e.0;
+            Some(*w)
+        }))
+        .collect();
+    let width_to = |cut: usize| prefix.get(cut).or(prefix.last()).copied().unwrap_or(0.0);
     let fits = |cut: &usize| width_to(*cut) + ell_w <= avail + 0.01;
     let is_space = |k: usize| cells.get(k).is_some_and(|c| c.ch.is_whitespace());
     let is_word_end = |k: usize| k == cells.len() || (is_space(k) && !is_space(k - 1));

@@ -2272,3 +2272,32 @@ fn ellipsis_after_superscript_is_drawn_as_superscript() {
     assert!((marker.size - text.size).abs() < 1e-6, "{} vs {}", marker.size, text.size);
     assert!((marker.glyphs[0].2 - text.glyphs[0].2).abs() < 1e-6, "{} vs {}", marker.glyphs[0].2, text.glyphs[0].2);
 }
+
+#[test]
+fn ellipsis_on_an_unwrapped_line_cuts_at_the_last_grapheme_that_fits() {
+    let word = "abcdefghijklmnopqrstuvwxyz".repeat(8);
+    let (p, mut sh) = setup(&format!("{word}\nnext"), 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent) = (Some(0.0), Some(0.0));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(false), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let h = (tall.lines[0].bottom - tall.lines[0].top) * 1.5;
+    let l = lay(&p, &sh, 300.0, h);
+    let text = l.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&text.face, text.size, "\u{2026}").0;
+    let mut w = 0.0;
+    let expected = l.lines[0].edges.iter().take_while(|e| {
+        w += e.1 - e.0;
+        w + ell_w <= 300.0 + 0.01
+    });
+    let expected = expected.count();
+    let drawn = l.runs.iter().map(|r| r.cells.len()).sum::<usize>();
+    assert!(expected > 10 && expected < word.len(), "{expected}");
+    assert_eq!(drawn, expected);
+}
