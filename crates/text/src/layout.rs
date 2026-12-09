@@ -277,7 +277,7 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
             if ellipsis && i + 1 == shown {
-                emit_ellipsis_line(&mut out, p, &pl, g.col_w);
+                emit_ellipsis_line(&mut out, p, &pl, ox + g.col_x(pl.info.column), g.col_w);
             } else {
                 emit_line_runs(&mut out, p, &pl.info, &pl.place);
             }
@@ -653,7 +653,7 @@ fn shown_lines(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps) -> usize {
 /// Emits the last line `vertOverflow="ellipsis"` leaves drawn: its text up to the last whole word
 /// that leaves room for "…" (any grapheme when no word does), then the ellipsis.
 /// ponytail: the cut text keeps the place its alignment gave the full line.
-fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col_w: f64) {
+fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col_x: f64, col_w: f64) {
     let line = &pl.info;
     let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
     let Some(st) = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()) else {
@@ -662,15 +662,19 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
     let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
     let base_y = line.baseline - st.baseline * st.size;
     let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");
-    let avail = col_w - line.start_offset - p.props.margin_right.unwrap_or(0.0).max(0.0);
-    let prefix: Vec<f64> = std::iter::once(0.0)
-        .chain(line.edges.iter().scan(0.0, |w, e| {
-            *w += e.1 - e.0;
-            Some(*w)
-        }))
-        .collect();
-    let width_to = |cut: usize| prefix.get(cut).or(prefix.last()).copied().unwrap_or(0.0);
-    let fits = |cut: &usize| width_to(*cut) + ell_w <= avail + 0.01;
+    let mr = p.props.margin_right.unwrap_or(0.0).max(0.0);
+    // The marker's x after the first `cut` cells, which keep their visual places: in mixed
+    // direction text a kept cell can sit right of a cut one.
+    let (mut right, mut left) = (line.extent.0, line.extent.1);
+    let mut marker_x = vec![if line.rtl { left - ell_w } else { right }];
+    for e in &line.edges {
+        (right, left) = (right.max(e.1), left.min(e.0));
+        marker_x.push(if line.rtl { left - ell_w } else { right });
+    }
+    let fits = |cut: &usize| {
+        let x = marker_x.get(*cut).or(marker_x.last()).copied().unwrap_or(0.0);
+        if line.rtl { x >= col_x + mr - 0.01 } else { x + ell_w <= col_x + col_w - mr + 0.01 }
+    };
     let is_space = |k: usize| cells.get(k).is_some_and(|c| c.ch.is_whitespace());
     let is_word_end = |k: usize| k == cells.len() || (is_space(k) && !is_space(k - 1));
     let is_grapheme_start = |k: usize| cells.get(k).is_some_and(|c| c.breakable(line.start + k));
@@ -682,8 +686,7 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
         .unwrap_or(0);
     let place = LinePlace { order: pl.place.order.iter().copied().filter(|&k| k < cut).collect(), kashida: pl.place.kashida.clone() };
     emit_line_runs(out, p, line, &place);
-    let kept = line.edges.iter().take(cut);
-    let x = if line.rtl { kept.map(|e| e.0).fold(line.extent.1, f64::min) - ell_w } else { kept.map(|e| e.1).fold(line.extent.0, f64::max) };
+    let x = marker_x.get(cut).or(marker_x.last()).copied().unwrap_or(0.0);
     out.runs.push(GlyphRun {
         face: st.face.clone(),
         size,

@@ -2301,3 +2301,34 @@ fn ellipsis_on_an_unwrapped_line_cuts_at_the_last_grapheme_that_fits() {
     assert!(expected > 10 && expected < word.len(), "{expected}");
     assert_eq!(drawn, expected);
 }
+
+#[test]
+fn ellipsis_after_mixed_direction_text_stays_inside_the_box() {
+    // Cutting "cd \u{5D0}\u{5D1} \u{5D2}\u{5D3}" after its first Hebrew word keeps that word at
+    // the right end of the line, where the full line ended.
+    let db = FontDb::global();
+    if !db.cascade(&['\u{5D0}'], &[db.face("Inter", "Regular")], "Regular").covers('\u{5D0}') {
+        return;
+    }
+    let (p, mut sh) = setup("cd \u{5D0}\u{5D1} \u{5D2}\u{5D3}\nnext", 1000.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(Align::Left));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let wide = lay(&p, &sh, 1000.0, 1000.0);
+    let line = &wide.lines[0];
+    let latin = wide.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&latin.face, latin.size, "\u{2026}").0;
+    let w = line.extent.1 + ell_w / 2.0;
+    let h = (line.bottom - line.top) * 1.5;
+    let l = lay(&p, &sh, w, h);
+    let ellipsis = latin.face.glyph_for('\u{2026}');
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == ellipsis)).unwrap();
+    let marker_end = marker.glyphs[0].1 + measure_str(&marker.face, marker.size, "\u{2026}").0;
+    assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
+}
