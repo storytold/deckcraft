@@ -382,10 +382,8 @@ fn line_extent(p: &ParaShaped, rl: &RawLine) -> (f64, f64, f64) {
         // `a:br` that closes it, or `a:endParaRPr` for the paragraph's last line -- not
         // by the paragraph's first run (#780). An empty *paragraph* already lands on
         // `end_props` through `lead`, and keeps the same height here.
-        let brk = p.cells.get(rl.end).filter(|c| c.ch == '\u{b}').and_then(|c| p.styles.get(c.style));
-        let (face, sz) = match brk {
+        let (face, sz) = match mark_style(p, rl.end) {
             Some(st) => (&st.face, st.size),
-            None if rl.end >= p.cells.len() => (&p.end_style.face, p.end_style.size),
             // Anything else empty (a line of tabs alone) keeps the old measure.
             None => (&p.lead_face, p.lead_size),
         };
@@ -393,6 +391,16 @@ fn line_extent(p: &ParaShaped, rl: &RawLine) -> (f64, f64, f64) {
         return (a, d, sz);
     }
     (asc, desc, size)
+}
+
+/// The style of the mark that ends an empty line ending at cell `end`: its `a:br`, or
+/// `a:endParaRPr` when the line ends the paragraph.
+fn mark_style(p: &ParaShaped, end: usize) -> Option<&Style> {
+    match p.cells.get(end) {
+        Some(c) if c.ch == '\u{b}' => p.styles.get(c.style),
+        None => Some(&p.end_style),
+        Some(_) => None,
+    }
 }
 
 /// Logical advance of each cell on the line (tabs measure from the start edge) and their sum.
@@ -657,7 +665,12 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, ox:
     let line = &pl.info;
     let (col_x, col_w) = (ox + g.col_x(line.column), g.col_w);
     let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
-    let st = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()).unwrap_or(&p.end_style);
+    let text_style = if cells.is_empty() {
+        mark_style(p, line.end)
+    } else {
+        cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style))
+    };
+    let st = text_style.or(p.styles.first()).unwrap_or(&p.end_style);
     let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
     let base_y = line.baseline - st.baseline * st.size;
     let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");

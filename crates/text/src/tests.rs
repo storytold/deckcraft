@@ -2359,3 +2359,21 @@ fn ellipsis_ends_an_empty_paragraph_that_hides_the_rest() {
     assert!(l.runs.iter().all(|r| r.cells.is_empty()), "next is hidden");
     assert!(l.runs.iter().flat_map(|r| &r.glyphs).any(|g| g.0 == face.glyph_for('\u{2026}')), "no ellipsis");
 }
+
+#[test]
+fn ellipsis_on_an_empty_line_takes_the_style_of_its_end_mark() {
+    // 20pt text, a break, then the 10pt paragraph mark ends the empty second line.
+    let (p, mut sh) = setup("x\nnext", 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    tb.paragraphs[0].runs = vec![sized_run("text", 20.0), sized_break(20.0)];
+    tb.paragraphs[0].end_props.size = Some(10.0);
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.autofit, b.vert_overflow) = (Some(Anchor::Top), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    assert_eq!(tall.lines.len(), 3);
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let l = lay(&p, &sh, 300.0, (tall.lines[1].bottom + tall.lines[2].bottom) / 2.0);
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
+}
