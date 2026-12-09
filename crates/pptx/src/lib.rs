@@ -549,7 +549,6 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
     xml.into_bytes()
 }
 
-
 /// Does this feed (or anything under it) use a relationship id in the `r:` namespace?
 /// Only `r:`-prefixed attributes are relationship references; other prefixed attributes
 /// (e.g. `v:id`) are ordinary data and must be preserved.
@@ -557,10 +556,7 @@ fn feed_has_rel_refs(el: &craft_xml::El) -> bool {
     if el.attrs.iter().any(|(k, v)| {
         !v.is_empty()
             && k.starts_with("r:")
-            && matches!(
-                k.rsplit(':').next(),
-                Some("id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href")
-            )
+            && matches!(k.rsplit(':').next(), Some("id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href"))
     }) {
         return true;
     }
