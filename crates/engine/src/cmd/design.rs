@@ -28,7 +28,8 @@ use master_view::{
 };
 pub use master_view::{handout_placeholder, notes_placeholder};
 use slide_background::{background, hide_bg_graphics};
-pub use slide_setup::{civil, date_field_text, today};
+// PLAN: assumed slide_setup::SLIDE_SIZE_RANGE: RangeInclusive<f64> (dialogs-w8)
+pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, today};
 use slide_setup::{header_footer, scale_shapes, slide_size};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -85,13 +86,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             header_footer
         ),
-        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index}", has_doc, master_view),
+        cmd!(noundo "view.slideMaster", "Slide Master", ["View", "Master Views"], None, "{master?: index, layout?: index, toggle?: bool}", has_doc, master_view),
         cmd!(
             "view.handoutMaster",
             "Handout Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the handout master with header, date, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the handout master with header, date, footer and page number if the deck has none)",
             has_doc,
             handout_view
         ),
@@ -109,7 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Notes Master",
             ["View", "Master Views"],
             None,
-            "{} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
+            "{toggle?: bool} (creates the notes master with header, date, slide image, notes body, footer and page number if the deck has none)",
             has_doc,
             notes_view
         ),
@@ -219,9 +220,9 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         let mut m = super::reuse::import_master("design.browseTheme", doc, src, from, &mut media, &mut layouts)?;
         let (sx, sy) = (doc.slide_size.width / src.slide_size.width.max(1.0), doc.slide_size.height / src.slide_size.height.max(1.0));
         if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 {
-            scale_shapes(&mut m.shapes, sx, sy, 1.0, 0.0, 0.0);
+            scale_shapes(&mut m.shapes, sx, sy, 1.0, 1.0, 0.0, 0.0);
             for l in &mut m.layouts {
-                scale_shapes(&mut l.shapes, sx, sy, 1.0, 0.0, 0.0);
+                scale_shapes(&mut l.shapes, sx, sy, 1.0, 1.0, 0.0, 0.0);
             }
         }
         let moves: Vec<(usize, deckcraft_model::LayoutId)> =
@@ -308,3 +309,25 @@ mod tests;
 
 #[cfg(test)]
 mod browse_theme_tests;
+
+#[cfg(test)]
+mod master_view_tests;
+
+/// A master view whose shown state is shared by commands and the ribbon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasterView {
+    /// Any master view.
+    Slide,
+    /// The handout master view.
+    Handout,
+    /// The notes master view.
+    Notes,
+}
+/// Reports whether the requested master view is shown, or false without a document.
+pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
+    s.active().is_some_and(|st| match which {
+        MasterView::Slide => st.selection.target != Target::Slides,
+        MasterView::Handout => st.selection.target == Target::Handout,
+        MasterView::Notes => st.selection.target == Target::NotesMaster,
+    })
+}
