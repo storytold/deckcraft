@@ -1,5 +1,7 @@
 # Builds and tests the workspace on FreeBSD, inside a FreeBSD VM on a Linux runner
-# (GitHub has no FreeBSD runners). GPU tests skip themselves when the VM has no adapter.
+# (GitHub has no FreeBSD runners). GPU tests skip themselves when the VM has no adapter. It then
+# builds the x86_64 package with packaging/freebsd/package.sh and checks the archive's shared
+# libraries on a FreeBSD base system.
 name: FreeBSD
 
 # The VM build is slow, so it runs nightly on main and on pushes to `release`, not on every pull
@@ -32,3 +34,8 @@ jobs:
       # qualify the required Chinese input after the pin advances; that gate stays explicitly
       # pending in docs/egui-037-migration-plan.md section 5.1.
       craft-fonts-ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      run-package-check: true
+      # bin/deckcraft links libasound.so.2, which the FreeBSD base system does not include. The
+      # package check installs these packages on a base system before it looks for missing
+      # shared libraries in the archive.
+      runtime-packages: alsa-lib
