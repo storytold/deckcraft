@@ -2377,3 +2377,21 @@ fn ellipsis_on_an_empty_line_takes_the_style_of_its_end_mark() {
     let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
     assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
 }
+
+#[test]
+fn ellipsis_on_a_line_of_spaces_takes_their_style() {
+    // 20pt text, a break, then a line of 10pt spaces.
+    let (p, mut sh) = setup("x\nnext", 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    tb.paragraphs[0].runs = vec![sized_run("text", 20.0), sized_break(20.0), sized_run("   ", 10.0)];
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.autofit, b.vert_overflow) = (Some(Anchor::Top), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    assert_eq!(tall.lines.len(), 3);
+    assert!(tall.lines[1].end > tall.lines[1].start, "the spaces are on the line");
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let l = lay(&p, &sh, 300.0, (tall.lines[1].bottom + tall.lines[2].bottom) / 2.0);
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
+}

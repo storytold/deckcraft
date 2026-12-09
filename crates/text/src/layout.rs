@@ -668,7 +668,8 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, ox:
     let text_style = if cells.is_empty() {
         mark_style(p, line.end)
     } else {
-        cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style))
+        let last = cells.iter().rev().find(|c| !c.ch.is_whitespace()).or(cells.last());
+        last.and_then(|c| p.styles.get(c.style))
     };
     let st = text_style.or(p.styles.first()).unwrap_or(&p.end_style);
     let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
