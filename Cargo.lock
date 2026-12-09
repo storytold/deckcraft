@@ -2655,6 +2655,7 @@ dependencies = [
  "deckcraft-fonts",
  "deckcraft-geom",
  "deckcraft-model",
+ "serde",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
