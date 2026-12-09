@@ -396,6 +396,9 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
                 // a screen reader would then say (#2224, #2549).
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Alternative text is a file name"}));
             }
+            if matches!(&sh.kind, deckcraft_model::ShapeKind::Table(table) if !table.first_row) {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Table has no header row"}));
+            }
         });
         // Low-contrast text against the slide background.
         if let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&st.doc, sl) {
@@ -1110,6 +1113,31 @@ mod accessibility_contrast_tests {
 
     fn text_shape(id: u32, name: &str, paragraphs: Vec<Paragraph>) -> Shape {
         Shape { id: ShapeId(id), name: name.into(), text: Some(TextBody { paragraphs, ..Default::default() }), ..Default::default() }
+    }
+
+    #[test]
+    fn accessibility_reports_only_the_table_without_a_header_row() {
+        let mut s = Session::with_new();
+        let table = json!({"rows": 2, "cols": 2, "data": [["Year", "Students"], ["2025", "412"]]});
+        let with_header = s.execute("insert.table", &table).unwrap()["id"].clone();
+        let without_header = s.execute("insert.table", &table).unwrap()["id"].clone();
+        s.execute("table.options", &json!({"id": with_header, "headerRow": true})).unwrap();
+        let baseline = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(baseline.as_array().unwrap().contains(&json!({"slide": 0, "issue": "Missing slide title"})));
+
+        s.execute("table.options", &json!({"id": without_header, "headerRow": false})).unwrap();
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let (header_issues, other_issues): (Vec<_>, Vec<_>) =
+            issues.as_array().unwrap().iter().partition(|issue| issue["issue"] == "Table has no header row");
+        assert_eq!(header_issues.len(), 1, "{issues}");
+        assert_eq!(header_issues[0]["slide"], 0);
+        assert_eq!(header_issues[0]["shape"], without_header);
+        assert!(other_issues.into_iter().eq(baseline.as_array().unwrap()));
+
+        s.execute("table.options", &json!({"id": without_header, "headerRow": true})).unwrap();
+        assert_eq!(s.execute("review.accessibility", &json!({})).unwrap(), baseline);
     }
 
     #[test]
