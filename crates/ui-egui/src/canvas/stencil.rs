@@ -201,7 +201,8 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
     // takes the press, so drive the turn grab from the dial's own response. A click still opens
     // the angle editor on release below; the keyboard path is unchanged.
     if grab.is_none()
-        && (dial.drag_started() || dial.clicked())
+        && pressed
+        && dial.is_pointer_button_down_on()
         && let Some(at) = at
         && ruler::on_dial(&r, view.to_doc(at))
     {
