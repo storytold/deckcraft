@@ -282,10 +282,11 @@ impl Session {
         } else {
             origs.clone()
         };
+        let outlines = if mods.cmd || !self.view.ruler.visible { Vec::new() } else { self.ruler_outlines(&start_frames, d) };
+        let ruler_contact = !outlines.is_empty() && crate::ruler::ruler_contact(&outlines, &self.view.ruler);
         let ruler_snap = if mods.cmd || !self.view.ruler.visible {
             None
         } else {
-            let outlines = self.ruler_outlines(&start_frames, d);
             match axis {
                 // A Shift drag meets a turned edge along its own axis: projected onto the axis, the
                 // edge's normal correction would leave part of the gap, so solve for the contact
@@ -301,6 +302,9 @@ impl Session {
         if let Some(snap) = ruler_snap {
             // A Shift drag takes the snap along its axis; an axis-aware snap already is.
             d += along_axis(snap, axis);
+            self.tool.guides.clear();
+        } else if ruler_contact {
+            // Already on the ruler: keep that contact instead of letting smart guides move away.
             self.tool.guides.clear();
         } else {
             let (snap, mut guides) = self.snap_rect(moved_b, &ids_now, tol * 1.5, !mods.cmd);

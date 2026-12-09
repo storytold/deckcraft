@@ -255,6 +255,9 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         ui.ctx().request_repaint();
         consumed = true;
     }
+    if !down && !released {
+        grab = None;
+    }
     ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
     // While a ruler grab is active every frame is the ruler's, motion or not: the slide's tool
     // must not start its own drag halfway through the gesture.

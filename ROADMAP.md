@@ -366,7 +366,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 | 2026-11-11 | minor | Progress log: empty notes slides preserved on PPTX/native save (#2025); parity scores unchanged |
 | 2026-11-11 | trivial | Opus and container code moved to craft-libs crates; parity scores unchanged |
 | 2026-11-07 | trivial | Progress log: text in scaled groups is placed for export where it is drawn; parity scores unchanged |
-| 2026-11-07 | minor | Progress log: Draw ▸ Stencils ▸ Ruler (view state, dial, key manipulation, ink straightening, object snapping). Scores unchanged |
+| 2026-11-07 | minor | Progress log: Draw ▸ Stencils ▸ Ruler (view state, dial, key manipulation, ink straightening, object snapping). Checklist P2 56% -> 57%, Draw 50% -> 62%; overall weighted breadth unchanged |
 | 2026-11-04 | trivial | Ogg Opus recovery duration includes its recovered tail; parity scores unchanged |
 | 2026-11-02 | trivial | Progress log: run alternate-language metadata round-trips through native and PPTX formats; product parity scores unchanged |
 | 2026-11-03 | trivial | Reuse Slides brings referenced custom table styles along; scores unchanged |

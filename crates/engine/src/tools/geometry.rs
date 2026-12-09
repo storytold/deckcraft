@@ -228,7 +228,7 @@ impl Session {
             if box_is_the_edge(sh) {
                 // The frame's corners in the shape's own space: the affine below places them in
                 // the slide, so the frame's position must not be in them as well.
-                let points = [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h)].map(|p| aff * p);
+                let points = [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h), Point::new(0.0, 0.0)].map(|p| aff * p);
                 subpaths.push(points.to_vec());
             } else {
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
