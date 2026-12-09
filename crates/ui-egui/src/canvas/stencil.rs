@@ -197,6 +197,17 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         ui.data_mut(|d| d.insert_temp(grab_id(ui), grab));
         return consumed;
     }
+    // The dial is a raw egui widget: craft's canvas background press is idle when that widget
+    // takes the press, so drive the turn grab from the dial's own response. A click still opens
+    // the angle editor on release below; the keyboard path is unchanged.
+    if grab.is_none()
+        && (dial.drag_started() || dial.clicked())
+        && let Some(at) = at
+        && ruler::on_dial(&r, view.to_doc(at))
+    {
+        let slide = view.to_doc(at);
+        grab = Some(Grab::Turn { bearing: atan2_deg(r.center(), slide), angle: r.angle, at, moved: false });
+    }
     if pressed
         && canvas_press
         && over_canvas
