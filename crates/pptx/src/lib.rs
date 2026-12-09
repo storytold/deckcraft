@@ -520,22 +520,27 @@ const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/rela
 /// Whether the feed uses a package relationship reference. The shared helper matches any prefixed
 /// attribute by local name, so an unrelated `x:href` would throw away the whole feed; resolve the
 /// prefixes here and reject only attributes bound to the relationships namespace.
-fn feed_has_rel_refs(el: &craft_xml::El, inherited: &[(String, String)]) -> bool {
-    let mut decls = inherited.to_vec();
-    decls.extend(el.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
-    for (k, v) in &el.attrs {
-        let Some((prefix, local)) = k.split_once(':') else { continue };
-        if prefix == "xmlns" || v.is_empty() || !matches!(local, "id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href") {
-            continue;
-        }
-        let bound = decls.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str());
-        // A feed read back from a slide inherits `r`/`rel` from the wrapper, outside the kept
-        // fragment; those conventional prefixes are relationships even when unbound here.
-        if bound == Some(NS_REL) || (bound.is_none() && matches!(prefix, "r" | "rel")) {
-            return true;
-        }
+fn feed_has_rel_refs(el: &craft_xml::El) -> bool {
+    fn rec(el: &craft_xml::El, scope: &mut Vec<(String, String)>) -> bool {
+        // One shared stack: push this element's declarations, then truncate back to the caller's
+        // scope instead of copying the declarations into every child.
+        let base = scope.len();
+        scope.extend(el.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
+        let found = el.attrs.iter().any(|(k, v)| {
+            let Some((prefix, local)) = k.split_once(':') else { return false };
+            if prefix == "xmlns" || v.is_empty() || !matches!(local, "id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href") {
+                return false;
+            }
+            let bound = scope.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str());
+            // A feed read back from a slide inherits `r`/`rel` from the wrapper, outside the kept
+            // fragment; those conventional prefixes are relationships even when unbound here.
+            bound == Some(NS_REL) || (bound.is_none() && matches!(prefix, "r" | "rel"))
+        });
+        let found = found || el.elements().any(|c| rec(c, scope));
+        scope.truncate(base);
+        found
     }
-    el.elements().any(|c| feed_has_rel_refs(c, &decls))
+    rec(el, &mut Vec::new())
 }
 
 /// Add the Cameo extension to the pictures that carry one, just inside `p:cNvPicPr`.
@@ -565,7 +570,7 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
                     return None;
                 }
                 let xml = doc.to_xml();
-                if feed_has_rel_refs(&doc, &[]) {
+                if feed_has_rel_refs(&doc) {
                     return None;
                 }
                 Some(xml)
