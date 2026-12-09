@@ -44,6 +44,9 @@ without hard-link support refuse these adjusted saves safely. For numbered image
 fully typed name can replace numbered files without confirmation; use an empty directory for
 these exports. Engine path writes expose the same opt-in policy as `createNew: true`
 on `file.save`, `file.saveAs`, `file.saveTemplate` and `file.export`.
+On Unix, both create-only and replacement commits also attempt to sync the parent directory
+after committing the already-synced bytes. Directory syncing is best effort: a failure does not
+turn a successful commit into a reported save failure.
 
 ### Native save-extension evidence (PR #1962, 2026-11-30)
 

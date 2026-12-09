@@ -78,10 +78,18 @@ fn write_file_impl(path: &str, bytes: &[u8], create_new: bool) -> Result<(), Str
             // filesystem cannot link, fail safely rather than falling back to replacement.
             std::fs::hard_link(&tmp, &target_path)?;
             let _ = std::fs::remove_file(&tmp);
-            Ok(())
         } else {
-            std::fs::rename(&tmp, &target_path)
+            std::fs::rename(&tmp, &target_path)?;
         }
+        // The bytes are synced before commit; make the directory entry durable too.
+        // The commit already succeeded, so unsupported directory sync is best effort.
+        #[cfg(unix)]
+        if let Ok(parent) =
+            std::fs::File::open(target_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new(".")))
+        {
+            let _ = parent.sync_all();
+        }
+        Ok(())
     });
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
