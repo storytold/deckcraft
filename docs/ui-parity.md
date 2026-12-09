@@ -93,6 +93,12 @@ Files apply to the captured document, slide and relevant picture/slide selection
 Slides restores that document's later view and complete selection before reactivating another
 document; slide identities keep the viewed slide stable when insertion changes its index.
 A cancelled ticket completes once and is removed. There is no app-level timing-based retry.
+The pinned shared native service (`craft-libs` `82ae596`, `dialogs/src/native.rs::timed`)
+still retries a Linux/BSD Open cancellation received within 300 ms without a parent. Thus
+an immediate native Escape can reopen the chooser even though DeckCraft consumes its final
+ticket answer only once. Removing that heuristic needs a merged shared-service fix and a
+separately reviewed dependency revision update; scripted ticket tests do not establish native
+cancellation behavior.
 Multiple pending tickets retain independent operations and targets, as on current main.
 Other file panels, including Save, retain main's shared host implementation. Parity scores
 are unchanged. Earlier November native evidence predates this host migration and is not

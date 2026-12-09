@@ -430,11 +430,8 @@ impl SlideApp {
         if captures_shapes(command) && params.get("ids").is_none() && params.get("id").is_none() {
             params["ids"] = json!(self.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default());
         }
-        let slides = if command == "transition.sound" {
-            self.session.active().map(|d| d.selection.slides.iter().copied().collect()).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let slides =
+            if command == "transition.sound" { self.session.active().map(|d| d.selection.slides.to_vec()).unwrap_or_default() } else { Vec::new() };
         self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides });
     }
 
