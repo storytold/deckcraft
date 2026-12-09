@@ -19,6 +19,17 @@ indent, including the first click into a content placeholder and the paragraph a
 Typing gives the marker its normal text color. These temporary markers are hidden when editing
 ends and are omitted from thumbnails, slide shows and exports.
 
+## System clipboard paste
+
+Ribbon, menu, palette and Quick Access Toolbar Paste use the shared command-board pipeline,
+including platform-delivered clipboard events. Paste and Match Formatting currently reads
+text synchronously and ignores HTML formatting and pictures; when no text is readable it can
+fall back to an older in-app copy. That fallback is not external browser clipboard support and
+can also affect an empty plain-text clipboard. Completing #2128 requires a command-specific
+asynchronous request/completion contract in craft-libs, preserving the board's ordinary Paste
+and focused-component routing. There is no app-local timed request, but that alone does not
+establish correct native Wayland/browser paste behavior.
+
 ## Shell
 
 | Element | PowerPoint for Mac | DeckCraft | Gap |
