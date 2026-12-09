@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use deckcraft_model::Comment;
+use deckcraft_model::resolve::{self, Ctx};
+use deckcraft_model::text::{Action, Hyperlink, TextBody};
+use deckcraft_model::{Comment, Shape, ShapeKind};
 use serde_json::{Value, json};
 
 use super::{
@@ -390,20 +392,31 @@ fn non_descriptive_link(label: &str) -> bool {
     ["here", "click here", "link", "more", "read more"].iter().any(|generic| phrase.eq_ignore_ascii_case(generic))
 }
 
-fn non_descriptive_link_count(text: &deckcraft_model::TextBody) -> usize {
+fn non_descriptive_link_count(text: &TextBody, ctx: Option<&Ctx<'_>>, sh: &Shape, mut shape_link: Option<&Action>) -> usize {
     let mut count = 0;
+    let mut report = |label: &str, link: Option<&Hyperlink>| {
+        if let Some(link) = link.filter(|_| non_descriptive_link(label)) {
+            count += 1;
+            // The same destination already has a finding on the visible text.
+            if shape_link == Some(&link.action) {
+                shape_link = None;
+            }
+        }
+    };
     let mut label = String::new();
     for paragraph in &text.paragraphs {
+        let style_link = ctx.and_then(|ctx| resolve::level_style(ctx, sh, paragraph.level).run.link);
+        let own_list_link = || text.list_style.level(paragraph.level).and_then(|style| style.run.link.as_ref());
+        let default_link = paragraph.def_props.link.as_ref().or(style_link.as_ref()).or_else(own_list_link);
         let mut link = None;
         for run in &paragraph.runs {
             let content = run.content();
             if content.is_empty() {
                 continue;
             }
-            // Paragraph defaults fill in a link when the run has no override.
-            let effective_link = run.props.link.as_ref().or(paragraph.def_props.link.as_ref());
+            let effective_link = run.props.link.as_ref().or(default_link);
             if link != effective_link {
-                count += usize::from(non_descriptive_link(&label));
+                report(&label, link);
                 label.clear();
                 link = effective_link;
             }
@@ -411,28 +424,43 @@ fn non_descriptive_link_count(text: &deckcraft_model::TextBody) -> usize {
                 label.push_str(content);
             }
         }
-        count += usize::from(non_descriptive_link(&label));
+        report(&label, link);
         label.clear();
     }
-    count
+    count + usize::from(shape_link.is_some())
+}
+
+fn shape_text_link_count(sh: &Shape, ctx: Option<&Ctx<'_>>) -> usize {
+    let Some(text) = &sh.text else { return 0 };
+    let shape_link = sh.click.as_ref().map(|link| &link.action).filter(|action| {
+        matches!(sh.kind, ShapeKind::Shape)
+            && matches!(action, Action::Url { .. } | Action::Slide { .. })
+            && non_descriptive_link(&text.text())
+    });
+    non_descriptive_link_count(text, ctx, sh, shape_link)
 }
 
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut out = vec![];
     for (i, sl) in st.doc.slides.iter().enumerate() {
+        let ctx = Ctx::for_slide(&st.doc, sl);
         if sl.title().trim().is_empty() {
             out.push(json!({"slide": i, "issue": "Missing slide title"}));
         }
         deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-            let mut links = sh.text.as_ref().map_or(0, non_descriptive_link_count);
+            let mut links = shape_text_link_count(sh, ctx.as_ref());
             if let deckcraft_model::ShapeKind::Table(table) = &sh.kind {
                 links += table
                     .rows
                     .iter()
                     .flat_map(|row| &row.cells)
-                    .filter(|cell| !cell.is_covered())
-                    .map(|cell| non_descriptive_link_count(&cell.text))
+                    .filter(|cell| !cell.is_covered() && !cell.text.is_empty())
+                    .map(|cell| {
+                        // Like the renderer, resolve cell text with its own list style and the master's other-text style.
+                        let style_shape = Shape::table_cell(TextBody { list_style: cell.text.list_style.clone(), ..Default::default() });
+                        non_descriptive_link_count(&cell.text, ctx.as_ref(), &style_shape, None)
+                    })
                     .sum::<usize>();
             }
             for _ in 0..links {
@@ -454,7 +482,7 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
             }
         });
         // Low-contrast text against the slide background.
-        if let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&st.doc, sl) {
+        if let Some(ctx) = ctx {
             let bg = match deckcraft_model::resolve::background(&ctx, Some(sl)) {
                 (deckcraft_model::Fill::Solid { color }, ph) => Some(ctx.color(&color, ph)),
                 _ => None,
@@ -1589,5 +1617,62 @@ mod accessibility_contrast_tests {
         assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
         let actual: Vec<_> = issues.as_array().unwrap().iter().filter(|issue| issue["issue"] == "Link text is not descriptive").cloned().collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn accessibility_checks_list_style_and_whole_shape_link_labels() {
+        use deckcraft_model::text::{Action, Hyperlink, LevelStyle};
+        use deckcraft_model::{Table, TextBody};
+
+        let url = "https://example.org/syllabus";
+        let hyperlink = |action| {
+            Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
+        };
+        let same = hyperlink(Action::Url { url: url.into() });
+        let other = hyperlink(Action::Url { url: "https://example.org/reading".into() });
+        let mut inherited = TextBody::from_text("Here");
+        inherited.paragraphs[0].level = 1;
+        inherited.list_style.set(1, LevelStyle { run: RunProps { link: Some(same.clone()), ..Default::default() }, ..Default::default() });
+        let mut paragraph_override = inherited.clone();
+        paragraph_override.paragraphs[0].def_props.link = Some(other.clone());
+        let mut run_override = inherited.clone();
+        run_override.paragraphs[0].def_props.link = Some(same.clone());
+        run_override.paragraphs[0].runs[0].props.link = Some(other);
+        let mut same_with_tooltip = same.clone();
+        same_with_tooltip.tooltip = "Syllabus".into();
+
+        let cases = [
+            (TextBody::from_text("Click\nhere"), None),
+            (inherited.clone(), None),
+            (inherited.clone(), Some(same_with_tooltip)),
+            (paragraph_override, Some(same.clone())),
+            (run_override, Some(same.clone())),
+            (TextBody::from_text("Course syllabus"), Some(same)),
+            (TextBody::from_text("More"), Some(hyperlink(Action::NextSlide))),
+        ];
+        let mut s = Session::with_new();
+        s.edit(|doc, _| {
+            let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+            for (index, (text, click)) in cases.into_iter().enumerate() {
+                sl.shapes.push(Shape { id: ShapeId(index as u32 + 60), text: Some(text), click, ..Default::default() });
+            }
+            let mut table = Table::new(1, 1, 80.0, 20.0);
+            table.rows[0].cells[0].text = inherited;
+            sl.shapes.push(Shape { id: ShapeId(70), kind: ShapeKind::Table(table), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        s.execute("insert.hyperlink", &json!({"ids": [60], "url": url})).unwrap();
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let ids: Vec<_> = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["issue"] == "Link text is not descriptive")
+            .map(|issue| issue["shape"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [60, 61, 62, 63, 63, 64, 64, 70]);
     }
 }
