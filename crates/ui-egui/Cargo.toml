@@ -50,5 +50,5 @@ serde_json = { workspace = true }
 toml = "1"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["deckcraft-anim/wingman", "deckcraft-engine/wingman", "deckcraft-model/wingman", "deckcraft-render/wingman", "deckcraft-text/wingman"]

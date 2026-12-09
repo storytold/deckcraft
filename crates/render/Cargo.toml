@@ -28,3 +28,6 @@ vello_cpu = { workspace = true, features = ["multithreading"] }
 
 [dev-dependencies]
 craft-metafile = { workspace = true, features = ["write"] }
+
+[features]
+wingman = ["deckcraft-anim/wingman", "deckcraft-model/wingman", "deckcraft-text/wingman"]

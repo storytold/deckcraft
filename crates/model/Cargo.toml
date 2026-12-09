@@ -19,5 +19,5 @@ thiserror = { workspace = true }
 unicode-segmentation = { workspace = true }
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

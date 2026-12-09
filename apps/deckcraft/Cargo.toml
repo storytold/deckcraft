@@ -51,4 +51,4 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["deckcraft-engine/wingman", "deckcraft-ui-egui/wingman"]

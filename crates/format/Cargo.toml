@@ -16,3 +16,6 @@ deckcraft-model = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 zip = { workspace = true }
+
+[features]
+wingman = ["deckcraft-model/wingman"]

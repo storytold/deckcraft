@@ -35,4 +35,4 @@ wasm-bindgen-test = "0.3"
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["deckcraft-engine/wingman", "deckcraft-ui-egui/wingman"]

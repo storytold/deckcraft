@@ -137,6 +137,9 @@ struct InputTarget {
     ribbon_scroll: u64,
     show: Option<show::ShowInputState>,
     opening: Option<u64>,
+    /// The interface language the window is drawn in: translated labels have other widths, so
+    /// the ribbon's buttons move under a click when it changes.
+    language: &'static str,
 }
 
 /// Presentation sessions and the transient state of their window.

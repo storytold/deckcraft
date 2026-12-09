@@ -31,6 +31,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
 chrono = { workspace = true }
+unicode-properties = { workspace = true }
 
 [dev-dependencies]
 deckcraft-anim = { workspace = true }
@@ -44,5 +45,5 @@ js-sys = "0.3"
 
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["deckcraft-format/wingman", "deckcraft-model/wingman", "deckcraft-pdf/wingman", "deckcraft-ppt/wingman", "deckcraft-pptx/wingman", "deckcraft-render/wingman", "deckcraft-text/wingman"]

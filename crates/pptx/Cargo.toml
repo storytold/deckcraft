@@ -31,5 +31,5 @@ quick-xml = { workspace = true }
 zip = { workspace = true }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["deckcraft-model/wingman"]

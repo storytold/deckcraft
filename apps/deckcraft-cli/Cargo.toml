@@ -29,4 +29,4 @@ zip = { workspace = true }
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["deckcraft-engine/wingman", "deckcraft-mcp/wingman"]
