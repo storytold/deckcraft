@@ -8597,3 +8597,30 @@ fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
         assert_eq!(a["ids"], json!(kids), "{cmd}: {a}");
     }
 }
+
+/// `edit.duplicate` (Ctrl+D / Cmd+D) duplicates the active slide when no shapes or text are
+/// selected in Slides view, and stays disabled with no selection in master views.
+#[test]
+fn edit_duplicate_duplicates_slide_when_no_shape_is_selected() {
+    let mut s = session();
+    let is_dup_enabled = |s: &Session| s.commands().into_iter().find(|c| c.id == "edit.duplicate").unwrap().enabled;
+    assert_eq!(s.doc().unwrap().selection.target, Target::Slides);
+    assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+    assert!(is_dup_enabled(&s));
+
+    let r = s.execute("edit.duplicate", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
+    assert!(r["ids"].as_array().is_some_and(|a| a.len() == 1));
+
+    // Selecting a shape still duplicates the shape rather than the slide.
+    let shape_id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.duplicate", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
+    assert!(s.doc().unwrap().shapes().iter().any(|sh| sh.id != ShapeId(shape_id as u32)));
+
+    // Outside Slides view, empty selection cannot duplicate a slide.
+    s.execute("view.slideMaster", &json!({})).unwrap();
+    s.execute("edit.deselect", &json!({})).unwrap();
+    assert!(!is_dup_enabled(&s));
+    assert!(s.execute("edit.duplicate", &json!({})).is_err());
+}
