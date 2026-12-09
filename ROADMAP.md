@@ -161,11 +161,24 @@ Every command is reachable from `deckcraft-cli` (`run`, `describe`, `commands`, 
 window, `render`, `convert`), from MCP (`deckcraft-cli mcp`, optionally `--connect PORT`), and from the
 app's JSON control channel (`deckcraft --control PORT`).
 
+## Pending clipboard integration
+
+Menu Paste uses the current shared command-board pipeline. Paste and Match Formatting
+(#2128, PR #2139) still needs a command-specific asynchronous clipboard contract in
+craft-libs before its browser/system-clipboard behavior can be considered complete.
+The current synchronous fallback cannot distinguish an unreadable host from an empty
+plain-text clipboard; in the latter case it can reuse stale in-app text. An in-memory
+clipboard test is not browser transport evidence. The app must preserve the shared
+board's ordinary pending Paste and focused-component routing while this is addressed.
+Native request provenance also awaits adoption of merged storytold/egui#74; no
+unmerged dependency revision is pinned here.
+
 ## Progress log
 
 | Date | What landed |
 |---|---|
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
+| 2026-11-30 | Hyperlink contrast recovery rejects nonopaque automatic theme ink, including transparent text/background fallback slots; opaque highlights remain the contrast background, translucent highlights retain the theme hyperlink colour, and explicit run colours are preserved (#2345). |
 | 2026-11-09 | Web: `?chrome=none`, `?chrome=notitlebar` or `?chrome=nofiletab` leaves out the title bar and/or the File tab for a page that embeds DeckCraft; without the File tab no shortcut or command opens the File view, and nothing is shown in its place when no presentation is open. Ctrl/Cmd+S still saves to the host (#1897) |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
@@ -369,6 +382,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
+| 2026-11-30 | trivial | Progress log: opaque automatic hyperlink ink (#2345); scores unchanged |
 | 2026-11-09 | trivial | Progress log: web `?chrome=` leaves out the title bar and/or the File tab (#1897); parity scores unchanged |
 | 2026-11-20 | trivial | Progress log: WMF scale and offset mapping records (#2069); scores unchanged |
 | 2026-11-16 | trivial | Progress log: export all slides as PNG or JPEG from the File tab (#2019); scores unchanged |

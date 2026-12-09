@@ -411,7 +411,13 @@ impl SlideApp {
             id
         };
         match id {
-            "edit.paste" => self.paste(ctx, fired.pasted.clone()),
+            "edit.paste" | "edit.pasteText" if !["text", "html"].iter().any(|key| fired.command.params.get(*key).is_some()) => {
+                if id == "edit.pasteText" {
+                    self.paste_text(ctx);
+                } else {
+                    self.paste(ctx, fired.pasted.clone());
+                }
+            }
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }
