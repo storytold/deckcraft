@@ -5,7 +5,7 @@ use deckcraft_engine::Session;
 use deckcraft_model::PhType;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};

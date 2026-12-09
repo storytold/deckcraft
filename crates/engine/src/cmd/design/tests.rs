@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use deckcraft_color::SchemeSlot;
 use deckcraft_model::style::PictureMode;
+use deckcraft_model::text::Action;
 use deckcraft_model::theme::{FontScheme, ScriptFont, builtin_color_schemes, builtin_font_schemes};
-use deckcraft_model::{Background, Fill};
+use deckcraft_model::{Background, Fill, MediaId, Shape, ShapeKind};
 use serde_json::{Value, json};
 
 use crate::{Session, UiRequest};
@@ -59,12 +60,36 @@ fn reopen_master_fixture(s: &mut Session) {
     s.execute("file.openBytes", &json!({"name": "master-copy.pptx", "data": saved["data"]})).unwrap();
 }
 
+fn picture_media<'a>(shapes: &'a [Shape], name: &str) -> (&'a Shape, MediaId) {
+    let shape = shapes.iter().find(|sh| sh.name == name).unwrap();
+    let ShapeKind::Picture { fill } = &shape.kind else { panic!("expected {name} to be a picture") };
+    (shape, fill.media)
+}
+
+fn assert_master_copy_round_trip(s: &Session, pixels: &[u8], action: &Action, image_url: &str) {
+    let doc = &s.doc().unwrap().doc;
+    assert_eq!(doc.masters.len(), 2, "the unused copy is saved");
+    let original = doc.masters.iter().find(|m| m.name == "Training").unwrap();
+    let copy = doc.masters.iter().find(|m| m.name == "Training Copy").unwrap();
+    assert!(copy.preserve);
+    assert!(doc.slides.iter().all(|slide| original.layout(slide.layout).is_some()));
+    assert!(doc.slides.iter().all(|slide| copy.layout(slide.layout).is_none()));
+    let (original_logo, _) = picture_media(&original.shapes, "Fixture logo");
+    let (copy_logo, logo_media) = picture_media(&copy.shapes, "Fixture logo");
+    assert_eq!(original_logo.xfrm.unwrap().x, 36.0);
+    assert_eq!(copy_logo.xfrm.unwrap().x, 140.0);
+    assert_eq!(doc.media(logo_media).unwrap().data.as_slice(), pixels);
+    let (linked, media) = picture_media(&copy.layouts[0].shapes, "Fixture linked picture");
+    assert_eq!(&linked.click.as_ref().unwrap().action, action);
+    assert_eq!(doc.media(media).unwrap().link.as_deref(), Some(image_url));
+}
+
 #[test]
 fn duplicate_slide_master_keeps_the_original_links_and_round_trips_the_unused_copy() {
     use deckcraft_geom::Xfrm;
     use deckcraft_model::style::PictureFill;
-    use deckcraft_model::text::{Action, Hyperlink};
-    use deckcraft_model::{Master, MediaId, MediaItem, Shape, ShapeId, ShapeKind};
+    use deckcraft_model::text::Hyperlink;
+    use deckcraft_model::{Master, MediaItem, ShapeId};
     use std::collections::HashSet;
 
     let mut s = Session::with_new();
@@ -108,12 +133,6 @@ fn duplicate_slide_master_keeps_the_original_links_and_round_trips_the_unused_co
     .unwrap();
     // Start from imported media and relationships, the same model a user duplicates.
     reopen_master_fixture(&mut s);
-
-    fn picture_media<'a>(shapes: &'a [Shape], name: &str) -> (&'a Shape, MediaId) {
-        let shape = shapes.iter().find(|sh| sh.name == name).unwrap();
-        let ShapeKind::Picture { fill } = &shape.kind else { panic!("expected {name} to be a picture") };
-        (shape, fill.media)
-    }
 
     let duplicate = json!({});
     let before = Arc::clone(&s.doc().unwrap().doc);
@@ -169,21 +188,7 @@ fn duplicate_slide_master_keeps_the_original_links_and_round_trips_the_unused_co
     s.execute("shape.setBounds", &json!({"x": 140, "y": 40, "w": 80, "h": 70})).unwrap();
 
     reopen_master_fixture(&mut s);
-    let doc = &s.doc().unwrap().doc;
-    assert_eq!(doc.masters.len(), 2, "the unused copy is saved");
-    let original = doc.masters.iter().find(|m| m.name == "Training").unwrap();
-    let copy = doc.masters.iter().find(|m| m.name == "Training Copy").unwrap();
-    assert!(copy.preserve);
-    assert!(doc.slides.iter().all(|slide| original.layout(slide.layout).is_some()));
-    assert!(doc.slides.iter().all(|slide| copy.layout(slide.layout).is_none()));
-    let (original_logo, _) = picture_media(&original.shapes, "Fixture logo");
-    let (copy_logo, logo_media) = picture_media(&copy.shapes, "Fixture logo");
-    assert_eq!(original_logo.xfrm.unwrap().x, 36.0);
-    assert_eq!(copy_logo.xfrm.unwrap().x, 140.0);
-    assert_eq!(*doc.media(logo_media).unwrap().data, pixels);
-    let (linked, media) = picture_media(&copy.layouts[0].shapes, "Fixture linked picture");
-    assert_eq!(linked.click.as_ref().unwrap().action, action);
-    assert_eq!(doc.media(media).unwrap().link.as_deref(), Some(image_url));
+    assert_master_copy_round_trip(&s, &pixels, &action, image_url);
 }
 
 #[test]
