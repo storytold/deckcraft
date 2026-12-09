@@ -79,27 +79,66 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
 
 const MAX_SLIDE_ENTRIES: usize = 10_000;
 
+/// Does this part carry pictures that may be SVG-only? Slides, and the master, layout,
+/// notes-master and handout-master parts all draw pictures, and a PowerPoint SVG picture keeps
+/// its SVG in an svgBlip extension wherever it sits. Part names are case-insensitive and the
+/// package index normalizes them to lower case, so the comparison lower-cases too.
+fn carries_pictures(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("ppt/slides/slide")
+        || n.starts_with("ppt/slidelayouts/")
+        || n.starts_with("ppt/slidemasters/")
+        || n.starts_with("ppt/notesmasters/")
+        || n.starts_with("ppt/handoutmasters/")
+}
+
+#[cfg(test)]
+mod carries_pictures_tests {
+    use super::carries_pictures;
+
+    #[test]
+    fn the_picture_carrying_parts_match_in_either_case() {
+        for name in [
+            "ppt/slides/slide1.xml",
+            "ppt/SLIDES/SLIDE1.xml",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/SLIDELAYOUT1.xml",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/notesMasters/notesMaster1.xml",
+            "ppt/handoutMasters/handoutMaster1.xml",
+        ] {
+            assert!(carries_pictures(name), "{name} carries pictures");
+        }
+        for name in
+            ["ppt/slides/_rels/slide1.xml.rels", "ppt/media/image1.svg", "ppt/theme/theme1.xml", "ppt/presentation.xml", "ppt/tablestyles.xml"]
+        {
+            assert!(!carries_pictures(name), "{name} carries no pictures");
+        }
+    }
+}
+
 /// Fix SVG-only pictures in PPTX bytes: when `<a:blip>` has no `r:embed` but its
 /// `extLst/ext/svgBlip` has one, copy it onto the blip so `craft_drawingml::read::blip_fill`
-/// can parse it as a picture.
+/// can parse it as a picture. Slides and the master, layout, notes-master and handout-master
+/// parts are rewritten; every other part is copied through.
 fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
     let mut pkg = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
-    let slide_names: Vec<String> = pkg.names().iter().filter(|p| p.starts_with("ppt/slides/slide")).map(|p| p.to_string()).collect();
-    let other_names: Vec<String> = pkg.names().iter().filter(|p| !p.starts_with("ppt/slides/slide")).map(|p| p.to_string()).collect();
+    let rewrite_names: Vec<String> = pkg.names().iter().filter(|p| carries_pictures(p)).map(|p| p.to_string()).collect();
+    let other_names: Vec<String> = pkg.names().iter().filter(|p| !carries_pictures(p)).map(|p| p.to_string()).collect();
 
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut changed = false;
 
-    for part in &slide_names {
+    for part in &rewrite_names {
         let canonical = pkg.canonical(part).unwrap_or_else(|| part.clone());
-        // A slide that will not read — damaged, oversized or gone — is left out of the rewrite
+        // A part that will not read — damaged, oversized or gone — is left out of the rewrite
         // rather than failing the import: the shared importer reports it as lost, as it does for
-        // any malformed part. Reading optionally keeps one damaged slide from spending the whole
-        // budget and starving the slides after it.
+        // any malformed part. Reading optionally keeps one damaged part from spending the whole
+        // budget and starving the parts after it.
         let Ok(Some(data)) = pkg.read_optional_limited(&canonical, craft_pptx::MAX_XML_PART as u64) else {
             continue;
         };
-        // A slide without an svgBlip — or not valid UTF-8 — is kept as it is, so no slide is
+        // A part without an svgBlip — or not valid UTF-8 — is kept as it is, so no part is
         // dropped when another one is rewritten.
         let rewritten = std::str::from_utf8(&data).ok().filter(|xml| xml.contains("svgBlip")).and_then(copy_svg_refs_onto_blips);
         let fixed = match rewritten {

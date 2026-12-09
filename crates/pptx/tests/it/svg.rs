@@ -88,6 +88,49 @@ fn an_svg_only_picture_keeps_its_image() {
     assert_eq!(m.data.as_slice(), SVG, "the SVG bytes survive unchanged");
 }
 
+#[test]
+fn an_svg_only_picture_on_a_layout_keeps_its_image() {
+    // A master logo PowerPoint writes as an SVG-only picture sits in a layout part, not a
+    // slide: the rewrite covers those parts too, so the logo imports like a slide's picture.
+    let mut files = entries(&deckcraft_pptx::export(&svg_deck()).expect("export"));
+    let svg_part = files.iter().find(|(n, _)| n.starts_with("ppt/media/") && n.ends_with(".svg")).expect("svg media part").0.clone();
+    let layout = "ppt/slideLayouts/slideLayout1.xml";
+    let rels = "ppt/slideLayouts/_rels/slideLayout1.xml.rels";
+    let pic = "<p:pic><p:nvPicPr><p:cNvPr id=\"999\" name=\"LayoutSvgPicture\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+         <p:blipFill><a:blip><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\">\
+         <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rIdLayoutSvg\"/>\
+         </a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
+         <p:spPr><a:xfrm><a:off x=\"100000\" y=\"100000\"/><a:ext cx=\"500000\" cy=\"300000\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>";
+    let target = format!("../{}", svg_part.trim_start_matches("ppt/"));
+    let (_, data) = files.iter_mut().find(|(n, _)| n == layout).expect("layout part");
+    let xml = String::from_utf8(std::mem::take(data)).expect("utf8");
+    let at = xml.find("</p:spTree>").expect("the layout has an spTree");
+    *data = format!("{}{pic}{}", &xml[..at], &xml[at..]).into_bytes();
+    let (_, rdata) = files.iter_mut().find(|(n, _)| n == rels).expect("layout rels");
+    let rxml = String::from_utf8(std::mem::take(rdata)).expect("utf8");
+    let at = rxml.find("</Relationships>").expect("the rels close");
+    let rel = format!(
+        "<Relationship Id=\"rIdLayoutSvg\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{target}\"/>"
+    );
+    *rdata = format!("{}{rel}{}", &rxml[..at], &rxml[at..]).into_bytes();
+
+    let imported = deckcraft_pptx::import(&zip_of(&files)).expect("import");
+    let pic = imported
+        .masters
+        .iter()
+        .flat_map(|m| &m.layouts)
+        .flat_map(|l| &l.shapes)
+        .find(|s| s.name == "LayoutSvgPicture")
+        .unwrap_or_else(|| panic!("the layout's SVG-only picture did not import"));
+    let ShapeKind::Picture { fill } = &pic.kind else {
+        panic!("the layout picture lost its image");
+    };
+    let m = imported.media.iter().find(|m| m.id == fill.media).expect("image media");
+    assert_eq!(m.content_type, "image/svg+xml");
+    assert_eq!(m.data.as_slice(), SVG, "the SVG bytes survive unchanged");
+}
+
 /// Flips bytes inside an entry's stored data so the entry fails its checksum when read: the
 /// damage is in the data, between the local header and the next entry.
 fn damage(bytes: &mut [u8], entry: &str) {

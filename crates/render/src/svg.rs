@@ -50,7 +50,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Result<image::RgbaImage, DecodeErro
     let side = side.clamp(MIN_SIDE, MAX_SIDE);
     // usvg and resvg panic on some malformed drawings (a filter offset past the pixmap); such a
     // file is unreadable, not a crash.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(bytes, side))).unwrap_or_else(|_| Err(DecodeError::Malformed))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(bytes, side))).unwrap_or(Err(DecodeError::Malformed))
 }
 
 /// The parse tree drawn into straight RGBA with its longer side `side` px.
@@ -154,10 +154,8 @@ mod tests {
     fn a_refusal_is_told_apart_from_a_malformed_document() {
         // Two nested full-canvas groups each keep a target-sized layer alive, so the draw budget
         // refuses them at the largest side while a smaller side draws.
-        let heavy = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">\
-             <g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"64\" height=\"64\" fill=\"#e02020\"/></g></g></svg>"
-        );
+        let heavy = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">\
+             <g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"64\" height=\"64\" fill=\"#e02020\"/></g></g></svg>";
         assert!(matches!(rasterize(heavy.as_bytes(), 8192), Err(DecodeError::Refused)), "past the draw budget at the largest side");
         assert!(rasterize(heavy.as_bytes(), 256).is_ok(), "a smaller side draws");
         assert!(matches!(rasterize(b"<svg><rect", 256), Err(DecodeError::Malformed)), "a truncated document is malformed");
