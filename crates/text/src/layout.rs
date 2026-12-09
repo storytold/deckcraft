@@ -3,8 +3,8 @@ use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout,
-    TextOverflow, bidi, joins_following, joins_preceding, resolve,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontDb, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir,
+    TextLayout, TextOverflow, bidi, joins_following, joins_preceding, resolve,
 };
 
 #[cfg(test)]
@@ -674,7 +674,9 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, g: 
     let st = text_style.or(p.styles.first()).unwrap_or(&p.end_style);
     let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
     let base_y = line.baseline - st.baseline * st.size;
-    let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");
+    // A Latin-slot cluster with no script: the chain `face_chain` builds is the style's face alone.
+    let face = FontDb::global().cascade(&['\u{2026}'], std::slice::from_ref(&st.face), st.style_name);
+    let (ell_w, glyphs) = measure_str(&face, size, "\u{2026}");
     let mr = p.props.margin_right.unwrap_or(0.0).max(0.0);
     // The marker's x after the first `cut` cells, which keep their visual places: in mixed
     // direction text a kept cell can sit right of a cut one.
@@ -701,7 +703,7 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, g: 
     emit_line_runs(out, p, line, &place);
     let x = marker_x.get(cut).or(marker_x.last()).copied().unwrap_or(0.0);
     out.runs.push(GlyphRun {
-        face: st.face.clone(),
+        face,
         size,
         color: st.color,
         glyphs: glyphs.into_iter().map(|(gid, gx)| (gid, x + gx, base_y)).collect(),

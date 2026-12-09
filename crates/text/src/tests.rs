@@ -2420,3 +2420,17 @@ fn ellipsis_in_a_centred_block_stays_inside_the_box() {
     let marker_end = marker.glyphs[0].1 + ell_w;
     assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
 }
+
+#[test]
+fn ellipsis_falls_back_to_a_face_that_has_it() {
+    // A face that has "A" and nothing else.
+    FontDb::global().add_font(include_bytes!("../../fonts/tests/fixtures/legacy-regular.ttf").to_vec());
+    let (l, _, _) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| {
+        tb.paragraphs[0].runs[0].text = "AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA".into();
+        tb.paragraphs[0].runs[0].props.font = Some("DeckCraft Legacy".into());
+    });
+    assert!(l.runs.iter().any(|r| r.face.family == "DeckCraft Legacy" && !r.cells.is_empty()));
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.chars == (0, 0)).unwrap();
+    assert!(marker.face.covers('\u{2026}'), "drawn in {}", marker.face.family);
+    assert_eq!(marker.glyphs.first().map(|g| g.0), Some(marker.face.glyph_for('\u{2026}')));
+}
