@@ -30,14 +30,20 @@ impl KeepAwake {
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if self.held.is_none() {
-            match keepawake::Builder::default()
-                .display(true)
-                .idle(true)
-                .reason("DeckCraft slide show")
-                .app_name("DeckCraft")
-                .app_reverse_domain("ai.storyteller.deckcraft")
-                .create()
-            {
+            // keepawake 0.6's Linux backend can panic while it builds the request: when a later step
+            // fails, it drops the half-built request, whose Drop unwraps the D-Bus un-inhibit.
+            let made = std::panic::catch_unwind(|| {
+                keepawake::Builder::default()
+                    .display(true)
+                    .idle(true)
+                    .reason("DeckCraft slide show")
+                    .app_name("DeckCraft")
+                    .app_reverse_domain("ai.storyteller.deckcraft")
+                    .create()
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap_or_else(|_| Err("the system's request failed".into()));
+            match made {
                 Ok(held) => self.held = Some(held),
                 Err(e) => {
                     log::warn!("slide show: can't keep the display awake: {e}");
