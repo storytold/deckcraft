@@ -79,6 +79,123 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
 
 const MAX_SLIDE_ENTRIES: usize = 10_000;
 
+/// Fix SVG-only pictures in PPTX bytes: when `<a:blip>` has no `r:embed` but its
+/// `extLst/ext/svgBlip` has one, copy it onto the blip so `craft_drawingml::read::blip_fill`
+/// can parse it as a picture.
+fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
+    let mut pkg = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
+    let slide_names: Vec<String> = pkg.names().iter().filter(|p| p.starts_with("ppt/slides/slide")).map(|p| p.to_string()).collect();
+    let other_names: Vec<String> = pkg.names().iter().filter(|p| !p.starts_with("ppt/slides/slide")).map(|p| p.to_string()).collect();
+
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut changed = false;
+
+    for part in &slide_names {
+        let canonical = pkg.canonical(part).unwrap_or_else(|| part.clone());
+        let data = pkg
+            .read_limited(&canonical, craft_pptx::MAX_XML_PART as u64)
+            .map_err(|e| PptxError::Xml(e.to_string()))?
+            .ok_or_else(|| PptxError::Xml("missing slide".into()))?;
+        // A slide without an svgBlip — or not valid UTF-8 — is kept as it is, so no slide is
+        // dropped when another one is rewritten.
+        let rewritten = std::str::from_utf8(&data).ok().filter(|xml| xml.contains("svgBlip")).and_then(copy_svg_refs_onto_blips);
+        let fixed = match rewritten {
+            Some(xml) => {
+                changed = true;
+                xml.into_bytes()
+            }
+            None => data,
+        };
+        parts.push((canonical, fixed));
+    }
+
+    if !changed {
+        return Ok(bytes.to_vec());
+    }
+
+    for name in &other_names {
+        let canonical = pkg.canonical(name).unwrap_or_else(|| name.clone());
+        if let Some(data) = pkg.read_limited(&canonical, u64::MAX).ok().flatten() {
+            parts.push((canonical, data));
+        }
+    }
+
+    craft_opc::zip_entries(&parts).map_err(|e| PptxError::Write(e.to_string()))
+}
+
+/// Copies each SVG-only picture's image relationship from its `extLst/ext/svgBlip` onto the
+/// enclosing `a:blip`, which is what the DrawingML reader takes as the picture's image. PowerPoint
+/// writes an SVG picture either as a blip with an `r:embed` of its own plus an `svgBlip` fallback,
+/// or as a blip with no `r:embed` whose image only the `svgBlip` references; the latter is what
+/// this fixes. The `svgBlip` may declare its `asvg` namespace inline and list its attributes in
+/// any order, so the reference is read from inside the tag rather than matched as a fixed string.
+/// Returns the rewritten XML, or `None` when there was nothing to copy.
+fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
+    /// The `<a:ext>` that holds an SVG picture's `svgBlip`.
+    const SVG_EXT: &str = "<a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+    /// The element inside it that references the SVG.
+    const SVG_BLIP: &str = "<asvg:svgBlip";
+
+    // (insertion position, attribute text), one per SVG-only picture, in document order.
+    let mut fixes: Vec<(usize, String)> = Vec::new();
+    for (ext_start, _) in xml.match_indices(SVG_EXT) {
+        // The svgBlip inside this ext, before the ext closes.
+        let ext_end = xml[ext_start..].find("</a:ext>").map_or(xml.len(), |i| ext_start + i);
+        let Some(rel) = xml[ext_start..ext_end].find(SVG_BLIP) else { continue };
+        let blip_abs = ext_start + rel;
+        // The svgBlip's start tag ends at its first `>`, and its image reference is an attribute
+        // of that tag.
+        let Some(tag_end) = xml[blip_abs..ext_end].find('>') else { continue };
+        let Some((name, rid)) = image_ref_attr(&xml[blip_abs..blip_abs + tag_end]) else { continue };
+        // The nearest `a:blip` before it that has not closed yet.
+        let Some(blip_open) = xml[..blip_abs].rfind("<a:blip") else { continue };
+        if xml[blip_open..blip_abs].contains("</a:blip") {
+            continue;
+        }
+        // Copy only when the blip does not already reference an image.
+        let Some(offset) = xml[blip_open..].find('>') else { continue };
+        let gt = blip_open + offset;
+        if xml[blip_open..=gt].contains("r:embed") || xml[blip_open..=gt].contains("r:link") {
+            continue;
+        }
+        fixes.push((gt, format!(" {name}=\"{rid}\"")));
+    }
+
+    if fixes.is_empty() {
+        return None;
+    }
+    fixes.sort_by_key(|&(pos, _)| pos);
+    let mut out = String::with_capacity(xml.len() + fixes.len() * 24);
+    let mut last = 0;
+    for (pos, attr) in fixes {
+        if pos < last {
+            continue; // Overlaps an earlier fix; leave it alone.
+        }
+        out.push_str(&xml[last..pos]);
+        out.push_str(&attr);
+        last = pos; // The `>` at `pos` goes in with the next chunk.
+    }
+    out.push_str(&xml[last..]);
+    Some(out)
+}
+
+/// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name, id).
+fn image_ref_attr(tag: &str) -> Option<(&'static str, &str)> {
+    for name in ["r:embed", "r:link"] {
+        let pat = format!("{name}=\"");
+        if let Some(start) = tag.find(&pat) {
+            let rest = &tag[start + pat.len()..];
+            if let Some(end) = rest.find('"') {
+                let rid = &rest[..end];
+                if !rid.is_empty() {
+                    return Some((name, rid));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Checks `ppt/presentation.xml` for > 10,000 slide-list entries (refused instead of truncated)
 /// and collects any `sldId` entries whose relationship is missing so `import_checked` /
 /// `import_report` report them as lost slides.
@@ -646,8 +763,9 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = fix_svg_blips(bytes)?;
+    let mut pres = craft_pptx::import(&bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 
@@ -663,10 +781,11 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let bytes = fix_svg_blips(bytes)?;
+    let (p, lost, warnings) = craft_pptx::import_report(&bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
-    post_import_timing(bytes, &mut pres);
+    post_import_timing(&bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
 
@@ -675,8 +794,9 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = fix_svg_blips(bytes)?;
+    let mut pres = craft_pptx::import_with_chart_budget(&bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 

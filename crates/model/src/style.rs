@@ -181,6 +181,9 @@ pub struct PictureFill {
     /// picture; the original is kept to change or remove the effect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artistic: Option<Artistic>,
+    /// SVG fallback embedded in the presentation (used when raster fallback is unavailable).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg: Option<MediaId>,
 }
 
 /// An applied artistic effect: its `a14` name (e.g. `artisticBlur`) and the original picture.

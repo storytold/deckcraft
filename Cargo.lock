@@ -2631,12 +2631,14 @@ name = "deckcraft-render"
 version = "0.20.0"
 dependencies = [
  "craft-metafile",
+ "craft-svg",
  "deckcraft-anim",
  "deckcraft-color",
  "deckcraft-fonts",
  "deckcraft-geom",
  "deckcraft-model",
  "deckcraft-text",
+ "flate2",
  "image",
  "kurbo",
  "log",
