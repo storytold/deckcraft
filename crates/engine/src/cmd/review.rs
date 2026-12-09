@@ -383,7 +383,11 @@ fn raw_web_url(label: &str) -> bool {
 
 fn non_descriptive_link(label: &str) -> bool {
     let label = label.trim();
-    ["here", "click here", "link", "more", "read more"].iter().any(|phrase| label.eq_ignore_ascii_case(phrase)) || raw_web_url(label)
+    if raw_web_url(label) {
+        return true;
+    }
+    let phrase = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["here", "click here", "link", "more", "read more"].iter().any(|generic| phrase.eq_ignore_ascii_case(generic))
 }
 
 fn non_descriptive_link_count(text: &deckcraft_model::TextBody) -> usize {
@@ -396,11 +400,12 @@ fn non_descriptive_link_count(text: &deckcraft_model::TextBody) -> usize {
             if content.is_empty() {
                 continue;
             }
-            // A formatting change alone does not end the link.
-            if link != run.props.link.as_ref() {
+            // Paragraph defaults fill in a link when the run has no override.
+            let effective_link = run.props.link.as_ref().or(paragraph.def_props.link.as_ref());
+            if link != effective_link {
                 count += usize::from(non_descriptive_link(&label));
                 label.clear();
-                link = run.props.link.as_ref();
+                link = effective_link;
             }
             if link.is_some() {
                 label.push_str(content);
@@ -1512,7 +1517,7 @@ mod accessibility_contrast_tests {
     #[test]
     fn accessibility_checks_the_complete_visible_label_of_each_text_link() {
         use deckcraft_model::Table;
-        use deckcraft_model::text::{Action, Hyperlink};
+        use deckcraft_model::text::{Action, Hyperlink, RunKind};
 
         let props = RunProps {
             link: Some(Hyperlink {
@@ -1527,20 +1532,28 @@ mod accessibility_contrast_tests {
         };
         let linked = |label| Run::with(label, props.clone());
         let bold = |label| Run::with(label, RunProps { bold: Some(true), ..props.clone() });
+        let soft_break = || Run { kind: RunKind::Break, ..linked("") };
         let mut other = linked("Read more");
         other.props.link.as_mut().unwrap().action = Action::Url { url: "https://example.org/reading".into() };
         let cases = [
             (vec![linked(" HERE ")], 1),
             (vec![bold("ClIcK "), linked("HeRe")], 1),
+            (vec![linked("Click"), soft_break(), linked("here")], 1),
             (vec![linked("link")], 1),
             (vec![linked("More")], 1),
             (vec![linked("read more")], 1),
             (vec![linked("HTTPS://"), bold("example.org/reading?term=2026")], 1),
+            (vec![linked("https://example.org/"), soft_break(), linked("reading")], 0),
             (vec![bold("click here"), Run::new(""), linked(" for the syllabus")], 0),
             (vec![Run::new("here"), Run::new("https://example.org/")], 0),
             (vec![linked("https://example.org/"), bold(" is the course website")], 0),
-            (vec![linked("Here"), other], 2),
+            (vec![linked("Here"), other.clone()], 2),
             (vec![linked("Link"), Run::new(" / "), bold("More")], 2),
+        ];
+        let inherited_cases = [
+            (vec![Run::new("Here")], 1),
+            (vec![Run::new("Read more about "), linked("more")], 0),
+            (vec![Run::new("Here "), other], 2),
         ];
         let mut s = Session::with_new();
         let mut expected = Vec::new();
@@ -1556,6 +1569,11 @@ mod accessibility_contrast_tests {
             for (index, (runs, count)) in cases.into_iter().enumerate() {
                 let text = TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() };
                 add_case(index as u32 + 10, ShapeKind::Shape, Some(text), count);
+            }
+            for (index, (runs, count)) in inherited_cases.into_iter().enumerate() {
+                let paragraph = Paragraph { runs, def_props: props.clone(), ..Default::default() };
+                let text = TextBody { paragraphs: vec![paragraph], ..Default::default() };
+                add_case(index as u32 + 40, ShapeKind::Shape, Some(text), count);
             }
             let mut table = Table::new(1, 2, 80.0, 20.0);
             let cells = &mut table.rows[0].cells;
