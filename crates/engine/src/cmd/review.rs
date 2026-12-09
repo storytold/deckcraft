@@ -433,9 +433,7 @@ fn non_descriptive_link_count(text: &TextBody, ctx: Option<&Ctx<'_>>, sh: &Shape
 fn shape_text_link_count(sh: &Shape, ctx: Option<&Ctx<'_>>) -> usize {
     let Some(text) = &sh.text else { return 0 };
     let shape_link = sh.click.as_ref().map(|link| &link.action).filter(|action| {
-        matches!(sh.kind, ShapeKind::Shape)
-            && matches!(action, Action::Url { .. } | Action::Slide { .. })
-            && non_descriptive_link(&text.text())
+        matches!(sh.kind, ShapeKind::Shape) && matches!(action, Action::Url { .. } | Action::Slide { .. }) && non_descriptive_link(&text.text())
     });
     non_descriptive_link_count(text, ctx, sh, shape_link)
 }
@@ -1625,9 +1623,8 @@ mod accessibility_contrast_tests {
         use deckcraft_model::{Table, TextBody};
 
         let url = "https://example.org/syllabus";
-        let hyperlink = |action| {
-            Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
-        };
+        let hyperlink =
+            |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
         let same = hyperlink(Action::Url { url: url.into() });
         let other = hyperlink(Action::Url { url: "https://example.org/reading".into() });
         let mut inherited = TextBody::from_text("Here");
