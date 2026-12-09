@@ -136,6 +136,9 @@ struct InputTarget {
     ribbon_scroll: u64,
     show: Option<show::ShowInputState>,
     opening: Option<u64>,
+    /// The interface language the window is drawn in: translated labels have other widths, so
+    /// the ribbon's buttons move under a click when it changes.
+    language: &'static str,
 }
 
 /// Presentation sessions and the transient state of their window.
@@ -239,6 +242,8 @@ pub struct SlideApp {
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.
     pub integrated_titlebar: bool,
+    /// Whether the window has the macOS inset frame, where the status bar also moves the window.
+    pub inset_titlebar: bool,
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
