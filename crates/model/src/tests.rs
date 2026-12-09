@@ -277,6 +277,32 @@ fn other_themes_keep_their_hyperlink_colour_on_any_fill() {
 }
 
 #[test]
+fn a_hyperlink_colour_the_user_picked_is_kept_with_built_in_accents() {
+    use crate::text::{Action, Hyperlink};
+
+    // The built-in accents with a hyperlink colour set in Create New Theme Colors, almost the colour of Accent 1.
+    let mut p = Presentation::default();
+    let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+    let accent = colors.get(SchemeSlot::Accent1);
+    colors.set(SchemeSlot::Hlink, deckcraft_color::Rgba::rgb(accent.r ^ 1, accent.g, accent.b));
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent1)), ..Default::default() };
+    let link = RunProps {
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert_eq!(resolved.fill, Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+}
+
+#[test]
 fn linked_text_uses_opaque_highlight_as_its_background() {
     use crate::text::{Action, Hyperlink};
     use deckcraft_color::Rgba;
@@ -333,13 +359,20 @@ fn automatic_hyperlink_ink_rejects_transparent_theme_colours() {
         for transparent_hlink in [false, true] {
             let mut p = Presentation::default();
             let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+            // A built-in hyperlink colour is replaced when it is unreadable on the highlight, so the
+            // highlight is that colour. A transparent one is replaced on any opaque background.
+            let background = if transparent_hlink {
+                colors.set(SchemeSlot::Hlink, Rgba::BLACK.with_alpha(alpha));
+                Rgba::WHITE
+            } else {
+                colors.get(SchemeSlot::Hlink)
+            };
             colors.set(SchemeSlot::Dk1, Rgba::BLACK.with_alpha(alpha));
             colors.set(SchemeSlot::Lt1, Rgba::WHITE);
-            colors.set(SchemeSlot::Hlink, if transparent_hlink { Rgba::BLACK.with_alpha(alpha) } else { Rgba::rgb(119, 119, 119) });
             let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
             let shape = Shape::default();
             let mut link = RunProps {
-                highlight: Some(ColorRef::rgb(Rgba::WHITE)),
+                highlight: Some(ColorRef::rgb(background)),
                 link: Some(Hyperlink {
                     action: Action::Url { url: "https://example.org".into() },
                     tooltip: String::new(),
@@ -353,7 +386,7 @@ fn automatic_hyperlink_ink_rejects_transparent_theme_colours() {
             let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
             let ink = resolve::text_color(&ctx, &resolved);
             assert_eq!(ink.a, 255, "automatic link ink must be opaque");
-            assert!(ink.contrast(Rgba::WHITE) >= 4.5);
+            assert!(ink.contrast(background) >= 4.5);
 
             // Explicit run ink is an author decision, even when it is translucent.
             link.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK.with_alpha(alpha))));

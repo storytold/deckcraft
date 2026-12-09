@@ -277,12 +277,13 @@ pub fn builtin_color_schemes() -> Vec<ColorScheme> {
     v
 }
 
-/// Whether `colors` has the six accents of a built-in theme, one of its variants or a built-in
-/// colour scheme. Another deck's theme does not, whatever its name.
+/// Whether `colors` has the six accents and the hyperlink colour of a built-in theme, one of its
+/// variants or a built-in colour scheme. Another deck's theme does not, whatever its name, and
+/// neither does a built-in scheme whose hyperlink colour was picked by someone else.
 pub(crate) fn has_builtin_accents(colors: &ColorScheme) -> bool {
     static BUILT_IN: LazyLock<Vec<ColorScheme>> =
         LazyLock::new(|| builtin_themes().iter().flat_map(theme_variants).chain(builtin_color_schemes()).collect());
-    BUILT_IN.iter().any(|b| b.colors.get(4..10) == colors.colors.get(4..10))
+    BUILT_IN.iter().any(|b| b.colors.get(4..11) == colors.colors.get(4..11))
 }
 
 /// Named font pairs for Design ▸ Variants ▸ Fonts.
