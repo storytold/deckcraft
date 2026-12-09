@@ -156,7 +156,7 @@ fn recording_inserts_one_undoable_audio_shape() {
     assert!(item.data.starts_with(b"RIFF"));
     let info = deckcraft_media::probe(&item.data).expect("probe");
     assert!(info.playable() && info.audio.is_some());
-    assert_eq!(d.selection.shapes, vec![media[0].id], "the new clip is selected");
+    assert!(d.selection.shapes.is_empty(), "applying the take to its original slide leaves the user's selection alone");
 
     app.session.execute("edit.undo", &json!({})).expect("undo");
     let after = app.session.active().expect("doc").doc.slides.iter().map(|sl| sl.shapes.len()).sum::<usize>();
@@ -204,7 +204,7 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     let before = app.toast.as_ref().map(|t| t.text.clone()).expect("the failure notice");
-    app.notify("Saved");
+    crate::toast::note(&mut app, "Saved");
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some(before), "the failure stays until closed");
     assert_eq!(app.toast_queue, vec!["Saved".to_string()], "the later notice waits instead of being lost");
     // Closing the failure shows the notice that waited.
