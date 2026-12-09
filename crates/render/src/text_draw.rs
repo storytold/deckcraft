@@ -30,7 +30,7 @@ pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType, translate: Option
     let mut t = TextBody::from_text(txt);
     if matches!(kind, PhType::Picture | PhType::Chart | PhType::Table | PhType::Media | PhType::Diagram | PhType::ClipArt) {
         t.body.anchor = Some(deckcraft_model::text::Anchor::Bottom);
-        if let Some(p) = t.paragraphs.first_mut() {
+        for p in &mut t.paragraphs {
             p.props.align = Some(deckcraft_model::text::Align::Center);
             p.props.bullet = Some(deckcraft_model::text::Bullet::None);
             p.props.margin_left = Some(0.0);

@@ -249,7 +249,7 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         let _ = MenuItem::command(CommandRef::with_params("section.add", json!({"at": at}))).show(ui);
         let _ = Menu::submenu_row(ui, words.layout.clone(), |ui, _| {
             for (name, id) in &layouts {
-                let _ = MenuItem::command(CommandRef::with_params("slide.layout", json!({"layout": id}))).label(name.clone()).show(ui);
+                let _ = MenuItem::command(CommandRef::with_params("slide.layout", json!({"layout": id}))).label(tl!(name).to_string()).show(ui);
             }
         });
         // The registry's labels are the ribbon's ("Reset", the pane toggle); the slide menu names what they do to the slide.
@@ -321,7 +321,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let mut rows = Vec::new();
     for (mi, master) in doc.masters.iter().enumerate() {
         rows.push(((mi, None), words.master.fill(&[("name", &master.name)])));
-        rows.extend(master.layouts.iter().enumerate().map(|(li, layout)| ((mi, Some(li)), layout.name.clone())));
+        rows.extend(master.layouts.iter().enumerate().map(|(li, layout)| ((mi, Some(li)), tl!(&layout.name).to_string())));
     }
     let current = match target {
         Target::Master { master } => Some((master, None)),

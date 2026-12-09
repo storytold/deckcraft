@@ -32,12 +32,12 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("masters", tl!("Master Views"), Icon::SlideMaster.id().into()), |ui| {
         for (icon, id, label) in [
-            (Icon::SlideMaster, "view.slideMaster", "Slide\nMaster"),
-            (Icon::HandoutMaster, "view.handoutMaster", "Handout\nMaster"),
-            (Icon::NotesMaster, "view.notesMaster", "Notes\nMaster"),
+            (Icon::SlideMaster, "view.slideMaster", "Slide Master"),
+            (Icon::HandoutMaster, "view.handoutMaster", "Handout Master"),
+            (Icon::NotesMaster, "view.notesMaster", "Notes Master"),
         ] {
             ToggleButton::command(CommandRef::with_params(id, json!({"toggle": true})))
-                .label(tl!(label))
+                .label(crate::i18n::t_flat(label))
                 .icon(icon.id())
                 .arrangement(Arrangement::Stacked)
                 .show(ui);

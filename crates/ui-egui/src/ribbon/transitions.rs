@@ -112,12 +112,25 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("sound", "Sound", Icon::Sound.id().into()), |ui| {
         let stop = cur.as_ref().is_some_and(|t| t.stop_sound);
         let has_sound = cur.as_ref().is_some_and(|t| t.sound.is_some());
-        let name = cur
+        let stored_name = cur
             .as_ref()
             .and_then(|t| t.sound)
-            .and_then(|m| app.session.active().and_then(|d| d.doc.media(m).map(|item| item.name.trim_end_matches(".wav").to_string())))
-            .unwrap_or_else(|| if stop { tl!("[Stop Previous Sound]").into() } else { tl!("[No Sound]").into() });
-        let value = if has_sound {
+            .and_then(|m| app.session.active().and_then(|d| d.doc.media(m).map(|item| item.name.trim_end_matches(".wav").to_string())));
+        let builtin = stored_name.as_deref().and_then(|raw| deckcraft_engine::sounds::BUILTIN.into_iter().find(|&(_, label)| label == raw));
+        let name = match (builtin, stored_name) {
+            (Some((_, label)), _) => tl!(label).to_string(),
+            (None, Some(raw)) => raw,
+            (None, None) => {
+                if stop {
+                    tl!("[Stop Previous Sound]").into()
+                } else {
+                    tl!("[No Sound]").into()
+                }
+            }
+        };
+        let value = if let Some((id, _)) = builtin {
+            SoundChoice::Builtin(id)
+        } else if has_sound {
             SoundChoice::Stored
         } else if stop {
             SoundChoice::Stop
