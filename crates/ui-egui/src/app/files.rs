@@ -529,7 +529,14 @@ impl SlideApp {
     pub(super) fn drain_requests(&mut self) {
         for r in std::mem::take(&mut self.session.ui_requests) {
             match r {
-                UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
+                UiRequest::Dialog { id, params } => {
+                    if let Some(show) = self.services.show_fonts.as_ref().filter(|_| id == "font") {
+                        let size = params["size"].as_f64().unwrap_or(18.0);
+                        show(params["family"].as_str().unwrap_or_default(), size, params["bold"] == true, params["italic"] == true);
+                        continue;
+                    }
+                    self.open_dialog(&id, params)
+                }
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
                 UiRequest::StartShow { from } => self.start_show(from, false),
                 UiRequest::Message { text } => self.set_status(text),

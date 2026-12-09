@@ -14,7 +14,7 @@
 //! levels); see [`craft::platform::logs`].
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod agent_settings;
 mod app_dirs;
@@ -24,6 +24,8 @@ mod build_channel;
 mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
+#[cfg(target_os = "macos")]
+mod font_panel;
 mod launch_profile;
 mod nightly_session;
 mod platform_dir;
@@ -59,12 +61,25 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 struct App {
     app: SlideApp,
     panels: FilePanels,
+    /// Format › Font…'s system font panel (see `font_panel`); `None` off the main thread.
+    #[cfg(target_os = "macos")]
+    font_panel: Option<std::rc::Rc<font_panel::FontPanel>>,
     _control: Option<Listening>,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        if let Some(panel) = &self.font_panel {
+            for pick in panel.picks() {
+                apply_font_pick(&mut self.app, &pick);
+            }
+        }
         self.app.logic(ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(panel) = &self.font_panel {
+            panel.follow(|| selection_face(&mut self.app));
+        }
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
     /// runtime this frame's root values.
@@ -135,6 +150,47 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, control: bool, laun
     let version = format!("DeckCraft {}", deckcraft_ui_egui::flavor::version());
     let agents = Agents::new(Some(dir.clone()), version, switch, agent_settings::read_settings(&dir), save);
     if control { agents.launched_with_control(launched.map(|l| l.addr.port())) } else { agents }
+}
+
+/// The font panel's pick, as one `format.fontDialog` with only what changed.
+#[cfg(target_os = "macos")]
+fn apply_font_pick(app: &mut SlideApp, pick: &font_panel::Pick) {
+    use font_panel::Line;
+    use serde_json::Value;
+    let line = |l: Line| {
+        Value::from(match l {
+            Line::None => "none",
+            Line::Single => "sng",
+            Line::Double => "dbl",
+        })
+    };
+    let mut p = serde_json::Map::new();
+    let mut set = |k: &str, v: Option<Value>| {
+        if let Some(v) = v {
+            p.insert(k.into(), v);
+        }
+    };
+    set("family", pick.family.as_deref().map(Value::from));
+    set("size", pick.size.map(Value::from));
+    set("bold", pick.bold.map(Value::from));
+    set("italic", pick.italic.map(Value::from));
+    set("color", pick.color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}").into()));
+    set("underline", pick.underline.map(line));
+    set("strike", pick.strike.map(line));
+    // Errors (nothing selected) go to the status bar.
+    let _ = app.run("format.fontDialog", Value::Object(p));
+}
+
+/// The selection's font, for the font panel to show.
+#[cfg(target_os = "macos")]
+fn selection_face(app: &mut SlideApp) -> font_panel::Face {
+    let st = app.session.execute("format.state", &serde_json::json!({})).unwrap_or_default();
+    font_panel::Face {
+        family: st["font"].as_str().unwrap_or_default().into(),
+        size: st["size"].as_f64().unwrap_or(18.0),
+        bold: st["bold"] == true,
+        italic: st["italic"] == true,
+    }
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
@@ -472,6 +528,16 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            #[cfg(target_os = "macos")]
+            let font_panel = objc2::MainThreadMarker::new().map(|mtm| {
+                let ctx = ctx.clone();
+                std::rc::Rc::new(font_panel::FontPanel::new(mtm, move || ctx.request_repaint()))
+            });
+            #[cfg(target_os = "macos")]
+            if let Some(panel) = font_panel.clone() {
+                app.services.show_fonts =
+                    Some(Box::new(move |family, size, bold, italic| panel.show(font_panel::Face { family: family.into(), size, bold, italic })));
+            }
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
@@ -508,7 +574,13 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App {
+                app,
+                panels,
+                #[cfg(target_os = "macos")]
+                font_panel,
+                _control: listening,
+            }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -555,7 +627,13 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app = App {
+            app: SlideApp::new(&ctx, platform).unwrap(),
+            panels,
+            #[cfg(target_os = "macos")]
+            font_panel: None,
+            _control: None,
+        };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);

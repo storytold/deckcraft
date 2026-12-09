@@ -10,7 +10,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{IconMark, IconSpec};
 use craft::ui::runtime::commands::{self, CommandRef};
-use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::env::{Env, UnitKind, Word};
 use craft::ui::style::DataColor;
 use craft::ui::text::{NumberField, NumberPick, PresetClick};
 use egui::{Color32, Ui};
@@ -196,6 +196,17 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 for (label, pt) in [("Very Tight", -3.0), ("Tight", -1.5), ("Normal", 0.0), ("Loose", 3.0), ("Very Loose", 6.0)] {
                     MenuItem::command(CommandRef::with_params("format.spacing", json!({"pt": pt}))).label(Word::plain(tl!(label))).show(ui);
                 }
+                ui.separator();
+                let f = |k: &str| state.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                let field = NumberField::new(Word::plain(tl!("Spacing")), Bind::given(Some(f("spacing")))).unit_kind(UnitKind::Points).show(ui);
+                if let Some(Some(pt)) = field.events.committed() {
+                    let _ = app.run("format.spacing", json!({"pt": pt}));
+                }
+                // Raised (+) or lowered (−) by a share of the font size, as superscript and subscript are.
+                let field = NumberField::new(Word::plain(tl!("Offset (%)")), Bind::given(Some((f("baseline") * 100.0).round()))).show(ui);
+                if let Some(Some(pc)) = field.events.committed() {
+                    let _ = app.run("format.fontDialog", json!({"baseline": pc / 100.0}));
+                }
             });
             let case = IconButton::new(Icon::ChangeCase.id())
                 .label(Word::plain(tl!("Change Case")))
@@ -212,6 +223,15 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                     ("tOGGLE cASE", "toggle"),
                 ] {
                     MenuItem::command(CommandRef::with_params("format.case", json!({"mode": mode}))).label(Word::plain(tl!(label))).show(ui);
+                }
+                ui.separator();
+                let caps = state["caps"].as_str().unwrap_or("none");
+                for (label, mode) in [("Small Caps", "small"), ("All Caps", "all")] {
+                    // A display setting, unlike the cases above: the typed letters stay as they are.
+                    if ui.selectable_label(caps == mode, tl!(label)).clicked() {
+                        let _ = app.run("format.caps", json!({"caps": if caps == mode { "none" } else { mode }}));
+                        ui.close();
+                    }
                 }
             });
             text_color(app, ui, TextColor::Highlight);
