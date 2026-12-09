@@ -134,6 +134,9 @@ fn duplicate_slide_master_keeps_the_original_links_and_round_trips_the_unused_co
     // Start from imported media and relationships, the same model a user duplicates.
     reopen_master_fixture(&mut s);
 
+    let spec = crate::find_command("master.duplicate").unwrap();
+    assert!(crate::cmd::param_keys(spec.params).unwrap().is_empty());
+
     let duplicate = json!({});
     let before = Arc::clone(&s.doc().unwrap().doc);
     assert!(s.execute("master.duplicate", &duplicate).is_err());

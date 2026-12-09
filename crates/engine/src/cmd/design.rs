@@ -129,7 +129,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duplicate Slide Master",
             ["Slide Master", "Edit Master"],
             None,
-            "{} â†’ {id, name, master} (select the slide master thumbnail first)",
+            "{} → {id, name, master} (select the slide master thumbnail first)",
             on_slide_master,
             duplicate_master
         ),
