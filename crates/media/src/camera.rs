@@ -863,7 +863,7 @@ impl CameraSession {
             }
         }
         if events.len() == MAX_DRAIN {
-            truncated = self.events.try_recv().is_ok();
+            truncated = true;
         }
         Drained { events, truncated }
     }

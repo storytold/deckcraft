@@ -85,13 +85,13 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         if camera_state != app.camera_preview_on() {
             app.set_camera_preview(camera_state);
         }
-        Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+        Button::command(CommandRef::new("show.record"))
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("From Beginning"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
         let from = app.session.active().map_or(0, |d| d.selection.slide);
-        Button::command(CommandRef::with_params("show.start", json!({"from": from, "rehearse": true})))
+        Button::command(CommandRef::with_params("show.record", json!({"from": from})))
             .icon(Icon::PlayFromCurrent.id())
             .label(crate::i18n::t_flat("From Current Slide"))
             .arrangement(Arrangement::Stacked)
