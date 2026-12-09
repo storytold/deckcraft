@@ -30,7 +30,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         Some(Fill::Pattern(_)) => "pattern",
         _ => "auto",
     };
-    let mut section = Section::fixed(Word::plain("Fill")).show(ui, |ui, _| {
+    let mut section = Section::fixed(Word::plain(tl!("Fill"))).show(ui, |ui, _| {
         let mut commands = Vec::new();
         let mut pick_picture = false;
         let group = RadioGroup::new(Word::plain("Background fill"), Bind::given(kind)).show(ui, |ui, _| {
@@ -81,7 +81,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
                 }
             }
             Some(Fill::Picture(p)) => {
-                if Button::new(Word::plain("Insert picture from file…")).show(ui).clicked() {
+                if Button::new(Word::plain(tl!("Insert picture from file…"))).show(ui).clicked() {
                     pick_picture = true;
                 }
                 commands.extend(picture_background_options(ui, p));
@@ -100,7 +100,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         }
     }
     let hide = app.session.active().and_then(|d| d.current_slide().map(|s| !s.show_master_shapes)).unwrap_or(false);
-    if let Some(hide) = Checkbox::new(Bind::given(hide)).label(Word::plain("Hide background graphics")).show(ui).events.committed() {
+    if let Some(hide) = Checkbox::new(Bind::given(hide)).label(Word::plain(tl!("Hide background graphics"))).show(ui).events.committed() {
         run(app, "design.hideBackgroundGraphics", json!({"hide": hide}));
     }
     let current = match &fill {
@@ -111,8 +111,8 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
     };
     let picture = matches!(fill, Some(Fill::Picture(_)));
     let mut buttons = Row::new().wrap(true).show(ui, |ui, _| {
-        let apply = Button::new(Word::plain("Apply to All")).enabled(current.is_some() || picture).show(ui).clicked();
-        let reset = Button::new(Word::plain("Reset Background")).show(ui).clicked();
+        let apply = Button::new(Word::plain(tl!("Apply to All"))).enabled(current.is_some() || picture).show(ui).clicked();
+        let reset = Button::new(Word::plain(tl!("Reset Background"))).show(ui).clicked();
         (apply, reset)
     });
     let (apply, reset) = buttons.settle(|_, value| *value).unwrap_or_default();
@@ -140,7 +140,7 @@ fn transparency(ui: &mut Ui, alpha: f64) -> Option<Value> {
 fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> {
     let mut commands: Vec<_> = transparency(ui, picture.alpha.unwrap_or(1.0)).into_iter().collect();
     let tiled = matches!(picture.mode, PictureMode::Tile { .. });
-    if let Some(tile) = Checkbox::new(Bind::given(tiled)).label(Word::plain("Tile picture as texture")).show(ui).events.committed() {
+    if let Some(tile) = Checkbox::new(Bind::given(tiled)).label(Word::plain(tl!("Tile picture as texture"))).show(ui).events.committed() {
         commands.push(json!({"pictureProps": {"tile": tile}}));
     }
     let PictureMode::Tile { tx, ty, sx, sy, flip, align } = &picture.mode else { return commands };
@@ -186,8 +186,8 @@ fn picture_background_options(ui: &mut Ui, picture: &PictureFill) -> Vec<Value> 
     ] {
         let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(*value, Word::plain(label))).collect();
         let current = choices.iter().find(|(value, _)| *value == current).unwrap_or(&choices[0]).0;
-        let mut field = Field::new(Word::plain(label))
-            .show(ui, |ui, _| Select::new(Word::plain(label), Bind::given(current), &entries).show(ui).events.committed().copied());
+        let mut field = Field::new(Word::plain(tl!(label)))
+            .show(ui, |ui, _| Select::new(Word::plain(tl!(label)), Bind::given(current), &entries).show(ui).events.committed().copied());
         if let Some(value) = field.settle(|_, value| value.take()).flatten() {
             commands.push(json!({"pictureProps": {key: value}}));
         }

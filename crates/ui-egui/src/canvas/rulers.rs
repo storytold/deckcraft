@@ -49,7 +49,7 @@ pub(crate) fn doc_unit(unit: Unit) -> DocUnit {
 
 /// Builds display-only rulers whose origin stays at the slide origin.
 pub(crate) fn rulers(app: &SlideApp) -> Option<Rulers<'static>> {
-    app.ui.ruler.then(|| Rulers::new("Rulers", Bind::given(Point::ZERO)).origin_locked(true).interactive(false))
+    app.ui.ruler.then(|| Rulers::new(tl!("Rulers"), Bind::given(Point::ZERO)).origin_locked(true).interactive(false))
 }
 
 /// Hosts the paragraph ruler over the full canvas's top strip. The body is clipped to the view inside the strips, so
@@ -79,7 +79,7 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
     let unit = app.session.prefs.units;
     let body_clip = ui.clip_rect();
     ui.set_clip_rect(strips_clip);
-    let output = TextRuler::new("Text ruler", Bind::given(values.clone()), number("width") as f32)
+    let output = TextRuler::new(tl!("Text ruler"), Bind::given(values.clone()), number("width") as f32)
         .model(ParagraphModel::TextBox)
         .corner(corner)
         .scale(space.view.zoom as f32)

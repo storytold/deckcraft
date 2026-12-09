@@ -95,7 +95,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
             ] {
-                let title = cx.env.resolve(&Word::plain(title).into());
+                let title = cx.env.resolve(&Word::plain(tl!(title)).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -114,7 +114,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
                     Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
                     Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
-                    Button::command(ShowCommands::End).label(Word::plain("End Show")).show(ui);
+                    Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
                 });
             });
             Row::new().fill_width().wrap(true).gap(Gap::Item).show(ui, |ui, _| {
@@ -157,7 +157,7 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
     Grid::new(COLUMNS).fill().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, cx| {
             let room = ui.available_size();
-            let zoom_label = cx.env.resolve(&Word::plain("Zoom").into());
+            let zoom_label = cx.env.resolve(&Word::plain(tl!("Zoom")).into());
             // Production's split (current slide: top 80% of the column); no weighted vertical split exists yet (lead ruling, show-w7 review 1).
             Stack::new().fill_width().room_height(room.y * 0.8).show(ui, |ui, _| {
                 let image = match model.current {
@@ -206,9 +206,9 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
         });
         Stack::new().fill().gap(Gap::Stack).show(ui, |ui, cx| {
-            Text::new(Word::plain("Next")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            Text::new(Word::plain(tl!("Next"))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             let room = ui.available_size();
-            let end = cx.env.resolve(&Word::plain("End of slide show").into());
+            let end = cx.env.resolve(&Word::plain(tl!("End of slide show")).into());
             // Production's cap (next preview: at most 60% of the column); see the ruling above.
             Stack::new().fill_width().room_height(room.y * 0.6).show(ui, |ui, _| {
                 Picture::painter(Word::plain("Next slide"), ThumbAspect::from_ratio(aspect), |cx, rect| match model.next {
@@ -226,14 +226,14 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
                 .show(ui);
             });
             Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                Text::new(Word::plain("Notes")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                Button::command(ShowCommands::NotesSmaller).label(Word::plain("A-")).show(ui);
+                Text::new(Word::plain(tl!("Notes"))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                Button::command(ShowCommands::NotesSmaller).label(Word::plain(tl!("A-"))).show(ui);
                 Text::new(format!("{:.0}", model.notes_px)).shade(Shade::Muted).show(ui);
-                Button::command(ShowCommands::NotesLarger).label(Word::plain("A+")).show(ui);
+                Button::command(ShowCommands::NotesLarger).label(Word::plain(tl!("A+"))).show(ui);
             });
             let mut notes = crate::notes::to_notes(model.notes);
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                craft::text::ui::notes::NotesEditor::new(Word::plain("Notes"), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
+                craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
             });
         });
     });

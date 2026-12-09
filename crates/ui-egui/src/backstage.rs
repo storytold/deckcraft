@@ -290,12 +290,13 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
     }
 }
 
+/// The side menu's entries, captioned in the interface language each pass (the [`Nav`] keys stay English).
 fn view_entries(group: Vec<Nav>) -> Vec<BackstageEntry<'static, Nav>> {
     group
         .into_iter()
         .map(|nav| match nav {
-            Nav::Page(_) => BackstageEntry::page(nav, nav.label(), nav.icon().id()),
-            _ => BackstageEntry::action(nav, nav.label(), nav.icon().id()),
+            Nav::Page(_) => BackstageEntry::page(nav, tl!(nav.label()), nav.icon().id()),
+            _ => BackstageEntry::action(nav, tl!(nav.label()), nav.icon().id()),
         })
         .collect()
 }
@@ -323,7 +324,7 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .bottom(&bottom)
         .focus_shown(focus_shown);
     if bs.page != Page::Home {
-        view = view.heading(bs.page.label());
+        view = view.heading(tl!(bs.page.label()));
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {

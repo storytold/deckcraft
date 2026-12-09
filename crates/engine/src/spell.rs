@@ -452,6 +452,26 @@ impl Dictionary {
         false
     }
 
+    /// Is `word` right where a hyphen follows it and stands for the rest of a compound
+    /// (`Arbeits-` in "Arbeits- und Sozialministerium")? A word that checks on its own is; so is
+    /// one the dictionary only lets begin a compound, such as a first part with its linking `s`
+    /// that is not a word by itself (#2546). Capitalised and upper-case forms pass as in
+    /// [`Dictionary::check`].
+    pub fn check_before_hyphen(&self, word: &str) -> bool {
+        if self.check(word) {
+            return true;
+        }
+        let word = word.replace('\u{2019}', "'");
+        let first_part = |w: &str| {
+            let chars: Vec<char> = w.chars().collect();
+            chars.len() >= self.compound_min.max(1)
+                && !self.forbidden_word(w)
+                && [self.compound, self.compound_begin].into_iter().flatten().any(|f| self.compound_part(&chars, f, Pos::First))
+        };
+        let lower = word.to_lowercase();
+        first_part(&word) || (lower != word && (first_part(&lower) || first_part(&capitalise(&lower))))
+    }
+
     fn suggestible(&self, w: &str) -> bool {
         self.check(w) && !self.words.get(w).is_some_and(|hs| hs.iter().all(|f| self.has(f, self.no_suggest) && !f.is_empty()))
     }
@@ -844,6 +864,15 @@ pub struct Word {
     /// The same word twice in a row: this is the second, and deleting `cut..end` removes it with
     /// the space before it.
     pub repeated: Option<usize>,
+    /// A hyphen follows the word (`Arbeits-` in "Arbeits- und Sozialministerium", or `well` in
+    /// "well-known"), so it may be the first part of a compound: see [`word_is_correct`].
+    pub before_hyphen: bool,
+}
+
+/// Is `w` right: [`is_correct`], or, with a hyphen after it, a first part of a compound
+/// ([`Dictionary::check_before_hyphen`]).
+pub fn word_is_correct(d: &Dictionary, w: &Word) -> bool {
+    is_correct(d, &w.text) || (w.before_hyphen && d.check_before_hyphen(&w.text))
 }
 
 /// Longest language tag a word is checked in. BCP 47 tags in documents are a few bytes; a longer
@@ -899,16 +928,20 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
         if text.is_empty() || text.chars().any(|c| c.is_ascii_digit()) || !text.chars().any(char::is_alphabetic) {
             continue;
         }
+        // A hyphen right after the trimmed word ("Arbeits- und …") counts like one inside it.
+        let trailing_hyphen = chars.get(b).is_some_and(|c| c.0 == '-') && b < i;
+        let parts: Vec<&str> = text.split('-').collect();
         let mut k = a;
-        for part in text.split('-') {
+        for (pi, part) in parts.iter().enumerate() {
             let n = part.chars().count();
+            let before_hyphen = pi + 1 < parts.len() || trailing_hyphen;
             if !part.is_empty()
                 && let Some(c) = chars.get(k)
             {
                 if p.runs.get(c.1).is_some_and(|r| r.props.no_proof == Some(true)) {
                     // Marked "do not check spelling".
                 } else {
-                    out.push(Word { start: k, end: k + n, text: part.to_string(), lang: lang_of(c.1), repeated: None });
+                    out.push(Word { start: k, end: k + n, text: part.to_string(), lang: lang_of(c.1), repeated: None, before_hyphen });
                 }
             }
             k += n + 1;
@@ -946,7 +979,7 @@ pub fn misspelt(p: &deckcraft_model::Paragraph, default: &str, ignore: &[String]
         .filter(|w| !ignore.contains(&w.text.to_lowercase()))
         .filter(|w| {
             let d = dicts.entry(w.lang.clone()).or_insert_with(|| dictionary(&w.lang));
-            d.as_ref().is_some_and(|d| !is_correct(d, &w.text))
+            d.as_ref().is_some_and(|d| !word_is_correct(d, w))
         })
         .chain(repeated(p, default))
         .collect::<Vec<_>>()
@@ -1119,6 +1152,27 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         ] {
             assert!(!d.check(w), "{w}");
         }
+    }
+
+    #[test]
+    fn a_first_part_before_a_hyphen_may_end_in_its_linking_s() {
+        // #2546, frami's way: `arbeit` takes a compound-only linking `s` (SFX f) that makes it a
+        // first part, so "Arbeits" is no word alone but "Arbeits-" stands for a compound's start.
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nCOMPOUNDMIN 2\n\
+            SFX f Y 1\nSFX f 0 s/BOP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "4\narbeit/f\nplatz/E\nund\nsozialministerium/E\n".as_bytes());
+        assert!(d.check("Arbeitsplatz") && !d.check("Arbeits"), "the linking s only lives in compounds");
+        install("xx-HY", d);
+        let flagged =
+            |text: &str| -> Vec<String> { misspelt(&deckcraft_model::Paragraph::new(text), "xx-HY", &[]).into_iter().map(|w| w.text).collect() };
+        assert!(flagged("Arbeits- und Sozialministerium").is_empty(), "a shortened compound is right");
+        assert!(flagged("Arbeits-Platz").is_empty(), "so is a first part joined by a hyphen");
+        assert!(flagged("ARBEITS- und Sozialministerium").is_empty(), "in capitals too");
+        // Without a hyphen after it the linking form stays wrong, and a part that begins no
+        // compound stays wrong before a hyphen.
+        assert_eq!(flagged("Arbeits und Platz"), ["Arbeits"]);
+        assert_eq!(flagged("Platzs- und Arbeit"), ["Platzs"]);
+        assert_eq!(flagged("und- Platz"), Vec::<String>::new(), "a word that is right alone stays right");
     }
 
     #[test]

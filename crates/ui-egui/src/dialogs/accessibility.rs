@@ -36,10 +36,10 @@ impl StackDialog for AccessibilityDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let shown = FormDialog::<bool>::own("Accessibility Checker").buttons(FormButtons::Close).show(ui, |ui, _, _| {
+        let shown = FormDialog::<bool>::own(tl!("Accessibility Checker")).buttons(FormButtons::Close).show(ui, |ui, _, _| {
             let source = Findings::new(&self.findings);
             let events = FindingsList::new("Accessibility issues")
-                .empty("No accessibility issues found. People with disabilities should not have difficulty reading this document.")
+                .empty(tl!("No accessibility issues found. People with disabilities should not have difficulty reading this document."))
                 .max_rows(12)
                 .show_items(ui, &source, &mut |key, icx| self.findings[*key as usize].row(&icx.words::<FindingsWords>()))
                 .events;
