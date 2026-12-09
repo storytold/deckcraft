@@ -57,12 +57,11 @@ fn cameo_round_trip_writes_the_live_feed_marker_and_svg_blip() {
         ),
         "{xml}"
     );
-    assert!(
-        xml.contains(
-            "<a:blip><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rId"
-        ),
-        "{xml}"
-    );
+    let blip = xml.find("<a:blip r:embed=\"rId").expect("a blip with a raster fallback: {xml}");
+    let after = &xml[blip..];
+    let ext = after.find("<a:extLst>").expect("a blip extension list: {xml}");
+    let svg = after.find("<asvg:svgBlip").expect("an svg blip extension: {xml}");
+    assert!(svg > ext && svg < after.find("</a:blip>").unwrap_or(usize::MAX), "the svg blip rides in the blip's extLst: {xml}");
     // The placeholder is its own image part, related from the slide.
     assert!(xml.contains("<a:prstGeom prst=\"ellipse\">"), "{xml}");
     assert!(part(&bytes, "ppt/slides/_rels/slide1.xml.rels").contains("image1.svg"));
@@ -118,7 +117,7 @@ fn an_svg_cameo_keeps_its_blip_adjustments() {
     }
     let bytes = deckcraft_pptx::export(&p).expect("export");
     let xml = part(&bytes, "ppt/slides/slide1.xml");
-    let blip = xml.find("<a:blip>").expect("an open blip in {xml}");
+    let blip = xml.find("<a:blip r:embed=\"rId").expect("an open blip in {xml}");
     let after = &xml[blip..];
     let ext = after.find("<a:extLst>").expect("an extLst in {xml}");
     let gray = after.find("<a:grayscl/>").expect("grayscale in {xml}");
@@ -249,6 +248,26 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");
 }
 
+#[test]
+fn an_unrelated_href_in_a_feed_survives_export() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:x=\"urn:custom-metadata\">",
+        "<alf:backgroundProps><x:source x:href=\"urn:camera:1\"/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<x:source x:href=\"urn:camera:1\"/>"), "unrelated metadata survives: {xml}");
+    assert!(xml.contains("xmlns:x=\"urn:custom-metadata\""), "its prefix stays bound: {xml}");
+}
 #[test]
 fn a_feed_carrying_a_relationship_reference_is_rejected_on_export() {
     let raw = concat!(

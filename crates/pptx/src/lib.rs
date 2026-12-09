@@ -513,6 +513,31 @@ fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcr
     false
 }
 
+/// The package relationship namespace. A kept feed is written back as text, so an attribute in
+/// this namespace would become a dangling reference in the exported package.
+const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Whether the feed uses a package relationship reference. The shared helper matches any prefixed
+/// attribute by local name, so an unrelated `x:href` would throw away the whole feed; resolve the
+/// prefixes here and reject only attributes bound to the relationships namespace.
+fn feed_has_rel_refs(el: &craft_xml::El, inherited: &[(String, String)]) -> bool {
+    let mut decls = inherited.to_vec();
+    decls.extend(el.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
+    for (k, v) in &el.attrs {
+        let Some((prefix, local)) = k.split_once(':') else { continue };
+        if prefix == "xmlns" || v.is_empty() || !matches!(local, "id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href") {
+            continue;
+        }
+        let bound = decls.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str());
+        // A feed read back from a slide inherits `r`/`rel` from the wrapper, outside the kept
+        // fragment; those conventional prefixes are relationships even when unbound here.
+        if bound == Some(NS_REL) || (bound.is_none() && matches!(prefix, "r" | "rel")) {
+            return true;
+        }
+    }
+    el.elements().any(|c| feed_has_rel_refs(c, &decls))
+}
+
 /// Add the Cameo extension to the pictures that carry one, just inside `p:cNvPicPr`.
 fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> Vec<u8> {
     if cameos.is_empty() {
@@ -540,12 +565,22 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
                     return None;
                 }
                 let xml = doc.to_xml();
-                if craft_drawingml::xmlx::has_rel_refs(&doc) {
+                if feed_has_rel_refs(&doc, &[]) {
                     return None;
                 }
                 Some(xml)
             })
             .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
+        // A feed read from a slide whose `alf` prefix was declared on the enclosing `a:ext` has no
+        // declaration of its own. Bind that prefix here: the patched slide must not carry an
+        // unbound prefix just because the original generator put it on the wrapper.
+        let feed = if let Some(prefix) = feed.strip_prefix('<').and_then(|s| s.split_once(':').map(|(p, _)| p))
+            && !feed.contains(&format!("xmlns:{prefix}="))
+        {
+            feed.replacen(&format!("<{prefix}:liveFeedProps"), &format!("<{prefix}:liveFeedProps xmlns:{prefix}=\"{NS_ALF}\""), 1)
+        } else {
+            feed
+        };
         let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
         let close_tag = xml[open..].find("</p:cNvPicPr>").map(|o| open + o).unwrap_or(close);
         xml.insert_str(close_tag, &ext);
@@ -557,14 +592,21 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
     for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
-        let id = pic
-            .child(craft_xml::Local("nvPicPr"))
-            .and_then(|n| n.child(craft_xml::Local("cNvPr")))
-            .and_then(|c| c.attr_u32("id"));
+        let id = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
         let Some(id) = id else { continue };
         let feed_el = pic.find_all(craft_xml::Local("liveFeedProps")).next();
         let Some(feed_el) = feed_el else { continue };
-        let raw = feed_el.to_xml();
+        let mut raw = feed_el.to_xml();
+        // A generator may bind the feed's prefix on the enclosing `a:ext`. The kept fragment has
+        // no parent, so carry that binding onto the element itself or the export loses it.
+        let prefix = feed_el.prefix();
+        if !prefix.is_empty() && !raw.contains(&format!("xmlns:{prefix}=")) {
+            if let Some(ns) = pic.find_all(craft_xml::Local("ext")).find_map(|ext| {
+                ext.find_all(craft_xml::Local("liveFeedProps")).next().is_some().then(|| ext.attr(&format!("xmlns:{prefix}"))).flatten()
+            }) {
+                raw = raw.replacen(&format!("<{prefix}:liveFeedProps"), &format!("<{prefix}:liveFeedProps xmlns:{prefix}=\"{ns}\""), 1);
+            }
+        }
         if raw.is_empty() {
             continue;
         }
