@@ -556,3 +556,31 @@ the gate: fmt, pdf-deps, clippy, tests, doctests, assets, layers, wasm). The sev
 `gate/adapter-increment7`, head `eb4daa80`, run **`48015015729`** — **success** (font-pin and the
 gate). No `.github/workflows` file is touched (`git diff --name-only <base>..HEAD -- .github/workflows` is
 empty).
+
+## The integration branch on the new upstream base (2026-12-09)
+
+`collab/integration` (increments 1–13, `7cceecb1`) merged `origin/main` `e6817ee1` — the `craft`
+shell/packaging refactor. Merge head `fe8f74a7`, pushed to the fork. The adapter code itself is
+unchanged; the app wiring is re-applied on the new surfaces:
+
+- `apps/deckcraft/src/main.rs` keeps `room: Option<collab::Room>` beside upstream's
+  `app/panels/_control` and calls `tick_collab` after `SlideApp::logic`; the app crate exposes the
+  `collab` feature (off by default) with the optional adapter dependency.
+- `ui-egui` keeps the adapter-free projection (`presence`, `local_edit`) and the `participants`
+  task pane in the new `Pane`/`PaneContent` dock; `SlideApp::run` still captures the document
+  `Arc` before an engine command and queues a `LocalEdit`; the canvas paints remote marks through
+  `space.view.to_screen`.
+- the app's collab tests build the real window through `egui_kittest`'s `build_eframe` with an
+  in-memory `Platform` (the ui-egui test harness is crate-private).
+
+The old fork-base note is obsolete: upstream main deleted `crates/hevc` and
+`crates/pptx/src/opc.rs`, so the fork-main lint fix no longer exists in the new tree. `.github`
+stays at the fork line (the delivery token has no `workflow` scope); the gate branch is
+`gate/collab-mainmerge` (`518f5e41`).
+
+**Verification (2026-12-09).** The fork's Actions are disabled by GitHub ("scale of GitHub Actions
+usage"; `workflow_dispatch` 422) and host `agents` still refuses the key. Local checks on the merge
+head: `cargo metadata --locked`, `cargo fmt --all -- --check`, and `cargo check` for
+`deckcraft-collab-adapter`, `deckcraft-ui-egui` and `deckcraft --features collab`, each including
+`--tests` where they exist, pass with a local `rust-lld` and an extracted clang. The 8/8 gate
+re-runs on `gate/collab-mainmerge` once the fork's Actions are re-enabled.

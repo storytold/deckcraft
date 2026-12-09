@@ -568,3 +568,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `dc3fa522`; ~750 changed lines with the suite; `.github/workflows` untouched. **Next:** the
   relay/`wss` link, then the shared contracts (`craft-libs#3235`, `craft-crdt`). The 15 CodeRabbit
   Major threads on #2791 stay a separate queued item (`deckcraft-2791-coderabbit-major`).
+
+## 2026-12-09 — adapter increment 14: the integration branch takes origin/main e6817ee1
+
+- **What merged.** `collab/integration` (`7cceecb1`, increments 1–13) merged `origin/main`
+  (`e6817ee1`, 996 commits since the old `48e22031` base): the packaging refactor (`craft` shell,
+  `Platform`, new panes, codecs moved to craft-libs). Merge head **`fe8f74a7`**, pushed to the
+  fork as a fast-forward from `7cceecb1`.
+- **The conflicts.** The two modify/delete paths (`crates/hevc/src/filter.rs`,
+  `crates/pptx/src/opc.rs`) are accepted as deletions (upstream removed the HEVC crate and
+  reworked PPTX). `Cargo.lock` and `apps/deckcraft/Cargo.toml` take the new graph plus the adapter
+  (`deckcraft-collab-adapter`, `deckcraft-geom`, `deckcraft-model`, kittest `eframe`); the lock was
+  regenerated (`cargo metadata`; only the app's own dependency list changed). `main.rs` takes the
+  craft-shell bootstrap and re-applies the room (`tick_collab`, `room: Option<collab::Room>`); the
+  five `ui-egui` files take upstream's idiom and re-apply the seam (presence fields,
+  `take_local_edits`, capture in `SlideApp::run`, the `participants` pane, the canvas paint). The
+  app's collab tests build the real window with `egui_kittest::build_eframe` and an in-memory
+  `Platform`.
+- **`.github` unchanged** relative to `7cceecb1`: the merge keeps the fork line, because the
+  delivery token has no `workflow` scope and upstream workflows arrived only as history.
+- **Gate.** `gate/collab-mainmerge` (`518f5e41`, the merge plus gate-only `default = ["collab"]`)
+  is pushed. Fork CI is **blocked by the platform**: GitHub disabled workflows on
+  `copoka/deckcraft` ("scale of GitHub Actions usage"); `workflow_dispatch` answers 422 although
+  `actions.permissions.enabled` is true, and host `agents` still refuses the key. Local checks on
+  the merge head all pass: `cargo metadata --locked`, `cargo fmt --all -- --check`, and
+  `cargo check` for `deckcraft-collab-adapter`, `deckcraft-ui-egui` and `deckcraft --features
+  collab` with `--tests`. Queue item `deckcraft-fork-actions-disabled`; the 8/8 gate re-runs on
+  `gate/collab-mainmerge` once the fork's Actions are re-enabled.
+- **Next:** the relay/`wss` link, then shared `craft-libs#3235`; `adapters.md` records the base.
