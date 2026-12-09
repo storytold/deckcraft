@@ -570,7 +570,7 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String
     let mut out = Vec::new();
     for pic in se.find_all(craft_xml::Local("pic")).take(10_000) {
         let nvp = pic.child(craft_xml::Local("nvPicPr"));
-        let Some(props) = crate::cameo::live_feed_props(nvp.and_then(|n| n.child(craft_xml::Local("cNvPicPr")))) else {
+        let Some((props, inner_ns)) = crate::cameo::live_feed_props(Some(pic)) else {
             continue;
         };
         let Some(spid) = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")) else {
@@ -590,7 +590,7 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String
             .and_then(|x| x.find(craft_xml::Local("svgBlip")))
             .and_then(|bl| bl.attr("r:embed"))
             .and_then(|rid| rel_part(rels, Some(rid)));
-        out.push(CameoMark { spid, raw: craft_drawingml::xmlx::keep_with(&props, &[ns], None), recorded, svg });
+        out.push(CameoMark { spid, raw: craft_drawingml::xmlx::keep_with(&props, &[ns, &inner_ns], None), recorded, svg });
     }
     out
 }

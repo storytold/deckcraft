@@ -35,19 +35,28 @@ fn is_feed_uri(uri: &str) -> bool {
     uri.eq_ignore_ascii_case(LIVE_FEED_URI) || uri.eq_ignore_ascii_case(NS_ALF)
 }
 
-/// The `alf:liveFeedProps` element inside a `p:cNvPicPr`'s `a:extLst`, if the picture is a Cameo.
-pub fn live_feed_props(nv_pic_pr: Option<&craft_xml::El>) -> Option<craft_xml::El> {
-    let exts = nv_pic_pr?.child(craft_xml::Local("extLst"))?;
-    for e in exts.elements() {
-        // Owned copy: the caller keeps it past the parsed slide's lifetime.
-        if e.is(craft_xml::Local("ext"))
-            && e.attr("uri").is_some_and(is_feed_uri)
-            && let Some(props) = e.find(craft_xml::Local("liveFeedProps"))
-        {
-            return Some(props.clone());
+/// The `alf:liveFeedProps` element inside a Cameo picture's `a:ext`, with every namespace
+/// declaration in scope from the picture down to the feed. `keep_with` needs those declarations:
+/// the feed is detached from its ancestors before it is written back.
+pub fn live_feed_props(pic: Option<&craft_xml::El>) -> Option<(craft_xml::El, Vec<(String, String)>)> {
+    fn walk(el: &craft_xml::El, ns: &mut Vec<(String, String)>, in_feed: bool) -> Option<(craft_xml::El, Vec<(String, String)>)> {
+        for (k, v) in &el.attrs {
+            if (k == "xmlns" || k.starts_with("xmlns:")) && !ns.iter().any(|(name, _)| name == k) {
+                ns.push((k.clone(), v.clone()));
+            }
         }
+        let in_feed = in_feed || (el.is(craft_xml::Local("ext")) && el.attr("uri").is_some_and(is_feed_uri));
+        if in_feed && el.is(craft_xml::Local("liveFeedProps")) {
+            return Some((el.clone(), ns.clone()));
+        }
+        for c in el.elements() {
+            if let Some(found) = walk(c, ns, in_feed) {
+                return Some(found);
+            }
+        }
+        None
     }
-    None
+    walk(pic?, &mut Vec::new(), false)
 }
 
 /// The feed's extension list for a slide's XML: `raw` is the kept feed element, re-serialized
@@ -270,5 +279,21 @@ mod tests {
         let out = super::feed_ext(Some(raw));
         assert!(!out.contains("rId3"), "a dangling relationship id must not be written: {out}");
         assert!(out.contains("bg=\"1\""), "the feed settings survive: {out}");
+    }
+
+    #[test]
+    fn inherited_namespace_declarations_are_kept_with_the_feed() {
+        use craft_xml::El;
+
+        let feed = El::new("alf:liveFeedProps").with_attr("foo:id", "42");
+        let ext = El::new("a:ext").with_attr("uri", super::LIVE_FEED_URI).with_child(feed);
+        let pic = El::new("p:pic")
+            .with_attr("xmlns:foo", "urn:foo")
+            .with_child(El::new("p:nvPicPr").with_child(El::new("p:cNvPicPr").with_child(El::new("a:extLst").with_child(ext))));
+
+        let (props, ns) = super::live_feed_props(Some(&pic)).expect("a Cameo feed");
+        let raw = craft_drawingml::xmlx::keep_with(&props, &[&ns], None);
+        assert!(raw.contains("xmlns:foo=\"urn:foo\""), "the enclosing prefix must travel with the feed: {raw}");
+        assert!(super::feed_ext(Some(&raw)).contains("foo:id=\"42\""), "an unrelated id stays: {raw}");
     }
 }
