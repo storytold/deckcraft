@@ -554,10 +554,7 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
     for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
-        let id = pic
-            .child(craft_xml::Local("nvPicPr"))
-            .and_then(|n| n.child(craft_xml::Local("cNvPr")))
-            .and_then(|c| c.attr_u32("id"));
+        let id = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
         let Some(id) = id else { continue };
         let feed_el = pic.find_all(craft_xml::Local("liveFeedProps")).next();
         let Some(feed_el) = feed_el else { continue };
@@ -591,7 +588,6 @@ fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
     // CT_CommonSlideData puts extLst after the slide content, not before spTree.
     if let Some(at) = xml.rfind("</p:cSld>") {
         xml.insert_str(at, &format!("<p:extLst>{ext}</p:extLst>"));
-        return;
     }
 }
 
