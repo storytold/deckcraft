@@ -35,7 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_slide,
             |s, p| neighbour(s, p, false)
         ),
-        cmd!(query "review.accessibility", "Check Accessibility", ["Review", "Accessibility"], None, "{} → [{slide, shape, issue}]", has_doc, accessibility),
+        cmd!(query "review.accessibility", "Check Accessibility", ["Review", "Accessibility"], None, "{} → [{slide, shape?, title?, issue}]", has_doc, accessibility),
         cmd!(query "review.spelling", "Spelling", ["Review", "Proofing"], Some("F7"), "{lang?, ignore?:[word]} → [{slide, shape?, row?, col?, notes?, para, start, end, word, lang, suggestions}] (shapes, table cells and notes; repeated words as {repeated, deleteFrom}; runs marked noProof skipped; each run in its own language, lang? for runs without one; Hunspell dictionaries installed on the system, else a built-in list of common misspellings)", has_doc, spelling),
         cmd!(
             "review.spellingChange",
@@ -374,12 +374,25 @@ fn alt_is_file_name(doc: &deckcraft_model::Presentation, sh: &deckcraft_model::S
     is_file_name(&sh.descr, file) || (matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) && is_media_file_name(&sh.descr, file))
 }
 
+/// Titles that differ only in case name the same slide, as they do for PowerPoint's checker.
+fn title_key(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut out = vec![];
+    // The first slide to carry a title keeps it, and each later slide with the same title is the
+    // one a reader navigating by title cannot tell from an earlier slide (#2225). PowerPoint's
+    // checker reports the repeat rather than the slide it repeats, and it does not treat titles
+    // that differ only in inner spacing as the same, so neither does this check.
+    let mut titled = std::collections::HashSet::new();
     for (i, sl) in st.doc.slides.iter().enumerate() {
-        if sl.title().trim().is_empty() {
+        let title = sl.title();
+        if title.trim().is_empty() {
             out.push(json!({"slide": i, "issue": "Missing slide title"}));
+        } else if !titled.insert(title_key(&title)) {
+            out.push(json!({"slide": i, "title": title.trim(), "issue": "Duplicate slide title"}));
         }
         deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
             let needs_alt = matches!(
@@ -1456,5 +1469,85 @@ mod accessibility_contrast_tests {
             "the alt text survives the round trip: {slide}"
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "the spaced media name is still reported after the round trip");
+    }
+}
+
+#[cfg(test)]
+mod accessibility_duplicate_title_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A slide with the given title, or without one when `title` is `None`.
+    fn add_slide(s: &mut Session, title: Option<&str>) {
+        let mut p = json!({"layout": "titleOnly"});
+        if let Some(t) = title {
+            p["title"] = json!(t);
+        }
+        s.execute("slide.new", &p).unwrap();
+    }
+
+    /// The slides the checker blames for repeating a title, as (slide index, title).
+    fn duplicates(issues: &Value) -> Vec<(u64, String)> {
+        issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["issue"] == "Duplicate slide title")
+            .map(|issue| (issue["slide"].as_u64().unwrap(), issue["title"].as_str().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    /// The title of every slide of the open deck.
+    fn titles(s: &Session) -> Vec<String> {
+        s.active().unwrap().doc.slides.iter().map(|sl| sl.title()).collect()
+    }
+
+    #[test]
+    fn the_slide_that_repeats_a_title_is_reported_and_the_one_it_repeats_is_not() {
+        let mut s = Session::with_new();
+        add_slide(&mut s, Some("Results"));
+        add_slide(&mut s, Some("Results"));
+        add_slide(&mut s, Some("Agenda"));
+
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        let deck_titles = titles(&s);
+        let shared: Vec<u64> = deck_titles.iter().enumerate().filter(|(_, t)| t.as_str() == "Results").map(|(i, _)| i as u64).collect();
+        assert_eq!(shared.len(), 2, "the deck should have two slides titled Results: {deck_titles:?}");
+        // The repeat is reported once, and neither the slide it repeats nor the one titled Agenda.
+        assert_eq!(duplicates(&issues), vec![(*shared.last().unwrap(), "Results".to_string())], "{issues}");
+    }
+
+    #[test]
+    fn slides_without_a_title_are_not_reported_as_duplicates() {
+        let mut s = Session::with_new();
+        add_slide(&mut s, None);
+        add_slide(&mut s, None);
+
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(duplicates(&issues).is_empty(), "{issues}");
+        // Each untitled slide keeps its own missing-title report.
+        let missing = issues.as_array().unwrap().iter().filter(|issue| issue["issue"] == "Missing slide title").count();
+        assert_eq!(missing, titles(&s).iter().filter(|t| t.trim().is_empty()).count(), "{issues}");
+    }
+
+    #[test]
+    fn titles_that_differ_only_in_case_repeat_one_title() {
+        let mut s = Session::with_new();
+        add_slide(&mut s, Some("Results"));
+        add_slide(&mut s, Some("results "));
+
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        let deck_titles = titles(&s);
+        assert_eq!(duplicates(&issues).len(), 1, "{deck_titles:?} gave {issues}");
+    }
+
+    #[test]
+    fn titles_that_differ_in_inner_spacing_are_different_titles() {
+        let mut s = Session::with_new();
+        add_slide(&mut s, Some("Harbor review"));
+        add_slide(&mut s, Some("Harbor   review"));
+
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(duplicates(&issues).is_empty(), "{titles:?}", titles = titles(&s));
     }
 }
