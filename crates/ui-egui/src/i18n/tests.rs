@@ -241,3 +241,24 @@ fn a_long_field_label_is_not_clipped() {
     let field = h.get_by_role_and_label(Role::TextInput, text).rect();
     assert!(field.width() > 150.0, "the field keeps its width: {field:?}");
 }
+
+#[test]
+fn app_language_accepts_russian_fixture_and_preserves_custom_layout_names() {
+    let ru = use_fixture("ru", "@id\tlanguage.name\tРусский\n\tInsert\tВставка\n\tTitle Slide\tТитульный слайд\n");
+    let mut h = harness(Session::with_new(), Services::default());
+    let v = h.state_mut().run("app.language", json!({})).unwrap();
+    let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
+    assert!(codes.contains(&"ru"), "Russian must be offered when its catalog is available: {codes:?}");
+    let v = h.state_mut().run("app.language", json!({"language": "RU"})).unwrap();
+    assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("ru"), Some("ru")));
+    assert_eq!(ru.name(), "Русский");
+
+    set_current(ru);
+    let builtin = deckcraft_model::Layout { name: "Title Slide".into(), kind: deckcraft_model::LayoutType::Title, ..Default::default() };
+    let renamed = deckcraft_model::Layout { name: "Insert".into(), kind: deckcraft_model::LayoutType::Title, ..Default::default() };
+    let custom = deckcraft_model::Layout { name: "Title Slide".into(), kind: deckcraft_model::LayoutType::Custom, ..Default::default() };
+    assert_eq!(layout_name(&builtin), "Титульный слайд");
+    assert_eq!(layout_name(&renamed), "Insert");
+    assert_eq!(layout_name(&custom), "Title Slide");
+    set_current(Lang::EN);
+}

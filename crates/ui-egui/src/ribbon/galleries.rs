@@ -510,7 +510,7 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     let layouts = &master.layouts;
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
-    let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| crate::i18n::t(&layout.name).into());
+    let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| crate::i18n::layout_name(layout).into());
     // #2398: a template with many layouts scrolls the gallery itself, within the room the menu has
     // left once the items below it are placed, so those items stay on screen and the wheel over the
     // gallery reaches every layout. Where the menu has room for hardly a row, it is the only scroll owner.
@@ -527,7 +527,7 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
         .activate(ActivateOn::Click)
         .slow_click_rename(false)
         .show_items(ui, &source, &mut |_, item| {
-            let name = tl!(&layouts[item.at].name).to_string();
+            let name = crate::i18n::layout_name(&layouts[item.at]).to_string();
             Tile::new(name.clone()).picture(
                 ThumbAspect::new(96, 54),
                 thumb_source::picture(name, ThumbKey::Layout { master: 0, layout: Some(item.at) }, &thumbs, &pictures),
