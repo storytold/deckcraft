@@ -248,3 +248,42 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
     );
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");
 }
+
+#[test]
+fn a_feed_carrying_a_relationship_reference_is_rejected_on_export() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\">",
+        "<alf:backgroundProps><alf:Custom r:link=\"rId999\"/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("rId999"), "{xml}");
+    assert!(xml.contains("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>"), "{xml}");
+
+    // Namespace-aware: an alternate prefix bound to the relationships namespace is rejected too.
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:rel=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+        "<alf:backgroundProps><alf:Custom rel:link=\"rId7\"/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("rId7"), "{xml}");
+}

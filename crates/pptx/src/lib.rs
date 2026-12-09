@@ -540,7 +540,7 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
                     return None;
                 }
                 let xml = doc.to_xml();
-                if xml.contains("r:id") || xml.contains("r:embed") {
+                if craft_drawingml::xmlx::has_rel_refs(&doc) {
                     return None;
                 }
                 Some(xml)
