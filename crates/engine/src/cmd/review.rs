@@ -1550,11 +1550,8 @@ mod accessibility_contrast_tests {
             (vec![linked("Here"), other.clone()], 2),
             (vec![linked("Link"), Run::new(" / "), bold("More")], 2),
         ];
-        let inherited_cases = [
-            (vec![Run::new("Here")], 1),
-            (vec![Run::new("Read more about "), linked("more")], 0),
-            (vec![Run::new("Here "), other], 2),
-        ];
+        let inherited_cases =
+            [(vec![Run::new("Here")], 1), (vec![Run::new("Read more about "), linked("more")], 0), (vec![Run::new("Here "), other], 2)];
         let mut s = Session::with_new();
         let mut expected = Vec::new();
         s.edit(|doc, _| {
