@@ -120,6 +120,11 @@ pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) {
     if !space.claim_wheel(ui.ctx(), wheel.scroll) {
         return;
     }
+    // A body drag or a dial turn owns the pointer. Turning about the pointer now would move the
+    // centre that the grab restores; claim the share first so the canvas does not scroll under it.
+    if ui.data_mut(|d| d.get_temp::<Option<Grab>>(grab_id(ui))).flatten().is_some() {
+        return;
+    }
     // Read notches, not points: one notch is one degree, and a trackpad sends a fraction of a
     // notch per frame, so the remainder is kept for the next frame.
     let notches = match wheel.unit {
@@ -170,8 +175,10 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         vec2(2.0 * ruler::DIAL as f32 * view.zoom as f32, 2.0 * ruler::DIAL as f32 * view.zoom as f32),
     );
     // The degree dial is a control: it takes the keyboard focus, says what it is, and the
-    // keyboard opens the angle editor just as a click on it does.
-    let dial = ui.interact(dial_rect, dial_id(ui), Sense::click());
+    // keyboard opens the angle editor just as a click on it does. With the pen the ruler is only
+    // a guide, so the dial stays hover-only and cannot withhold the slide's press.
+    let sense = if matches!(app.session.tool.kind, ToolKind::Ink { .. }) { Sense::hover() } else { Sense::click() };
+    let dial = ui.interact(dial_rect, dial_id(ui), sense);
     dial.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Ruler angle"));
         info.value = Some(r.angle);

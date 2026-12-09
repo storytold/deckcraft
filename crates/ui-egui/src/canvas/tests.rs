@@ -898,6 +898,59 @@ fn the_pen_draws_over_the_ruler_body_and_drops_an_open_grab() {
     assert_eq!(h.state().session.view.ruler.x, after.x, "the stale grab did not move the ruler: {after:?}");
 }
 
+/// #1964: a wheel notch during a ruler body drag belongs to the grab: it neither turns the ruler
+/// nor scrolls the canvas out from under the drag.
+#[test]
+fn a_wheel_during_a_ruler_drag_does_not_turn_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let slide = h.state().slide_rect().unwrap();
+    let body = screen(h.state(), before.x + 100.0, before.y);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let moved = body + vec2(20.0, 0.0);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(2);
+    let dragged = h.state().session.view.ruler;
+    assert!(dragged.x > before.x, "the grab moved the ruler: {before:?} -> {dragged:?}");
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let after = h.state().session.view.ruler;
+    assert_eq!(after.angle, dragged.angle, "the wheel did not turn a ruler being dragged: {dragged:?} -> {after:?}");
+    assert!((after.x - dragged.x).abs() < 1e-6, "the wheel did not displace the grab's centre: {dragged:?} -> {after:?}");
+    assert_eq!(h.state().slide_rect(), Some(slide), "the claimed wheel did not pan the slide");
+}
+
+/// #1964: with Ink selected the dial is a hover-only control, so a press at its centre starts a
+/// stroke on the slide instead of being withheld by a foreign click widget.
+#[test]
+fn ink_starts_a_stroke_at_the_dial() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Ink { mode: "pen".into(), color: deckcraft_color::Rgba::rgb(10, 10, 10), width: 3.0 });
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.ink_preview.len(), 1, "the pen received the press: {:?}", h.state().session.tool.ink_preview);
+    h.event(Event::PointerMoved(dial + vec2(12.0, 0.0)));
+    h.run_steps(2);
+    assert!(h.state().session.tool.ink_preview.len() >= 2, "the stroke grew from the dial press");
+}
+
 /// #1964: the angle field asks for the keyboard focus until it has it and then stops, so clicking
 /// away commits the typed angle and closes the field.
 #[test]

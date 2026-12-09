@@ -162,23 +162,37 @@ pub fn nearest_edge(r: &RulerState, points: &[Point]) -> Option<(usize, f64)> {
     best
 }
 
-/// How far a stroke's samples reach from the ruler's two edges, kept as the stroke grows. The
-/// whole-stroke test ("does the whole stroke hug one edge?") then costs one measurement per
-/// sample instead of measuring the whole stroke again on every event.
+/// How far a stroke's samples reach from the ruler's two edges, how far they project along each
+/// edge, and whether every sample is finite, kept as the stroke grows. The whole-stroke tests then
+/// cost one measurement per sample instead of scanning the stroke again on every event.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EdgeDistances {
     /// The ruler the distances were measured against: they mean nothing for another one.
     measured: Option<RulerState>,
+    /// How many samples were measured: a cache for a different stroke means nothing.
+    samples: usize,
+    /// Whether every measured sample had finite coordinates.
+    valid: bool,
     /// The farthest sample's distance to each of the two edges.
     max: [f64; 2],
+    /// The extent of the samples projected along each edge, with each end's pressure.
+    extrema: [Option<Extrema>; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Extrema {
+    lo: f64,
+    hi: f64,
+    start: (f64, f64, f32),
+    end: (f64, f64, f32),
 }
 
 impl EdgeDistances {
     /// The distances of a stroke's samples, measured against `r`.
     pub fn measure(samples: &[(f64, f64, f32)], r: &RulerState) -> Self {
-        let mut out = Self { measured: Some(*r), max: [0.0; 2] };
-        for (x, y, _) in samples {
-            out.add(Point::new(*x, *y), r);
+        let mut out = Self { measured: Some(*r), samples: samples.len(), valid: true, max: [0.0; 2], extrema: [None, None] };
+        for sample in samples {
+            out.add(*sample, r);
         }
         out
     }
@@ -191,9 +205,16 @@ impl EdgeDistances {
             *self = Self::measure(samples, r);
             return;
         }
-        if let Some((x, y, _)) = samples.last() {
-            self.add(Point::new(*x, *y), r);
+        self.samples = samples.len();
+        if let Some(sample) = samples.last() {
+            self.add(*sample, r);
         }
+    }
+
+    /// Whether these distances describe exactly `samples` against `r`, so they can be used
+    /// without measuring the stroke again.
+    fn fits(&self, samples: &[(f64, f64, f32)], r: &RulerState) -> bool {
+        self.measured == Some(*r) && self.samples == samples.len()
     }
 
     /// Whether the distances were measured against `r`.
@@ -207,11 +228,27 @@ impl EdgeDistances {
         Some(if self.max[0] <= self.max[1] { (0, self.max[0]) } else { (1, self.max[1]) })
     }
 
-    fn add(&mut self, p: Point, r: &RulerState) {
+    fn add(&mut self, sample: (f64, f64, f32), r: &RulerState) {
+        let (x, y, _) = sample;
+        if !(x.is_finite() && y.is_finite()) {
+            self.valid = false;
+            return;
+        }
+        let p = Point::new(x, y);
         for (i, e) in edges(r).iter().enumerate() {
             let d = e.segment_distance(p);
             if d > self.max[i] {
                 self.max[i] = d;
+            }
+            let at = (e.project(p) - e.from).dot(e.dir);
+            let entry = self.extrema[i].get_or_insert_with(|| Extrema { lo: at, hi: at, start: sample, end: sample });
+            if at < entry.lo {
+                entry.lo = at;
+                entry.start = sample;
+            }
+            if at > entry.hi {
+                entry.hi = at;
+                entry.end = sample;
             }
         }
     }
@@ -268,41 +305,29 @@ pub fn straighten_with(points: &[(f64, f64, f32)], r: &RulerState, tol: f64, mea
     if !r.visible || points.len() < 2 {
         return None;
     }
-    if !points.iter().all(|(x, y, _)| x.is_finite() && y.is_finite()) {
+    // A cache from another stroke, another ruler or another point count is remeasured in full;
+    // otherwise the distances, finiteness and projected extents all came from the growing stroke.
+    let measured = if measured.fits(points, r) { *measured } else { EdgeDistances::measure(points, r) };
+    if !measured.valid {
         return None;
     }
     let tol = if tol.is_finite() { tol.max(0.0) } else { SNAP };
-    let measured = if measured.matches(r) { *measured } else { EdgeDistances::measure(points, r) };
     let (i, d) = measured.nearest()?;
     if d > tol {
         return None;
     }
+    let extrema = measured.extrema[i]?;
     let e = edges(r).get(i).copied()?;
     // The line keeps the stroke's whole extent along the edge: a stroke that runs out and back
     // ends where it reached, not where its last sample landed, and each end keeps the pressure of
     // the sample that reached it.
-    let mut start = points.first()?;
-    let mut end = points.first()?;
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for p in points {
-        let at = (e.project(Point::new(p.0, p.1)) - e.from).dot(e.dir);
-        if at < lo {
-            lo = at;
-            start = p;
-        }
-        if at > hi {
-            hi = at;
-            end = p;
-        }
-    }
-    let a = e.project(Point::new(start.0, start.1));
-    let b = e.project(Point::new(end.0, end.1));
+    let a = e.project(Point::new(extrema.start.0, extrema.start.1));
+    let b = e.project(Point::new(extrema.end.0, extrema.end.1));
     // A stroke that lands on one spot has no line to draw.
     if (b - a).hypot() < 0.5 {
         return None;
     }
-    Some(vec![(a.x, a.y, start.2), (b.x, b.y, end.2)])
+    Some(vec![(a.x, a.y, extrema.start.2), (b.x, b.y, extrema.end.2)])
 }
 
 /// The smallest along-axis movement among several outlines, as [`snap_outlines`] takes the
@@ -779,6 +804,55 @@ mod tests {
         let mut running = EdgeDistances::measure(&samples, &r);
         running.push(&samples, &moved);
         assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &moved).nearest());
+    }
+
+    /// A growing stroke's straight line is the whole stroke's line: the extent and both end
+    /// pressures come from the running cache, not from a rescan of every sample.
+    #[test]
+    fn a_growing_stroke_keeps_the_whole_strokes_line() {
+        let r = ruler(300.0, 200.0, 0.0);
+        let edge_y = 200.0 - HALF_WIDTH;
+        let samples: Vec<(f64, f64, f32)> =
+            vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (340.0, edge_y - 3.0, 0.9), (300.0, edge_y - 4.0, 0.6)];
+        let mut running = EdgeDistances::measure(&samples[..1], &r);
+        for n in 2..=samples.len() {
+            running.push(&samples[..n], &r);
+        }
+        assert_eq!(straighten_with(&samples, &r, SNAP, &running), straighten(&samples, &r, SNAP));
+        let line = straighten_with(&samples, &r, SNAP, &running).expect("the stroke snapped");
+        assert!((line[0].0 - 240.0).abs() < 1e-6 && (line[1].0 - 340.0).abs() < 1e-6, "the whole extent: {line:?}");
+        assert!((line[0].2 - 0.1).abs() < 1e-6 && (line[1].2 - 0.9).abs() < 1e-6, "the extreme samples' pressures: {line:?}");
+    }
+
+    /// Once a sample leaves the snap band, the cached distances must reject the stroke just as a
+    /// whole measurement does, and a later near-edge sample must not hide the far one.
+    #[test]
+    fn a_sample_outside_the_snap_band_keeps_the_running_stroke_freehand() {
+        let r = ruler(300.0, 200.0, 0.0);
+        let edge_y = 200.0 - HALF_WIDTH;
+        let samples: Vec<(f64, f64, f32)> = vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (320.0, edge_y - 30.0, 0.9)];
+        let mut running = EdgeDistances::measure(&samples[..1], &r);
+        for n in 2..=samples.len() {
+            running.push(&samples[..n], &r);
+        }
+        assert!(straighten(&samples, &r, SNAP).is_none());
+        assert!(straighten_with(&samples, &r, SNAP, &running).is_none());
+        let more = [(360.0, edge_y - 1.0, 0.4)];
+        running.push(&more, &r);
+        assert!(straighten_with(&more, &r, SNAP, &running).is_none(), "a stale near-edge sample cannot restore a snap");
+    }
+
+    /// A non-finite sample invalidates the running stroke even when the earlier samples were near
+    /// the edge, so the preview falls back to freehand.
+    #[test]
+    fn a_non_finite_sample_stops_the_running_stroke_from_straightening() {
+        let r = ruler(300.0, 200.0, 0.0);
+        let edge_y = 200.0 - HALF_WIDTH;
+        let samples = [(240.0, edge_y, 0.3), (f64::NAN, edge_y, 0.4)];
+        let mut running = EdgeDistances::measure(&samples[..1], &r);
+        running.push(&samples, &r);
+        assert!(straighten(&samples, &r, SNAP).is_none());
+        assert!(straighten_with(&samples, &r, SNAP, &running).is_none());
     }
 
     /// A stroke that runs out and back keeps the whole span it reached along the edge.
