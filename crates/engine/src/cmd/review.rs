@@ -395,7 +395,8 @@ fn non_descriptive_link(label: &str) -> bool {
 fn non_descriptive_link_count(text: &TextBody, ctx: Option<&Ctx<'_>>, sh: &Shape, mut shape_link: Option<&Action>) -> usize {
     let mut count = 0;
     let mut report = |label: &str, link: Option<&Hyperlink>| {
-        if let Some(link) = link.filter(|_| non_descriptive_link(label)) {
+        let navigates = |link: &&Hyperlink| matches!(link.action, Action::Url { .. } | Action::Slide { .. });
+        if let Some(link) = link.filter(navigates).filter(|_| non_descriptive_link(label)) {
             count += 1;
             // The same destination already has a finding on the visible text.
             if shape_link == Some(&link.action) {
@@ -1635,6 +1636,8 @@ mod accessibility_contrast_tests {
         let mut run_override = inherited.clone();
         run_override.paragraphs[0].def_props.link = Some(same.clone());
         run_override.paragraphs[0].runs[0].props.link = Some(other);
+        let mut action_run = TextBody::from_text("More");
+        action_run.paragraphs[0].runs[0].props.link = Some(hyperlink(Action::NextSlide));
         let mut same_with_tooltip = same.clone();
         same_with_tooltip.tooltip = "Syllabus".into();
 
@@ -1646,6 +1649,7 @@ mod accessibility_contrast_tests {
             (run_override, Some(same.clone())),
             (TextBody::from_text("Course syllabus"), Some(same)),
             (TextBody::from_text("More"), Some(hyperlink(Action::NextSlide))),
+            (action_run.clone(), None),
         ];
         let mut s = Session::with_new();
         s.edit(|doc, _| {
