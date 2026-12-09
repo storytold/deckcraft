@@ -56,9 +56,17 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], scale: ShapeScale) {
                         cell.margins = Some(margins.map(|margin| margin * table_k));
                     }
                     for paragraph in &mut cell.text.paragraphs {
-                        // What unsized text at this level draws at (the master's other-text size
-                        // for the level), scaled with the slide.
-                        let default_size = cell_sizes.get(paragraph.level as usize).copied().unwrap_or(18.0);
+                        // What unsized text at this level draws at, scaled with the slide: the
+                        // cell's own list-style size for the level if it has one (cells draw
+                        // through a stand-in shape carrying the cell text, whose list style
+                        // `level_style` reads first), else the master's other-text size.
+                        let default_size = cell
+                            .text
+                            .list_style
+                            .level(paragraph.level)
+                            .and_then(|l| l.run.size)
+                            .or_else(|| cell_sizes.get(paragraph.level as usize).copied())
+                            .unwrap_or(18.0);
                         if let Some(size) = paragraph.def_props.size.as_mut() {
                             *size = (*size * table_k).max(1.0);
                         }
@@ -612,7 +620,8 @@ mod table_scale_tests {
     /// Unsized cell text materialises at the master's other-text size for its outline level
     /// (times the scale), not at a scaled 18 pt: in a deck whose other style is 12 pt, an
     /// Ensure Fit at half size takes unsized cells from 12 pt to 6 pt, not up to 9 pt. A level
-    /// the other style leaves unsized takes the presentation default style's size, as drawn.
+    /// the other style leaves unsized takes the presentation default style's size, as drawn,
+    /// and a cell list-style size for the level beats the master's, as drawn.
     #[test]
     fn ensure_fit_scales_unsized_cell_text_by_the_other_style_size_at_its_level() {
         let mut s = session_with_table();
@@ -637,6 +646,9 @@ mod table_scale_tests {
             for (level, text) in [(1u8, "Deep"), (2, "Deeper")] {
                 cell.text.paragraphs.push(deckcraft_model::Paragraph { level, runs: vec![deckcraft_model::Run::new(text)], ..Default::default() });
             }
+            let styled = table.cell_mut(1, 1).ok_or_else(|| super::bad("test", "no cell"))?;
+            styled.text = deckcraft_model::text::TextBody::from_text("Styled");
+            styled.text.list_style.set(0, sized(48.0));
             Ok(())
         })
         .unwrap();
@@ -647,6 +659,10 @@ mod table_scale_tests {
         let sizes: Vec<(Option<f64>, Option<f64>)> =
             cell.text.paragraphs.iter().map(|p| (p.runs.first().and_then(|r| r.props.size), p.end_props.size)).collect();
         assert_eq!(sizes, [(Some(6.0), Some(6.0)), (Some(4.0), Some(4.0)), (Some(15.0), Some(15.0))]);
+        // The styled cell's own list-style 48 pt beats the master's 12 pt, halved to 24 pt.
+        let styled = t.cell(1, 1).unwrap();
+        let para = styled.text.paragraphs.first().unwrap();
+        assert_eq!((para.runs.first().and_then(|r| r.props.size), para.end_props.size), (Some(24.0), Some(24.0)));
     }
 
     #[test]
