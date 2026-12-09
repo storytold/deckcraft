@@ -71,6 +71,13 @@ fn clean_feed(raw: &str) -> Option<String> {
     if doc.local() != "liveFeedProps" {
         return None;
     }
+    // A feed naming a relationship cannot be written back: the export creates no such
+    // relationship, so PowerPoint would see a dangling reference in a repaired file. Match
+    // by namespace and local name, not by the literal prefix, so `r:link` and an alternate
+    // prefix bound to the relationships namespace are rejected too.
+    if craft_drawingml::xmlx::has_rel_refs(&doc) {
+        return None;
+    }
     Some(doc.to_xml())
 }
 
