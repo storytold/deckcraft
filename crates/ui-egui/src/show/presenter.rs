@@ -34,6 +34,11 @@ impl PresenterTimer {
         PresenterTimer { origin: finite_time(now), frozen: 0.0, paused: false }
     }
 
+    /// A clock held at zero until a take starts: the Record view's idle shell reads 0:00.
+    pub(super) fn paused_at_zero() -> Self {
+        PresenterTimer { origin: 0.0, frozen: 0.0, paused: true }
+    }
+
     pub(super) fn elapsed(self, now: f64) -> f64 {
         if self.paused {
             return finite_secs(self.frozen);

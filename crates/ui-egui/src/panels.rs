@@ -13,6 +13,7 @@ use crate::ribbon::cref_param;
 use crate::state::ViewMode;
 
 pub mod animation;
+mod alt_text;
 mod background;
 pub(crate) mod color_row;
 pub(crate) mod comments;
@@ -25,6 +26,7 @@ mod revisions;
 mod smartart;
 mod thesaurus;
 
+use alt_text::alt_text;
 use animation::animation;
 use background::background;
 use comments::comments;
@@ -39,6 +41,7 @@ craft::ui::words! {
     /// Titles of the editor panes, resolved in the editor's language.
     struct TaskPaneWords {
         format: plain = "Format Shape";
+        alt_text: plain = "Alt Text";
         background: plain = "Format Background";
         animation: plain = "Animation Pane";
         selection: plain = "Selection";
@@ -82,6 +85,7 @@ impl Content<'_, '_> {
             Pane::Notes => &words.notes,
             Pane::Task(id) => match id.as_str() {
                 "format" => &words.format,
+                "altText" => &words.alt_text,
                 "background" => &words.background,
                 "animation" => &words.animation,
                 "selection" => &words.selection,
@@ -155,6 +159,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
             Pane::Notes => notes::pane_body(&mut app, ui, cx),
             Pane::Task(id) => match id.as_str() {
                 "format" => format_shape(&mut app, ui),
+                "altText" => alt_text(&mut app, ui),
                 "background" => background(&mut app, ui),
                 "animation" => animation(&mut app, ui),
                 "selection" => selpane::show(&mut app, ui),
@@ -202,6 +207,12 @@ fn run(app: &mut SlideApp, id: &str, p: Value) {
     let _ = app.run(id, p);
 }
 
+/// Commit the description the Alt Text pane holds but the document does not, so a closed pane,
+/// a hidden pane or a save does not drop a typed description.
+pub(crate) fn flush_alt_text(app: &mut SlideApp) {
+    alt_text::flush(app);
+}
+
 pub mod animtimeline;
 pub mod fillui;
 pub mod notes;
@@ -209,6 +220,7 @@ pub mod selpane;
 pub mod thumbs;
 
 #[cfg(test)]
+mod alt_text_tests;
 mod background_tests;
 #[cfg(test)]
 mod effect_presets_tests;

@@ -1,7 +1,7 @@
 pub(crate) mod catalog;
 pub(crate) mod scheme;
 
-use super::services::Services;
+use super::camera;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -92,7 +92,8 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, mut services, control, frame, at_exit } = platform;
+        let camera = services.camera.take().unwrap_or_else(|| Box::new(deckcraft_media::camera::NoCamera));
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -180,7 +181,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
@@ -188,7 +189,11 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
+            camera_preview: camera::Preview::new(camera),
+            record: crate::record::Recorder::default(),
             status: None,
+            toast: None,
+            toast_queue: Vec::new(),
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -403,6 +408,8 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
+        self.poll_camera(ctx);
+        self.tick_audio_recording();
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
@@ -435,6 +442,9 @@ impl SlideApp {
             self.host.clone().install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
+        // The Alt Text pane commits its draft when it is not drawn: a closed pane, a view that
+        // hides it or a pane that took another object must not drop a typed description.
+        self.ui.alt_text_shown = false;
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
@@ -482,6 +492,9 @@ impl SlideApp {
                 app.shell_body_end(ui);
             })
             .show(ui, self);
+        if !self.ui.alt_text_shown {
+            crate::panels::flush_alt_text(self);
+        }
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
     }
@@ -492,6 +505,8 @@ impl SlideApp {
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);
+        toast::show(self, &ctx);
+        crate::record::bar(self, &ctx);
         if self.palette_open {
             let entries = menus::palette_entries(&self.session);
             let env = craft::ui::runtime::env::Env::of(ui);
