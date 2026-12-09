@@ -536,7 +536,11 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
                 if doc.local() != "liveFeedProps" {
                     return None;
                 }
-                Some(doc.to_xml())
+                let xml = doc.to_xml();
+                if xml.contains("r:id") || xml.contains("r:embed") {
+                    return None;
+                }
+                Some(xml)
             })
             .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
         let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
