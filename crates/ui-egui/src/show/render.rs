@@ -1,4 +1,6 @@
-use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
+use super::{
+    BackKey, Color32, Key, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for,
+};
 
 pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
@@ -199,22 +201,44 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     m
 }
 
-/// Renders the backgrounds and contents of a transition's two slides once.
-pub(super) fn part_textures(doc: &Presentation, from: Option<usize>, to: usize, size: (u32, u32)) -> [Option<egui::ColorImage>; 4] {
+/// Renders the backgrounds and contents of a transition's two slides once. The departing slide
+/// leaves in the state its captured frame describes — fully built when no picture was captured for
+/// it — and the arriving slide shows the state `new` describes, so a click exit the arriving slide
+/// has not reached yet still draws. Media a slide hides stays hidden, nested groups included, and
+/// whatever the timeline leaves invisible in that state joins it.
+pub(super) fn part_textures(
+    doc: &Presentation,
+    from: Option<usize>,
+    to: usize,
+    size: (u32, u32),
+    old: Option<&Key>,
+    new: &Key,
+) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
     let tex = |i: usize, part: SlidePart| {
-        let media_hidden = hidden_on_entry(doc, i);
-        let slide = doc.slides.get(i).map(|s| s.shapes.iter().map(|s| s.id).collect::<Vec<_>>()).unwrap_or_default();
         let tl = ShowState::timeline(doc, i);
-        let step = tl.steps();
-        let hidden: Vec<ShapeId> = slide
-            .into_iter()
-            .filter(|id| {
-                let state = state_for(&tl, *id, step, 0.0, &[], &[]);
-                !state.visible || state.opacity <= 0.0 || media_hidden.contains(id)
-            })
-            .collect();
+        let (step, plays, mut hidden) = if Some(i) == from {
+            match old {
+                Some(k) => (k.step, k.shown_plays(), k.hidden.clone()),
+                None => (tl.steps(), vec![], hidden_on_entry(doc, i)),
+            }
+        } else {
+            (new.step, new.shown_plays(), new.hidden.clone())
+        };
+        let mut ids = Vec::new();
+        if let Some(s) = doc.slides.get(i) {
+            deckcraft_model::walk(&s.shapes, &mut |sh, _| ids.push(sh.id));
+        }
+        for id in ids {
+            if hidden.contains(&id) {
+                continue;
+            }
+            let state = state_for(&tl, id, step, 0.0, &plays, &[]);
+            if !state.visible || state.opacity <= 0.0 {
+                hidden.push(id);
+            }
+        }
         let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
         let opts =
             RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), state: Some(&state), threads, ..Default::default() };

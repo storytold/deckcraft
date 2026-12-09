@@ -258,6 +258,10 @@ pub struct MorphSource {
     pub original: ShapeId,
     /// True when the shape came from the old (departing) slide.
     pub old: bool,
+    /// A merged pair stands for both of its shapes and the departing one is not in the frame:
+    /// this is the departing shape's id on its slide, so a caller can blend the two slides'
+    /// displayed states instead of showing the arriving one alone.
+    pub merged: Option<ShapeId>,
 }
 
 /// A frame shape whose outline morphs from `from` (the old shape's geometry) into its own.
@@ -452,7 +456,7 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     let has_text = |x: &Shape| x.text.as_ref().is_some_and(|t| !t.is_empty()) && !matches!(x.kind, ShapeKind::Group { .. } | ShapeKind::Table(_));
     let mut text = Vec::new();
     let mut paths = Vec::new();
-    let mut push = |mut sh: Shape, old: bool, op: f64| {
+    let mut push = |mut sh: Shape, old: bool, op: f64, merged: Option<ShapeId>| {
         let original = sh.id;
         let id = ShapeId(next);
         sh.id = id;
@@ -460,7 +464,7 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         if op < 1.0 {
             f.opacity.push((id, op));
         }
-        f.sources.push(MorphSource { id, original, old });
+        f.sources.push(MorphSource { id, original, old, merged });
         f.shapes.push((sh, old));
         id
     };
@@ -476,14 +480,14 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     }
     for sa in &a.shapes {
         if !paired_a.contains(&sa.id) {
-            push(sa.clone(), true, 1.0 - s);
+            push(sa.clone(), true, 1.0 - s, None);
         }
     }
     for sb in &b.shapes {
         let pair = partner.get(&sb.id).and_then(|ia| a_by_id.get(ia).copied());
         let Some(sa) = pair else {
             if !hidden_b(sb.id) {
-                push(sb.clone(), false, s);
+                push(sb.clone(), false, s, None);
             }
             continue;
         };
@@ -510,13 +514,13 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             {
                 m.fill = Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s))));
             }
-            let id = push(m, false, 1.0);
+            let id = push(m, false, 1.0, Some(sa.id));
             if reshape && let (Some(from_box), Some(to_box)) = (xa, xb) {
                 paths.push(MorphPath { id, from: sa.geom.clone(), from_box, to_box });
             }
         } else {
-            let new = push(Shape { xfrm: x, ..sb.clone() }, false, s);
-            let old = push(Shape { xfrm: x, ..sa.clone() }, true, 1.0 - s);
+            let new = push(Shape { xfrm: x, ..sb.clone() }, false, s, None);
+            let old = push(Shape { xfrm: x, ..sa.clone() }, true, 1.0 - s, None);
             // The same text in shapes that differ otherwise (a title slide's centred title and a
             // content slide's title: other placeholder, size, alignment) moves and resizes word
             // by word even with the Objects option, as PowerPoint does, instead of cross-fading.

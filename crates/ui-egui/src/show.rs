@@ -122,6 +122,15 @@ struct Key {
     gif: u64,
 }
 
+impl Key {
+    /// The trigger plays this key recorded, for redrawing the slide in the state it was shown in.
+    /// Elapsed time is not recorded: fully played steps stay done; a step still playing resets to
+    /// not started, as the key cannot say how far into it the slide had got.
+    fn shown_plays(&self) -> Vec<TriggerPlay> {
+        self.plays.iter().map(|&(trigger, step)| TriggerPlay { trigger, step, t: 0.0 }).collect()
+    }
+}
+
 /// What a slide's backdrop was rendered for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BackKey {
