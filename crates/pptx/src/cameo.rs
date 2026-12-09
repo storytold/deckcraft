@@ -10,7 +10,9 @@
 //! the slide-XML pass [`crate::post_import_timing`] runs. This module holds the XML both sides
 //! need, plus the raster placeholder a poster-less recorded Cameo gets.
 
-use craft_xml::Writer;
+use std::collections::HashMap;
+
+use craft_xml::{Node, Writer};
 
 /// Extension URI of `alf:liveFeedProps` in `p:cNvPicPr`, as PowerPoint writes it.
 pub const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
@@ -65,19 +67,54 @@ pub fn feed_ext(raw: Option<&str>) -> String {
     w.finish()
 }
 
-/// Re-serialize the kept feed, so a damaged or hostile string writes nothing extra.
+/// Relationship namespaces, in both Transitional and Strict spellings.
+const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
+/// Attribute local names that carry a relationship id (`r:id`, `r:embed`, `r:link`…).
+fn is_rel_local(local: &str) -> bool {
+    matches!(local, "id" | "embed" | "link" | "dm" | "lo" | "qs" | "cs" | "pict" | "href")
+}
+
+/// Resolve the prefix of a relationship attribute against the declarations in scope. An
+/// unrelated `foo:id` is not a relationship even though its local name matches.
+fn is_rel_attr(key: &str, value: &str, ns: &HashMap<String, String>) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let Some((prefix, local)) = key.split_once(':') else { return false };
+    if !is_rel_local(local) {
+        return false;
+    }
+    ns.get(prefix).is_some_and(|uri| uri == REL_NS || uri == REL_NS_STRICT)
+}
+
+/// Remove relationship ids from a kept feed. The exporter creates no such relationships, so
+/// keeping the id would write a dangling reference; every other setting in the feed survives.
+fn strip_rel_refs(el: &mut craft_xml::El, inherited: &HashMap<String, String>) {
+    let mut ns = inherited.clone();
+    for (k, v) in &el.attrs {
+        if let Some(prefix) = k.strip_prefix("xmlns:") {
+            ns.insert(prefix.to_string(), v.clone());
+        }
+    }
+    el.attrs.retain(|(k, v)| !is_rel_attr(k, v, &ns));
+    for child in &mut el.children {
+        if let Node::El(e) = child {
+            strip_rel_refs(e, &ns);
+        }
+    }
+}
+
+/// Re-serialize the kept feed, so a damaged or hostile string writes nothing extra. Relationship
+/// ids are stripped rather than dropping the whole feed: the live camera background settings
+/// still round-trip, while no dangling `r:` reference reaches PowerPoint.
 fn clean_feed(raw: &str) -> Option<String> {
-    let doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let mut doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     if doc.local() != "liveFeedProps" {
         return None;
     }
-    // A feed naming a relationship cannot be written back: the export creates no such
-    // relationship, so PowerPoint would see a dangling reference in a repaired file. Match
-    // by namespace and local name, not by the literal prefix, so `r:link` and an alternate
-    // prefix bound to the relationships namespace are rejected too.
-    if craft_drawingml::xmlx::has_rel_refs(&doc) {
-        return None;
-    }
+    strip_rel_refs(&mut doc, &HashMap::new());
     Some(doc.to_xml())
 }
 
@@ -216,5 +253,22 @@ mod tests {
         assert_eq!(img.dimensions(), (64, 64));
         assert!(img.pixels().any(|p| p.0[3] == 255), "it is opaque");
         assert!(img.pixels().any(|p| p.0[0] != img.get_pixel(0, 0).0[0]), "it is not one flat colour");
+    }
+
+    #[test]
+    fn an_unrelated_id_attribute_keeps_the_feed() {
+        let raw =
+            r#"<alf:liveFeedProps xmlns:alf="http://schemas.microsoft.com/office/drawing/2021/livefeed" xmlns:foo="urn:foo" foo:id="rId9" bg="1"/>"#;
+        let out = super::feed_ext(Some(raw));
+        assert!(out.contains("rId9"), "an unrelated foo:id is not a relationship: {out}");
+        assert!(out.contains("bg=\"1\""), "the feed settings survive: {out}");
+    }
+
+    #[test]
+    fn relationship_ids_are_stripped_but_feed_settings_survive() {
+        let raw = r#"<alf:liveFeedProps xmlns:alf="http://schemas.microsoft.com/office/drawing/2021/livefeed" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId3" bg="1"/>"#;
+        let out = super::feed_ext(Some(raw));
+        assert!(!out.contains("rId3"), "a dangling relationship id must not be written: {out}");
+        assert!(out.contains("bg=\"1\""), "the feed settings survive: {out}");
     }
 }

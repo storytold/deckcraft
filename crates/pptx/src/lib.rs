@@ -287,9 +287,10 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
         if cm.child(craft_xml::Local("cTn")).and_then(|c| c.attr_local("fill")) == Some("remove") {
             clip.rewind = true;
         }
-        if node.attr_local("isNarration") == Some("1")
-            || cm.attr_local("isNarration") == Some("1")
-            || cm.attr_local("narration") == Some("1")
+        if [node.attr_local("isNarration"), cm.attr_local("isNarration"), cm.attr_local("narration")]
+            .into_iter()
+            .flatten()
+            .any(|v| craft_xml::value::to_bool(v) == Some(true))
         {
             clip.narration = true;
         }
