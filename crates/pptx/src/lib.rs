@@ -285,6 +285,9 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
         if cm.child(craft_xml::Local("cTn")).and_then(|c| c.attr_local("fill")) == Some("remove") {
             clip.rewind = true;
         }
+        if cm.attr_local("narration") == Some("1") {
+            clip.narration = true;
+        }
         if cm.attr_local("numSld").and_then(craft_xml::value::to_u32_lossy).is_some_and(|n| n > 1) {
             clip.play_across_slides = true;
         }
@@ -880,6 +883,7 @@ fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
         || clip.rewind
         || clip.play_across_slides
         || (clip.video && clip.full_screen)
+        || clip.narration
 }
 
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
@@ -944,6 +948,9 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
     }
     if clip.play_across_slides {
         cm = cm.attr("numSld", "999");
+    }
+    if clip.narration {
+        cm = cm.attr("narration", "1");
     }
     cm.open();
     *id = id.saturating_add(1);

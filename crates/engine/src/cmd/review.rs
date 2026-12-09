@@ -1606,6 +1606,7 @@ fn drop_unused_media(doc: &mut deckcraft_model::Presentation, mut media: Vec<dec
 /// and recorded advance timings from the chosen slides, in one undo step. Ordinary media and the
 /// user's own ink stay.
 fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
+    let clear_cameo = p.get("cameo").and_then(Value::as_bool).unwrap_or(true);
     let list = recording_scope(s, p, "show.clearRecording")?;
     let any = {
         let st = s.doc()?;
@@ -1653,15 +1654,17 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
             if bare {
                 sl.transition = None;
             }
-            walk_mut(&mut sl.shapes, &mut |sh| {
-                let Some(c) = &mut sh.cameo else { return };
-                if let Some(m) = c.recorded.take() {
-                    media.push(m);
-                    c.live = true;
-                    cleared = cleared.saturating_add(1);
-                    touched = true;
-                }
-            });
+            if clear_cameo {
+                walk_mut(&mut sl.shapes, &mut |sh| {
+                    let Some(c) = &mut sh.cameo else { return };
+                    if let Some(m) = c.recorded.take() {
+                        media.push(m);
+                        c.live = true;
+                        cleared = cleared.saturating_add(1);
+                        touched = true;
+                    }
+                });
+            }
             if touched {
                 slides = slides.saturating_add(1);
             }
