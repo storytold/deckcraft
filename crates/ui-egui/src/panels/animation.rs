@@ -21,6 +21,16 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const TIMING: ColumnKey = ColumnKey::new("timing");
 const REPEAT: ColumnKey = ColumnKey::new("repeat");
 
+/// The icon of a Play, Pause or Stop effect, in this pane and on the Animations tab: the
+/// transport button it stands for.
+pub(crate) fn media_effect_icon(effect: &str) -> Icon {
+    match effect {
+        "pause" => Icon::Pause,
+        "stop" => Icon::Stop,
+        _ => Icon::Play,
+    }
+}
+
 /// The effect picked for Play From, scoped to its document and slide.
 #[derive(Default)]
 pub struct AnimPaneState {
@@ -148,6 +158,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 AnimClass::Entrance => (Icon::AnimEntrance, 3),
                 AnimClass::Emphasis => (Icon::AnimEmphasis, 1),
                 AnimClass::Exit => (Icon::AnimExit, 0),
+                AnimClass::Media => (media_effect_icon(&a.effect), 5),
                 _ => (Icon::AnimPath, 5),
             };
             let mut row = row.icon(IconSpec::svg(icon.id())).selected(selected.contains(&i));
