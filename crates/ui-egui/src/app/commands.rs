@@ -405,7 +405,7 @@ impl SlideApp {
             id
         };
         match id {
-            "edit.paste" | "edit.pasteText" if !["text", "html", "scope"].iter().any(|key| fired.command.params.get(*key).is_some()) => {
+            "edit.paste" | "edit.pasteText" if !["text", "html"].iter().any(|key| fired.command.params.get(*key).is_some()) => {
                 if id == "edit.pasteText" {
                     self.paste_text(ctx);
                 } else {

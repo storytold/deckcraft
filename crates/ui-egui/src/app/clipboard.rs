@@ -128,12 +128,15 @@ impl SlideApp {
     /// Read the clipboard for this command only: no pending request can change a later Ctrl+V.
     pub(crate) fn paste_text(&mut self, ctx: &egui::Context) {
         let result = (|| -> Result<(), String> {
-            // A host without a readable clipboard (the web app) has no system text: the text last copied
-            // inside DeckCraft stands in, as it does for an ordinary Paste.
-            let system = ClipboardHandle::of(ctx).read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
+            // The text last copied inside DeckCraft stands in for a host that has no readable system clipboard
+            // (the web app) and for DeckCraft's own sentinel, never for a picture or HTML the user copied elsewhere.
+            let clipboard = ClipboardHandle::of(ctx);
+            let system = clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
             let text = match system {
                 Some(text) if text != "\u{2060}" => text,
-                _ => self.session.clipboard.plain.clone(),
+                Some(_) => self.session.clipboard.plain.clone(),
+                None if clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => self.session.clipboard.plain.clone(),
+                None => String::new(),
             };
             if text.is_empty() {
                 return Ok(());

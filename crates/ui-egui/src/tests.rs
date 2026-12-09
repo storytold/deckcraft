@@ -1832,8 +1832,18 @@ fn ribbon_paste_pastes_the_system_clipboard_over_the_selection() {
     h.event(egui::Event::Text("Hello".into()));
     h.run_steps(2);
     h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
-    ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("From another app".into())]).unwrap();
-    h.get_by_label("Paste").click();
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("From another app".into())]).unwrap(), Written::Written);
+    // The stacked split button's icon is its main action; its label below opens the menu.
+    let paste = h.get_by_role_and_label(egui::accesskit::Role::Button, "Paste").rect();
+    let at = egui::pos2(paste.center().x, paste.top() + paste.height() * 0.25);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.event(button(true));
+    h.event(button(false));
+    // The click asks the window for the clipboard; the platform answers with a Paste event.
+    h.run_steps(2);
+    h.event(egui::Event::Paste("From another app".into()));
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "From another app");
 }
@@ -1848,20 +1858,25 @@ fn requested_paste_and_match_formatting_takes_no_picture_and_keeps_copied_text()
     h.event(egui::Event::Text("Keep me".into()));
     h.run_steps(2);
     h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
-    clipboard.offer(&[ClipItem::Html("<p><b>Plain words</b></p>".into()), ClipItem::Text("Plain words".into())]).unwrap();
+    assert_eq!(
+        clipboard.offer(&[ClipItem::Html("<p><b>Plain words</b></p>".into()), ClipItem::Text("Plain words".into())]).unwrap(),
+        Written::Written
+    );
     assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
     let body = h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap();
     assert_eq!(body.text(), "Plain words");
     assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold != Some(true)));
     h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
-    clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
     let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
     assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Plain words");
-    // No request survives the command: this independent paste is an ordinary picture paste.
+    // No request survives the command: this independent paste, with text editing ended, is an ordinary picture paste.
+    h.state_mut().session.execute("text.exit", &json!({})).unwrap();
+    h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
@@ -1872,11 +1887,11 @@ fn an_unanswered_text_only_request_does_not_drop_a_later_picture_and_textless_co
     let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
     h.run_steps(2);
     let clipboard = ClipboardHandle::of(&h.ctx);
-    clipboard.offer(&[ClipItem::Text("".into())]).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Text("".into())]).unwrap(), Written::Written);
     assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
     let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
-    clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
@@ -1885,7 +1900,7 @@ fn an_unanswered_text_only_request_does_not_drop_a_later_picture_and_textless_co
     h.event(egui::Event::Text("Keep me".into()));
     h.run_steps(2);
     h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
-    clipboard.offer(&[ClipItem::Text("\u{2060}".into())]).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Text("\u{2060}".into())]).unwrap(), Written::Written);
     assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Keep me");
@@ -1909,4 +1924,25 @@ fn paste_and_match_formatting_falls_back_to_the_text_copied_inside_the_app() {
     assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Copied");
+}
+
+/// A picture copied elsewhere after text was copied inside the app is not replaced by the stale in-app text.
+#[test]
+fn paste_and_match_formatting_ignores_the_in_app_text_when_the_clipboard_holds_a_picture() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let image = ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[image]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Replaced");
 }
