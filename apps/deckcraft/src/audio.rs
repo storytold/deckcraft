@@ -55,24 +55,37 @@ impl AudioOut for CpalOut {
         self.stop();
         let dev = cpal::default_host().default_output_device().ok_or("no audio output device")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+        // Some devices prefer 24-bit PCM. Ask for a format the mixer can fill at
+        // the same rate and channel count before rejecting the device.
+        let cfg = if matches!(cfg.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16) {
+            cfg
+        } else {
+            dev.supported_output_configs()
+                .map_err(|e| e.to_string())?
+                .filter(|range| {
+                    range.channels() == cfg.channels() && matches!(range.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16)
+                })
+                .find_map(|range| range.try_with_sample_rate(cfg.sample_rate()))
+                .ok_or_else(|| format!("unsupported sample format {:?}", cfg.sample_format()))?
+        };
         let channels = cfg.channels() as usize;
-        let rate = cfg.sample_rate().0;
-        let config: cpal::StreamConfig = cfg.clone().into();
+        let rate = cfg.sample_rate();
+        let config: cpal::StreamConfig = cfg.into();
         let slot = self.error.clone();
         let dead = Arc::new(AtomicBool::new(false));
         self.dead = dead.clone();
-        let err = move |e: cpal::StreamError| {
-            if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+        let err = move |e: cpal::Error| {
+            if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
                 dead.store(true, Ordering::Relaxed);
             }
             keep_stream_error(&slot, &e);
         };
         let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_output_stream(&config, move |buf: &mut [f32], _| fill(buf, channels, rate), err, None),
+            cpal::SampleFormat::F32 => dev.build_output_stream(config, move |buf: &mut [f32], _| fill(buf, channels, rate), err, None),
             cpal::SampleFormat::I16 => {
                 let mut tmp = Vec::new();
                 dev.build_output_stream(
-                    &config,
+                    config,
                     move |buf: &mut [i16], _| {
                         tmp.resize(buf.len(), 0.0);
                         fill(&mut tmp, channels, rate);
