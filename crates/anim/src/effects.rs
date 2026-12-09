@@ -21,7 +21,12 @@ pub(crate) struct EffectSpec {
     pub amount: Option<f64>,
     pub color: Option<Rgba>,
     pub path: Option<MotionPath>,
-    pub text_box: bool,
+    /// The shape shows text (a text box, or a text body with content as in a title or body
+    /// placeholder or an autoshape), so Desaturate grays the text.
+    pub has_text: bool,
+    /// A shape other than a text box with a solid fill of its own, which Desaturate grays even
+    /// when it shows text. A text box keeps its fill.
+    pub grays_own_fill: bool,
     /// Shape box in points (sanitized).
     pub xf: Xfrm,
     pub slide_w: f64,
@@ -280,8 +285,15 @@ impl EffectSpec {
                     }
                 }
             }
-            "desaturate" if self.text_box => st.text_desaturation = e,
-            "desaturate" => st.tint = Some(desaturate_color(cur, e)),
+            "desaturate" => {
+                if self.has_text {
+                    st.text_desaturation = e;
+                }
+                // Otherwise text gets no tint: without a fill it would paint a box behind the words.
+                if !self.has_text || self.grays_own_fill {
+                    st.tint = Some(desaturate_color(cur, e));
+                }
+            }
             "darken" => st.tint = Some(cur.lerp(Rgba::rgba(0, 0, 0, cur.a), 0.4 * e)),
             "lighten" => st.tint = Some(cur.lerp(Rgba::rgba(255, 255, 255, cur.a), 0.4 * e)),
             "transparency" => {
