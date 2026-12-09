@@ -234,6 +234,10 @@ pub struct MorphFrame {
     /// Shapes with fresh ids, each flagged `true` when it comes from the old slide (it resolves
     /// its placeholder, theme and style against that slide).
     pub shapes: Vec<(Shape, bool)>,
+    /// Where each frame shape came from, aligned with [`MorphFrame::shapes`]. A caller gives every
+    /// shape the displayed state of the slide it came from — animation state and paragraph
+    /// reveals included — instead of drawing it fully built.
+    pub sources: Vec<MorphSource>,
     /// Opacity of the frame's shapes by id; shapes not listed are opaque.
     pub opacity: Vec<(ShapeId, f64)>,
     pub mix: f64,
@@ -243,6 +247,17 @@ pub struct MorphFrame {
     /// Frame shapes whose outline turns from another geometry into their own (the renderer's
     /// `PathMorph`).
     pub paths: Vec<MorphPath>,
+}
+
+/// One frame shape's origin on the slide it was taken from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphSource {
+    /// The shape's id in the morph frame.
+    pub id: ShapeId,
+    /// The shape's id on the slide it came from.
+    pub original: ShapeId,
+    /// True when the shape came from the old (departing) slide.
+    pub old: bool,
 }
 
 /// A frame shape whose outline morphs from `from` (the old shape's geometry) into its own.
@@ -271,6 +286,11 @@ impl MorphFrame {
     /// Opacity of shape `id` of the frame.
     pub fn opacity_of(&self, id: ShapeId) -> f64 {
         self.opacity.iter().find(|(s, _)| *s == id).map(|(_, o)| *o).unwrap_or(1.0)
+    }
+
+    /// The origin of frame shape `id`: the shape it was taken from and the slide it came from.
+    pub fn source_of(&self, id: ShapeId) -> Option<&MorphSource> {
+        self.sources.iter().find(|s| s.id == id)
     }
 }
 
@@ -433,12 +453,14 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     let mut text = Vec::new();
     let mut paths = Vec::new();
     let mut push = |mut sh: Shape, old: bool, op: f64| {
+        let original = sh.id;
         let id = ShapeId(next);
         sh.id = id;
         next = next.saturating_add(1);
         if op < 1.0 {
             f.opacity.push((id, op));
         }
+        f.sources.push(MorphSource { id, original, old });
         f.shapes.push((sh, old));
         id
     };

@@ -522,7 +522,26 @@ fn prepare_transition(
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
         let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
-        let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
+        // Each frame shape draws in the state its own slide shows it in, not fully built: the
+        // arriving slide at this pass's frame, the departing slide in the state it was shown in.
+        // Paragraph reveals ride along, so a shape whose entrance was never triggered draws
+        // nothing here, as the slide itself hides it. Without a captured picture (a preview, or
+        // the show's first frames) the departing slide leaves fully built.
+        let tl_a = ShowState::timeline(doc, from);
+        let step_a = match &tr.old {
+            Some(FrameKey::Frame(k)) => k.step,
+            _ => tl_a.steps(),
+        };
+        let step_b = frame.key.step;
+        let source: std::collections::HashMap<ShapeId, (ShapeId, bool)> = morph.sources.iter().map(|s| (s.id, (s.original, s.old))).collect();
+        let state = |id: ShapeId| {
+            let Some((orig, old)) = source.get(&id) else {
+                return ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
+            };
+            let mut st = if *old { state_for(&tl_a, *orig, step_a, 0.0, &[], &[]) } else { state_for(tl, *orig, step_b, 0.0, &[], &[]) };
+            st.opacity *= morph.opacity_of(id);
+            st
+        };
         let opts = RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
             size: Some(size),
@@ -548,7 +567,8 @@ fn prepare_transition(
             .collect();
         let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
         let key = FrameKey::Morph(frame.key.clone(), from);
-        put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
+        // Retained with its pixels, like the departing slide's picture, so the frame can be read back.
+        put_frame(store, ctx, key.clone(), doc.clone(), crate::textures::to_color_image(&image, false));
         frame.morph = Some(key);
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
@@ -847,6 +867,200 @@ mod tests {
         assert_ne!(mid.pixels, built.pixels, "fixture: click group 2 must differ from click group 1");
         assert_ne!(source.image.pixels, built.pixels, "the never-triggered group must not flash on the departing slide");
         assert_eq!(source.image.pixels, mid.pixels, "the departing slide must leave in the state it was shown in");
+        Ok(())
+    }
+
+    /// A text box whose paragraphs carry entrance effects (the timeline knows them only per
+    /// paragraph) plus a shape-level entrance rectangle: nothing triggered when a morph transition
+    /// brings the slide in. The morph frame must draw none of them, as the slide itself hides them.
+    #[test]
+    fn morph_arriving_slide_hides_untriggered_shapes() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimStart, Animation, ColorRef, Fill, Line, Rgba, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let text = ShapeId(6);
+        let rect = ShapeId(10);
+        session.edit(|doc, sel| {
+            // The effects land on the slide the selection points at.
+            sel.slide = 2;
+            let slide = Arc::make_mut(&mut doc.slides[2]);
+            slide.shapes = vec![
+                Shape {
+                    id: text,
+                    xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                    kind: ShapeKind::Shape,
+                    text: Some(TextBody::from_text("Alpha\nBeta")),
+                    ..Default::default()
+                },
+                Shape {
+                    id: rect,
+                    xfrm: Some(Xfrm::new(60.0, 210.0, 120.0, 80.0)),
+                    kind: ShapeKind::Shape,
+                    fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0xE0, 0x20, 0x20)))),
+                    line: Some(Line::none()),
+                    ..Default::default()
+                },
+            ];
+            slide.animations = vec![
+                // A click group of paragraph entrances, then the rectangle's own: nothing is
+                // triggered when the transition brings the slide in.
+                Animation { shape: text, paragraph: Some(0), start: AnimStart::OnClick, ..Default::default() },
+                Animation { shape: text, paragraph: Some(1), start: AnimStart::WithPrevious, ..Default::default() },
+                Animation { shape: rect, start: AnimStart::OnClick, ..Default::default() },
+            ];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 2, "duration": 800}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 1, false, false);
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        let go = show.state.next(&doc);
+        assert!(show.apply(go, &doc, 0.05));
+        // Prime the transition's clock, start it, then run it mid-flight.
+        for now in [0.05, 0.1, 0.3] {
+            let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
+        }
+        let p = show.trans.as_mut().map_or(f64::NAN, |tr| tr.progress(0.3));
+        assert!(p > 0.0 && p < 1.0, "fixture: the transition must be mid-flight, got {p}");
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let morph = prepared.morph.clone().ok_or("the morph transition prepared no morph frame")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, &morph, morph.revision()).ok_or("morph pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let (a, b) = (&doc.slides[1], &doc.slides[2]);
+        let scale = size.0 as f64 / doc.slide_size.width.max(1.0);
+        // What the frame must show: nothing of the arriving slide yet, only the cross-faded backdrops.
+        let clean_m = deckcraft_anim::morph_frame(&doc, a, b, p, &|_| true);
+        let clean = crate::textures::to_color_image(
+            &deckcraft_render::render_blend(
+                &doc,
+                (1, 2),
+                clean_m.mix,
+                &clean_m.shapes,
+                &[],
+                &[],
+                &RenderOpts { scale, size: Some(size), threads: render_threads(), ..Default::default() },
+            ),
+            false,
+        );
+        // Fixture: shown, the untriggered text and the rectangle do draw.
+        let full_m = deckcraft_anim::morph_frame(&doc, a, b, p, &|_| false);
+        let full_state = |id: ShapeId| ShapeState { opacity: full_m.opacity_of(id), ..Default::default() };
+        let full = crate::textures::to_color_image(
+            &deckcraft_render::render_blend(
+                &doc,
+                (1, 2),
+                full_m.mix,
+                &full_m.shapes,
+                &[],
+                &[],
+                &RenderOpts { scale, size: Some(size), state: Some(&full_state), threads: render_threads(), ..Default::default() },
+            ),
+            false,
+        );
+        assert_ne!(clean.pixels, full.pixels, "fixture: the untriggered shapes must draw when shown");
+        assert_eq!(source.image.pixels, clean.pixels, "the morph must not flash the arriving slide's untriggered shapes");
+        Ok(())
+    }
+
+    /// A morph carries the departing slide off in the state it was shown in: a slide left at its
+    /// entry, with its click groups untriggered, must not flash them while it morphs back.
+    #[test]
+    fn morph_departing_slide_leaves_in_its_shown_state() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimStart, Animation, ColorRef, Fill, Line, Rgba, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let text = ShapeId(6);
+        let rect = ShapeId(10);
+        session.edit(|doc, sel| {
+            sel.slide = 2;
+            let slide = Arc::make_mut(&mut doc.slides[2]);
+            slide.shapes = vec![
+                Shape {
+                    id: text,
+                    xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                    kind: ShapeKind::Shape,
+                    text: Some(TextBody::from_text("Alpha\nBeta")),
+                    ..Default::default()
+                },
+                Shape {
+                    id: rect,
+                    xfrm: Some(Xfrm::new(60.0, 210.0, 120.0, 80.0)),
+                    kind: ShapeKind::Shape,
+                    fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0xE0, 0x20, 0x20)))),
+                    line: Some(Line::none()),
+                    ..Default::default()
+                },
+            ];
+            slide.animations = vec![
+                Animation { shape: text, paragraph: Some(0), start: AnimStart::OnClick, ..Default::default() },
+                Animation { shape: text, paragraph: Some(1), start: AnimStart::WithPrevious, ..Default::default() },
+                Animation { shape: rect, start: AnimStart::OnClick, ..Default::default() },
+            ];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 2, "duration": 800}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 2, false, false);
+        // Display slide 2 at its entry: both groups untriggered, as the slide itself hides them.
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        let back = show.state.prev(&doc);
+        assert!(show.apply(back, &doc, 0.05));
+        for now in [0.05, 0.1, 0.3] {
+            let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
+        }
+        let p = show.trans.as_mut().map_or(f64::NAN, |tr| tr.progress(0.3));
+        assert!(p > 0.0 && p < 1.0, "fixture: the transition must be mid-flight, got {p}");
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let morph = prepared.morph.clone().ok_or("the morph transition prepared no morph frame")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, &morph, morph.revision()).ok_or("morph pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let (a, b) = (&doc.slides[2], &doc.slides[1]);
+        let scale = size.0 as f64 / doc.slide_size.width.max(1.0);
+        // What the frame must show: the departing slide in its displayed state — nothing of it
+        // drawn — over the cross-faded backdrops. An emptied slide stands in for the shown state.
+        let a_shown = deckcraft_model::Slide::default();
+        let clean_m = deckcraft_anim::morph_frame(&doc, &a_shown, b, p, &|_| true);
+        let clean = crate::textures::to_color_image(
+            &deckcraft_render::render_blend(
+                &doc,
+                (2, 1),
+                clean_m.mix,
+                &clean_m.shapes,
+                &[],
+                &[],
+                &RenderOpts { scale, size: Some(size), threads: render_threads(), ..Default::default() },
+            ),
+            false,
+        );
+        // Fixture: fully built, the untriggered text and the rectangle do draw.
+        let full_m = deckcraft_anim::morph_frame(&doc, a, b, p, &|_| false);
+        let full_state = |id: ShapeId| ShapeState { opacity: full_m.opacity_of(id), ..Default::default() };
+        let full = crate::textures::to_color_image(
+            &deckcraft_render::render_blend(
+                &doc,
+                (2, 1),
+                full_m.mix,
+                &full_m.shapes,
+                &[],
+                &[],
+                &RenderOpts { scale, size: Some(size), state: Some(&full_state), threads: render_threads(), ..Default::default() },
+            ),
+            false,
+        );
+        assert_ne!(clean.pixels, full.pixels, "fixture: the untriggered shapes must draw when shown");
+        assert_eq!(source.image.pixels, clean.pixels, "the departing slide must leave in the state it was shown in");
         Ok(())
     }
 }
