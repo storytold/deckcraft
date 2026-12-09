@@ -241,7 +241,7 @@ impl EdgeDistances {
                 self.max[i] = d;
             }
             let at = (e.project(p) - e.from).dot(e.dir);
-            let entry = self.extrema[i].get_or_insert_with(|| Extrema { lo: at, hi: at, start: sample, end: sample });
+            let entry = self.extrema[i].get_or_insert(Extrema { lo: at, hi: at, start: sample, end: sample });
             if at < entry.lo {
                 entry.lo = at;
                 entry.start = sample;
