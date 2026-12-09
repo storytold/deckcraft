@@ -566,6 +566,12 @@ fn rel_part(rels: &craft_opc::Rels, rid: Option<&str>) -> Option<String> {
     Some(craft_opc::normalize(&rel.target))
 }
 
+/// The kept Cameo feed must travel with the bindings from the picture down to the feed. Those
+/// inner declarations take precedence over the slide root when the same prefix is rebound.
+fn cameo_feed_xml(props: &craft_xml::El, inner_ns: &[(String, String)], outer_ns: &[(String, String)]) -> String {
+    craft_drawingml::xmlx::keep_with(props, &[inner_ns, outer_ns], None)
+}
+
 fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String)]) -> Vec<CameoMark> {
     let mut out = Vec::new();
     for pic in se.find_all(craft_xml::Local("pic")).take(10_000) {
@@ -590,7 +596,7 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String
             .and_then(|x| x.find(craft_xml::Local("svgBlip")))
             .and_then(|bl| bl.attr("r:embed"))
             .and_then(|rid| rel_part(rels, Some(rid)));
-        out.push(CameoMark { spid, raw: craft_drawingml::xmlx::keep_with(&props, &[ns, &inner_ns], None), recorded, svg });
+        out.push(CameoMark { spid, raw: cameo_feed_xml(&props, &inner_ns, ns), recorded, svg });
     }
     out
 }
@@ -1815,5 +1821,21 @@ mod shape_owner_scoping_tests {
         let child_adjs = [(11_u32, &[3_000_000_000.0_f64][..])];
         let patched = String::from_utf8(super::patch_large_geom_adjs(xml.as_bytes(), &child_adjs)).expect("utf8");
         assert!(patched.contains(r#"fmla="val 3000000000""#), "child id=11 should be patched: {patched}");
+    }
+}
+
+#[cfg(test)]
+mod cameo_feed_xml_tests {
+    use craft_xml::El;
+
+    #[test]
+    fn inner_namespace_binding_wins_over_the_slide_root() {
+        let props = El::new("alf:liveFeedProps").with_attr("foo:id", "42");
+        let inner = [("xmlns:foo".to_string(), "urn:inner".to_string())];
+        let outer = [("xmlns:foo".to_string(), "http://schemas.openxmlformats.org/officeDocument/2006/relationships".to_string())];
+
+        let xml = super::cameo_feed_xml(&props, &inner, &outer);
+        assert!(xml.contains("xmlns:foo=\"urn:inner\""), "the inner binding must be serialized: {xml}");
+        assert!(super::cameo::feed_ext(Some(&xml)).contains("foo:id=\"42\""), "an unrelated id stays: {xml}");
     }
 }
