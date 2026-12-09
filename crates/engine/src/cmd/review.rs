@@ -1610,7 +1610,14 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
     let list = recording_scope(s, p, "show.clearRecording")?;
     let any = {
         let st = s.doc()?;
-        list.iter().any(|i| st.doc.slides.get(*i).is_some_and(slide_has_recording))
+        list.iter().any(|i| {
+            st.doc.slides.get(*i).is_some_and(|sl| {
+                !recorded_shape_ids(&sl.shapes).is_empty()
+                    || sl.laser.is_some()
+                    || sl.transition.as_ref().is_some_and(|t| t.advance_after_ms.is_some())
+                    || (clear_cameo && cameo_recorded(&sl.shapes))
+            })
+        })
     };
     if !any {
         return Ok(json!({"cleared": 0, "slides": 0}));

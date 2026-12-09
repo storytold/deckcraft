@@ -287,7 +287,10 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
         if cm.child(craft_xml::Local("cTn")).and_then(|c| c.attr_local("fill")) == Some("remove") {
             clip.rewind = true;
         }
-        if cm.attr_local("narration") == Some("1") {
+        if node.attr_local("isNarration") == Some("1")
+            || cm.attr_local("isNarration") == Some("1")
+            || cm.attr_local("narration") == Some("1")
+        {
             clip.narration = true;
         }
         if cm.attr_local("numSld").and_then(craft_xml::value::to_u32_lossy).is_some_and(|n| n > 1) {
@@ -999,6 +1002,9 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
     if clip.video && clip.full_screen {
         t = t.attr("fullScrn", "1");
     }
+    if clip.narration && !clip.video {
+        t = t.attr("isNarration", "1");
+    }
     t.open();
     let vol = (clip.volume.clamp(0.0, 1.0) * 100_000.0).round() as u32;
     let mut cm = w.tag("p:cMediaNode").attr("vol", vol);
@@ -1010,9 +1016,6 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
     }
     if clip.play_across_slides {
         cm = cm.attr("numSld", "999");
-    }
-    if clip.narration {
-        cm = cm.attr("narration", "1");
     }
     cm.open();
     *id = id.saturating_add(1);
