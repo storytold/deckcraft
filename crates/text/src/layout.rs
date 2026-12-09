@@ -659,7 +659,9 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
     let Some(st) = cells.iter().rev().find(|c| !c.ch.is_whitespace()).and_then(|c| p.styles.get(c.style)).or(p.styles.first()) else {
         return emit_line_runs(out, p, line, &pl.place);
     };
-    let (ell_w, glyphs) = measure_str(&st.face, st.size, "\u{2026}");
+    let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
+    let base_y = line.baseline - st.baseline * st.size;
+    let (ell_w, glyphs) = measure_str(&st.face, size, "\u{2026}");
     let avail = col_w - line.start_offset - p.props.margin_right.unwrap_or(0.0).max(0.0);
     let width_to = |cut: usize| line.edges.iter().take(cut).map(|e| e.1 - e.0).sum::<f64>();
     let fits = |cut: &usize| width_to(*cut) + ell_w <= avail + 0.01;
@@ -678,9 +680,9 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, col
     let x = if line.rtl { kept.map(|e| e.0).fold(line.extent.1, f64::min) - ell_w } else { kept.map(|e| e.1).fold(line.extent.0, f64::max) };
     out.runs.push(GlyphRun {
         face: st.face.clone(),
-        size: st.size,
+        size,
         color: st.color,
-        glyphs: glyphs.into_iter().map(|(gid, gx)| (gid, x + gx, line.baseline)).collect(),
+        glyphs: glyphs.into_iter().map(|(gid, gx)| (gid, x + gx, base_y)).collect(),
         cells: vec![],
         fake_bold: st.fake_bold,
         fake_italic: st.fake_italic,

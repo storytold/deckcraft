@@ -2197,9 +2197,14 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
 /// A bottom-anchored box one and a half lines tall, holding a paragraph that wraps to several
 /// lines, with `vertOverflow` set to `ov`.
 fn overflow_box(ov: Option<deckcraft_model::text::TextOverflow>) -> (TextLayout, f64, Option<u32>) {
+    overflow_box_with(ov, |_| {})
+}
+
+fn overflow_box_with(ov: Option<deckcraft_model::text::TextOverflow>, edit: impl Fn(&mut TextBody)) -> (TextLayout, f64, Option<u32>) {
     let text = "Every clause was read aloud before the papers were signed and filed away";
     let (p, mut sh) = setup(text, 300.0, 1000.0);
     let tb = sh.text.as_mut().unwrap();
+    edit(tb);
     tb.paragraphs[0].props.bullet = Some(Bullet::None);
     let b = &mut tb.body;
     (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
@@ -2255,4 +2260,15 @@ fn ellipsis_ends_the_last_line_that_fits_after_a_whole_word() {
     // The text before it stops at a word's end.
     let drawn_end = l.runs.iter().flat_map(|r| &r.cells).map(|c| c.0 + 1).max().unwrap();
     assert!(text[drawn_end..].starts_with(' '), "cut inside a word: {:?}", &text[..drawn_end]);
+}
+
+#[test]
+fn ellipsis_after_superscript_is_drawn_as_superscript() {
+    let (l, _, ellipsis) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| {
+        tb.paragraphs[0].runs[0].props.baseline = Some(0.3);
+    });
+    let text = l.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+    assert!((marker.size - text.size).abs() < 1e-6, "{} vs {}", marker.size, text.size);
+    assert!((marker.glyphs[0].2 - text.glyphs[0].2).abs() < 1e-6, "{} vs {}", marker.glyphs[0].2, text.glyphs[0].2);
 }
