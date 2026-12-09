@@ -236,6 +236,47 @@ pub(super) fn close_master(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
+fn selected_slide_master(s: &Session) -> Option<usize> {
+    let st = s.active()?;
+    match st.selection.target {
+        Target::Master { master } if master < st.doc.masters.len() => Some(master),
+        _ => None,
+    }
+}
+
+pub(super) fn on_slide_master(s: &Session) -> std::result::Result<(), String> {
+    selected_slide_master(s).map(|_| ()).ok_or_else(|| "select a slide master in Slide Master view".into())
+}
+
+pub(super) fn duplicate_master(s: &mut Session, _p: &Value) -> Result<Value> {
+    let cmd = "master.duplicate";
+    let master = selected_slide_master(s).ok_or_else(|| bad(cmd, "select a slide master in Slide Master view"))?;
+    let source = Arc::clone(&s.doc()?.doc);
+    let original = &source.masters[master];
+    s.edit(|doc, sel| {
+        let mut copy = crate::cmd::reuse::import_master(cmd, doc, &source, original, &mut Default::default(), &mut Default::default())?;
+        let name = if original.name.trim().is_empty() { "Slide Master" } else { original.name.as_str() };
+        let stem = format!("{name} Copy");
+        let names: std::collections::HashSet<_> = doc.masters.iter().map(|m| m.name.as_str()).collect();
+        copy.name = stem.clone();
+        let mut suffix = 2;
+        while names.contains(copy.name.as_str()) {
+            copy.name = format!("{stem} {suffix}");
+            suffix += 1;
+        }
+        // A new copy is unused until the user applies one of its layouts.
+        copy.preserve = true;
+        let master = doc.masters.len();
+        let result = json!({"id": copy.id, "name": copy.name, "master": master});
+        doc.masters.push(Arc::new(copy));
+        sel.target = Target::Master { master };
+        sel.shapes.clear();
+        sel.text = None;
+        sel.cells = None;
+        Ok(result)
+    })
+}
+
 pub(super) fn insert_layout(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").unwrap_or("Custom Layout").to_string();
     s.edit(|doc, sel| {

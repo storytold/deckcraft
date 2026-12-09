@@ -30,6 +30,26 @@ fn click_check(h: &mut Harness<'_, SlideApp>, label: &str) {
 }
 
 #[test]
+fn duplicate_slide_master_ribbon_button_requires_the_master_thumbnail() {
+    let (session, _) = app_on_blank();
+    let mut h = harness(session);
+    let label = "Duplicate Slide Master";
+    assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled());
+
+    h.state_mut().session.execute("view.slideMaster", &json!({"master": 0})).unwrap();
+    h.run_steps(3);
+    let button = h.get_by_role_and_label(Role::Button, label);
+    assert!(!button.accesskit_node().is_disabled());
+    button.click();
+    h.run_steps(3);
+
+    let st = h.state().session.doc().unwrap();
+    assert_eq!(st.doc.masters.len(), 2);
+    assert_eq!(st.selection.target, deckcraft_engine::Target::Master { master: 1 });
+    assert_eq!(st.doc.masters[1].name, format!("{} Copy", st.doc.masters[0].name));
+}
+
+#[test]
 fn slide_master_preserve_title_and_footers() {
     let (app, blank) = app_on_blank();
     let mut h = harness(app);
