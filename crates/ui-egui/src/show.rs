@@ -1193,7 +1193,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         touched.sort_unstable();
         touched.dedup();
         for i in touched {
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
+            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i, "cameo": false}}));
         }
     }
     for (i, secs) in show.timings.clone() {
