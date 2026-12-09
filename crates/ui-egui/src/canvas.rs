@@ -3,6 +3,7 @@
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
+use craft::keymap::Mods as KeyMods;
 use craft::ui::canvas::{
     Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ScrollBounds, ShownBars, ToolHost, ViewTarget, WheelScheme,
     canvas_space, tool_pass,
@@ -10,6 +11,7 @@ use craft::ui::canvas::{
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::focus::NudgeMods;
 use craft::ui::style::TypeRole;
 use deckcraft_engine::Target;
 use egui::{Rect, Ui};
@@ -67,12 +69,21 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let strips = (app.ui.ruler && !app.anim_preview_active()).then(|| rulers::rulers(app)).flatten();
     let canvas_id = ui.scope_id().with("slide_canvas");
     let strips_clip = ui.clip_rect().intersect(room);
+    // Craft's canvas declares only plain and Shift arrows by default. While the ruler owns the
+    // arrow keys, Alt+Cmd/Ctrl+Left/Right must reach the tool host as nudges: the engine turns the
+    // ruler one degree on them instead of nudging a shape or letting the app handle the chord.
+    let fine_turns = if app.session.view.ruler.manipulate {
+        NudgeMods::NONE.with(KeyMods { alt: true, ..KeyMods::CMD }).with(KeyMods { alt: true, ..KeyMods::CTRL })
+    } else {
+        NudgeMods::NONE
+    };
     let mut canvas = Canvas::new(Word::plain("Slide canvas"))
         .id(canvas_id)
         .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()).scroll(ScrollBounds::FitMargin))
         .view(Bind::given(view))
         .navigation(navigation())
         .keys_to_body(true)
+        .body_nudges(fine_turns)
         .with_rulers(strips)
         .rulers(rulers::ruler_text(app.session.prefs.units), rulers::ruler_text(app.session.prefs.units));
     if jumped {
