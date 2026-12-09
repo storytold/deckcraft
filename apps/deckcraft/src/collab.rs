@@ -474,14 +474,50 @@ fn color_for(actor: &str) -> Color32 {
 mod tests {
     use super::*;
     use deckcraft_collab_adapter::Status as LinkStatus;
-    use deckcraft_ui_egui::Services;
+    use deckcraft_ui_egui::Platform;
     use deckcraft_ui_egui::presence::PANE;
     use egui::accesskit::Role as AccessRole;
     use egui_kittest::kittest::Queryable;
+    use std::sync::Arc;
+
+    /// The production window on a bare context: in-memory settings, scripted files, no agent link.
+    /// The engine session is replaced with a new presentation after the shell is installed.
+    fn test_app(ctx: &egui::Context) -> SlideApp {
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: "DeckCraft", version: "test" })
+            .files(Arc::new(craft::host::ScriptedFiles::new()))
+            .build();
+        let platform = Platform {
+            install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
+                .app_id("deckcraft")
+                .clipboard(craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default())),
+            host,
+            settings: craft::settings::Location::Memory,
+            intake: None,
+            audio_out: None,
+            control: None,
+            frame: craft::window::policy::Frame::Native,
+            at_exit: None,
+        };
+        let mut app = SlideApp::new(ctx, platform).expect("test window");
+        app.session = deckcraft_engine::Session::with_new();
+        app
+    }
 
     struct Panel {
         app: SlideApp,
         room: Room,
+    }
+
+    impl eframe::App for Panel {
+        fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            self.room.observe(&mut self.app);
+            self.app.presence = self.room.view().clone();
+            self.app.logic(ctx);
+        }
+
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            self.app.ui(ui);
+        }
     }
 
     /// A real application frame with a real room: the local user, one in-process peer on slide 1
@@ -492,29 +528,23 @@ mod tests {
 
     /// The same frame with the link in `status`, as the transport reports it.
     fn panel_with(status: LinkStatus) -> egui_kittest::Harness<'static, Panel> {
-        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), Services::default());
-        let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
-        let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
-        app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
-        let mut room = Room::open(&mut app, "me@example.com", "Me").unwrap();
-        room.set_link_status(&status);
-        room.join("mira@example.com", "Mira", ParticipantRole::Editor);
-        room.publish("mira@example.com", PresenceKind::Slide, json!(0));
-        room.publish("mira@example.com", PresenceKind::Shapes, json!([shape]));
-        room.publish("mira@example.com", PresenceKind::Cursor, json!({"slide": 0, "x": 240.0, "y0": 160.0, "y1": 204.0}));
-        app.collab_ready = true;
-        app.run("view.pane", json!({"pane": PANE})).unwrap();
-        room.observe(&mut app);
-        app.presence = room.view().clone();
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, panel: &mut Panel| {
-                panel.room.observe(&mut panel.app);
-                panel.app.presence = panel.room.view().clone();
-                panel.app.logic(ui.ctx());
-                panel.app.ui(ui);
-            },
-            Panel { app, room },
-        );
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+            let mut app = test_app(&cc.egui_ctx);
+            let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]})).unwrap();
+            let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
+            app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+            let mut room = Room::open(&mut app, "me@example.com", "Me").unwrap();
+            room.set_link_status(&status);
+            room.join("mira@example.com", "Mira", ParticipantRole::Editor);
+            room.publish("mira@example.com", PresenceKind::Slide, json!(0));
+            room.publish("mira@example.com", PresenceKind::Shapes, json!([shape]));
+            room.publish("mira@example.com", PresenceKind::Cursor, json!({"slide": 0, "x": 240.0, "y0": 160.0, "y1": 204.0}));
+            app.collab_ready = true;
+            app.run("view.pane", json!({"pane": PANE})).unwrap();
+            room.observe(&mut app);
+            app.presence = room.view().clone();
+            Panel { app, room }
+        });
         h.run_steps(3);
         h
     }
@@ -558,7 +588,7 @@ mod tests {
     /// Every document-changing engine command the application runs is submitted to the room, and
     /// the room's document is the application's: the edit path, not a copy of it.
     fn typing_app() -> (SlideApp, Room, u64) {
-        let mut app = SlideApp::new(deckcraft_engine::Session::with_new(), Services::default());
+        let mut app = test_app(&egui::Context::default());
         let inserted = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0], "text": "Hello"})).unwrap();
         let shape = inserted.get("id").and_then(Value::as_u64).unwrap();
         let room = Room::open(&mut app, "me@example.com", "Me").unwrap();
