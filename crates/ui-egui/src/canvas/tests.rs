@@ -792,7 +792,8 @@ fn dragging_the_dial_turns_the_ruler() {
     h.event(Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     let after = h.state().session.view.ruler;
-    assert!((after.angle - 135.0).abs() < 1e-6, "a quarter turn around the dial: {after:?}");
+    // The press and drag are f32 screen points, so the bearing has a small rounding error.
+    assert!((after.angle - 135.0).abs() < 1e-3, "a quarter turn around the dial: {after:?}");
 }
 
 /// #1964: the degree dial is a control: the keyboard opens the angle editor as a click does.
