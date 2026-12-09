@@ -219,9 +219,9 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         let mut m = super::reuse::import_master("design.browseTheme", doc, src, from, &mut media, &mut layouts)?;
         let (sx, sy) = (doc.slide_size.width / src.slide_size.width.max(1.0), doc.slide_size.height / src.slide_size.height.max(1.0));
         if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 {
-            scale_shapes(&mut m.shapes, sx, sy, 1.0, 0.0, 0.0);
+            scale_shapes(&mut m.shapes, sx, sy, 1.0, 1.0, 0.0, 0.0);
             for l in &mut m.layouts {
-                scale_shapes(&mut l.shapes, sx, sy, 1.0, 0.0, 0.0);
+                scale_shapes(&mut l.shapes, sx, sy, 1.0, 1.0, 0.0, 0.0);
             }
         }
         let moves: Vec<(usize, deckcraft_model::LayoutId)> =

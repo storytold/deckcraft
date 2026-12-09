@@ -3,7 +3,8 @@ use super::{
     json, ok, str_param,
 };
 
-pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f64, oy: f64) {
+/// Scales geometry by `sx`/`sy`, shape text sizes by `k`, and table cell text and margins by `table_k`.
+pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, table_k: f64, ox: f64, oy: f64) {
     for sh in shapes {
         if let Some(x) = sh.xfrm.as_mut() {
             x.x = x.x * sx + ox;
@@ -25,26 +26,26 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f
             for row in &mut table.rows {
                 row.height *= sy;
                 for cell in &mut row.cells {
-                    if k != 1.0 {
+                    if table_k != 1.0 {
                         let margins = cell.margins.unwrap_or([7.2, 7.2, 3.6, 3.6]);
-                        cell.margins = Some(margins.map(|margin| margin * k));
+                        cell.margins = Some(margins.map(|margin| margin * table_k));
                     }
                     for paragraph in &mut cell.text.paragraphs {
                         if let Some(size) = paragraph.def_props.size.as_mut() {
-                            *size = (*size * k).max(1.0);
+                            *size = (*size * table_k).max(1.0);
                         }
                         // The paragraph mark sizes empty paragraphs and cells, which have no runs.
                         if let Some(size) = paragraph.end_props.size.as_mut() {
-                            *size = (*size * k).max(1.0);
-                        } else if paragraph.def_props.size.is_none() && k != 1.0 {
-                            paragraph.end_props.size = Some((18.0 * k).max(1.0));
+                            *size = (*size * table_k).max(1.0);
+                        } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
+                            paragraph.end_props.size = Some((18.0 * table_k).max(1.0));
                         }
                         for run in &mut paragraph.runs {
                             if let Some(size) = run.props.size.as_mut() {
-                                *size = (*size * k).max(1.0);
-                            } else if paragraph.def_props.size.is_none() && k != 1.0 {
+                                *size = (*size * table_k).max(1.0);
+                            } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
                                 // Table cells without explicit sizes use the 18 pt model default.
-                                run.props.size = Some((18.0 * k).max(1.0));
+                                run.props.size = Some((18.0 * table_k).max(1.0));
                             }
                         }
                     }
@@ -92,13 +93,13 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
         let mk = msx.min(msy);
         for m in &mut doc.masters {
             let m = Arc::make_mut(m);
-            scale_shapes(&mut m.shapes, msx, msy, mk, 0.0, 0.0);
+            scale_shapes(&mut m.shapes, msx, msy, 1.0, mk, 0.0, 0.0);
             for l in &mut m.layouts {
-                scale_shapes(&mut l.shapes, msx, msy, mk, 0.0, 0.0);
+                scale_shapes(&mut l.shapes, msx, msy, 1.0, mk, 0.0, 0.0);
             }
         }
         for sl in &mut doc.slides {
-            scale_shapes(&mut Arc::make_mut(sl).shapes, sx, sy, k, ox, oy);
+            scale_shapes(&mut Arc::make_mut(sl).shapes, sx, sy, k, k, ox, oy);
         }
         doc.slide_size = size;
         Ok(())
@@ -476,6 +477,30 @@ mod table_scale_tests {
         for (stored, drawn) in stored.iter().zip(&drawn) {
             assert!((stored - drawn).abs() < 1e-6, "stored {stored:?} drawn {drawn:?}");
         }
+    }
+
+    #[test]
+    fn master_text_keeps_its_size_while_master_table_text_scales() {
+        let mut s = session_with_table();
+        s.edit(|doc, _| {
+            let table = doc.slides[0].shapes.iter().find(|shape| matches!(shape.kind, ShapeKind::Table(_))).cloned();
+            let mut text = deckcraft_model::text::TextBody::from_text("Confidential");
+            deckcraft_model::edit::format_all(&mut text, &|run| run.size = Some(18.0));
+            let master = Arc::make_mut(doc.masters.get_mut(0).ok_or_else(|| super::bad("test", "no master"))?);
+            master.shapes = table.into_iter().chain([Shape { text: Some(text), ..Default::default() }]).collect();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.slideSize", &json!({"w": 720, "h": 540, "scale": "none"})).unwrap();
+
+        let shapes = &s.doc().unwrap().doc.masters[0].shapes;
+        let caption = shapes.iter().find_map(|shape| shape.text.as_ref()?.paragraphs.first()?.runs.first()?.props.size);
+        assert_eq!(caption, Some(18.0));
+        let cell = shapes.iter().find_map(|shape| match &shape.kind {
+            ShapeKind::Table(table) => table.cell(0, 0)?.text.paragraphs.first()?.runs.first()?.props.size,
+            _ => None,
+        });
+        assert!(cell.is_some_and(|size| size < 18.0), "{cell:?}");
     }
 
     #[test]
