@@ -479,6 +479,59 @@ pub fn xfrm_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shap
     x
 }
 
+/// Map a shape's containing group space onto the edited page. Root shapes use page coordinates.
+/// Keep the same child-space mapping and nesting limit as the renderer; a group's own box
+/// transform is not its children's transform when its child rectangle differs from its box.
+pub fn parent_transform(st: &crate::DocState, id: ShapeId) -> deckcraft_geom::Affine {
+    parent_frame(&st.doc, &st.selection, id).map(|(frame, _)| frame).unwrap_or(deckcraft_geom::Affine::IDENTITY)
+}
+
+/// Check source group dimensions before trusting an inverse: rotated rank-one products can
+/// acquire a tiny nonzero determinant through rounding. Tiny nonzero source scales remain valid.
+pub(crate) fn parent_has_area(doc: &deckcraft_model::Presentation, sel: &crate::Selection, id: ShapeId) -> bool {
+    parent_frame(doc, sel, id).is_some_and(|(_, valid)| valid)
+}
+
+fn parent_frame(doc: &deckcraft_model::Presentation, sel: &crate::Selection, id: ShapeId) -> Option<(deckcraft_geom::Affine, bool)> {
+    use deckcraft_geom::{Affine, Rect};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    fn find(
+        doc: &deckcraft_model::Presentation,
+        sel: &crate::Selection,
+        shapes: &[Shape],
+        id: ShapeId,
+        frame: (Affine, bool),
+        depth: usize,
+    ) -> Option<(Affine, bool)> {
+        if depth > 32 {
+            return None;
+        }
+        for sh in shapes {
+            if sh.id == id {
+                return Some(frame);
+            }
+            if let ShapeKind::Group { children, child } = &sh.kind {
+                let x = xfrm_of(doc, sel, sh);
+                let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                let valid = frame.1 && x.w.is_finite() && x.h.is_finite() && x.w != 0.0 && x.h != 0.0;
+                let nested = (frame.0 * deckcraft_geom::group_child_affine(&x, ch), valid);
+                if let Some(found) = find(doc, sel, children, id, nested, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    find(doc, sel, crate::shapes_of(doc, sel), id, (Affine::IDENTITY, true), 0)
+}
+
+/// Shape-local coordinates to the edited page, including every enclosing group's transform.
+pub fn shape_to_slide(st: &crate::DocState, shape: &deckcraft_model::Shape) -> deckcraft_geom::Affine {
+    parent_transform(st, shape.id) * xfrm_of(&st.doc, &st.selection, shape).affine()
+}
+
 /// Row heights of table `t` as drawn: a stored height is a minimum, rows grow to fit their text.
 pub fn table_drawn_heights(doc: &deckcraft_model::Presentation, sel: &crate::Selection, t: &deckcraft_model::Table) -> Vec<f64> {
     match text::ctx_for(doc, sel) {

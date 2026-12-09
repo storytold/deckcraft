@@ -396,7 +396,7 @@ pub(crate) fn resize_cursor(session: &Session, id: ShapeId, handle: u8) -> Curso
         _ => (-1.0, 0.0),
     };
     let centre = Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0);
-    let affine = x.affine();
+    let affine = deckcraft_engine::cmd::parent_transform(st, id) * x.affine();
     let direction = affine * Point::new(centre.x + dx, centre.y + dy) - affine * centre;
     if !direction.x.is_finite() || !direction.y.is_finite() || (direction.x.abs() < 1e-12 && direction.y.abs() < 1e-12) {
         return CursorIcon::Default;
