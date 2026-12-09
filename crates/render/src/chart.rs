@@ -1303,10 +1303,14 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
             let mid = a0 + sweep / 2.0;
             let (dir_x, dir_y) = (mid.cos(), mid.sin());
             // `c:dLblPos`: inside at the centre or near the rim, outside the rim, or the best
-            // fit: inside, unless the slice is thinner than the label where it would sit.
+            // fit: inside, unless the slice is thinner than the label where it would sit. A
+            // best-fit label moved by hand (`c:manualLayout`) is moved from the outside-end
+            // place, the label's box just outside the rim: PowerPoint measures the offset from there.
             let pos = own.and_then(|p| p.position.as_deref()).or(dl.and_then(|d| d.position.as_deref())).unwrap_or("bestFit");
+            let offset = own.and_then(|p| p.offset);
             let outside = r + 4.0 + (w * dir_x.abs() + h * dir_y.abs()) / 2.0;
             let dist = match pos {
+                "bestFit" if offset.is_some() => outside,
                 "ctr" => r * 0.5,
                 "inEnd" => r * 0.8,
                 "outEnd" => outside,
@@ -1314,7 +1318,7 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 _ => r * 0.65,
             };
             let mut lp = Point::new(cen.x + dist * dir_x, cen.y + dist * dir_y);
-            if let Some((ox, oy)) = own.and_then(|p| p.offset) {
+            if let Some((ox, oy)) = offset {
                 lp.x += ox.clamp(-1.0, 1.0) * area.width();
                 lp.y += oy.clamp(-1.0, 1.0) * area.height();
             }

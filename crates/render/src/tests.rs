@@ -3341,6 +3341,35 @@ fn pie_labels_show_category_and_percent_with_their_own_style() {
     assert_ne!(shaded.pixels, plain.pixels, "and not the palette's colour");
 }
 
+/// #1366: a pie label moved by hand (`c:manualLayout`) is moved from the outside-end place,
+/// where PowerPoint measures the offset from, not from the inside best-fit spot: a point with an
+/// offset draws exactly as the same point placed `outEnd` with that offset, and elsewhere than
+/// the inside label moved by the same amount.
+#[test]
+fn a_pie_label_with_a_manual_offset_moves_from_the_outside_end() {
+    use deckcraft_model::chart::{DataLabels, PointLabel};
+    let draw = |point: PointLabel| {
+        let mut c = Chart::sample(ChartType::Pie);
+        c.title = None;
+        c.legend = None;
+        c.data_labels = false;
+        c.series[0].labels = Some(DataLabels {
+            category_name: true,
+            percent: true,
+            color: Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))),
+            points: vec![point],
+            ..Default::default()
+        });
+        let sh = Shape { id: ShapeId(635), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let moved = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), ..Default::default() });
+    let from_out_end = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), position: Some("outEnd".into()), ..Default::default() });
+    assert_eq!(moved.pixels, from_out_end.pixels, "the offset is measured from the outside end");
+    let from_inside = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), position: Some("ctr".into()), ..Default::default() });
+    assert_ne!(moved.pixels, from_inside.pixels, "and not from an inside spot");
+}
+
 /// #2066: a line series that asks for value labels (`c:dLbls/c:showVal`, chart-wide or its own)
 /// shows each point's value above it; with the chart's text red, the labels add red ink there.
 /// Area series still draw none (their labels belong inside the area, not on a point).
