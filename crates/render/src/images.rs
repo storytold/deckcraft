@@ -121,21 +121,39 @@ fn duotone_rgb(a: &PictureAdjust) -> Option<(deckcraft_color::Rgba, deckcraft_co
 /// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF, EMF and SVG drawn at
 /// [`crate::metafile::DEFAULT_SIDE`]) to straight RGBA.
 pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
-    decode_at(bytes, crate::metafile::DEFAULT_SIDE)
+    match decode_at(bytes, crate::metafile::DEFAULT_SIDE) {
+        Decoded::Drawn(img) => Some(img),
+        Decoded::Bad | Decoded::Refused => None,
+    }
 }
 
-/// [`decode`], with a metafile drawn with its longer side `side` px.
-fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// What decoding a picture at one size produced.
+enum Decoded {
+    /// The picture drew.
+    Drawn(image::RgbaImage),
+    /// The source will not decode at any size: remember it as unreadable.
+    Bad,
+    /// This size's drawing was refused — an SVG over its draw budget: another size may still
+    /// draw, so the source must not be remembered as unreadable.
+    Refused,
+}
+
+/// [`decode`], with a metafile or SVG drawn with its longer side `side` px.
+fn decode_at(bytes: &[u8], side: u32) -> Decoded {
     if bytes.len() > 512 << 20 {
-        return None;
+        return Decoded::Bad;
     }
     if crate::metafile::is_metafile(bytes) {
-        return crate::metafile::rasterize(bytes, side);
+        return crate::metafile::rasterize(bytes, side).map_or(Decoded::Bad, Decoded::Drawn);
     }
     if crate::svg::is_svg(bytes) {
-        return crate::svg::rasterize(bytes, side);
+        return match crate::svg::rasterize(bytes, side) {
+            Ok(img) => Decoded::Drawn(img),
+            Err(crate::svg::DecodeError::Malformed) => Decoded::Bad,
+            Err(crate::svg::DecodeError::Refused) => Decoded::Refused,
+        };
     }
-    decode_raster(bytes, MAX_RGBA)
+    decode_raster(bytes, MAX_RGBA).map_or(Decoded::Bad, Decoded::Drawn)
 }
 
 impl Cache {
@@ -346,9 +364,16 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
         return Some(pm);
     }
     let target = 1u32 << bucket;
-    let Some(mut img) = decode_at(bytes, target) else {
-        with(|c| c.mark_bad(addr, bytes));
-        return None;
+    let mut img = match decode_at(bytes, target) {
+        Decoded::Drawn(img) => img,
+        // A refusal of this size says nothing about other sizes or about pictures already
+        // cached, so the source is not remembered as bad; only a source that will not decode at
+        // any size is.
+        Decoded::Refused => return None,
+        Decoded::Bad => {
+            with(|c| c.mark_bad(addr, bytes));
+            return None;
+        }
     };
     let (w, h) = img.dimensions();
     if w.max(h) > target.max(16) && w.max(h) > 4096.min(target * 2) {
@@ -675,6 +700,26 @@ mod tests {
         let b = decode_for(&good, 64.0, &PictureAdjust::default()).expect("cached");
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!((a.width(), a.height()), (20, 10));
+    }
+
+    #[test]
+    fn an_svg_refusal_at_one_size_leaves_other_sizes_decodable() {
+        // Two nested full-canvas groups each keep a target-sized layer alive, so the draw budget
+        // refuses this at 8192 px; the refusal at that size must not block the smaller one.
+        let svg: Arc<Vec<u8>> = Arc::new(
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"64\" height=\"64\" fill=\"#e02020\"/></g></g></svg>"
+                .to_vec(),
+        );
+        assert!(decode_for(&svg, 8192.0, &PictureAdjust::default()).is_none(), "refused past the draw budget");
+        let pm = decode_for(&svg, 256.0, &PictureAdjust::default()).expect("a smaller size still draws");
+        assert_eq!(pm.width(), 256, "drawn at the smaller side");
+    }
+
+    #[test]
+    fn an_unreadable_svg_is_remembered_as_bad() {
+        let svg = Arc::new(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect".to_vec());
+        assert!(decode_for(&svg, 64.0, &PictureAdjust::default()).is_none());
+        assert!(with(|c| c.is_bad(Arc::as_ptr(&svg) as usize, &svg)), "a document that will not parse is bad at every size");
     }
 
     #[test]

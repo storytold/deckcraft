@@ -92,10 +92,13 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
 
     for part in &slide_names {
         let canonical = pkg.canonical(part).unwrap_or_else(|| part.clone());
-        let data = pkg
-            .read_limited(&canonical, craft_pptx::MAX_XML_PART as u64)
-            .map_err(|e| PptxError::Xml(e.to_string()))?
-            .ok_or_else(|| PptxError::Xml("missing slide".into()))?;
+        // A slide that will not read — damaged, oversized or gone — is left out of the rewrite
+        // rather than failing the import: the shared importer reports it as lost, as it does for
+        // any malformed part. Reading optionally keeps one damaged slide from spending the whole
+        // budget and starving the slides after it.
+        let Ok(Some(data)) = pkg.read_optional_limited(&canonical, craft_pptx::MAX_XML_PART as u64) else {
+            continue;
+        };
         // A slide without an svgBlip — or not valid UTF-8 — is kept as it is, so no slide is
         // dropped when another one is rewritten.
         let rewritten = std::str::from_utf8(&data).ok().filter(|xml| xml.contains("svgBlip")).and_then(copy_svg_refs_onto_blips);
@@ -115,8 +118,13 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
 
     for name in &other_names {
         let canonical = pkg.canonical(name).unwrap_or_else(|| name.clone());
-        if let Some(data) = pkg.read_limited(&canonical, u64::MAX).ok().flatten() {
-            parts.push((canonical, data));
+        // A damaged part is charged only its own allowance, so the parts after it still read and
+        // the deck is not truncated; what is left out is reported here, as the importer does for
+        // other malformed parts.
+        match pkg.read_optional_limited(&canonical, u64::MAX) {
+            Ok(Some(data)) => parts.push((canonical, data)),
+            Ok(None) => {}
+            Err(e) => log::warn!("pptx: part {name} is unreadable and left out of the rewrite: {e}"),
         }
     }
 
@@ -140,7 +148,7 @@ fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
     let mut fixes: Vec<(usize, String)> = Vec::new();
     for (ext_start, _) in xml.match_indices(SVG_EXT) {
         // The svgBlip inside this ext, before the ext closes.
-        let ext_end = xml[ext_start..].find("</a:ext>").map_or(xml.len(), |i| ext_start + i);
+        let ext_end = ext_close(xml, ext_start);
         let Some(rel) = xml[ext_start..ext_end].find(SVG_BLIP) else { continue };
         let blip_abs = ext_start + rel;
         // The svgBlip's start tag ends at its first `>`, and its image reference is an attribute
@@ -194,6 +202,23 @@ fn image_ref_attr(tag: &str) -> Option<(&'static str, &str)> {
         }
     }
     None
+}
+
+/// The byte just past the `>` of the `<a:ext>` closing tag at or after `from`: `</a:ext>` may
+/// carry whitespace before its `>`, and `</a:extLst>` must not match. The document's end when no
+/// such closing tag follows, so the search for an extension's content stays bounded per extension.
+fn ext_close(xml: &str, from: usize) -> usize {
+    let mut i = from;
+    while let Some(rel) = xml[i..].find("</a:ext") {
+        let at = i + rel;
+        let after = at + "</a:ext".len();
+        let ws = xml[after..].bytes().take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')).count();
+        if xml.as_bytes().get(after + ws) == Some(&b'>') {
+            return after + ws + 1;
+        }
+        i = after;
+    }
+    xml.len()
 }
 
 /// Checks `ppt/presentation.xml` for > 10,000 slide-list entries (refused instead of truncated)
@@ -1386,5 +1411,20 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod ext_close_tests {
+    use super::ext_close;
+
+    #[test]
+    fn the_ext_closing_tag_ends_at_its_bracket_and_extlst_does_not_match() {
+        assert_eq!(ext_close("x</a:ext>y", 0), 9, "one past the closing bracket");
+        assert_eq!(ext_close("x</a:ext  \t>y", 0), 12, "whitespace before the bracket is part of the tag");
+        assert_eq!(ext_close("x</a:extLst>y", 0), 13, "</a:extLst> is not </a:ext>, so the search runs on");
+        assert_eq!(ext_close("unclosed", 0), 8, "an extension that never closes ends the document");
+        assert_eq!(ext_close("a</a:ext>b</a:ext>c", 0), 9, "the first closing tag wins");
+        assert_eq!(ext_close("a</a:ext>b</a:ext>c", 2), 18, "a tag straddling `from` does not count");
     }
 }

@@ -88,6 +88,92 @@ fn an_svg_only_picture_keeps_its_image() {
     assert_eq!(m.data.as_slice(), SVG, "the SVG bytes survive unchanged");
 }
 
+/// Flips bytes inside an entry's stored data so the entry fails its checksum when read: the
+/// damage is in the data, between the local header and the next entry.
+fn damage(bytes: &mut [u8], entry: &str) {
+    let name = entry.as_bytes();
+    let sig: &[u8] = b"PK\x03\x04";
+    let mut i = 0;
+    while let Some(p) = bytes[i..].windows(sig.len()).position(|w| w == sig) {
+        let at = i + p;
+        let namelen = u16::from_le_bytes(bytes[at + 26..at + 28].try_into().expect("namelen")) as usize;
+        let extralen = u16::from_le_bytes(bytes[at + 28..at + 30].try_into().expect("extralen")) as usize;
+        let csize = u32::from_le_bytes(bytes[at + 18..at + 22].try_into().expect("csize")) as usize;
+        if &bytes[at + 30..at + 30 + namelen] == name {
+            let data = at + 30 + namelen + extralen;
+            assert!(csize >= 16, "the entry's data is large enough to damage");
+            for b in &mut bytes[data..data + 16] {
+                *b ^= 0xFF;
+            }
+            return;
+        }
+        i = at + sig.len();
+    }
+    panic!("{entry} has no local header");
+}
+
+#[test]
+fn an_unreadable_slide_is_reported_lost_and_the_rest_still_imports() {
+    // A deck whose rewrite runs — the first slide's picture is SVG-only — with the second
+    // slide's XML damaged after the fact. One unreadable slide must not fail the import: the
+    // shared importer reports it as lost, as it does for any malformed part.
+    let mut p = defaults::new_presentation(None);
+    let svg_media = p.add_media("icon.svg", "image/svg+xml", SVG.to_vec()).expect("svg media");
+    let pic = Shape {
+        id: ShapeId(101),
+        name: "SvgPicture".into(),
+        xfrm: Some(Xfrm::new(20.0, 10.0, 80.0, 40.0)),
+        kind: ShapeKind::Picture { fill: PictureFill { media: svg_media, svg: Some(svg_media), ..Default::default() } },
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).shapes.push(pic);
+    let layout = p.masters[0].layouts[0].id;
+    let mut second = defaults::new_slide(&mut p, layout).expect("room for a second slide");
+    second.shapes.push(Shape {
+        id: ShapeId(201),
+        name: "OtherPicture".into(),
+        xfrm: Some(Xfrm::new(20.0, 60.0, 80.0, 40.0)),
+        kind: ShapeKind::Picture { fill: PictureFill { media: svg_media, ..Default::default() } },
+        ..Default::default()
+    });
+    p.slides.push(Arc::new(second));
+
+    let mut files = entries(&deckcraft_pptx::export(&p).expect("export"));
+    let mut slides: Vec<String> =
+        files.iter().filter(|(n, _)| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).map(|(n, _)| n.clone()).collect();
+    slides.sort();
+    assert_eq!(slides.len(), 2, "the export has both slides");
+    svg_only(&mut files, &slides[0], false);
+    let mut bytes = zip_of(&files);
+    damage(&mut bytes, &slides[1]);
+
+    let (imported, lost) = deckcraft_pptx::import_checked(&bytes).expect("an unreadable slide does not fail the import");
+    assert_eq!(imported.slides.len(), 1, "the readable slide still imports");
+    let pic = picture(&imported, 0, "SvgPicture");
+    let ShapeKind::Picture { fill } = &pic.kind else {
+        panic!("the SVG-only picture lost its image");
+    };
+    let m = imported.media.iter().find(|m| m.id == fill.media).expect("svg media");
+    assert_eq!(m.data.as_slice(), SVG, "the rewritten slide's SVG survives");
+    assert!(lost.iter().any(|l| l.ends_with("slide2.xml")), "the unreadable slide is reported lost, got {lost:?}");
+}
+
+#[test]
+fn a_damaged_part_does_not_drop_the_parts_after_it() {
+    // The rewrite runs, and a part that sorts before `ppt/presentation.xml` is damaged: the
+    // repack must still carry the parts after it, so the deck opens.
+    let mut files = entries(&deckcraft_pptx::export(&svg_deck()).expect("export"));
+    let slide = files.iter().find(|(n, _)| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).expect("slide part").0.clone();
+    svg_only(&mut files, &slide, false);
+    let media = files.iter().find(|(n, _)| n.starts_with("ppt/media/")).expect("media part").0.clone();
+    assert!(media.as_str() < "ppt/presentation.xml", "the test damages a part the presentation part sorts after");
+    let mut bytes = zip_of(&files);
+    damage(&mut bytes, &media);
+
+    let imported = deckcraft_pptx::import(&bytes).expect("a damaged part does not truncate the deck");
+    assert_eq!(imported.slides.len(), 1, "the deck still opens");
+}
+
 #[test]
 fn fixing_svg_pictures_keeps_every_slide_and_image() {
     let mut p = defaults::new_presentation(None);

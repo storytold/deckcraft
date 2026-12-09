@@ -32,30 +32,42 @@ pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
+/// Why an SVG could not be drawn.
+#[derive(Debug)]
+pub enum DecodeError {
+    /// The document could not be parsed, has no usable size, or panicked while drawing: no size
+    /// will draw it, so a caller may remember it as unreadable.
+    Malformed,
+    /// The document parsed, but drawing at this side was refused — over the draw budget or a
+    /// drawing cap: another size may still draw, so a caller must not remember it as unreadable.
+    Refused,
+}
+
 /// Draw the SVG `bytes` into straight RGBA with its longer side `side` px (transparent where it
-/// draws nothing). `None` when it doesn't parse, has no usable size, or refuses to draw.
-pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// draws nothing). `Err(DecodeError::Malformed)` when it doesn't parse, has no usable size, or
+/// panics; `Err(DecodeError::Refused)` when this side's drawing is over budget.
+pub fn rasterize(bytes: &[u8], side: u32) -> Result<image::RgbaImage, DecodeError> {
     let side = side.clamp(MIN_SIDE, MAX_SIDE);
     // usvg and resvg panic on some malformed drawings (a filter offset past the pixmap); such a
     // file is unreadable, not a crash.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(bytes, side))).ok().flatten()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(bytes, side))).unwrap_or_else(|_| Err(DecodeError::Malformed))
 }
 
 /// The parse tree drawn into straight RGBA with its longer side `side` px.
-fn draw(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
-    let tree = parse(bytes)?;
+fn draw(bytes: &[u8], side: u32) -> Result<image::RgbaImage, DecodeError> {
+    let tree = parse(bytes).ok_or(DecodeError::Malformed)?;
     let size = tree.size();
     let (iw, ih) = (size.width(), size.height());
     if !(iw.is_finite() && ih.is_finite() && iw > 0.0 && ih > 0.0) {
-        return None;
+        return Err(DecodeError::Malformed);
     }
     let k = side as f32 / iw.max(ih);
     let w = (iw * k).round().clamp(1.0, MAX_SIDE as f32) as u32;
     let h = (ih * k).round().clamp(1.0, MAX_SIDE as f32) as u32;
     if w == 0 || h == 0 {
-        return None;
+        return Err(DecodeError::Malformed);
     }
-    let pixmap = tree::draw::render(&tree, usvg::Transform::from_scale(k, k), w, h, 0, DRAW_BUDGET).ok()?;
+    let pixmap = tree::draw::render(&tree, usvg::Transform::from_scale(k, k), w, h, 0, DRAW_BUDGET).map_err(|_| DecodeError::Refused)?;
     let mut px = pixmap.data().to_vec();
     // Premultiplied to straight.
     for p in px.as_chunks_mut::<4>().0 {
@@ -66,7 +78,7 @@ fn draw(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             }
         }
     }
-    image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), px)
+    image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), px).ok_or(DecodeError::Malformed)
 }
 
 /// The parse tree of an SVG or SVGZ within [`limits`], or `None` when it doesn't parse.
@@ -132,10 +144,23 @@ mod tests {
         for bad in &cases {
             let _ = rasterize(bad, 32);
         }
-        assert!(rasterize(cases[0], 32).is_none(), "a truncated document is unreadable");
-        assert!(rasterize(cases[1], 32).is_none());
-        assert!(rasterize(cases[2], 32).is_none());
-        assert!(rasterize(cases[3], 32).is_none(), "nesting past the cap is refused, not followed");
+        assert!(rasterize(cases[0], 32).is_err(), "a truncated document is unreadable");
+        assert!(rasterize(cases[1], 32).is_err());
+        assert!(rasterize(cases[2], 32).is_err());
+        assert!(rasterize(cases[3], 32).is_err(), "nesting past the cap is refused, not followed");
+    }
+
+    #[test]
+    fn a_refusal_is_told_apart_from_a_malformed_document() {
+        // Two nested full-canvas groups each keep a target-sized layer alive, so the draw budget
+        // refuses them at the largest side while a smaller side draws.
+        let heavy = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">\
+             <g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"64\" height=\"64\" fill=\"#e02020\"/></g></g></svg>"
+        );
+        assert!(matches!(rasterize(heavy.as_bytes(), 8192), Err(DecodeError::Refused)), "past the draw budget at the largest side");
+        assert!(rasterize(heavy.as_bytes(), 256).is_ok(), "a smaller side draws");
+        assert!(matches!(rasterize(b"<svg><rect", 256), Err(DecodeError::Malformed)), "a truncated document is malformed");
     }
 
     #[test]
