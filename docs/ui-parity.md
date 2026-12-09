@@ -19,6 +19,8 @@ formatting, including inherited shadows. Turning either off writes an explicit n
 instead of reverting to inheritance. The off state survives native `.deckcraft` and `.pptx`
 save/reopen; PPTX stores an explicit run effect list, empty when no other run effects are set.
 Opening Font and accepting unrelated edits leaves an existing custom shadow unchanged.
+Shadow edits also restate inherited non-shadow effects for explicit shadow-on and shadow-off
+lists, including layout/master list-style levels. Ordinary font edits keep those effects inherited.
 
 ## Empty list paragraphs
 

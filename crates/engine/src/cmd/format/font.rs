@@ -487,7 +487,7 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
         s.ui_requests.push(crate::UiRequest::Dialog { id: "font".into(), params: font_dialog_params(s) });
         return ok();
     }
-    if edits.shadow == Some(false) { crate::cmd::text::format_shadow_run(s, &|r| edits.write(r)) } else { format_run(s, &|r| edits.write(r)) }
+    if edits.shadow.is_some() { crate::cmd::text::format_shadow_run(s, &|r| edits.write(r)) } else { format_run(s, &|r| edits.write(r)) }
 }
 
 pub(super) fn clear(s: &mut Session, _p: &Value) -> Result<Value> {

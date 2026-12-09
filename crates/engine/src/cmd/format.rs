@@ -430,6 +430,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shadow_on_keeps_the_inherited_glow_in_pptx() {
+        use deckcraft_model::style::Glow;
+        use deckcraft_model::text::LevelStyle;
+        use deckcraft_model::{ColorRef, Rgba};
+        use std::sync::Arc;
+
+        let glow = Glow { color: ColorRef::rgb(Rgba::rgb(255, 0, 0)), radius: 6.0 };
+        for (editing_text, command, params) in [
+            (false, "format.textShadow", json!({"on": true})),
+            (true, "format.textShadow", json!({"on": true})),
+            (false, "format.fontDialog", json!({"shadow": true})),
+            (true, "format.fontDialog", json!({"shadow": true})),
+        ] {
+            let mut s = shape();
+            let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            doc.default_text_style.set(0, LevelStyle { run: RunProps { glow: Some(glow.clone()), ..Default::default() }, ..Default::default() });
+            if editing_text {
+                let id = s.doc().unwrap().selection.shapes[0];
+                s.execute("text.edit", &json!({"id": id})).unwrap();
+                s.execute("text.selectAll", &json!({})).unwrap();
+            }
+            s.execute(command, &params).unwrap();
+            let doc = &s.doc().unwrap().doc;
+            let reopened = deckcraft_pptx::import(&deckcraft_pptx::export(doc).unwrap()).unwrap();
+            let sh = reopened.slides[0].shapes.iter().find(|sh| sh.text.as_ref().is_some_and(|t| t.text() == "Hello")).unwrap();
+            let r = &sh.text.as_ref().unwrap().paragraphs[0].runs[0].props;
+            assert!(r.shadow.is_some() && !r.no_shadow);
+            assert_eq!(r.glow.as_ref(), Some(&glow), "editing text: {editing_text}");
+        }
+    }
+
+    #[test]
+    fn layout_shadow_edits_keep_inherited_effects_in_list_levels() {
+        use deckcraft_model::style::Glow;
+        use deckcraft_model::text::{LevelStyle, TextBody};
+        use deckcraft_model::{ColorRef, PhType, Rgba};
+        use std::sync::Arc;
+
+        let glow = Glow { color: ColorRef::rgb(Rgba::rgb(255, 0, 0)), radius: 6.0 };
+        for on in [false, true] {
+            for editing_text in [false, true] {
+                let mut s = Session::with_new();
+                let st = s.doc_mut().unwrap();
+                let master = Arc::make_mut(&mut Arc::make_mut(&mut st.doc).masters[0]);
+                let run = RunProps { shadow: Some(default_text_shadow()), glow: Some(glow.clone()), ..Default::default() };
+                master.body_style.set(0, LevelStyle { run, ..Default::default() });
+                let (li, sh) = master
+                    .layouts
+                    .iter_mut()
+                    .enumerate()
+                    .find_map(|(i, layout)| {
+                        layout.shapes.iter_mut().find(|sh| sh.ph.as_ref().is_some_and(|ph| ph.kind == PhType::Body)).map(|sh| (i, sh))
+                    })
+                    .unwrap();
+                let id = sh.id;
+                sh.text = Some(TextBody::from_text("Hello"));
+                st.selection.target = crate::Target::Layout { master: 0, layout: li };
+                st.selection.shapes = vec![id];
+                if editing_text {
+                    s.execute("text.edit", &json!({"id": id})).unwrap();
+                    s.execute("text.selectAll", &json!({})).unwrap();
+                }
+                s.execute("format.textShadow", &json!({"on": on})).unwrap();
+                let body = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap();
+                let run = &body.list_style.level(0).unwrap().run;
+                assert_eq!(run.no_shadow, !on);
+                assert_eq!(run.shadow.is_some(), on);
+                assert_eq!(run.glow.as_ref(), Some(&glow), "on: {on}, editing text: {editing_text}");
+            }
+        }
+    }
+
     /// Table text inherits from the master's other-text style: a selected table keeps that glow
     /// in PPTX when its inherited shadow is turned off.
     #[test]

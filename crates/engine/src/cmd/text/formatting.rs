@@ -11,7 +11,7 @@ pub(crate) fn format_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sy
     format_run_levels(s, f, &|r, _| f(r))
 }
 
-/// Shadow-off writes an explicit effect list, so only this path snapshots inherited effects.
+/// A shadow edit writes an explicit effect list, so only this path snapshots inherited effects.
 pub(crate) fn format_shadow_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sync)) -> Result<Value> {
     format_run_levels_impl(s, f, &|r, _| f(r), true)
 }
@@ -70,6 +70,9 @@ fn format_run_levels_impl(
             for (l, eff) in &levels {
                 let mut lvl = body.list_style.level(*l).cloned().unwrap_or_default();
                 lf(&mut lvl.run, eff);
+                if shadow {
+                    keep_inherited_run_effects(&mut lvl.run, eff);
+                }
                 body.list_style.set(*l, lvl);
             }
         })?;
@@ -151,6 +154,9 @@ fn format_run_levels_impl(
                     for (l, eff) in (0..LIST_LEVELS).zip(eff) {
                         let mut lvl = body.list_style.level(l).cloned().unwrap_or_default();
                         lf(&mut lvl.run, eff);
+                        if shadow {
+                            keep_inherited_run_effects(&mut lvl.run, eff);
+                        }
                         body.list_style.set(l, lvl);
                     }
                 }
@@ -180,9 +186,9 @@ fn inherited_effects(st: &DocState, shape: &deckcraft_model::Shape, body: &TextB
         .collect()
 }
 
-/// A run with its shadow turned off is written with its own `a:effectLst`, which replaces the
-/// whole inherited list in PowerPoint: an inherited glow, inner shadow, reflection or soft edge
-/// would go with the shadow. Copy those into the run, so only the shadow is dropped.
+/// A run's explicit shadow or shadow-off override writes its own `a:effectLst`, which replaces
+/// the whole inherited list in PowerPoint. Restate the other effects so changing the outer
+/// shadow does not also discard inherited glow, inner shadow, reflection or soft edge.
 fn keep_inherited_effects(body: &mut TextBody, inherited: &[(usize, RunProps)]) {
     for (pi, inh) in inherited {
         let Some(p) = body.paragraphs.get_mut(*pi) else { continue };
@@ -193,7 +199,7 @@ fn keep_inherited_effects(body: &mut TextBody, inherited: &[(usize, RunProps)]) 
 }
 
 fn keep_inherited_run_effects(r: &mut RunProps, inh: &RunProps) {
-    if !r.no_shadow {
+    if !r.no_shadow && r.shadow.is_none() {
         return;
     }
     if r.glow.is_none() {
