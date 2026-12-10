@@ -912,8 +912,10 @@ mod tests {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = Scratch(std::env::temp_dir().join(format!("deckcraft-create-new-command-{}-{stamp}", std::process::id())));
         std::fs::create_dir(&dir.0).unwrap();
-        for (command, format) in [("file.saveAs", "deckcraft"), ("file.export", "outline"), ("file.export", "png")] {
-            let path = dir.0.join(format!("Late.{format}"));
+        for (command, format, extension) in
+            [("file.saveAs", "deckcraft", "deckcraft"), ("file.export", "outline", "txt"), ("file.export", "png", "png")]
+        {
+            let path = dir.0.join(format!("Late.{extension}"));
             let mut session = crate::Session::with_new();
             let params = serde_json::json!({"path": path, "format": format, "createNew": true, "scale": 0.01});
             // Another save committed after the picker selected an apparently unused path.
