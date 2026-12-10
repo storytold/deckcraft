@@ -878,7 +878,7 @@ fn slide_clipboard_crosses_apps_from_ribbon_and_shortcuts() {
 }
 
 #[test]
-fn clipboard_commands_publish_without_a_painted_frame() {
+fn copy_publishes_without_a_painted_frame_and_pastes_on_platform_delivery() {
     let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -887,13 +887,17 @@ fn clipboard_commands_publish_without_a_painted_frame() {
         craft::keymap::CommandRef::with_params("edit.copy", json!({"scope": "slides"})),
         craft::ui::runtime::commands::FireSource::Menu,
     ));
-    let _ = ctx.run_logic(&Default::default(), |ctx| h.state_mut().logic(ctx));
+    let mut raw = egui::RawInput::default();
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| h.state_mut().logic(ctx));
     let clipboard = ClipboardHandle::of(&ctx);
     let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().unwrap().data).unwrap();
     assert!(html.contains("<!--deckcraft-slides:"), "copy publishes even when the window is not drawn");
     let before = h.state().session.doc().unwrap().doc.slides.len();
     assert!(craft::ui::runtime::commands::fire(&ctx, "edit.paste", craft::ui::runtime::commands::FireSource::Menu));
-    let _ = ctx.run_logic(&Default::default(), |ctx| h.state_mut().logic(ctx));
+    // Menu Paste requests platform input; it runs only when that input is delivered.
+    h.event(egui::Event::Paste(clipboard.read_text().unwrap().unwrap()));
+    h.run_steps(2);
     assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), before + 1);
 }
 
