@@ -100,9 +100,9 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 let title = cx.env.resolve(&Word::plain(tl!(title)).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
-            
+
             let aspect = slide_aspect(model.aspect);
-            
+
             // Main content area: current slide (left) and next slide + notes (right)
             if model.grid {
                 let slides = match &model.slides {
@@ -115,7 +115,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
             } else {
                 pictures_and_notes(ui, model, aspect, out);
             }
-            
+
             // Bottom control bar with all controls
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 // Left side: timer display
@@ -131,27 +131,27 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                         .fill(&[("n", &model.slide.saturating_add(1).to_string()), ("N", &model.total.to_string())]);
                     Text::new(position).shade(Shade::Muted).show(ui);
                 });
-                
+
                 // Right side: all controls
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
                     // Navigation
                     Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
                     Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
-                    
+
                     // Timer controls
                     ToggleButton::command(ShowCommands::Timer).show(ui);
                     Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
-                    
+
                     // View controls
                     ToggleButton::command(ShowCommands::Grid).show(ui);
                     ToggleButton::command(ShowCommands::Zoom).show(ui);
                     ToggleButton::command(ShowCommands::FlipScreens).show(ui);
-                    
+
                     // End
                     Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
                 });
             });
-            
+
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });
             }

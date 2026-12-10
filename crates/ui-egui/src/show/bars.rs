@@ -26,7 +26,7 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now
     if show.presenter {
         return;
     }
-    
+
     if show.reading {
         let rect = Rect::from_min_max(pos2(room.min.x, slide_room(room, true).max.y), room.max);
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.reading.bar").max_rect(rect));
