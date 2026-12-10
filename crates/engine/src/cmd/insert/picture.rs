@@ -94,11 +94,21 @@ fn audio_content_type(ct: &'static str) -> &'static str {
 
 /// Natural size of an image in points (96 dpi), fitted inside the slide.
 fn fitted(s: &Session, bytes: &[u8]) -> (f64, f64) {
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .map(|(w, h)| (w as f64 * 0.75, h as f64 * 0.75))
+    // A metafile's frame gives its size in points; the raster reader can't read EMF or WMF, so
+    // without it every metafile would take the 4:3 fallback size below, whatever its frame.
+    let metafile = craft_metafile::is_metafile(bytes)
+        .then(|| craft_metafile::parse(bytes))
+        .and_then(|parsed| parsed.ok())
+        .filter(|pic| pic.has_size())
+        .map(|pic| (f64::from(pic.width), f64::from(pic.height)));
+    let (w, h) = metafile
+        .or_else(|| {
+            image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .map(|(w, h)| (w as f64 * 0.75, h as f64 * 0.75))
+        })
         .unwrap_or((288.0, 216.0));
     let size = s.active().map(|d| d.doc.slide_size).unwrap_or(deckcraft_model::defaults::WIDE);
     let k = (size.width * 0.9 / w.max(1.0)).min(size.height * 0.9 / h.max(1.0)).min(1.0);
