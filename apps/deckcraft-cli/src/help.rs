@@ -141,30 +141,30 @@ Start the app with --control-token-file PATH to have it create or read that file
     },
     Subcommand {
         name: "mcp",
-        usage: "mcp [--headless] [--when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...",
+        usage: "mcp [--headless | --when-closed launch|headless|error] [--sample] --automation-read-root DIR... --automation-write-root DIR... | mcp --connect PORT [--automation-read-root DIR]... [--automation-write-root DIR]...",
         summary: "serve the commands to an agent over MCP on stdio",
-        details: "Runs a Model Context Protocol server on stdin and stdout. Every tool call goes to the open DeckCraft
-window while AI agents may use it (Preferences > AI Integrations > Let AI agents use this window in DeckCraft;
-with the suite's AI-MCP flag, ArtCraft Launcher > Settings > AI agents instead), found through the
-connection file the window publishes in its settings folder: no port or token to configure, and a
-window opened after the session started is found too. Otherwise the call runs on a presentation
-without a window, and the session stays there, so its documents don't move under the agent: a
-window opened after a call ran without one is not used by that session. While agents may use DeckCraft but it is closed, the choice in Preferences > AI
-Integrations applies (open DeckCraft, work without a window in the agent folders, or an error);
---when-closed overrides it. Files the open window opens and saves for agents stay in the agent
-folders set there (Documents/ArtCraft/Agents/DeckCraft when none is set); the agent_folders tool
-names them. --headless always works without a window. --sample opens the sample presentation
-without a window.
+        details: "Runs a Model Context Protocol server on stdin and stdout. Plain mcp refuses to start without both
+--automation-read-root DIR and --automation-write-root DIR, whatever the window's agent settings are.
 
---connect PORT (or host:port; deprecated, removed in a later release) drives the DeckCraft app
-started with --control PORT. It requires the app's per-launch token: --control-token-file PATH
-reads its token file, or --control-token TOKEN supplies it directly. DECKCRAFT_CONTROL_TOKEN and
-DECKCRAFT_CONTROL_TOKEN_FILE supply fallbacks when their corresponding flags are absent.
+With them, every tool call goes to the open DeckCraft window while AI agents may use it (Preferences >
+AI Integrations > Let AI agents use this window in DeckCraft; with the suite's AI-MCP flag, ArtCraft
+Launcher > Settings > AI agents instead) and the window's agent folders (Documents/ArtCraft/Agents/DeckCraft
+when none is set; the agent_folders tool names them) lie inside the roots. The window is found through
+the connection file it publishes in its settings folder: no port or token to configure, and a window
+opened after the session started is found too. Otherwise the call runs on a presentation without a
+window, inside the roots, and the session stays there, so its documents don't move under the agent.
+While agents may use DeckCraft but it is closed, the choice in Preferences > AI Integrations applies
+(open DeckCraft, work without a window, or an error); --when-closed overrides it. --headless always
+works without a window. --sample opens the sample presentation without a window.
+
+--connect PORT works in the window that takes agents on PORT, inside the agent folders it keeps agents
+to, and needs no roots of its own; with roots, those folders must lie inside them. It refuses to start,
+and says why, when no window takes agents on that port (a DeckCraft started with --control PORT keeps
+agents inside no folders).
 
 --automation-read-root DIR and --automation-write-root DIR confine every file the agent's commands read
 (open, pictures, audio, video) and write (save, export, PDF) to those folders, links followed. Repeat either
-flag to grant access to more folders; a root left out grants none of its access. They run the in-process
-server, so they conflict with --connect (a running app is not confined by them).",
+flag to grant access to more folders.",
     },
     Subcommand {
         name: "bench",

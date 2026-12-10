@@ -739,50 +739,50 @@ fn app(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The stderr line `mcp --connect` prints: the flag works for one more release.
-#[cfg(not(target_arch = "wasm32"))]
-const CONNECT_DEPRECATED: &str = "deckcraft-cli: --connect is deprecated and will be removed in a later release; plain `deckcraft-cli mcp` finds the open DeckCraft window while Preferences › AI Integrations › Let AI agents use this window is on (with the suite's AI-MCP flag, while ArtCraft Launcher › Settings › AI agents is on instead)";
+/// Why `mcp` refused to start, and what to give it (AGENTS.md rule 18).
+const NEEDS_ROOTS: &str = "give both --automation-read-root DIR and --automation-write-root DIR (docs/mcp.md)";
 
 /// Plain `mcp`'s window lookup: the agent settings in the app's settings folder `dir`, the
-/// closed-app choice (`--when-closed` overrides the saved one) and the desktop app beside this CLI
-/// to start.
+/// closed-app choice (`--when-closed` overrides the saved one), the command's `roots` and the
+/// desktop app beside this CLI to start.
 #[cfg(not(target_arch = "wasm32"))]
-fn live_backend(dir: std::path::PathBuf, when_closed: Option<craft::automation::agents::WhenAppClosed>) -> deckcraft_mcp::agents::LiveBackend {
+fn live_backend(
+    dir: std::path::PathBuf,
+    when_closed: Option<craft::automation::agents::WhenAppClosed>,
+    roots: std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>,
+) -> deckcraft_mcp::agents::LiveBackend {
     let mut cfg = deckcraft_mcp::agents::LiveConfig::new(dir, agent_settings::read_settings);
     cfg.consent = agent_settings::read_consent;
     cfg.when_closed = when_closed;
+    cfg.roots = Some(roots);
     cfg.launch = std::env::current_exe().ok().and_then(|cli| craft::automation::agents::launcher(&cli, deckcraft_mcp::agents::APP_EXE));
     deckcraft_mcp::agents::LiveBackend::new(cfg)
 }
 
-/// `mcp`: the open DeckCraft window while the person lets agents use it (Let AI agents use this window, or
-/// the ArtCraft Launcher's switch with the suite's `AI-MCP` flag), found through its connection file on every tool call, otherwise a headless session
-/// (`deckcraft_mcp::agents`). `--headless`, `--sample` and the automation roots always run headless.
-/// `--connect PORT` drives an app started with `deckcraft --control PORT` (deprecated).
+/// `mcp`: the MCP server on stdio. Plain `mcp` refuses to start without both automation roots
+/// (AGENTS.md rule 18), whatever the window's agent settings are. With them, it works in the open
+/// DeckCraft window while agents may use it (Let AI agents use this window, or the ArtCraft
+/// Launcher's switch with the suite's `AI-MCP` flag) and the window's agent folders lie inside the
+/// roots, found through its connection file on every tool call, and headless inside the roots
+/// otherwise (`deckcraft_mcp::agents`); `--headless` and `--sample` are always headless.
+/// `--connect PORT` works in the window that takes agents on that port, inside its agent folders,
+/// and needs no roots of its own; it refuses to start when no window keeps agents to folders
+/// there (`deckcraft_mcp::agents::connect_window`).
 fn mcp(args: &[String]) -> Result<(), String> {
     use deckcraft_engine::file_access::{self, AutomationRoots};
     use deckcraft_mcp::{Backend, Headless, Server};
-    #[cfg(not(target_arch = "wasm32"))]
-    use deckcraft_mcp::{Remote, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
     let mut headless = false;
     let mut when_closed: Option<String> = None;
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut tokens = ControlOptions::default();
     let mut roots_args = automation_args::AutomationArgs::new(None, None);
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
         if roots_args.consume(&a, &mut it)? {
             continue;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
-        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
-            continue;
-        }
         match a.as_str() {
-            "--connect" => connect = Some(it.next().ok_or("--connect needs a port or host:port")?),
+            "--connect" => connect = Some(it.next().ok_or("--connect needs the port DeckCraft serves agents on")?),
             "--sample" => sample = true,
             "--headless" => headless = true,
             "--when-closed" => when_closed = Some(it.next().ok_or("--when-closed needs launch, headless or error")?),
@@ -794,14 +794,11 @@ fn mcp(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown mcp option `{other}`")),
         }
     }
-    let roots = AutomationRoots::new(&roots_args.read_roots, &roots_args.write_roots)?;
-    if roots.is_some() && connect.is_some() {
-        return Err("--automation-read-root and --automation-write-root confine the in-process server; a running app is not confined by them, \
-so drop --connect (or use --connect without the roots)"
-            .into());
-    }
     if headless && connect.is_some() {
         return Err("--headless runs without a window and --connect drives one: give one of them".into());
+    }
+    if sample && connect.is_some() {
+        return Err("--sample opens a presentation without a window and --connect drives one: give one of them".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
     let when_closed = match when_closed.as_deref() {
@@ -809,11 +806,8 @@ so drop --connect (or use --connect without the roots)"
         Some(choice) => {
             let parsed = craft::automation::agents::WhenAppClosed::parse(choice)
                 .ok_or_else(|| format!("--when-closed must be launch, headless or error, not `{choice}`"))?;
-            if connect.is_some() || headless || sample || roots.is_some() {
-                return Err(
-                    "--when-closed is for the open window of plain `mcp`; --connect, --headless, --sample and the automation roots never use it"
-                        .into(),
-                );
+            if connect.is_some() || headless || sample {
+                return Err("--when-closed is for the open window of plain `mcp`; --connect, --headless and --sample never use it".into());
             }
             Some(parsed)
         }
@@ -822,48 +816,62 @@ so drop --connect (or use --connect without the roots)"
     if when_closed.is_some() {
         return Err("--when-closed needs a native build of deckcraft-cli".into());
     }
-    // Plain `mcp`: the open window while agents may use it, found through the settings folder.
+    let both_roots = !roots_args.read_roots.is_empty() && !roots_args.write_roots.is_empty();
+    let roots = AutomationRoots::new(&roots_args.read_roots, &roots_args.write_roots)?;
+    if let Some(roots) = &roots {
+        // Every thread of this process, not only the server's: nothing reaches past the roots.
+        file_access::confine_process(roots.clone());
+        let show = |roots: Vec<String>| if roots.is_empty() { "none".to_string() } else { roots.join(", ") };
+        eprintln!(
+            "deckcraft-cli: files confined: read roots {}, write roots {}",
+            show(roots.read_roots().map(|r| r.display().to_string()).collect()),
+            show(roots.write_roots().map(|r| r.display().to_string()).collect())
+        );
+    }
+    // `--connect` works inside the folders the window keeps agents to, which it enforces itself.
+    if let Some(port) = connect {
+        #[cfg(target_arch = "wasm32")]
+        return Err(format!("can't connect to the app at {port}: connected MCP requires a native build of deckcraft-cli"));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let port: u16 = port
+                .parse()
+                .map_err(|_| format!("--connect {port}: expected the port DeckCraft serves agents on (Preferences › AI Integrations)"))?;
+            let dir = platform_dir::platform_dir(|key| std::env::var_os(key))
+                .ok_or("DeckCraft has no settings folder here, so the window that takes agents on that port and its agent folders can't be found")?;
+            let default = deckcraft_mcp::agents::default_folder();
+            let window = deckcraft_mcp::agents::connect_window(&dir, port, agent_settings::read_settings, roots.as_deref(), default.as_deref())?;
+            let mut server = Server::new(Box::new(window));
+            let stdin = std::io::stdin();
+            return server.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string());
+        }
+    }
+    // Rule 18: plain `mcp` keeps to the roots it is given, whatever the window's agent settings are.
+    let Some(roots) = roots.filter(|_| both_roots) else {
+        return Err(if headless || sample {
+            format!("a session without a window needs folders to keep to: {NEEDS_ROOTS}")
+        } else {
+            format!("`mcp` needs folders to keep to: {NEEDS_ROOTS}, or --connect PORT for the window that takes agents on that port")
+        });
+    };
+    // Plain `mcp`: the open window while agents may use it and its folders lie inside the roots,
+    // found through the settings folder.
     #[cfg(not(target_arch = "wasm32"))]
-    if connect.is_none() && !headless && !sample && roots.is_none() {
-        let dir = platform_dir::platform_dir(|key| std::env::var_os(key));
-        if let Some(dir) = dir {
-            let mut server = Server::new(Box::new(live_backend(dir, when_closed)));
+    if !headless && !sample {
+        if let Some(dir) = platform_dir::platform_dir(|key| std::env::var_os(key)) {
+            let mut server = Server::new(Box::new(live_backend(dir, when_closed, roots)));
             let stdin = std::io::stdin();
             return server.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string());
         }
         // No settings folder (no home folder): no window can be found either.
+        eprintln!("deckcraft-cli: DeckCraft has no settings folder here, so the open window can't be found; working without a window");
     }
-    let backend: Box<dyn Backend> = match connect {
-        Some(c) => {
-            #[cfg(target_arch = "wasm32")]
-            return Err(format!("can't connect to the app at {c}: connected MCP requires a native build of deckcraft-cli"));
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                eprintln!("{CONNECT_DEPRECATED}");
-                let token = control_token(tokens)?;
-                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
-            }
-        }
-        None => {
-            let mut h = Headless::new();
-            // `--sample` is the operator's own choice, made before the roots come into force.
-            if sample {
-                deckcraft_engine::sample::open_sample(&mut h.session).map_err(|e| e.to_string())?;
-            }
-            if let Some(roots) = roots {
-                // Every thread of this process, not only the server's: nothing reaches past the roots.
-                file_access::confine_process(roots.clone());
-                let show = |roots: Vec<String>| if roots.is_empty() { "none".to_string() } else { roots.join(", ") };
-                eprintln!(
-                    "deckcraft-cli: files confined: read roots {}, write roots {}",
-                    show(roots.read_roots().map(|r| r.display().to_string()).collect()),
-                    show(roots.write_roots().map(|r| r.display().to_string()).collect())
-                );
-                h = h.with_automation_roots(Some(roots));
-            }
-            Box::new(h)
-        }
-    };
+    let mut h = Headless::new();
+    // `--sample` is the operator's own choice, made before the roots come into force.
+    if sample {
+        file_access::unconfined(|| deckcraft_engine::sample::open_sample(&mut h.session)).map_err(|e| e.to_string())?;
+    }
+    let backend: Box<dyn Backend> = Box::new(h.with_automation_roots(Some(roots)));
     let mut server = Server::new(backend);
     let stdin = std::io::stdin();
     server.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())

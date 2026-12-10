@@ -10,9 +10,15 @@
 //! DeckCraft to MCP clients is the launcher's job (one entry for every Craft app); DeckCraft
 //! writes no client configuration.
 //!
+//! Plain `mcp` refuses to start without both automation roots (AGENTS.md rule 18): with them it
+//! uses the window only while the window's agent folders lie inside them ([`window_inside`]), and
+//! works headless inside them otherwise. `mcp --connect PORT` ([`connect_window`]) needs no roots
+//! of its own: it works in the window that takes agents on that port, inside the agent folders the
+//! window keeps them to.
+//!
 //! What is DeckCraft's here: its launcher id, its window client ([`Window`], which makes the app
 //! prove it holds the token before the client proves it holds it too) and its headless session
-//! ([`Headless`] with the agent folders as automation roots).
+//! ([`Headless`] with the agent folders, or the command's roots, as automation roots).
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -26,7 +32,7 @@ use craft::automation::agents::{self as shared, AgentSettings, Consent, Headless
 use craft::automation::client::{CALL_TIMEOUT, CONNECT_TIMEOUT, MAX_REPLY_BYTES};
 use craft::automation::security::{self, ProofRole};
 use craft::control::agents::{AgentFolders, folders_answer};
-use deckcraft_engine::file_access::AutomationRoots;
+use deckcraft_engine::file_access::{Access, AutomationRoots};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
@@ -47,12 +53,29 @@ pub fn allowed_now(consent: bool) -> bool {
     shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), consent)
 }
 
+/// The default agent folder, `Documents/ArtCraft/Agents/DeckCraft`, for an empty folder setting.
+pub fn default_folder() -> Option<PathBuf> {
+    craft::control::agents::default_folder(APP_NAME)
+}
+
 /// The automation roots for `folders`: what a session with these folders may open and save. A kind
 /// without a folder is refused, and so is everything when there is no folder at all.
 pub fn roots_for(folders: &AgentFolders) -> Result<Arc<AutomationRoots>, String> {
     let read: Vec<PathBuf> = folders.read.iter().cloned().collect();
     let write: Vec<PathBuf> = folders.write.iter().cloned().collect();
     Ok(AutomationRoots::new(&read, &write)?.unwrap_or_else(AutomationRoots::none))
+}
+
+/// `None` when the window's agent `folders` lie inside `roots`: the window may read its read
+/// folder and write its write folder, so the roots must grant the same. Otherwise why not.
+pub fn window_inside(roots: &AutomationRoots, folders: &AgentFolders) -> Option<String> {
+    let checks = folders.read.iter().map(|f| (f, Access::Read)).chain(folders.write.iter().map(|f| (f, Access::Write)));
+    for (folder, access) in checks {
+        if let Err(e) = roots.check_path(folder, access) {
+            return Some(format!("the {APP_NAME} window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
+        }
+    }
+    None
 }
 
 // ---- The open window ---------------------------------------------------------------------------
@@ -208,6 +231,10 @@ pub struct LiveConfig {
     pub default_folder: Option<PathBuf>,
     /// Makes each new headless session.
     pub headless: HeadlessMaker,
+    /// The command's automation roots (`--automation-read-root`, `--automation-write-root`): a
+    /// headless session works inside them, and the window is used only while its agent folders lie
+    /// inside them ([`window_inside`]).
+    pub roots: Option<Arc<AutomationRoots>>,
 }
 
 impl LiveConfig {
@@ -222,26 +249,44 @@ impl LiveConfig {
             launch_timeout: shared::LAUNCH_TIMEOUT,
             consent: |_| false,
             allowed: allowed_now,
-            default_folder: craft::control::agents::default_folder(APP_NAME),
+            default_folder: default_folder(),
             headless: Box::new(|roots| Headless::with_document().with_automation_roots(roots)),
+            roots: None,
         }
     }
 }
 
 /// Plain `deckcraft-cli mcp`: every call goes to the open window while the person lets agents use
-/// it, otherwise to a headless session; a closed app follows the closed-app choice. The lookup is
-/// the shared `craft::automation::agents::Live`; a session that went headless stays headless.
+/// it and its agent folders lie inside the command's roots, otherwise to a headless session; a
+/// closed app follows the closed-app choice. The lookup is the shared
+/// `craft::automation::agents::Live`; a session that went headless stays headless.
 pub struct LiveBackend {
     live: shared::Live<SharedWindow, SharedHeadless>,
     config_dir: PathBuf,
     read_settings: fn(&Path) -> AgentSettings,
     default_folder: Option<PathBuf>,
+    roots: Option<Arc<AutomationRoots>>,
+    headless: Arc<HeadlessMaker>,
+    /// The session inside the roots for a window whose folders aren't: it stays, so documents
+    /// don't move under the agent.
+    kept: Option<SharedHeadless>,
 }
 
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, read_settings, when_closed, launch, launch_timeout, consent: saved_consent, allowed, default_folder, headless } =
-            cfg;
+        let LiveConfig {
+            config_dir,
+            read_settings,
+            when_closed,
+            launch,
+            launch_timeout,
+            consent: saved_consent,
+            allowed,
+            default_folder,
+            headless,
+            roots,
+        } = cfg;
+        let headless = Arc::new(headless);
         let consent = move |dir: &Path| Consent::new(allowed(saved_consent(dir)), read_settings(dir));
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
@@ -249,8 +294,14 @@ impl LiveBackend {
             Ok(Arc::new(Mutex::new(window)))
         };
         let settings_dir = config_dir.clone();
+        let (make, in_roots) = (Arc::clone(&headless), roots.clone());
         let make_headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
-            // No folders: unconfined only for plain `mcp` as it always ran, with agents not let in.
+            // With the command's roots, the session keeps to them, whatever the agent folders are.
+            if let Some(roots) = &in_roots {
+                return Ok(Rc::new(RefCell::new(make(Some(Arc::clone(roots))))));
+            }
+            // No folders and no roots (a caller that gives none; `deckcraft-cli mcp` always does):
+            // unconfined only with agents not let in.
             // A session for agents the person let in that has no agent folder may use no files.
             let agents_in = || allowed(saved_consent(&settings_dir)) && read_settings(&settings_dir).allow_agent_control;
             let roots = if wanted.read.is_empty() && wanted.write.is_none() {
@@ -259,37 +310,108 @@ impl LiveBackend {
                 let write: Vec<PathBuf> = wanted.write.iter().cloned().collect();
                 Some(AutomationRoots::new(&wanted.read, &write)?.unwrap_or_else(AutomationRoots::none))
             };
-            Ok(Rc::new(RefCell::new(headless(roots))))
+            Ok(Rc::new(RefCell::new(make(roots))))
         };
         let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, make_headless);
         shared_cfg.when_closed = when_closed;
         shared_cfg.launch = launch;
         shared_cfg.launch_timeout = launch_timeout;
         shared_cfg.default_folder = default_folder.clone();
-        Self { live: shared::Live::new(shared_cfg), config_dir, read_settings, default_folder }
+        Self { live: shared::Live::new(shared_cfg), config_dir, read_settings, default_folder, roots, headless, kept: None }
     }
 
     /// The folders the open window lets agents use, as the window opens them.
-    fn window_folders(&self) -> Value {
-        folders_answer(&(self.read_settings)(&self.config_dir).folders_with(self.default_folder.as_deref()))
+    fn folders(&self) -> AgentFolders {
+        (self.read_settings)(&self.config_dir).folders_with(self.default_folder.as_deref())
+    }
+
+    /// Why the open window can't be used with the command's roots; `None` when it can.
+    fn outside_roots(&self) -> Option<String> {
+        self.roots.as_deref().and_then(|roots| window_inside(roots, &self.folders()))
     }
 }
 
 impl Backend for LiveBackend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if let Some(kept) = &self.kept {
+            return kept.borrow_mut().call(method, params);
+        }
         match self.live.resolve()? {
-            Route::Window(_) if method == FOLDERS_METHOD => Ok(self.window_folders()),
-            Route::Window(w) => w.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
+            Route::Window(w) => match self.outside_roots() {
+                None if method == FOLDERS_METHOD => Ok(folders_answer(&self.folders())),
+                None => w.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
+                Some(why) => {
+                    eprintln!("deckcraft-cli: {why}; working headless inside the automation roots");
+                    let session = Rc::new(RefCell::new((self.headless)(self.roots.clone())));
+                    self.kept = Some(Rc::clone(&session));
+                    session.borrow_mut().call(method, params)
+                }
+            },
             Route::Headless(h) => h.borrow_mut().call(method, params),
         }
     }
 
     fn has_ui(&self) -> bool {
-        matches!(self.live.resolve(), Ok(Route::Window(_)))
+        self.kept.is_none() && matches!(self.live.resolve(), Ok(Route::Window(_))) && self.outside_roots().is_none()
     }
 
     fn describe(&self) -> String {
-        "the open DeckCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window".into()
+        "the open DeckCraft window while AI agents may use it and its agent folders lie inside the automation roots, otherwise a session without a window inside them".into()
+    }
+}
+
+/// `deckcraft-cli mcp --connect PORT`: the open window that takes agents on `port`, with its
+/// settings in `dir` (read by `read_settings`, `default` for an empty folder setting), signed in
+/// with its token. Every call runs inside the window's agent folders, which the window keeps them
+/// to as it does plain `mcp`'s calls; with the command's `roots`, those folders must also lie
+/// inside them. `Err` says why not when no window takes agents on `port` (an app started with
+/// `deckcraft --control PORT` keeps agents inside no folders).
+pub fn connect_window(
+    dir: &Path,
+    port: u16,
+    read_settings: fn(&Path) -> AgentSettings,
+    roots: Option<&AutomationRoots>,
+    default: Option<&Path>,
+) -> Result<ConnectedWindow, String> {
+    let no_folders = format!(
+        "an app started with `{APP_EXE} --control {port}` keeps agents inside no folders, so --connect takes the port the {APP_NAME} window serves agents on while Preferences › AI Integrations › Let AI agents use this window is on"
+    );
+    let window = match shared::find_window(dir, APP_NAME)? {
+        Some(w) if w.port == port => w,
+        Some(w) => return Err(format!("the {APP_NAME} window takes agents on port {}, not {port}; {no_folders}", w.port)),
+        None => return Err(format!("no {APP_NAME} window takes agents now; {no_folders}")),
+    };
+    let folders = read_settings(dir).folders_with(default);
+    if let Some(why) = roots.and_then(|r| window_inside(r, &folders)) {
+        return Err(why);
+    }
+    // Signs in now, so a listener that can't prove it holds the token is never used.
+    let mut client = Window::new(window.port, window.token);
+    client.connect()?;
+    Ok(ConnectedWindow { window: client, folders: folders_answer(&folders) })
+}
+
+/// `mcp --connect PORT`'s backend: the window, inside its agent folders.
+pub struct ConnectedWindow {
+    window: Window,
+    /// The `agent_folders` answer: the folders the window keeps agents to.
+    folders: Value,
+}
+
+impl Backend for ConnectedWindow {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if method == FOLDERS_METHOD {
+            return Ok(self.folders.clone());
+        }
+        self.window.call(method, params)
+    }
+
+    fn has_ui(&self) -> bool {
+        true
+    }
+
+    fn describe(&self) -> String {
+        self.window.describe()
     }
 }
 

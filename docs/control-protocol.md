@@ -6,11 +6,12 @@ lines: one request object per line, one reply per line.
 While Preferences › AI Integrations › Let AI agents use this window is on (with the suite's `AI-MCP` flag:
 while the ArtCraft Launcher's *Settings › AI agents* switch names DeckCraft), the open window also
 serves these methods to agents, on a port it publishes in `agent-connection.json` in its settings
-folder, where plain `deckcraft-cli mcp` finds it ([MCP server](mcp.md#in-the-open-window)). That
+folder, where `deckcraft-cli mcp` finds it ([MCP server](mcp.md#in-the-open-window)). That
 server takes only the challenge handshake's proof or the token from the owner-only file it names,
 keeps the framework's own limits (1 MiB requests, 8 MiB replies), and runs every request with the
 agent folders in force: a path outside them is refused. A window started with `--control` serves
-only that channel; `deckcraft-cli mcp --connect` reaches it for now (deprecated).
+only that channel, which keeps agents inside no folders: `deckcraft-cli app` reaches it, and
+`deckcraft-cli mcp` doesn't.
 
 Authenticate before sending app methods, using the server's token or its challenge-response
 handshake. Before authentication, a request line is limited to 1 MiB. Authenticated request

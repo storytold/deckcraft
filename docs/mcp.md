@@ -32,33 +32,55 @@ The agent works in the DeckCraft window you have open, and you watch it.
    once. **Allow Agent Control** on the same page (on by default) is a veto: off, no agent gets in
    either way. **Control Port** picks the port (0 is any free port). Only you change these: requests
    and simulated clicks or keys from an agent or a `--control` client can't.
-2. Register plain `mcp`, with no roots:
+2. Register `mcp` with both automation roots, folders that hold the window's agent folders
+   (`Documents/ArtCraft/Agents/DeckCraft` unless set otherwise):
 
 ```json
-{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli", "args": ["mcp"]}}}
+{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli",
+  "args": ["mcp", "--automation-read-root", "/home/you/Documents/ArtCraft/Agents/DeckCraft", "--automation-write-root", "/home/you/Documents/ArtCraft/Agents/DeckCraft"]}}}
 ```
 
-The server finds the window through that file on every tool call, so the configuration holds no
-port and no token, and a window opened later is found too. Files the window opens, saves and
-exports for agents must lie in the agent folders (`Documents/ArtCraft/Agents/DeckCraft` unless
-set otherwise; the `agent_folders` tool names them); the person at the keyboard is not confined.
+`mcp` refuses to start without both `--automation-read-root` and `--automation-write-root`,
+whatever the window's agent settings are. The server finds the window through
+`agent-connection.json` on every tool call, so the configuration holds no port and no token, and a
+window opened later is found too. Files the window opens, saves and exports for agents must lie in
+the agent folders (the `agent_folders` tool names them); the person at the keyboard is not
+confined. The window gets the calls only while its agent folders lie inside the roots: otherwise
+the session says so on stderr and works without a window inside the roots.
 
-While DeckCraft is closed, plain `mcp` follows the saved closed-app choice (*When DeckCraft is
-closed*, which Preferences › AI Integrations shows with the suite's `AI-MCP` flag; start DeckCraft
-unless set otherwise), and `--when-closed launch|headless|error` overrides it for the session:
+While DeckCraft is closed, `mcp` follows the saved closed-app choice (*When DeckCraft is closed*,
+which Preferences › AI Integrations shows with the suite's `AI-MCP` flag; start DeckCraft unless set
+otherwise), and `--when-closed launch|headless|error` overrides it for the session:
 
 - `launch` starts DeckCraft, which needs the desktop app installed beside `deckcraft-cli` (as an
   installed DeckCraft has it). `cargo install` of the CLI alone puts no app there: the call then
   answers with an error that asks to open DeckCraft, so open it yourself first.
-- `headless` works without a window, opening and saving files only in the agent folders.
+- `headless` works without a window, opening and saving files only inside the roots.
 - `error` answers with an error that asks to open DeckCraft.
 
 A session that went headless stays headless, so its documents don't move under the agent. With
-*Let AI agents use this window* off, plain `mcp` never uses the window.
+*Let AI agents use this window* off, `mcp` never uses the window and works headless inside the
+roots.
 
 With the suite's `AI-MCP` flag on, the ArtCraft Launcher's *Settings › AI agents* switch decides
 instead of *Let AI agents use this window*, and Preferences › AI Integrations shows the agent folders and the
 closed-app choice.
+
+#### `--connect PORT`
+
+`mcp --connect PORT` works in the window that takes agents on `PORT` (the port Preferences › AI
+Integrations › Control Port picks, or the one the window took), inside the agent folders the window
+keeps agents to, and needs no roots of its own:
+
+```json
+{"mcpServers": {"deckcraft": {"command": "/home/you/.cargo/bin/deckcraft-cli", "args": ["mcp", "--connect", "7990"]}}}
+```
+
+It refuses to start, and says why, when no window takes agents on that port: when *Let AI agents
+use this window* is off, when the window serves agents on another port, and for a DeckCraft started
+with `deckcraft --control PORT`, which keeps agents inside no folders. With roots given as well,
+the window's agent folders must lie inside them. `--connect` takes neither `--headless`, `--sample`
+nor `--when-closed`.
 
 ### Without a window
 
@@ -69,24 +91,21 @@ Give a folder the agent may read from and one it may write to:
   "args": ["mcp", "--headless", "--automation-read-root", "/work/project", "--automation-write-root", "/work/project/out"]}}}
 ```
 
-The server then runs headless (no window, also with the roots alone), opens files only inside the
-read root and saves and exports only inside the write root
-([Confining file access](#confining-file-access)); both must be existing folders. Without a window,
-always give both roots: a headless `mcp` without them is not confined and is not a supported agent
-setup.
+The server then runs headless (no window), opens files only inside the read root and saves and
+exports only inside the write root ([Confining file access](#confining-file-access)); both must be
+existing folders. Without both roots, `mcp --headless` refuses to start, as plain `mcp` does.
 
-## `--connect` (deprecated)
+## `deckcraft-cli app` and `--control`
 
-`deckcraft-cli mcp --connect PORT --control-token-file PATH` still drives a DeckCraft started with
-`--control PORT --control-token-file PATH` for now, and says on stderr that it is deprecated: it
-will be removed in a later release, so use plain `mcp` with *Let AI agents use this window* instead. A window
-started with `--control` serves only that channel for the whole run; *Let AI agents use this window* doesn't
-change it. The client authenticates with the app's per-launch token. Alternatively, use
-`--control-token TOKEN`; `DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply
-fallbacks when their corresponding flags are absent. Headless mode does not resolve these
-credentials. Nothing confines a `--control` window.
+`deckcraft-cli app --port PORT --control-token-file PATH COMMAND` drives a DeckCraft started with
+`--control PORT --control-token-file PATH` ([control protocol](control-protocol.md)); `mcp` does
+not, since nothing confines a `--control` window. A window started with `--control` serves only that
+channel for the whole run; *Let AI agents use this window* doesn't change it. The client
+authenticates with the app's per-launch token. Alternatively, use `--control-token TOKEN`;
+`DECKCRAFT_CONTROL_TOKEN` and `DECKCRAFT_CONTROL_TOKEN_FILE` supply fallbacks when their
+corresponding flags are absent.
 
-Connected mode uses the framework's `ControlClient` for reply reading and framing, with a
+`app` uses the framework's `ControlClient` for reply reading and framing, with a
 256 MiB reply cap including the newline. CRLF is accepted. Unparseable or unterminated replies,
 oversized replies and transport failures close the connection and report that the command may
 or may not have run; they never cause a replay. Check the document before retrying a mutation.
@@ -114,8 +133,8 @@ folders:
   (every format, and every slide of an image export), `file.save`, `file.saveAs`, `file.export`,
   and `render_slide` with a `path`, plus the `.saving` temporary file a save goes through.
 - Read and write access are separate. Give the same folder twice for both; a root left out grants
-  none of its access (with only `--automation-read-root`, nothing can be written to disk). Without
-  either flag nothing changes.
+  none of its access. `mcp` needs both flags (`--connect PORT` excepted), so it refuses to start
+  with one alone.
 - A path is made absolute against the server's working directory, then its links are followed: a
   file (or folder) link that leads out of a root is outside it. For a file that doesn't exist yet,
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a
@@ -129,10 +148,11 @@ folders:
 - The roots must be existing folders; a missing one stops the server with an error. Repeat either flag
   to allow access to another folder; both `--flag <dir>` and `--flag=<dir>` forms work.
 
-The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. With them, `mcp` always runs headless. A running
-app started with `deckcraft --control` is not confined. `--sample` is the operator's own choice and
-is opened before the roots apply.
+The flags confine the in-process server. The open window confines its agent requests to its own
+agent folders, so `mcp` uses it only while those lie inside the roots, and `mcp --connect PORT`
+with roots refuses a window whose folders don't. A running app started with `deckcraft --control`
+is not confined, so `mcp` never drives one. `--sample` is the operator's own choice and is opened
+before the roots apply.
 
 What the roots do not cover: commands that take no path still read and change the open deck, and
 `inspect_document` and `inspect_slide` return it. The system font scan and the app's own recovery
