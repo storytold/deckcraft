@@ -97,9 +97,40 @@ fn table_fits(kind: &[u8], body: &[u8], file_len: u64) -> bool {
             return count <= entries.len() as u64 / 4
                 && entries.as_chunks::<4>().0.iter().take(count as usize).all(|s| u32::from_be_bytes(*s) as u64 <= file_len);
         }
+        b"trun" => return trun_fits(body, file_len),
+        b"tfhd" => return tfhd_fits(body, file_len),
+        // `mvex`'s default sample size, used when a fragment run gives none.
+        b"trex" => return be32(body, 16).is_some_and(|size| size <= file_len),
         _ => return true,
     };
     be32(body, 4).is_some_and(|count| count <= body.len().saturating_sub(8) as u64 / entry)
+}
+
+/// A track fragment run: its per-sample fields must fit the box, and every sample size it gives
+/// must fit the file (symphonia reads each sample whole at that size). A run without a size field
+/// takes the default checked in `tfhd` / `trex`.
+fn trun_fits(body: &[u8], file_len: u64) -> bool {
+    let (Some(flags), Some(count)) = (be32(body, 0), be32(body, 4)) else { return false };
+    let entry = [0x100u64, 0x200, 0x400, 0x800].iter().filter(|bit| flags & *bit != 0).count() as u64 * 4;
+    let at = 8 + if flags & 0x1 != 0 { 4 } else { 0 } + if flags & 0x4 != 0 { 4 } else { 0 };
+    if entry != 0 && count > body.len().saturating_sub(at) as u64 / entry {
+        return false;
+    }
+    if flags & 0x200 == 0 {
+        return true;
+    }
+    let size_at = at + if flags & 0x100 != 0 { 4 } else { 0 };
+    (0..count).all(|i| be32(body, size_at + i as usize * entry as usize).is_some_and(|size| size <= file_len))
+}
+
+/// A track fragment header: its default sample size, when present, must fit the file.
+fn tfhd_fits(body: &[u8], file_len: u64) -> bool {
+    let Some(flags) = be32(body, 0) else { return false };
+    let at = 8 + [0x1u64, 0x2, 0x8].iter().filter(|bit| flags & *bit != 0).map(|bit| if *bit == 0x1 { 8 } else { 4 }).sum::<usize>();
+    if flags & 0x10 == 0 {
+        return true;
+    }
+    be32(body, at).is_some_and(|size| size <= file_len)
 }
 
 #[cfg(test)]
@@ -133,5 +164,60 @@ mod tests {
         assert!(tables_fit(&[&ftyp[..], &[0, 0, 1]].concat()));
         assert!(tables_fit(&[&ftyp[..], &100u32.to_be_bytes(), b"mdat"].concat()));
         assert!(!tables_fit(&[&ftyp[..], &100u32.to_be_bytes(), b"moov"].concat()));
+    }
+
+    /// A box with `kind` and `payload`.
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        [&(payload.len() as u32 + 8).to_be_bytes()[..], kind, payload].concat()
+    }
+
+    /// An MP4 whose `ftyp` is followed by one top-level box `parent` holding `payload`.
+    fn mp4_with(parent: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        [&16u32.to_be_bytes()[..], b"ftyp", b"isom", &[0; 4], &mp4_box(parent, payload)].concat()
+    }
+
+    /// In a fragmented MP4 the sample sizes come from `trun` entries or the `tfhd` / `trex`
+    /// defaults, not from `stsz`; each must fit the file like an `stsz` entry.
+    #[test]
+    fn fragment_sample_sizes_must_fit_the_file() {
+        let trex = |size: u32| {
+            mp4_with(
+                b"moov",
+                &mp4_box(b"mvex", &mp4_box(b"trex", &[&[0; 4][..], &1u32.to_be_bytes(), &[0; 8], &size.to_be_bytes(), &[0; 4]].concat())),
+            )
+        };
+        assert!(!tables_fit(&trex(u32::MAX)), "the default sample size is past the file");
+        assert!(tables_fit(&trex(1)));
+
+        let tfhd = |flags: u32, base: Option<u64>, size: Option<u32>| {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&flags.to_be_bytes());
+            payload.extend_from_slice(&1u32.to_be_bytes());
+            if let Some(base) = base {
+                payload.extend_from_slice(&base.to_be_bytes());
+            }
+            if let Some(size) = size {
+                payload.extend_from_slice(&size.to_be_bytes());
+            }
+            mp4_with(b"moof", &mp4_box(b"traf", &mp4_box(b"tfhd", &payload)))
+        };
+        assert!(!tables_fit(&tfhd(0x10, None, Some(u32::MAX))), "the header's default sample size is past the file");
+        assert!(tables_fit(&tfhd(0x10, None, Some(1))));
+        assert!(!tables_fit(&tfhd(0x11, Some(0), Some(u32::MAX))), "the size follows the base offset");
+
+        let trun = |flags: u32, count: u32, entries: &[u32]| {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&flags.to_be_bytes());
+            payload.extend_from_slice(&count.to_be_bytes());
+            for e in entries {
+                payload.extend_from_slice(&e.to_be_bytes());
+            }
+            mp4_with(b"moof", &mp4_box(b"traf", &mp4_box(b"trun", &payload)))
+        };
+        assert!(!tables_fit(&trun(0x200, 1, &[u32::MAX])), "a run's sample size is past the file");
+        assert!(tables_fit(&trun(0x200, 1, &[1])));
+        assert!(!tables_fit(&trun(0x200 | 0x100, 1, &[0, u32::MAX])), "the size follows the duration");
+        assert!(tables_fit(&trun(0x200 | 0x100, 1, &[0, 1])));
+        assert!(!tables_fit(&trun(0x200, u32::MAX, &[1])), "the run's entries do not fit the box");
     }
 }
