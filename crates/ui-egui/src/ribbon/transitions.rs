@@ -84,10 +84,12 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .caption(CaptionPlace::Below)
                 .more(GalleryMore::Body(&mut more))
                 .show(ui);
-            if let Some(kind) = output.picked.and_then(|i| shown.get(i).map(|x| x.0.to_string())).or(more_pick) {
-                if app.run("transition.set", json!({"kind": kind})).is_ok() && kind != "none" && app.ui.auto_preview_transitions {
-                    play_preview(app, ui);
-                }
+            if let Some(kind) = output.picked.and_then(|i| shown.get(i).map(|x| x.0.to_string())).or(more_pick)
+                && app.run("transition.set", json!({"kind": kind})).is_ok()
+                && kind != "none"
+                && app.ui.auto_preview_transitions
+            {
+                play_preview(app, ui);
             }
             let options = transition_effect_rows(&kind, cur.as_ref().map(|t| t.option.as_str()));
             let button = Button::new(tl!("Effect\nOptions"))
@@ -98,10 +100,12 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
             Menu::new(tl!("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for &(option, on) in &options {
-                    if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran {
-                        if app.run("transition.options", json!({"option": option})).is_ok() && kind != "none" && app.ui.auto_preview_transitions {
-                            play_preview(app, ui);
-                        }
+                    if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran
+                        && app.run("transition.options", json!({"option": option})).is_ok()
+                        && kind != "none"
+                        && app.ui.auto_preview_transitions
+                    {
+                        play_preview(app, ui);
                     }
                 }
             });
