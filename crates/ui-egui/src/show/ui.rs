@@ -12,15 +12,15 @@ use craft::timeline::ui::transport::MediaControls;
 use craft::ui::bars::BarBackgroundPress;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{
-    AppPaint, Canvas, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ScrollBounds, ToolHost, ViewCommands,
-    ViewFit, ViewTarget, WheelScheme, tool_pass, with_canvas_space,
+    AppPaint, Canvas, MomentaryCommands, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay, ScrollBounds,
+    ToolHost, ViewCommands, ViewFit, ViewTarget, WheelScheme, tool_pass, with_canvas_space,
 };
 use craft::ui::contract::{Bind, BodyCx, Pad, Props as _, Show as _, ShowContainer as _, ThemeScope, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::texture_side;
-use craft::ui::runtime::commands::{CommandState, Commands as _};
+use craft::ui::runtime::commands::{CommandState, Commands as _, FirePhase};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
@@ -184,6 +184,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
                     commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    space_key(body, show, p.doc, p.now, &p.zoom, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -401,6 +402,16 @@ fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now:
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+    }
+}
+
+/// Space is the canvas's momentary Hand while the canvas has keyboard focus, as it does after any click
+/// on the slide. The show has no Hand, so there Space stays Next, as it is when nothing has focus.
+fn space_key(body: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+    while let Some((command, fired)) = body.take_command::<MomentaryCommands>() {
+        if command == MomentaryCommands::Hand && fired.phase != FirePhase::Release {
+            out.keep &= run_command(show, doc, now, ShowCommands::Next, ShowWindow::Audience, zoom);
+        }
     }
 }
 
