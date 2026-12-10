@@ -134,7 +134,9 @@ pub(super) fn text_section(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model
                 ("Angle", format!("{:.0}°", shadow.dir)),
                 ("Distance", format!("{:.1} pt", shadow.dist)),
             ] {
-                Field::new(Word::plain(crate::i18n::t(label))).show(ui, |ui, _| craft::ui::display::Text::new(Word::plain(value.clone())).show(ui));
+                Field::new(Word::plain(crate::i18n::t(label))).show(ui, |ui, _| {
+                    craft::ui::display::Text::new(value.clone()).show(ui);
+                });
             }
         }
     });
