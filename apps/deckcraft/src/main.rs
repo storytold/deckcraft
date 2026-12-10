@@ -36,7 +36,7 @@ use craft::automation::args::{ControlOptions, EnvNames, FlagNames, OptionsError,
 use craft::automation::control::ControlChannel;
 use craft::automation::server::{Listening, ServerLimits, listen_with};
 use craft::behavior::placement::Defaults;
-use craft::dialogs::service::{FilePanels, FileService};
+use craft::dialogs::service::{ExtensionPolicy, FilePanels, FileService};
 use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Host, Wake};
 use craft::platform::clipboard::{Clipboard, ClipboardImage, SystemClipboard};
@@ -88,7 +88,9 @@ impl eframe::App for App {
 }
 
 fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exit: Option<Box<dyn FnOnce()>>) -> (Platform, FilePanels) {
+    // The app must see the typed path to retain its adjusted-name no-clobber policy.
     let (service, panels) = FileService::new(wake);
+    let panels = panels.extension_policy(ExtensionPolicy::AS_TYPED);
     let host = Host::builder(AppInfo {
         id: "deckcraft",
         name: deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
