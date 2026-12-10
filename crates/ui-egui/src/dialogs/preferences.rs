@@ -477,11 +477,13 @@ impl StackDialog for PreferencesDialog {
 
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
         let mut state = std::mem::take(&mut self.state);
-        let output = PreferencesWindow::new(Bind::bound(&mut state))
-            .embedded()
-            .layout(PreferencesLayout::Cards)
-            .mode(PreferencesMode::LiveCancel)
-            .show(ui, self);
+        // On macOS Preferences is a window of its own, as in Keynote and PowerPoint; elsewhere it stays a layer over
+        // the presentation.
+        let mut window = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Cards).mode(PreferencesMode::LiveCancel);
+        if !cfg!(target_os = "macos") {
+            window = window.embedded();
+        }
+        let output = window.show(ui, self);
         self.state = state;
         match output.closed {
             Some(Closed::Ok) => Some(DialogResult::Ok(self.ok_result())),
