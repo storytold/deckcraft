@@ -60,6 +60,21 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = crate::cmd::insert::media_bytes(p, "picture.change")?;
+    let replacement = if craft_metafile::is_metafile(&bytes)
+        && let Ok(pic) = craft_metafile::parse(&bytes)
+        && pic.has_size()
+        && pic.width > 0.0
+        && pic.height > 0.0
+    {
+        Some((f64::from(pic.width), f64::from(pic.height)))
+    } else {
+        image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| (w as f64, h as f64))
+    };
     let ct = crate::cmd::insert::content_type(&name, &bytes);
     let media = s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad("picture.change", NO_ID_SPACE)))?;
     edit_shapes(s, p, "picture.change", |sh| {
@@ -67,6 +82,14 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             fill.media = media;
             fill.crop = [0.0; 4];
             fill.artistic = None;
+        }
+        if let (Some((pw, ph)), Some(xfrm)) = (replacement, sh.xfrm.as_mut()) {
+            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && xfrm.w.is_finite() && xfrm.w > 0.0 {
+                let height = xfrm.w * ph / pw;
+                if height.is_finite() && height > 0.0 {
+                    xfrm.h = height;
+                }
+            }
         }
         Ok(())
     })

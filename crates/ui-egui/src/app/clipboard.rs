@@ -2,6 +2,7 @@ use super::keys::{color_image_png, paste_image_pixels};
 use super::{SlideApp, Value, json};
 use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
+use std::sync::Arc;
 
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
@@ -62,15 +63,38 @@ impl SlideApp {
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
+        let mut items = if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
             vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
         } else if !text.is_empty() {
             vec![ClipItem::Text(text.into())]
         } else {
-            return;
+            vec![]
         };
+        let mut image_added = false;
+        deckcraft_model::walk(&self.session.clipboard.shapes, &mut |shape, _| {
+            if image_added {
+                return;
+            }
+            let deckcraft_model::ShapeKind::Picture { fill } = &shape.kind else {
+                return;
+            };
+            let Some(media) = self.session.clipboard.media.iter().find(|media| media.id == fill.media) else {
+                return;
+            };
+            let Some(image) = deckcraft_render::decode_image(&media.data) else {
+                return;
+            };
+            items.push(ClipItem::Image(Arc::new(egui::ColorImage::from_rgba_unmultiplied(
+                [image.width() as usize, image.height() as usize],
+                image.as_raw(),
+            ))));
+            image_added = true;
+        });
+        if items.is_empty() {
+            return;
+        }
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
