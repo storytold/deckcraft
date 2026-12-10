@@ -484,7 +484,49 @@ fn rich_text_paste_fits_using_the_retained_embedded_font() {
 }
 
 #[test]
-fn pasting_shape_as_plain_text_does_not_import_its_font() {
+fn shape_and_rich_text_paste_match_padded_font_family_names() {
+    let mut source = Presentation::default();
+    let family = format!("  {}  ", FAMILY.to_ascii_lowercase());
+    let mut body = TextBody::from_text("AAA");
+    body.paragraphs[0].runs[0].props.font = Some(family.clone());
+    Arc::make_mut(&mut source.slides[0]).shapes = vec![Shape { id: ShapeId(100), text: Some(body), ..Default::default() }];
+    let bytes = font_bytes(700);
+    let media = source.add_media("padded.ttf", "font/ttf", bytes.clone()).unwrap();
+    source.embedded_fonts.push(EmbeddedFont { typeface: FAMILY.into(), regular: Some(media), ..Default::default() });
+
+    for (copy_text, edit_text) in [(false, false), (false, true), (true, true)] {
+        let mut s = Session::new();
+        s.add_document(DocState::new(source.clone(), None, "Source".into()));
+        if copy_text {
+            s.execute("text.edit", &json!({"id": 100})).unwrap();
+            s.execute("text.selectAll", &json!({})).unwrap();
+        } else {
+            s.execute("edit.select", &json!({"ids": [100]})).unwrap();
+        }
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        let mut destination = Presentation::default();
+        Arc::make_mut(&mut destination.slides[0]).shapes =
+            vec![Shape { id: ShapeId(200), text: Some(TextBody::from_text("")), ..Default::default() }];
+        s.add_document(DocState::new(destination, None, "Destination".into()));
+        if edit_text {
+            s.execute("text.edit", &json!({"id": 200})).unwrap();
+        }
+        let before = s.doc().unwrap().doc.clone();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let after = s.doc().unwrap().doc.clone();
+        assert_eq!(after.slides[0].shapes.len(), if copy_text { 1 } else { 2 });
+        let pasted = after.slides[0].shapes.last().unwrap().text.as_ref().unwrap();
+        assert_eq!(pasted.text(), "AAA");
+        assert_eq!(pasted.paragraphs[0].runs[0].props.font.as_deref(), Some(family.as_str()));
+        let font = after.embedded_fonts.iter().find(|font| font.typeface == FAMILY).expect("padded names must retain the matching embedded font");
+        assert_eq!(after.media(font.regular.unwrap()).unwrap().data.as_slice(), bytes.as_slice());
+        assert_one_paste_undo_redo(&mut s, &before, &after);
+    }
+}
+
+#[test]
+fn pasting_shape_to_notes_as_plain_text_does_not_import_its_font() {
     let mut s = Session::new();
     let source = open(&mut s, "source.pptx", &deck(Some(700)));
     s.execute("file.openBytes", &json!({"name": "unembedded.pptx", "data": deck(None)})).unwrap();
@@ -493,14 +535,15 @@ fn pasting_shape_as_plain_text_does_not_import_its_font() {
     s.execute("edit.select", &json!({"ids": [100]})).unwrap();
     s.execute("edit.copy", &json!({})).unwrap();
     s.set_active(destination);
-    s.execute("text.edit", &json!({"id": 100})).unwrap();
+    s.execute("slide.notes", &json!({"text": "AAA"})).unwrap();
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
     let before = s.doc().unwrap().doc.clone();
     s.execute("edit.paste", &json!({})).unwrap();
     assert!(s.doc().unwrap().doc.embedded_fonts.is_empty(), "plain text must not change the destination's existing family resolution");
     assert!(s.doc().unwrap().doc.font_aliases.is_empty());
     assert_eq!(s.doc().unwrap().doc.media.len(), before.media.len());
     let after = s.doc().unwrap().doc.clone();
-    assert_eq!(after.slides[0].shapes[0].text.as_ref().unwrap().text(), "AAAAAA");
+    assert_eq!(after.slides[0].notes.text(), "AAAAAA");
     assert_one_paste_undo_redo(&mut s, &before, &after);
 }
 
@@ -589,6 +632,44 @@ fn pasted_slides_retain_fonts_used_only_in_speaker_notes() {
         open(&mut s, &format!("notes.{format}"), &cmd::base64_encode(&saved));
         assert_notes_font(&s.doc().unwrap().doc);
     }
+}
+
+#[test]
+fn rich_text_paste_into_notes_retains_the_font_inherited_from_the_body_placeholder() {
+    use deckcraft_model::text::{LevelStyle, RunProps};
+    use deckcraft_model::{PhType, Placeholder};
+
+    let mut source = Presentation::default();
+    Arc::make_mut(&mut source.slides[0]).notes = TextBody::from_text("AAA");
+    let bytes = font_bytes(700);
+    let media = source.add_media("notes.ttf", "font/ttf", bytes.clone()).unwrap();
+    source.embedded_fonts.push(EmbeddedFont { typeface: FAMILY.into(), regular: Some(media), ..Default::default() });
+
+    let mut destination = Presentation::default();
+    let mut master = (*destination.masters[0]).clone();
+    let mut body = TextBody::default();
+    body.list_style.set(0, LevelStyle { run: RunProps { font: Some(FAMILY.into()), ..Default::default() }, ..Default::default() });
+    master.shapes =
+        vec![Shape { ph: Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }), text: Some(body), ..Default::default() }];
+    destination.notes_master = Some(Arc::new(master));
+
+    let mut s = Session::new();
+    s.add_document(DocState::new(source, None, "Source".into()));
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+
+    s.add_document(DocState::new(destination, None, "Destination".into()));
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let after = s.doc().unwrap().doc.clone();
+    let notes = &after.slides[0].notes;
+    assert_eq!(notes.text(), "AAA");
+    assert_eq!(notes.paragraphs[0].runs[0].props.font, None, "the pasted run inherits its face");
+    let font = after.embedded_fonts.iter().find(|font| font.typeface == FAMILY).expect("retain the embedded font used by the notes body placeholder");
+    assert_eq!(after.media(font.regular.unwrap()).unwrap().data.as_slice(), bytes.as_slice());
+    assert_one_paste_undo_redo(&mut s, &before, &after);
 }
 
 #[test]
