@@ -312,25 +312,38 @@ fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     if stem.contains([',', ';', ':', '!', '?']) {
         return false;
     }
-    let words: Vec<&str> = stem.split_whitespace().collect();
+    has_name_shape(stem)
+}
+
+/// Whether some text reads as a name rather than a sentence: three words or fewer, or a longer run
+/// with at least two name parts.
+fn has_name_shape(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
     if words.len() <= 3 {
         return !words.is_empty();
     }
     words.iter().filter(|word| is_name_part(word)).count() >= 2
 }
 
-/// Whether the stem starts like a path: a root (`/`, `\`, `~`), a drive letter, or one unspaced
-/// first segment followed by a separator. `"A red square, from photos/IMG_2041"` is a clause, not a
-/// path, while `C:\Users\Jane, Doe\...` and `photos/IMG 2041` are paths.
+/// Whether the stem starts like a path: a root (`/`, `\`, `~`) or a drive letter, or one unspaced
+/// first segment followed by more folders or by a last segment that reads as a name.
+/// `"A red square, from photos/IMG_2041"` is a clause, not a path, while `C:\Users\Jane, Doe\...`
+/// and `photos/IMG 2041` are paths. A slash inside a word of prose (`Before/after comparison of the
+/// new kitchen`, `24/7 support desk illustration`) does not make the rest of the sentence a path
+/// (#2644).
 fn is_path_shaped(stem: &str) -> bool {
     let Some(at) = stem.find(['/', '\\']) else {
         return false;
     };
     let head = &stem[..at];
-    head.is_empty()
-        || head == "~"
-        || (head.len() == 2 && head.as_bytes()[0].is_ascii_alphabetic() && head.as_bytes()[1] == b':')
-        || !head.contains(char::is_whitespace)
+    if head.is_empty() || head == "~" || (head.len() == 2 && head.as_bytes()[0].is_ascii_alphabetic() && head.as_bytes()[1] == b':') {
+        return true;
+    }
+    if head.contains(char::is_whitespace) {
+        return false;
+    }
+    let rest = &stem[at + 1..];
+    rest.contains(['/', '\\']) || has_name_shape(rest)
 }
 
 /// Whether a word names a file inside a longer description: a known extension follows its last
@@ -1357,6 +1370,8 @@ mod accessibility_contrast_tests {
             "Screen Shot 2024-11-30 at 09.41.12.png",
             r"C:\Users\Me\My Pictures\holiday.png",
             r"C:\Users\Jane, Doe\Pictures\holiday.png",
+            "photos/IMG 2041.png",
+            "photos/summer trip/the beach at noon.png",
         ] {
             assert!(is_file_name(name, None), "{name:?} is a file name");
         }
@@ -1367,6 +1382,8 @@ mod accessibility_contrast_tests {
         for text in [
             "A red square, from IMG_2041.png",
             "A red square, from photos/IMG_2041.png",
+            "Before/after comparison of the new kitchen.png",
+            "24/7 support desk illustration.png",
             "A red square from IMG_2041.png",
             "A Red Square From IMG_2041.png",
             "A comparison of IMG_2041.png and IMG_2042.png",
