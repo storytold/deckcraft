@@ -250,7 +250,7 @@ fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
         TextColor::Font => app.last_font_color.clone(),
         TextColor::Highlight => None,
     };
-    let scheme = app.color_scheme();
+    let scheme = app.slide_color_scheme();
     let color = last.as_ref().map_or(color, |c| crate::theme::to_color32(c.resolve(&scheme, None)));
     let param = last.as_ref().map_or_else(|| json!(format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())), cref_param);
     SplitButton::<()>::command(
