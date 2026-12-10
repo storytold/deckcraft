@@ -81,6 +81,9 @@ pub(crate) enum ShowCommands {
     /// End the show from a control or automation request.
     #[command(label = "End show")]
     End,
+    /// Swap the audience and presenter views between monitors.
+    #[command(label = "Flip screens")]
+    FlipScreens,
     /// Type the digit zero.
     #[command(label = "Type 0", default = "0")]
     Digit0,
@@ -232,6 +235,11 @@ pub(crate) fn run_command(
         }
         End => {
             keep = false;
+            None
+        }
+        FlipScreens => {
+            // Swap the audience monitor with the presenter monitor (assuming monitor 1 is presenter).
+            show.audience_monitor = if show.audience_monitor == 0 { 1 } else { 0 };
             None
         }
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,

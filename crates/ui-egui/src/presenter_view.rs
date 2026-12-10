@@ -88,17 +88,37 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
+            // Publish command states for accessibility.
             for (command, checked, title) in [
                 (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
                 (ShowCommands::White, model.blank == Some(Blank::White), "White"),
                 (ShowCommands::Grid, model.grid, "All slides"),
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
+                (ShowCommands::FlipScreens, false, "Flip screens"),
             ] {
                 let title = cx.env.resolve(&Word::plain(tl!(title)).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
+            
+            let aspect = slide_aspect(model.aspect);
+            
+            // Main content area: current slide (left) and next slide + notes (right)
+            if model.grid {
+                let slides = match &model.slides {
+                    GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
+                    GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
+                };
+                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect) {
+                    out.push(Command::Goto { slide });
+                }
+            } else {
+                pictures_and_notes(ui, model, aspect, out);
+            }
+            
+            // Bottom control bar with all controls
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                // Left side: timer display
                 Row::new().gap(Gap::Section).show(ui, |ui, cx| {
                     Text::new(crate::show::format_elapsed(model.elapsed))
                         .role(TypeRole::Heading)
@@ -111,31 +131,27 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                         .fill(&[("n", &model.slide.saturating_add(1).to_string()), ("N", &model.total.to_string())]);
                     Text::new(position).shade(Shade::Muted).show(ui);
                 });
+                
+                // Right side: all controls
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    // Navigation
                     Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
                     Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
+                    
+                    // Timer controls
+                    ToggleButton::command(ShowCommands::Timer).show(ui);
+                    Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
+                    
+                    // View controls
+                    ToggleButton::command(ShowCommands::Grid).show(ui);
+                    ToggleButton::command(ShowCommands::Zoom).show(ui);
+                    ToggleButton::command(ShowCommands::FlipScreens).show(ui);
+                    
+                    // End
                     Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
                 });
             });
-            Row::new().fill_width().wrap(true).gap(Gap::Item).show(ui, |ui, _| {
-                ToggleButton::command(ShowCommands::Timer).show(ui);
-                Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
-                for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
-                    ToggleButton::command(command).show(ui);
-                }
-            });
-            let aspect = slide_aspect(model.aspect);
-            if model.grid {
-                let slides = match &model.slides {
-                    GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
-                    GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
-                };
-                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect) {
-                    out.push(Command::Goto { slide });
-                }
-            } else {
-                pictures_and_notes(ui, model, aspect, out);
-            }
+            
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });
             }

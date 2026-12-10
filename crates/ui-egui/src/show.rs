@@ -43,6 +43,8 @@ pub struct Show {
     pub state: ShowState,
     pub reading: bool,
     pub presenter: bool,
+    /// Which monitor index shows the audience slides (0 = first monitor). Used for flip screens.
+    pub audience_monitor: usize,
     /// Preview from the Transitions/Animations tab: exits after the current slide.
     pub preview_only: bool,
     /// Play every step automatically (animation preview).
@@ -206,6 +208,7 @@ impl Show {
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
+            audience_monitor: 0,
             remote_images: Default::default(),
             hold: None,
             instance: 0,
