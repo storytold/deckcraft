@@ -62,7 +62,8 @@ fn the_format_pane_shows_and_takes_centimetres() {
     assert!((shown_number(&h, "Width") - 5.08).abs() < 1e-6);
     assert!(shown.iter().all(|s| !s.ends_with('"') && !s.ends_with('″') && !s.ends_with("in")), "{shown:?}");
     let before = selected_xfrm(h.state());
-    type_into(&mut h, "Width", "2.54");
+    let decimal = if width.contains(',') { "2,54" } else { "2.54" };
+    type_into(&mut h, "Width", decimal);
     let x = selected_xfrm(h.state());
     assert!((x.w - 72.0).abs() < 1e-6, "{x:?}");
     assert_eq!(x.h, before.h, "the height is untouched");
@@ -94,7 +95,9 @@ fn the_ribbon_size_boxes_show_and_take_centimetres() {
         assert!((shown_number(&h, name) - value).abs() < 1e-6);
     }
     let before = selected_xfrm(h.state());
-    type_into(&mut h, "Height", "1.27");
+    let height = h.get_by_role_and_label(Role::SpinButton, "Height").value().unwrap();
+    let decimal = if height.contains(',') { "1,27" } else { "1.27" };
+    type_into(&mut h, "Height", decimal);
     let x = selected_xfrm(h.state());
     assert!((x.h - 36.0).abs() < 1e-6, "{x:?}");
     assert_eq!(x.w, before.w);
