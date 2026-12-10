@@ -2747,7 +2747,7 @@ fn repeated_saves_under_disjoint_automation_roots_preserve_external_changes() {
     let output = dir.join("output");
     std::fs::create_dir_all(&input).unwrap();
     std::fs::create_dir_all(&output).unwrap();
-    let roots = crate::file_access::AutomationRoots::new(&[input], &[output.clone()]).unwrap().unwrap();
+    let roots = crate::file_access::AutomationRoots::new(&[input], std::slice::from_ref(&output)).unwrap().unwrap();
     let path = output.join("deck.deckcraft");
     let path_text = path.to_string_lossy().to_string();
     let mut s = session();
