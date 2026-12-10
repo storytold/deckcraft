@@ -999,10 +999,10 @@ fn held_delete_never_repeats_on_render_or_follows_focus() {
     assert_eq!(count, 2);
     h.run_steps(4);
     assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), count);
-    let before = craft::ui::runtime::focus::focused_stop(&h.ctx);
+    let before = craft::ui::runtime::focus::focused_rec(&h.ctx).map(|rec| (rec.stop.id, rec.stop.part));
     h.key_press(egui::Key::Tab);
     h.run_steps(2);
-    assert_ne!(craft::ui::runtime::focus::focused_stop(&h.ctx), before);
+    assert_ne!(craft::ui::runtime::focus::focused_rec(&h.ctx).map(|rec| (rec.stop.id, rec.stop.part)), before);
     h.event(key(true, true));
     h.run_steps(2);
     assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), count);
