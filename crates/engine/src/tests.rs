@@ -8636,3 +8636,27 @@ fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
         assert_eq!(a["ids"], json!(kids), "{cmd}: {a}");
     }
 }
+
+/// Preset sites sit on the outline, not on the box: a triangle's edge midpoints and an ellipse's
+/// diagonal points are inside its bounding rectangle. Judging the segment against the box alone
+/// counted those as crossing, so the default left the facing pair for a worse one even with
+/// nothing in the way; the outline test keeps it, as before the crossing check.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_inset_sites() {
+    let mut s = session();
+    let add = |s: &mut Session, preset: &str, r: [f64; 4]| {
+        s.execute("shape.insert", &json!({"preset": preset, "rect": r})).unwrap()["id"].as_u64().unwrap()
+    };
+    let tri = add(&mut s, "triangle", [0.0, 0.0, 100.0, 100.0]);
+    let rect = add(&mut s, "rect", [300.0, 25.0, 100.0, 50.0]);
+    let ell = add(&mut s, "ellipse", [0.0, 0.0, 100.0, 100.0]);
+    let ell2 = add(&mut s, "ellipse", [150.0, 150.0, 100.0, 100.0]);
+    let pick = |s: &mut Session, a: u64, b: u64| {
+        let r = s.execute("shape.connect", &json!({"from": a, "to": b})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, tri, rect), (5, 1), "the triangle's slanted right side faces the rect");
+    assert_eq!(pick(&mut s, rect, tri), (1, 5), "and back");
+    assert_eq!(pick(&mut s, ell, ell2), (5, 1), "the ellipse's right site faces the other ellipse");
+    assert_eq!(pick(&mut s, ell2, ell), (1, 5), "and back");
+}

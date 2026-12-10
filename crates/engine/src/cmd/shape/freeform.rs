@@ -52,37 +52,54 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         let best = cos.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         cos.iter().position(|x| *x >= best - 1e-9).unwrap_or(0)
     };
-    // Whether the segment p0–p1 passes through the interior of `b` (grazing an edge or a corner
-    // is not crossing). Sites sit on their own box's edge, so a segment that heads into its own
-    // box crosses it just as one entering the other box through a side does.
-    fn crosses_interior(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, b: deckcraft_geom::Rect) -> bool {
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for (p, d, min, max) in [(p0.x, p1.x - p0.x, b.x0, b.x1), (p0.y, p1.y - p0.y, b.y0, b.y1)] {
-            if d.abs() <= 1e-12 {
-                if !(p > min && p < max) {
-                    return false;
-                }
-            } else {
-                let (t1, t2) = ((min - p) / d, (max - p) / d);
-                lo = lo.max(t1.min(t2));
-                hi = hi.min(t1.max(t2));
+    // Whether the segment p0–p1 passes through the interior of a shape drawn by `path` (slide
+    // space). Its crossings with the flattened outline split the segment into pieces, and a piece
+    // whose middle is inside the shape means it ran through. Grazing an edge or a corner has no
+    // such piece. The outline, not the box: sites sit on it, and a preset's can be well inside its
+    // box (a triangle's slanted edge, an ellipse's diagonal point).
+    fn crosses_path(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, path: &deckcraft_geom::BezPath) -> bool {
+        use deckcraft_geom::KurboShape;
+        let d = p1 - p0;
+        let mut ts = vec![0.0f64, 1.0];
+        let (mut start, mut last) = (deckcraft_geom::Point::ZERO, deckcraft_geom::Point::ZERO);
+        let mut edge = |q0: deckcraft_geom::Point, q1: deckcraft_geom::Point| {
+            let e = q1 - q0;
+            let den = d.x * e.y - d.y * e.x;
+            if den.abs() <= 1e-12 {
+                return;
             }
-        }
-        hi - lo > 1e-9
+            let r = q0 - p0;
+            let t = (r.x * e.y - r.y * e.x) / den;
+            let u = (r.x * d.y - r.y * d.x) / den;
+            if t > 1e-9 && t < 1.0 - 1e-9 && (-1e-9..=1.0 + 1e-9).contains(&u) {
+                ts.push(t);
+            }
+        };
+        deckcraft_geom::preset_flatten(path, &mut |el| match el {
+            deckcraft_geom::PathEl::MoveTo(q) => {
+                start = q;
+                last = q;
+            }
+            deckcraft_geom::PathEl::LineTo(q) => {
+                edge(last, q);
+                last = q;
+            }
+            deckcraft_geom::PathEl::ClosePath => {
+                edge(last, start);
+                last = start;
+            }
+            _ => {}
+        });
+        ts.sort_by(f64::total_cmp);
+        ts.windows(2).any(|w| w[1] - w[0] > 1e-6 && path.winding(p0 + d * ((w[0] + w[1]) / 2.0)) != 0)
     }
-    // Each shape's box in slide space, as its sites are there.
-    let slide_box = |id| {
+    // Each shape's outline in slide space, where its sites are.
+    let slide_outline = |id| {
         crate::connect::locate(&st.doc, &st.selection, st.shapes(), id).map(|(sh, to_abs)| {
             let x = xfrm_of(&st.doc, &st.selection, sh);
-            let m = to_abs * x.affine();
-            let corners = [
-                deckcraft_geom::Point::new(0.0, 0.0),
-                deckcraft_geom::Point::new(x.w, 0.0),
-                deckcraft_geom::Point::new(x.w, x.h),
-                deckcraft_geom::Point::new(0.0, x.h),
-            ]
-            .map(|p| m * p);
-            deckcraft_geom::Rect::from_points(corners[0], corners[2])
+            let mut path = deckcraft_render::shape_geometry(sh, x.w, x.h).outline();
+            path.apply_affine(to_abs * x.affine());
+            path
         })
     };
     // With one site given, the other end is the site of the other shape closest to it, as before;
@@ -105,17 +122,17 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
             let (dx, dy) = (cb.x - ca.x, cb.y - ca.y);
             let (cos_a, cos_b) = (site_cos(&a, ca, dx, dy), site_cos(&b, cb, -dx, -dy));
             let pair = (facing(&cos_a), facing(&cos_b));
-            // The facing pair can still cross a box when one shape is much wider than the other
-            // (a header over a child near its right end): the header's right site faces the
-            // child's centre, but the segment enters the child through its top edge. When it
-            // crosses either box, take the best-aligned pair that crosses neither; when every
-            // pair crosses (concentric shapes), keep the facing pair.
-            match (slide_box(from), slide_box(to)) {
-                (Some(ba), Some(bb)) if crosses_interior(a[pair.0], b[pair.1], ba) || crosses_interior(a[pair.0], b[pair.1], bb) => {
+            // The facing pair can still run through a shape when one shape is much wider than
+            // the other (a header over a child near its right end): the header's right site
+            // faces the child's centre, but the segment enters the child through its top edge.
+            // When it crosses either outline, take the best-aligned pair that crosses neither;
+            // when every pair crosses (concentric shapes), keep the facing pair.
+            match (slide_outline(from), slide_outline(to)) {
+                (Some(pa), Some(pb)) if crosses_path(a[pair.0], b[pair.1], &pa) || crosses_path(a[pair.0], b[pair.1], &pb) => {
                     let mut best: Option<(usize, usize, f64, f64)> = None;
                     for (i, qa) in a.iter().enumerate() {
                         for (j, qb) in b.iter().enumerate() {
-                            if crosses_interior(*qa, *qb, ba) || crosses_interior(*qa, *qb, bb) {
+                            if crosses_path(*qa, *qb, &pa) || crosses_path(*qa, *qb, &pb) {
                                 continue;
                             }
                             let score = cos_a[i] + cos_b[j];
