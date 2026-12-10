@@ -861,7 +861,10 @@ fn slide_clipboard_crosses_apps_from_ribbon_and_shortcuts() {
                 assert!(html.contains("<!--deckcraft-slides:"), "slide payload, keyboard={keyboard}, cut={cut}");
                 assert_eq!(source.state().session.doc().unwrap().doc.slides.len(), before - usize::from(cut));
                 let mut destination = crate::test_harness::harness(Session::with_new(), Services::default());
-                ClipboardHandle::of(&destination.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(text.into())]).unwrap();
+                assert_eq!(
+                    ClipboardHandle::of(&destination.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(text.into())]).unwrap(),
+                    Written::Written
+                );
                 destination.run_steps(2);
                 destination.get_by_label("Paste").click();
                 destination.run_steps(2);
