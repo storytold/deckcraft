@@ -193,7 +193,7 @@ fn crosses_paths(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, paths: &[
             }
             let m = p0 + d * ((w[0] + w[1]) / 2.0);
             let inside = if *even_odd { path.winding(m) % 2 != 0 } else { path.winding(m) != 0 };
-            inside && edges.iter().all(|(q0, q1)| deckcraft_geom::dist_to_segment(m, *q0, *q1) > 1e-6)
+            inside && deckcraft_geom::dist_to_path(path, m) > 1e-6
         })
     })
 }
@@ -391,5 +391,27 @@ mod tests {
         let other = rect(0.0, 0.0, 100.0, 100.0, false);
         assert!(crosses_paths(p0, p1, &[(one.clone(), false)]), "each path alone is crossed");
         assert!(crosses_paths(p0, p1, &[(one, false), (other, false)]), "together too: neither path cancels the other");
+    }
+
+    /// A flattened chord can lie inside the original curve: the boundary is the curve, so a
+    /// segment running through its shallow bulge crosses, while the same segment along a
+    /// straight edge only grazes it.
+    #[test]
+    fn boundary_distance_follows_the_curve_not_its_chord() {
+        let mut curved = BezPath::new();
+        curved.move_to((0.0, 0.0));
+        curved.line_to((100.0, 0.0));
+        curved.quad_to((100.1, 50.0), (100.0, 100.0));
+        curved.line_to((0.0, 100.0));
+        curved.close_path();
+        let (p0, p1) = (Point::new(100.0, 50.0), Point::new(100.0, 100.0));
+        assert!(crosses_paths(p0, p1, &[(curved, false)]), "the segment runs inside the curve's bulge");
+        let mut straight = BezPath::new();
+        straight.move_to((0.0, 0.0));
+        straight.line_to((100.0, 0.0));
+        straight.line_to((100.0, 100.0));
+        straight.line_to((0.0, 100.0));
+        straight.close_path();
+        assert!(!crosses_paths(p0, p1, &[(straight, false)]), "the segment lies along the edge");
     }
 }
