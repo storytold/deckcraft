@@ -20,10 +20,11 @@ pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
 }
 
 /// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
-/// Hides controls when presenter view is active (controls move to the presenter window).
+/// Hides controls while the presenter window is open (controls move to that window).
 pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now: f64) {
-    // Hide all controls when presenter view is active - they're in the presenter window instead.
-    if show.presenter {
+    // Hide the audience controls while the presenter window is open - they're in that window instead.
+    // A show whose presenter window never opened (a blocked popup, a host without viewports) keeps its controls.
+    if show.presenter && show.presenter_viewport.is_some() {
         return;
     }
 

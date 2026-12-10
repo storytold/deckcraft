@@ -71,11 +71,12 @@ fn finite_secs(n: f64) -> f64 {
     if n.is_finite() && n >= 0.0 { n } else { 0.0 }
 }
 
-/// Elapsed presenter time, bounded to two hour digits.
+/// Elapsed presenter time as `MM:SS`, gaining an `H:` hour digit only once an hour has passed,
+/// bounded to two hour digits.
 pub(crate) fn format_elapsed(secs: f64) -> String {
     let s = finite_secs(secs) as u64;
     let s = s.min(99 * 3600 + 59 * 60 + 59);
-    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
 /// Shows one presenter pass and returns whether the audience show continues.
@@ -164,6 +165,9 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
             show.presenter_grid = false;
             show.presenter_viewport = None;
         }
+        if !closed && keep {
+            place_windows(ui.ctx(), show, viewport);
+        }
         show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { show.state.peek_next(doc) } else { None });
         keep
     };
@@ -172,6 +176,34 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = None;
     }
     keep
+}
+
+/// Puts the presenter window on a monitor of its own and the audience window on the audience monitor.
+///
+/// Wayland ignores programmatic window positions, so the one reliable way to choose a screen is borderless
+/// fullscreen on it: `ViewportCommand::SetMonitor`, which every platform's winit applies. The index counts
+/// the app's monitor list, which the desktop app snapshots in the order winit reports monitors, so the two
+/// lists agree. Placement runs once per audience choice; Flip Screens changes the choice and places again.
+fn place_windows(ctx: &egui::Context, show: &mut Show, presenter: Option<egui::ViewportId>) {
+    let Some(presenter) = presenter else { return };
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+    let monitors = host.monitors();
+    if monitors.len() < 2 {
+        return;
+    }
+    let audience = show.audience_monitor.min(monitors.len() - 1);
+    if show.placement_sent == Some(audience) {
+        return;
+    }
+    let own = if audience == 0 { 1 } else { 0 };
+    ctx.send_viewport_cmd_to(presenter, egui::ViewportCommand::SetMonitor(own));
+    // The audience window is fullscreen where it started; a flip sends it to the other monitor.
+    let root = egui::ViewportId::ROOT;
+    let placed = host.monitor_of(root).is_some_and(|monitor| monitor.key == monitors[audience].key);
+    if !placed {
+        ctx.send_viewport_cmd_to(root, egui::ViewportCommand::SetMonitor(audience));
+    }
+    show.placement_sent = Some(audience);
 }
 
 fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>) -> bool {

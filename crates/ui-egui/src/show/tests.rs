@@ -3,7 +3,7 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
-use super::presenter::PresenterTimer;
+use super::presenter::{PresenterTimer, format_elapsed};
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
@@ -1338,6 +1338,17 @@ fn presenter_timer_pauses_resets_and_notes_size_clamps() {
     assert!((t.elapsed(204.0) - 1.0).abs() < 1e-9);
     let bad = PresenterTimer::start(f64::NAN);
     assert_eq!(bad.elapsed(f64::INFINITY), 0.0);
+}
+
+#[test]
+fn presenter_time_shows_hours_only_once_they_matter() {
+    assert_eq!(format_elapsed(0.0), "00:00");
+    assert_eq!(format_elapsed(59.4), "00:59");
+    assert_eq!(format_elapsed(60.0), "01:00");
+    assert_eq!(format_elapsed(3599.9), "59:59");
+    assert_eq!(format_elapsed(3600.0), "1:00:00");
+    assert_eq!(format_elapsed(3661.0), "1:01:01");
+    assert_eq!(format_elapsed(f64::NAN), "00:00");
 }
 
 #[test]
