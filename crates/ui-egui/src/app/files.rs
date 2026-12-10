@@ -26,6 +26,8 @@ pub(crate) enum FileOperation {
         command: String,
         /// Parameters captured before the picker opens.
         params: Value,
+        /// Slides selected for a transition sound when the request started.
+        slides: Vec<deckcraft_model::SlideId>,
     },
     /// Offer slides from the supplied bytes without reading them again.
     Reuse {
@@ -413,7 +415,7 @@ impl SlideApp {
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
-            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args),
+            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
             _ => self.session.execute("slide.reuse", &args).map(|_| ()).map_err(|e| e.to_string()),
         };
         match result {
@@ -440,7 +442,9 @@ impl SlideApp {
         if captures_shapes(command) && params.get("ids").is_none() && params.get("id").is_none() {
             params["ids"] = json!(self.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default());
         }
-        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params });
+        let slides =
+            if command == "transition.sound" { self.session.active().map(|d| d.selection.slides.to_vec()).unwrap_or_default() } else { Vec::new() };
+        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides });
     }
 
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
@@ -618,7 +622,7 @@ impl SlideApp {
     }
 
     fn apply_external_file(&mut self, operation: FileOperation, target: FileTarget, name: &str, bytes: &[u8]) {
-        let (cmd, mut params, picture) = match operation {
+        let (cmd, mut params, picture, slides) = match operation {
             FileOperation::Apply(purpose) => {
                 let cmd = match command_for(purpose, name, bytes) {
                     Ok(cmd) => cmd,
@@ -632,9 +636,9 @@ impl SlideApp {
                 } else {
                     json!({})
                 };
-                (cmd.to_string(), params, false)
+                (cmd.to_string(), params, false, Vec::new())
             }
-            FileOperation::Command { purpose, command, params } => (command, params, purpose == "picture"),
+            FileOperation::Command { purpose, command, params, slides } => (command, params, purpose == "picture", slides),
             FileOperation::Reuse { keep } => {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
@@ -652,10 +656,10 @@ impl SlideApp {
         if picture {
             params["picture"] = params["data"].clone();
         }
-        let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
+        let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params)
+            self.execute_on_target(&target, name, &cmd, &params, &slides)
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -665,9 +669,16 @@ impl SlideApp {
         self.drain_requests();
     }
 
-    /// Run `cmd` on the document and slide captured for the request, then put the view back
-    /// if the user has since moved. A missing document or slide cancels the file.
-    fn execute_on_target(&mut self, target: &FileTarget, name: &str, cmd: &str, params: &Value) -> Result<(), String> {
+    /// Run on the captured place and slide selection, restoring the user's current view afterward.
+    /// A missing document or slide cancels the file.
+    fn execute_on_target(
+        &mut self,
+        target: &FileTarget,
+        name: &str,
+        cmd: &str,
+        params: &Value,
+        slides: &[deckcraft_model::SlideId],
+    ) -> Result<(), String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
             return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
@@ -677,6 +688,7 @@ impl SlideApp {
         };
         let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
+        let viewed = self.session.documents().get(idx).and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| s.id);
         self.session.set_active(idx);
         let located = match self.locate_place(place) {
             Ok(located) => located,
@@ -689,14 +701,18 @@ impl SlideApp {
             st.selection.target = located.target;
             if let Some(slide) = located.slide {
                 st.selection.slide = slide;
-                st.selection.slides.clear();
+                st.selection.slides = slides.iter().copied().filter(|id| st.doc.slide(*id).is_some()).collect();
             }
             st.selection.shapes.clear();
             st.selection.text = None;
             st.selection.cells = None;
         }
         let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
-        if let (Some(sel), Some(st)) = (saved, self.session.active_mut()) {
+        if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
+            // Restore A before reactivating B; insertion can have shifted A's viewed slide.
+            if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
+                sel.slide = i;
+            }
             st.selection = sel;
         }
         self.restore_file_view(view);
@@ -1069,26 +1085,35 @@ impl SlideApp {
                 transfer.snapshot.is_some() || matches!(format_for_path(name), "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf");
             let uid = transfer.batch.borrow().uid;
             let same_open_file = if protects_presentation {
-                let (open_path, resolved_path, fingerprint) = if transfer.snapshot.is_some() {
-                    let st = self.session.documents().iter().find(|d| d.uid == uid).ok_or("the presentation is closed")?;
-                    (st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)
+                let check = |open_path: Option<&str>, resolved_path: Option<&str>, fingerprint| {
+                    check_save_destination_with(open_path, resolved_path, fingerprint, &out.to_string_lossy(), |path, expected| {
+                        self.host
+                            .files()
+                            .read(Path::new(path))
+                            .map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
+                            .map_err(|e| e.to_string())
+                    })
+                    .map_err(|e| e.to_string())
+                };
+                let live = self.session.documents().iter().find(|d| d.uid == uid);
+                if transfer.snapshot.is_some() {
+                    let st = live.ok_or("the presentation is closed")?;
+                    check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?
                 } else {
                     let source = transfer.export_source.as_ref().ok_or("the export has no source baseline")?;
-                    (source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)
-                };
-                check_save_destination_with(open_path, resolved_path, fingerprint, &out.to_string_lossy(), |path, expected| {
-                    self.host
-                        .files()
-                        .read(Path::new(path))
-                        .map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
-                        .map_err(|e| e.to_string())
-                })
-                .map_err(|e| e.to_string())?
+                    // Save As can move the live document while the export picker is open.
+                    // Either identity can still name the destination; neither may be overwritten unchecked.
+                    check(source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)?;
+                    match live {
+                        Some(st) => check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?,
+                        None => false,
+                    }
+                }
             } else {
                 false
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
-            if transfer.snapshot.is_some() || (same_open_file && self.session.documents().iter().any(|d| d.uid == uid)) {
+            if transfer.snapshot.is_some() || same_open_file {
                 record_file_baseline(&mut self.session, uid, &out.to_string_lossy(), bytes).map_err(|e| e.to_string())?;
             }
         }

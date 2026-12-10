@@ -107,6 +107,48 @@ fn deferred_presentation_exports_finish_after_the_source_closes() {
     }
 }
 
+/// A picker queued at A protects both A and the live B after an intervening engine Save As.
+#[test]
+fn deferred_exports_check_captured_and_live_baselines_after_save_as() {
+    use craft::host::{Files, WriteIntent};
+    for (destination, external_edit) in [("source.pptx", false), ("source.pptx", true), ("moved.pptx", false), ("moved.pptx", true)] {
+        let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(std::path::Path::new("source.pptx"), original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path("source.pptx").unwrap();
+        app.export_as("pptx", json!({}));
+        let ticket = app.pending_files.last().unwrap().ticket;
+        // Mirror the state engine.execute(file.saveAs) establishes, without writing the test's
+        // virtual file to the process working directory.
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let live_bytes = deckcraft_engine::cmd::file::save_bytes(&app.session.active().unwrap().doc, "pptx").unwrap();
+        files.write(std::path::Path::new("moved.pptx"), &live_bytes, WriteIntent::SaveAs).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        deckcraft_engine::cmd::file::mark_saved(&mut app.session, Some("moved.pptx".into())).unwrap();
+        deckcraft_engine::cmd::file::record_file_baseline(&mut app.session, uid, "moved.pptx", &live_bytes).unwrap();
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        if external_edit {
+            files.write(std::path::Path::new(destination), b"external version", WriteIntent::Save).unwrap();
+        }
+        files.answer_to(ticket, Picked::Saved { path: destination.into(), file_type: None });
+        app.take_file_answers();
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("moved.pptx"));
+        if external_edit {
+            assert_eq!(files.file(std::path::Path::new(destination)).unwrap(), b"external version");
+            assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
+        } else if destination == "source.pptx" {
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline, "writing captured A must not store A's baseline against live B");
+            assert_eq!(files.file(std::path::Path::new("moved.pptx")).unwrap(), live_bytes);
+        } else {
+            let bytes = files.file(std::path::Path::new(destination)).unwrap();
+            assert_ne!(bytes, live_bytes, "the queued export contains A's earlier snapshot");
+            assert_eq!(app.session.active().unwrap().file_fingerprint, Some(deckcraft_engine::io::fingerprint(&bytes)));
+        }
+    }
+}
+
 /// Unlike an exported copy, Save As must not write a snapshot whose source was closed.
 #[test]
 fn a_closed_source_cannot_finish_a_snapshot_save() {
@@ -437,6 +479,42 @@ fn home_shows_the_start_screen_over_the_open_presentation() {
     harness.run_steps(2);
     assert!(!harness.state().backstage_open(), "a new presentation leaves Home");
     assert_eq!(harness.state().session.documents().len(), 2);
+}
+
+/// #2652: Ctrl+= is subscript while text is selected, but with the File view open it must not
+/// format the slide behind it.
+#[test]
+fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let baseline = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline
+    };
+    let before = baseline(&h);
+    h.state_mut().run("app.home", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().backstage_open());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    assert_eq!(baseline(&h), before, "Ctrl+= in the File view formats nothing behind it");
+
+    // The same chord subscripts the selected shape in the normal view.
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.set", &json!({"id": title.0, "text": "Hello"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [title.0]})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    let baseline =
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline;
+    assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
 }
 
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
