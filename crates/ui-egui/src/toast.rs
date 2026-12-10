@@ -1,10 +1,12 @@
 //! Brief notices over the window's bottom edge: shown once, gone a few seconds after the pointer and keyboard focus leave it, or when
 //! closed. Used to say a presentation's fonts aren't installed when it is first opened.
 
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Props as _, Show as _};
 use egui::{Align2, CornerRadius, Margin, Stroke, vec2};
 
 use crate::SlideApp;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::theme::{self, Tokens};
 
 /// How long a toast stays once the pointer and keyboard focus are off it, in milliseconds.
@@ -41,7 +43,7 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
         return;
     }
     if let Some(text) = missing_fonts_message(&d.missing_fonts) {
-        app.font_warning = Some(Toast { doc_uid: d.uid, text, at: crate::now_ms(), focus_copy: false });
+        app.font_warning = Some(Toast { doc_uid: d.uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: false });
     }
 }
 
@@ -50,7 +52,7 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
     let doc = app.session.active().ok_or("No presentation is open.")?;
     let text = missing_fonts_message(&deckcraft_engine::fonts::missing_fonts(&doc.doc));
     if let Some(text) = text {
-        app.font_warning = Some(Toast { doc_uid: doc.uid, text, at: crate::now_ms(), focus_copy: true });
+        app.font_warning = Some(Toast { doc_uid: doc.uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: true });
     } else {
         app.font_warning = None;
         app.set_status("No missing fonts in this presentation.");
@@ -61,7 +63,7 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
 /// Render and dismiss the active transient toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = app.font_warning.as_mut() else { return };
-    if app.session.active().map(|doc| doc.uid) != Some(toast.doc_uid) || crate::now_ms() - toast.at > SHOW_MS {
+    if app.session.active().map(|doc| doc.uid) != Some(toast.doc_uid) || craft::platform::clock::monotonic_ms() - toast.at > SHOW_MS {
         app.font_warning = None;
         return;
     }
@@ -91,35 +93,32 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
                     // consume their width or scroll them out of view on a small viewport.
                     ui.horizontal(|ui| {
                         // Copy button
-                        let (copy_r, copy_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
+                        let copy = IconButton::new(Icon::Copy.id())
+                            .label(crate::i18n::t_flat("Copy"))
+                            .tooltip(crate::i18n::t_flat("Copy warning to clipboard"))
+                            .show(ui);
+                        let copy_resp = &copy.response;
+                        let copy_r = copy_resp.rect;
                         if focus_copy {
                             copy_resp.request_focus();
-                        }
-                        copy_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy"));
-                        if copy_resp.hovered() {
-                            ui.painter().rect_filled(copy_r, CornerRadius::same(4), t.hover);
                         }
                         if copy_resp.has_focus() {
                             keep = true;
                             ui.painter().rect_stroke(copy_r, CornerRadius::same(4), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
                         }
-                        icons::paint(ui.painter(), copy_r.shrink(3.0), Icon::Copy, t.text_dim, false);
-                        if copy_resp.on_hover_text("Copy warning to clipboard").clicked() {
+                        if copy.clicked() {
                             ui.ctx().copy_text(text.to_owned());
                         }
                         ui.add_space(4.0);
                         // Close button
-                        let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(4), t.hover);
-                        }
+                        let close_button = IconButton::new(Icon::Close.id()).label(crate::i18n::t_flat("Close")).show(ui);
+                        let resp = &close_button.response;
+                        let r = resp.rect;
                         if resp.has_focus() {
                             keep = true;
                             ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
                         }
-                        icons::paint(ui.painter(), r.shrink(3.0), Icon::Close, t.text_dim, false);
-                        if resp.on_hover_text("Close").clicked() {
+                        if close_button.clicked() {
                             close = true;
                         }
                     });
@@ -130,7 +129,7 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         app.font_warning = None;
     } else {
         if keep && let Some(t) = app.font_warning.as_mut() {
-            t.at = crate::now_ms();
+            t.at = craft::platform::clock::monotonic_ms();
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
@@ -149,7 +148,7 @@ mod tests {
                 show(app, ui.ctx())
             });
         let doc_uid = h.state().session.active().unwrap().uid;
-        h.state_mut().font_warning = Some(Toast { doc_uid, text, at: crate::now_ms(), focus_copy: false });
+        h.state_mut().font_warning = Some(Toast { doc_uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: false });
         h.run_steps(3);
         h
     }
@@ -253,7 +252,7 @@ mod tests {
         h.state_mut().session.active_mut().unwrap().missing_fonts = fonts.clone();
         h.state_mut().font_warning = None;
         note_missing_fonts(h.state_mut());
-        h.state_mut().font_warning.as_mut().unwrap().at = crate::now_ms() - SHOW_MS - 1.0;
+        h.state_mut().font_warning.as_mut().unwrap().at = craft::platform::clock::monotonic_ms() - SHOW_MS - 1.0;
         h.run_steps(2);
         assert!(h.state().font_warning.is_none(), "the automatic warning must have expired");
         note_missing_fonts(h.state_mut());

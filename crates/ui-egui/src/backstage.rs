@@ -350,7 +350,7 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         match bs.page {
             Page::Home => home(app, ui, cx, &mut bs, &mut out),
             Page::New => new_page(app, ui, cx, &mut bs),
-            Page::Open => open_page(app, ui, cx, &mut bs),
+            Page::Open => open_page(app, ui, cx, &mut bs, &mut out),
             // PLAN: assumed info(app, ui, cx, bs) (shell-w8)
             Page::Info => info(app, ui, cx, &mut bs),
             // PLAN: assumed save_as(app, ui, cx, bs, out) (shell-w8)
