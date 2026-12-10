@@ -20,6 +20,152 @@ fn files_harness(session: Session, files: Arc<ScriptedFiles>) -> egui_kittest::H
     })
 }
 
+/// Native tickets must not bypass the baseline check or leave it at the bytes first opened.
+#[test]
+fn native_ticket_saves_refresh_the_baseline_and_refuse_external_changes() {
+    use craft::host::{Files, WriteIntent};
+    let path = std::path::Path::new("native-conflict.deckcraft");
+    let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(ScriptedFiles::new().with_file(path, original));
+    let mut h = files_harness(Session::new(), files.clone());
+    let app = h.state_mut();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    for _ in 0..2 {
+        app.session.execute("slide.new", &json!({})).unwrap();
+        assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Saved));
+        assert!(!app.session.active().unwrap().is_dirty(), "a successful save refreshes the baseline for the next save");
+    }
+    app.session.execute("slide.new", &json!({})).unwrap();
+    let baseline = app.session.active().unwrap().file_fingerprint;
+    files.write(path, b"external edit", WriteIntent::Save).unwrap();
+    let outcome = app.save_document(uid);
+    assert!(matches!(&outcome, crate::app::files::SaveOutcome::Failed(error) if error.contains("changed on disk")), "{outcome:?}");
+    assert_eq!(files.file(path).unwrap(), b"external edit");
+    assert!(app.session.active().unwrap().is_dirty());
+    assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
+}
+
+/// A deferred Save As checks its originating document even while another one is active.
+#[test]
+fn native_save_as_ticket_checks_the_original_document_before_replacing_its_file() {
+    use craft::host::{Files, WriteIntent};
+    let path = std::path::Path::new("deferred-conflict.deckcraft");
+    let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(ScriptedFiles::held().with_file(path, original));
+    let mut h = files_harness(Session::new(), files.clone());
+    let app = h.state_mut();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    app.session.execute("slide.new", &json!({})).unwrap();
+    app.save_as_dialog("deckcraft");
+    let ticket = app.pending_files.last().unwrap().ticket;
+    app.session.execute("file.new", &json!({})).unwrap();
+    let view = app.session.active().unwrap().uid;
+    files.write(path, b"external edit while choosing", WriteIntent::Save).unwrap();
+    files.answer_to(ticket, Picked::Saved { path: path.into(), file_type: None });
+    app.take_file_answers();
+    assert_eq!(files.file(path).unwrap(), b"external edit while choosing");
+    assert_eq!(app.session.active().unwrap().uid, view);
+    assert!(app.session.documents().iter().find(|d| d.uid == uid).unwrap().is_dirty());
+    assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+}
+
+/// An export owns serialized bytes and source identity, not the lifetime of its source document.
+#[test]
+fn deferred_presentation_exports_finish_after_the_source_closes() {
+    use craft::host::{Files, WriteIntent};
+    for (destination, external_edit) in [("copy.pptx", false), ("source.pptx", false), ("source.pptx", true)] {
+        let path = std::path::Path::new("source.pptx");
+        let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(path, original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path(path.to_str().unwrap()).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        app.export_as("pptx", json!({}));
+        let ticket = app.pending_files.last().unwrap().ticket;
+        app.session.execute("file.close", &json!({})).unwrap();
+        assert!(!app.session.documents().iter().any(|d| d.uid == uid));
+        if external_edit {
+            files.write(path, b"external version", WriteIntent::Save).unwrap();
+        }
+        app.session.execute("file.new", &json!({})).unwrap();
+        let other = app.session.active().unwrap().uid;
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        files.answer_to(ticket, Picked::Saved { path: destination.into(), file_type: None });
+        app.take_file_answers();
+        if external_edit {
+            assert_eq!(files.file(path).unwrap(), b"external version");
+            assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+        } else {
+            let bytes = files.file(std::path::Path::new(destination)).unwrap();
+            let reopened = deckcraft_engine::cmd::file::loaded_file(destination, &bytes).unwrap();
+            assert_eq!(reopened.doc.slides.len(), 1);
+        }
+        assert_eq!(app.session.active().unwrap().uid, other);
+        assert_eq!(app.session.active().unwrap().file_fingerprint, baseline, "an export must not update another document's baseline");
+    }
+}
+
+/// A picker queued at A protects both A and the live B after an intervening engine Save As.
+#[test]
+fn deferred_exports_check_captured_and_live_baselines_after_save_as() {
+    use craft::host::{Files, WriteIntent};
+    for (destination, external_edit) in [("source.pptx", false), ("source.pptx", true), ("moved.pptx", false), ("moved.pptx", true)] {
+        let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(std::path::Path::new("source.pptx"), original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path("source.pptx").unwrap();
+        app.export_as("pptx", json!({}));
+        let ticket = app.pending_files.last().unwrap().ticket;
+        // Mirror the state engine.execute(file.saveAs) establishes, without writing the test's
+        // virtual file to the process working directory.
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let live_bytes = deckcraft_engine::cmd::file::save_bytes(&app.session.active().unwrap().doc, "pptx").unwrap();
+        files.write(std::path::Path::new("moved.pptx"), &live_bytes, WriteIntent::SaveAs).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        deckcraft_engine::cmd::file::mark_saved(&mut app.session, Some("moved.pptx".into())).unwrap();
+        deckcraft_engine::cmd::file::record_file_baseline(&mut app.session, uid, "moved.pptx", &live_bytes).unwrap();
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        if external_edit {
+            files.write(std::path::Path::new(destination), b"external version", WriteIntent::Save).unwrap();
+        }
+        files.answer_to(ticket, Picked::Saved { path: destination.into(), file_type: None });
+        app.take_file_answers();
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("moved.pptx"));
+        if external_edit {
+            assert_eq!(files.file(std::path::Path::new(destination)).unwrap(), b"external version");
+            assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
+        } else if destination == "source.pptx" {
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline, "writing captured A must not store A's baseline against live B");
+            assert_eq!(files.file(std::path::Path::new("moved.pptx")).unwrap(), live_bytes);
+        } else {
+            let bytes = files.file(std::path::Path::new(destination)).unwrap();
+            assert_ne!(bytes, live_bytes, "the queued export contains A's earlier snapshot");
+            assert_eq!(app.session.active().unwrap().file_fingerprint, Some(deckcraft_engine::io::fingerprint(&bytes)));
+        }
+    }
+}
+
+/// Unlike an exported copy, Save As must not write a snapshot whose source was closed.
+#[test]
+fn a_closed_source_cannot_finish_a_snapshot_save() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = files_harness(Session::with_new(), files.clone());
+    let app = h.state_mut();
+    app.save_as_dialog("deckcraft");
+    let ticket = app.pending_files.last().unwrap().ticket;
+    app.session.execute("file.close", &json!({})).unwrap();
+    let destination = std::path::Path::new("closed.deckcraft");
+    files.answer_to(ticket, Picked::Saved { path: destination.into(), file_type: None });
+    app.take_file_answers();
+    assert!(files.file(destination).is_none());
+    assert!(app.status.as_ref().unwrap().0.contains("the presentation is closed"));
+}
+
 fn control_harness(
     session: Session,
 ) -> (egui_kittest::Harness<'static, SlideApp>, std::sync::mpsc::Sender<craft::automation::control::ControlRequest>) {
