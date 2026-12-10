@@ -7,16 +7,11 @@
 /// The bytes of the file at `path`, inside the automation read root when there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    crate::file_access::check_read(path)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{path}: not a regular file"));
-    }
-    const MAX_FILE_SIZE: u64 = 2 << 30; // 2 GiB
-    if meta.len() > MAX_FILE_SIZE {
-        return Err(format!("{path}: file size {} exceeds 2 GiB limit", meta.len()));
-    }
-    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+    read_file_with(
+        path,
+        |path| std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len())).map_err(|error| error.to_string()),
+        |path| std::fs::read(path).map_err(|error| error.to_string()),
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -37,7 +32,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// Commit a complete new file without replacing any existing directory entry, even if another
 /// save creates it while these bytes are being written.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_file_new(path: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write_file_new(path: &str, bytes: &[u8]) -> Result<(), String> {
     write_file_impl(path, bytes, true)
 }
 
@@ -104,7 +99,7 @@ pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn write_file_new(path: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write_file_new(path: &str, bytes: &[u8]) -> Result<(), String> {
     write_file(path, bytes)
 }
 
@@ -119,6 +114,29 @@ pub fn file_len(path: &str) -> Option<u64> {
 #[cfg(target_arch = "wasm32")]
 pub fn file_len(_path: &str) -> Option<u64> {
     None
+}
+
+/// Checks read access and regular-file metadata before reading through the callbacks.
+/// Rejects metadata or returned bytes over 2 GiB, retaining the path in errors.
+pub fn read_file_with<M, R>(path: &str, metadata: M, read: R) -> Result<Vec<u8>, String>
+where
+    M: FnOnce(&str) -> Result<(bool, u64), String>,
+    R: FnOnce(&str) -> Result<Vec<u8>, String>,
+{
+    crate::file_access::check_read(path)?;
+    let (regular, len) = metadata(path).map_err(|error| format!("{path}: {error}"))?;
+    if !regular {
+        return Err(format!("{path}: not a regular file"));
+    }
+    check_read_size(path, len)?;
+    let bytes = read(path).map_err(|error| format!("{path}: {error}"))?;
+    check_read_size(path, bytes.len() as u64)?;
+    Ok(bytes)
+}
+
+fn check_read_size(path: &str, len: u64) -> Result<(), String> {
+    const MAX_FILE_SIZE: u64 = 2 << 30;
+    if len > MAX_FILE_SIZE { Err(format!("{path}: file size {len} exceeds 2 GiB limit")) } else { Ok(()) }
 }
 
 #[cfg(test)]

@@ -44,6 +44,11 @@ without hard-link support refuse these adjusted saves safely. For numbered image
 fully typed name can replace numbered files without confirmation; use an empty directory for
 these exports. Engine path writes expose the same opt-in policy as `createNew: true`
 on `file.save`, `file.saveAs`, `file.saveTemplate` and `file.export`.
+
+The native shared picker returns names as typed so DeckCraft can retain the adjustment flag.
+The ticket completion normalizes the path before recording it or marking the snapshot saved,
+and extension-adjusted writes still use the engine's hard-link no-replace commit for every output.
+Browser-host saves retain their existing service-managed names and completion contract.
 On Unix, both create-only and replacement commits also attempt to sync the parent directory
 after committing the already-synced bytes. Directory syncing is best effort: a failure does not
 turn a successful commit into a reported save failure.
