@@ -5,7 +5,7 @@ use std::sync::Arc;
 use deckcraft_geom::Xfrm;
 use deckcraft_model::anim::{Animation, TextBuild};
 use deckcraft_model::chart::{Chart, ChartType, Series};
-use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, TextBody, defaults};
+use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, SlideId, TextBody, defaults};
 use deckcraft_pptx::XmlEl;
 
 fn chart_deck(count: usize) -> Presentation {
@@ -321,4 +321,60 @@ fn painter_does_not_reuse_chart_selectors_for_another_documents_matching_shape_i
     session.execute("window.next", &serde_json::json!({"index": original_index})).expect("return to source");
     session.execute("animation.painterApply", &serde_json::json!({"ids": [source.0]})).expect("paint original chart");
     assert_eq!(session.doc().expect("doc").doc.slides[0].animations, expected, "returning to the source chart retains its selectors");
+}
+
+#[test]
+fn painter_drops_chart_selectors_after_undo_reuses_the_source_shape_id() {
+    let mut p = deckcraft_pptx::import(&fixture(true, false)).expect("import");
+    let mut other = p.slides[0].as_ref().clone();
+    other.id = SlideId(p.alloc_id().expect("slide id"));
+    other.shapes[0].id = ShapeId(p.alloc_id().expect("chart id"));
+    let ShapeKind::Chart(chart) = &mut other.shapes[0].kind else { panic!("expected chart") };
+    chart.series.truncate(1);
+    other.animations.clear();
+    p.slides.push(Arc::new(other));
+
+    let mut session = deckcraft_engine::Session::new();
+    session.add_document(deckcraft_engine::DocState::new(p, None, "Painter history probe".into()));
+    let uid = session.doc().expect("doc").uid;
+    session.execute("slide.duplicate", &serde_json::json!({"index": 0})).expect("duplicate source slide");
+    let duplicate = session.doc().expect("doc").current_slide().expect("source duplicate");
+    let source = duplicate.shapes[0].id;
+    let expected = duplicate.animations.clone();
+    assert!(expected.iter().all(|a| a.chart_target.is_some() && a.chart_build.is_some()));
+    session.execute("animation.painter", &serde_json::json!({"id": source.0, "sticky": true})).expect("pick source chart");
+    session.execute("edit.undo", &serde_json::json!({})).expect("undo source duplication");
+    session.execute("slide.duplicate", &serde_json::json!({"index": 1})).expect("duplicate other slide");
+    let st = session.doc().expect("doc");
+    let duplicate = st.current_slide().expect("other duplicate");
+    assert_eq!(st.uid, uid);
+    assert_eq!(duplicate.shapes[0].id, source, "the other chart reuses the old numeric shape id");
+    assert!(duplicate.animations.is_empty());
+    session.execute("animation.painterApply", &serde_json::json!({"ids": [source.0]})).expect("paint other chart");
+    assert!(session.anim_painter.is_some(), "the sticky painter stays armed");
+    let actual = &session.doc().expect("doc").current_slide().expect("painted slide").animations;
+    assert_eq!(actual.len(), expected.len());
+    for (painted, mut original) in actual.iter().zip(expected) {
+        assert_eq!(painted.chart_target, None, "the new chart must not inherit stale series selectors");
+        assert_eq!(painted.chart_build, None, "the new chart must not inherit the stale build group");
+        original.chart_target = None;
+        original.chart_build = None;
+        assert_eq!(*painted, original, "the ordinary animation effect still transfers");
+    }
+}
+
+#[test]
+fn painter_keeps_chart_selectors_when_undo_and_redo_leave_the_source_in_place() {
+    let p = deckcraft_pptx::import(&fixture(true, false)).expect("import");
+    let source = p.slides[0].shapes[0].id;
+    let expected = p.slides[0].animations.clone();
+    let mut session = deckcraft_engine::Session::new();
+    session.add_document(deckcraft_engine::DocState::new(p, None, "Painter surviving source probe".into()));
+    session.execute("animation.painter", &serde_json::json!({"id": source.0})).expect("pick source chart");
+    session.execute("slide.duplicate", &serde_json::json!({"index": 0})).expect("duplicate source slide");
+    session.execute("edit.undo", &serde_json::json!({})).expect("undo duplication");
+    session.execute("edit.redo", &serde_json::json!({})).expect("redo duplication");
+    session.select(|_, sel| sel.slide = 0).expect("return to original slide");
+    session.execute("animation.painterApply", &serde_json::json!({"ids": [source.0]})).expect("paint source chart");
+    assert_eq!(session.doc().expect("doc").doc.slides[0].animations, expected);
 }

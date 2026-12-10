@@ -48,6 +48,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     let vertex_kind = s.tool.vertex_kind.clone();
+    let chart_source = s
+        .anim_painter
+        .as_ref()
+        .and_then(|(uid, animations, _)| animations.iter().find(|a| a.chart_target.is_some() || a.chart_build.is_some()).map(|a| (*uid, a.shape)));
     let st = s.doc_mut()?;
     let (from, to) = if redo { (&mut st.history.redo, &mut st.history.undo) } else { (&mut st.history.undo, &mut st.history.redo) };
     let Some(e) = from.pop() else { return ok() };
@@ -58,6 +62,15 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     // A later shape can get an undone copy's id: Duplicate starts over with the usual offset.
     st.last_duplicate = None;
     st.revision += 1;
+    let lost_chart_source = chart_source.is_some_and(|(uid, id)| st.uid == uid && st.doc.slides.iter().all(|slide| slide.shape(id).is_none()));
+    // A restored document can allocate a removed source's id again. Keep its ordinary
+    // effects available in the painter, but forget parts that belonged to that chart.
+    if lost_chart_source && let Some((_, animations, _)) = &mut s.anim_painter {
+        for animation in animations {
+            animation.chart_target = None;
+            animation.chart_build = None;
+        }
+    }
     // The point type Edit Points remembered with the restored document: handle drags follow it.
     s.tool.vertex_kind = e.vertex_kind;
     Ok(json!({"label": e.label}))
