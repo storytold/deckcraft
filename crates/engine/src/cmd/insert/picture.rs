@@ -92,11 +92,21 @@ fn audio_content_type(ct: &'static str) -> &'static str {
     }
 }
 
+/// Whether a metafile's parsed size is a frame in points. Only a placeable WMF's frame and an EMF
+/// frame with its device calibration are physical; any other metafile measures its drawing in
+/// logical or device units, which are not the picture's natural size.
+fn has_frame_in_points(bytes: &[u8]) -> bool {
+    matches!(
+        craft_metafile::unit_facts(bytes),
+        Some(craft_metafile::UnitFacts::WmfPlaceableFrame) | Some(craft_metafile::UnitFacts::Emf { has_frame: true, device: Some(_) })
+    )
+}
+
 /// Natural size of an image in points (96 dpi), fitted inside the slide.
 fn fitted(s: &Session, bytes: &[u8]) -> (f64, f64) {
     // A metafile's frame gives its size in points; the raster reader can't read EMF or WMF, so
     // without it every metafile would take the 4:3 fallback size below, whatever its frame.
-    let metafile = craft_metafile::is_metafile(bytes)
+    let metafile = has_frame_in_points(bytes)
         .then(|| craft_metafile::parse(bytes))
         .and_then(|parsed| parsed.ok())
         .filter(|pic| pic.has_size())
