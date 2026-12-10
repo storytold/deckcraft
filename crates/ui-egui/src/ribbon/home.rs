@@ -69,7 +69,12 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
         .arrangement(Arrangement::Stacked)
         .show(ui);
     if let Some(command) = output.chosen {
-        let _ = app.run(command, json!({}));
+        if matches!(command, "edit.paste" | "edit.pasteText") {
+            // Through the fired-command pipeline, which reads the system clipboard.
+            commands::fire(ui.ctx(), command, commands::FireSource::Menu);
+        } else {
+            let _ = app.run(command, json!({}));
+        }
     }
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
         let slides = app.has_slide_only_selection();
