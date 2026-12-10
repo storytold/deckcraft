@@ -86,7 +86,7 @@ impl SlideApp {
             let next = self.session.active().and_then(|st| {
                 let animations = &st.current_slide()?.animations;
                 let index = i.min(animations.len().checked_sub(1)?);
-                Some((st.uid, st.selection.slide, index, animations[index].shape))
+                Some((st.uid, st.selection.slide, index, animations.get(index)?.shape))
             });
             self.anim_pane.picked = None;
             if let Some((uid, slide, index, shape)) = next {

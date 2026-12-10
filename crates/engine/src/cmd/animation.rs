@@ -581,6 +581,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn setting_none_clears_only_target_effects_and_can_be_undone() -> crate::Result<()> {
+        for explicit_ids in [false, true] {
+            let mut s = Session::with_new();
+            let target = shape(&mut s);
+            let other = shape(&mut s);
+            s.execute("animation.add", &json!({"effect": "fade", "ids": [target]}))?;
+            s.execute("animation.add", &json!({"effect": "zoom", "ids": [other]}))?;
+            s.execute("animation.add", &json!({"effect": "fade", "ids": [target]}))?;
+            let before = s.execute("animation.get", &json!({}))?;
+            s.execute("edit.select", &json!({"ids": [if explicit_ids { other } else { target }]}))?;
+            let params = if explicit_ids { json!({"effect": "none", "ids": [target]}) } else { json!({"effect": "none"}) };
+            s.execute("animation.set", &params)?;
+            let after = s.execute("animation.get", &json!({}))?;
+            assert_eq!(after, json!([before[1].clone()]), "other shapes' effects keep their parameters and ordering");
+            let slide = s.active().unwrap().current_slide().unwrap();
+            assert!(slide.shapes.iter().any(|shape| shape.id.0 == target));
+            assert!(slide.shapes.iter().any(|shape| shape.id.0 == other));
+            s.execute("edit.undo", &json!({}))?;
+            assert_eq!(s.execute("animation.get", &json!({}))?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn add_and_timing_set_animation_easing_without_resetting_omitted_values() {
         let mut s = Session::with_new();
         let id = shape(&mut s);
