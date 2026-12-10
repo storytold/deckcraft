@@ -328,7 +328,7 @@ fn tree() -> Vec<(&'static str, Vec<Node>)> {
                 it("Set Proofing Language…", r#"app.dialog {"id":"language"}"#),
                 it("AutoCorrect Options…", r#"app.dialog {"id":"autocorrect"}"#),
                 sep(),
-                it("Check Accessibility", "review.accessibility"),
+                it("Check Accessibility", r#"app.dialog {"id":"accessibility"}"#),
                 sep(),
                 // The Mac layout moves it to the app menu as Settings… (⌘,).
                 it("Settings…", "app.preferences"),
@@ -367,6 +367,7 @@ const GATES: &[(&str, &str)] = &[
     ("customShow", "show.customShow"),
     ("setupShow", "show.setup"),
     ("language", "format.language"),
+    ("accessibility", "review.accessibility"),
     ("bullets", "format.bullets"),
     ("autocorrect", "text.autocorrect"),
     ("outline", "slide.fromOutline"),
