@@ -117,6 +117,28 @@ mod carries_pictures_tests {
     }
 }
 
+#[cfg(test)]
+mod svg_ext_scan_tests {
+    /// A part whose `<a:ext` candidates never close does not turn the scan into a rescan of the
+    /// rest of the part per candidate: the scan walks the part once, and the fixable svgBlip
+    /// before the fragments still gets its reference copied.
+    #[test]
+    fn unterminated_ext_candidates_do_not_rescan_the_part() {
+        let head = concat!(
+            "<a:blip><a:extLst><a:ext xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" ",
+            "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip r:embed=\"rId5\"/></a:ext></a:extLst></a:blip>",
+        );
+        let mut xml = String::from(head);
+        // Fragments whose start tags never close: no `>` after any of them, so a scan that
+        // restarts per candidate walks the tail again for each one.
+        for _ in 0..200_000 {
+            xml.push_str("<a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"");
+        }
+        let fixed = super::copy_svg_refs_onto_blips(&xml).expect("the fixable ext before the fragments keeps its fix");
+        assert!(fixed.contains("<a:blip r:embed=\"rId5\""), "the svgBlip's reference is copied onto the blip");
+    }
+}
+
 /// Fix SVG-only pictures in PPTX bytes: when `<a:blip>` has no `r:embed` but its
 /// `extLst/ext/svgBlip` has one, copy it onto the blip so `craft_drawingml::read::blip_fill`
 /// can parse it as a picture. Slides and the master, layout, notes-master and handout-master
@@ -135,8 +157,15 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
         // rather than failing the import: the shared importer reports it as lost, as it does for
         // any malformed part. Reading optionally keeps one damaged part from spending the whole
         // budget and starving the parts after it.
-        let Ok(Some(data)) = pkg.read_optional_limited(&canonical, craft_pptx::MAX_XML_PART as u64) else {
-            continue;
+        let data = match pkg.read_optional_limited(&canonical, craft_pptx::MAX_XML_PART as u64) {
+            Ok(Some(data)) => data,
+            // A part that is simply gone stays silent; one that failed to read is reported here,
+            // as the parts copied through below are.
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!("pptx: part {part} is unreadable and left out of the rewrite: {e}");
+                continue;
+            }
         };
         // A part without an svgBlip — or not valid UTF-8 — is kept as it is, so no part is
         // dropped when another one is rewritten.
@@ -181,11 +210,30 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
 fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
     /// The element inside an SVG picture's `<a:ext>` that references the SVG.
     const SVG_BLIP: &str = "<asvg:svgBlip";
+    /// The SVG picture extension's `uri` attribute.
+    const URI: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
 
+    // The positions of the extension's `uri` attribute, so each candidate's check searches these
+    // positions instead of rescanning its tag: a part may hold any number of `<a:ext` candidates,
+    // and a rescan per candidate is quadratic in them.
+    let uris: Vec<usize> = xml.match_indices(URI).map(|(at, _)| at).collect();
     // (insertion position, attribute text), one per SVG-only picture, in document order.
     let mut fixes: Vec<(usize, String)> = Vec::new();
+    // The first `>` at or after the previous candidate: the end of its start tag, which serves
+    // every later candidate starting at or before it, so no span is scanned twice.
+    let mut known_tag_end: Option<usize> = None;
     for (ext_start, _) in xml.match_indices("<a:ext") {
-        if !is_svg_ext(xml, ext_start) {
+        let tag_end = match known_tag_end {
+            Some(end) if end >= ext_start => end,
+            _ => {
+                // A start tag with no `>` leaves the rest of the part unterminated: no later
+                // candidate's tag can close either, so the scan stops here.
+                let Some(offset) = xml[ext_start..].find('>') else { break };
+                ext_start + offset
+            }
+        };
+        known_tag_end = Some(tag_end);
+        if !is_svg_ext(xml, ext_start, tag_end, &uris) {
             continue;
         }
         // The svgBlip inside this ext, before the ext closes.
@@ -228,15 +276,19 @@ fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
     Some(out)
 }
 
-/// Whether the `<a:ext>` start tag at `at` is an SVG picture's: the tag name ends there (so
-/// `<a:extLst>` does not match) and its `uri` attribute — which may sit behind a namespace
-/// declaration, as writers are free to order attributes — is the SVG extension's.
-fn is_svg_ext(xml: &str, at: usize) -> bool {
-    const URI: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+/// Whether the `<a:ext>` start tag at `at`, whose end the caller found at `tag_end`, is an SVG
+/// picture's: the tag name ends there (so `<a:extLst>` does not match) and its `uri` attribute —
+/// which may sit behind a namespace declaration, as writers are free to order attributes — is the
+/// SVG extension's. `uris` are the positions of that attribute in the part, in order.
+fn is_svg_ext(xml: &str, at: usize, tag_end: usize, uris: &[usize]) -> bool {
     if !matches!(xml.as_bytes().get(at + "<a:ext".len()), Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/') | Some(b'>')) {
         return false;
     }
-    xml[at..].find('>').is_some_and(|end| xml[at..=at + end].contains(URI))
+    // The attribute lies inside the tag when the first occurrence at or after the tag's start
+    // does not reach past its end; the pattern holds no `>`, so a start at or before the end
+    // cannot reach past it.
+    let first = uris.partition_point(|&uri| uri < at);
+    first < uris.len() && uris[first] <= tag_end
 }
 
 /// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name, id).
