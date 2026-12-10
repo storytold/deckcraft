@@ -163,6 +163,7 @@ impl SlideApp {
             anim_pane: Default::default(),
             fill_editor: Default::default(),
             comments_pane: Default::default(),
+            assistant: Default::default(),
             pane_menu: None,
             smartart_focus: None,
             slide_reveal: None,
@@ -400,6 +401,7 @@ impl SlideApp {
             updates_ui::tick(self, ctx);
             self.take_file_answers();
         }
+        crate::assistant::tick(self, ctx);
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
@@ -517,6 +519,8 @@ impl SlideApp {
         }
         self.drain_requests();
         dialogs::pump(self, &ctx);
+        crate::panels::assistant_modal::show(self, &ctx);
+        crate::panels::assistant::show_history_window(self, &ctx);
         self.sync_settings();
         let now = web_time::Instant::now();
         let saved = self.store.tick(now);

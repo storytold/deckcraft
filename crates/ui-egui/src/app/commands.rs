@@ -193,6 +193,9 @@ impl SlideApp {
                 let pane = p.get("pane").and_then(Value::as_str).map(String::from);
                 self.ui.pane =
                     if pane.is_some() && pane == self.ui.pane && p.get("toggle").and_then(Value::as_bool).unwrap_or(false) { None } else { pane };
+                if self.ui.pane.as_deref() == Some("assistant") && self.ui.pane_width < 360.0 {
+                    self.ui.pane_width = 360.0;
+                }
                 if let Some(tab) = p.get("tab").and_then(Value::as_str) {
                     self.ui.format_tab = tab.to_string();
                 }
@@ -293,6 +296,18 @@ impl SlideApp {
                     self.palette_state = Default::default();
                 }
                 self.palette_open = true;
+            }
+            "app.aiAssistant" => {
+                if self.session.active().is_none() {
+                    let _ = self.session.execute("file.new", &json!({}));
+                    self.close_backstage();
+                    self.ui.pane = Some("assistant".into());
+                } else {
+                    let _ = self.run_ui("view.pane", &json!({"pane": "assistant", "toggle": true}));
+                }
+                if self.ui.pane.as_deref() == Some("assistant") && self.ui.pane_width < 360.0 {
+                    self.ui.pane_width = 360.0;
+                }
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
             "app.language" => {
