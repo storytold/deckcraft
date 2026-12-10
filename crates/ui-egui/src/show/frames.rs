@@ -363,7 +363,7 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], stamps: vec![], gif: 0 }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -423,6 +423,7 @@ pub(crate) fn prepare(
         doc: Arc::as_ptr(doc) as usize,
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
+        stamps: stamps.iter().map(|stamp| (stamp.trigger, stamp.step, stamp.at)).collect(),
         gif: crate::media::gif_key(gifs),
     };
     let back_key = BackKey { slide, size, doc: key.doc };
@@ -526,9 +527,9 @@ fn prepare_transition(
         // captured picture (a preview, or the show's first frames) the departing slide leaves fully
         // built.
         let tl_a = ShowState::timeline(doc, from);
-        let (step_a, plays_a) = match &tr.old {
-            Some(FrameKey::Frame(k)) => (k.step, k.shown_plays()),
-            _ => (tl_a.steps(), vec![]),
+        let (step_a, plays_a, stamps_a) = match &tr.old {
+            Some(FrameKey::Frame(k)) => (k.step, k.shown_plays(), k.shown_stamps()),
+            _ => (tl_a.steps(), vec![], vec![]),
         };
         let step_b = frame.key.step;
         // The map's keys are the frame's ids: the fresh ids morph_frame gives its own shapes, and
@@ -546,7 +547,9 @@ fn prepare_transition(
             morph.sources.iter().filter_map(|s| s.merged.map(|partner| (s.id, partner))).collect();
         let slide_state = |id: ShapeId| -> Option<ShapeState> {
             let (orig, old) = source.get(&id)?;
-            Some(if *old { state_for(&tl_a, *orig, step_a, 0.0, &plays_a, &[]) } else { state_for(tl, *orig, step_b, 0.0, &[], &[]) })
+            // The departing side leaves in the state the clicks left it in: the stamps order the
+            // triggered effects as they were started, not as the Animation Pane lists them.
+            Some(if *old { state_for(&tl_a, *orig, step_a, 0.0, &plays_a, &stamps_a) } else { state_for(tl, *orig, step_b, 0.0, &[], &[]) })
         };
         let state = |id: ShapeId| {
             let Some(mut st) = slide_state(id) else {
@@ -556,7 +559,7 @@ fn prepare_transition(
             // frame: cross-fade the two slides' displayed opacities, so a shape one slide hides
             // does not flash while the other shows it — it fades in, or fades out, with the morph.
             if let Some(partner) = merged.get(&id) {
-                let shown = state_for(&tl_a, *partner, step_a, 0.0, &plays_a, &[]);
+                let shown = state_for(&tl_a, *partner, step_a, 0.0, &plays_a, &stamps_a);
                 let dep = if shown.visible && shown.opacity > 0.0 { shown.opacity } else { 0.0 };
                 let arr = if st.visible && st.opacity > 0.0 { st.opacity } else { 0.0 };
                 st.opacity = morph.opacity_of(id) * (dep * (1.0 - morph.mix) + arr * morph.mix);
@@ -659,11 +662,11 @@ fn prepare_transition(
             if store.state(ctx, &key, key.revision()).shown().is_none() {
                 // The captured picture is gone: redraw the departing slide in the state it was
                 // shown in, from the captured key.
-                let (step, hidden, plays) = match &key {
-                    FrameKey::Frame(k) => (k.step, k.hidden.clone(), k.shown_plays()),
-                    _ => (timeline.steps(), hidden_on_entry(doc, from), vec![]),
+                let (step, hidden, plays, stamps) = match &key {
+                    FrameKey::Frame(k) => (k.step, k.hidden.clone(), k.shown_plays(), k.shown_stamps()),
+                    _ => (timeline.steps(), hidden_on_entry(doc, from), vec![], vec![]),
                 };
-                let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &plays, &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &plays, &stamps, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -1467,6 +1470,240 @@ mod tests {
         let dropped = part(true);
         assert_ne!(shown.pixels, dropped.pixels, "fixture: the exit shape must draw when shown");
         assert_eq!(content.pixels, shown.pixels, "the arriving part texture must keep a click exit the show has not reached yet");
+        Ok(())
+    }
+
+    /// The part texture keeps a paragraph build hidden: a text box whose paragraphs each wait for
+    /// a click draws none of them in the transition's picture, instead of the whole text flashing
+    /// while the slide leaves.
+    #[test]
+    fn slide_part_textures_keep_a_paragraph_build_hidden() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimStart, Animation, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let text = ShapeId(6);
+        session.edit(|doc, _| {
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes = vec![Shape {
+                id: text,
+                xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                kind: ShapeKind::Shape,
+                text: Some(TextBody::from_text("Alpha\nBeta")),
+                ..Default::default()
+            }];
+            // Both paragraphs wait for their clicks: at the entry state the slide shows neither.
+            slide.animations = vec![
+                Animation { shape: text, paragraph: Some(0), start: AnimStart::OnClick, ..Default::default() },
+                Animation { shape: text, paragraph: Some(1), start: AnimStart::OnClick, ..Default::default() },
+            ];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "reveal", "index": 1, "duration": 500}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let size = (480, 270);
+        let old = entry_key(&doc, 0, size);
+        let new = entry_key(&doc, 1, size);
+        let parts = part_textures(&doc, Some(0), 1, size, Some(&old), &new);
+        let content = parts[1].as_ref().ok_or("no departing content texture")?;
+        let tl = ShowState::timeline(&doc, 0);
+        let scale = size.0 as f64 / doc.slide_size.width.max(1.0);
+        let part = |state: &dyn Fn(ShapeId) -> ShapeState| {
+            crate::textures::to_color_image(
+                &deckcraft_render::render_slide_part(
+                    &doc,
+                    0,
+                    deckcraft_render::SlidePart::Content,
+                    &RenderOpts { scale, size: Some(size), state: Some(state), threads: render_threads(), ..Default::default() },
+                ),
+                false,
+            )
+        };
+        // The reduced visibility flag draws every paragraph (none recorded); the slide's own state
+        // hides both until their clicks.
+        let flagged = part(&|_| ShapeState::default());
+        let built = part(&|id| state_for(&tl, id, 0, 0.0, &[], &[]));
+        assert_ne!(flagged.pixels, built.pixels, "fixture: the paragraphs must draw when shown");
+        assert_eq!(content.pixels, built.pixels, "the part texture must keep a paragraph build hidden until its click");
+        Ok(())
+    }
+
+    /// Same-slide navigation arrives in the state the show restores the slide to, not the earlier
+    /// captured one: typing the current slide number while a step plays completes it, and the
+    /// transition's arriving side must show it even though the departing side leaves with the
+    /// captured frame.
+    #[test]
+    fn slide_part_textures_same_slide_navigation_arrives_in_its_new_state() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimStart, Animation, ColorRef, Fill, Line, Rgba, Shape, ShapeKind};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let rect = ShapeId(10);
+        session.edit(|doc, _| {
+            let slide = Arc::make_mut(&mut doc.slides[1]);
+            slide.shapes = vec![Shape {
+                id: rect,
+                xfrm: Some(Xfrm::new(60.0, 60.0, 90.0, 70.0)),
+                kind: ShapeKind::Shape,
+                fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0xE0, 0x20, 0x20)))),
+                line: Some(Line::none()),
+                ..Default::default()
+            }];
+            slide.animations = vec![Animation { shape: rect, start: AnimStart::OnClick, ..Default::default() }];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "reveal", "index": 1, "duration": 500}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let size = (480, 270);
+        // The show leaves and re-enters slide 1: the captured frame is the entry state, the
+        // restored one has the click played. Both endpoints are slide 1.
+        let old = entry_key(&doc, 1, size);
+        let mut new = entry_key(&doc, 1, size);
+        new.step = ShowState::timeline(&doc, 1).steps();
+        let parts = part_textures(&doc, Some(1), 1, size, Some(&old), &new);
+        let tl = ShowState::timeline(&doc, 1);
+        let scale = size.0 as f64 / doc.slide_size.width.max(1.0);
+        let part = |step: usize| {
+            let state = |id: ShapeId| state_for(&tl, id, step, 0.0, &[], &[]);
+            crate::textures::to_color_image(
+                &deckcraft_render::render_slide_part(
+                    &doc,
+                    1,
+                    deckcraft_render::SlidePart::Content,
+                    &RenderOpts { scale, size: Some(size), state: Some(&state), threads: render_threads(), ..Default::default() },
+                ),
+                false,
+            )
+        };
+        let left = part(0);
+        let arrived = part(new.step);
+        assert_ne!(left.pixels, arrived.pixels, "fixture: the entrance shape must draw once played");
+        let departing = parts[1].as_ref().ok_or("no departing content texture")?;
+        let arriving = parts[3].as_ref().ok_or("no arriving content texture")?;
+        assert_eq!(departing.pixels, left.pixels, "the departing side must leave in the captured state");
+        assert_eq!(arriving.pixels, arrived.pixels, "same-slide navigation must arrive in the state the show restores");
+        Ok(())
+    }
+
+    /// A morph carries the departing slide off in the order its triggers were clicked in, not the
+    /// Animation Pane's: an exit clicked before an entrance of the same paragraph leaves the
+    /// paragraph shown, and the morph must keep it shown instead of dropping it because the pane
+    /// lists the entrance first.
+    #[test]
+    fn morph_departing_slide_keeps_the_order_its_triggers_were_clicked_in() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimClass, AnimStart, Animation, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let text = ShapeId(6);
+        let hide = ShapeId(30);
+        let reveal = ShapeId(31);
+        session.edit(|doc, _| {
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes = vec![
+                Shape {
+                    id: text,
+                    xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                    kind: ShapeKind::Shape,
+                    text: Some(TextBody::from_text("Alpha")),
+                    ..Default::default()
+                },
+                Shape { id: hide, xfrm: Some(Xfrm::new(60.0, 220.0, 90.0, 70.0)), ..Default::default() },
+                Shape { id: reveal, xfrm: Some(Xfrm::new(180.0, 220.0, 90.0, 70.0)), ..Default::default() },
+            ];
+            // The pane lists the entrance before the exit, while the clicks below run the other way.
+            slide.animations = vec![
+                Animation {
+                    shape: text,
+                    paragraph: Some(0),
+                    class: AnimClass::Entrance,
+                    trigger: Some(reveal),
+                    start: AnimStart::OnClick,
+                    ..Default::default()
+                },
+                Animation {
+                    shape: text,
+                    paragraph: Some(0),
+                    class: AnimClass::Exit,
+                    trigger: Some(hide),
+                    start: AnimStart::OnClick,
+                    ..Default::default()
+                },
+            ];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 800}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        // Click the exit trigger to its end, then the entrance trigger to its end (each takes a
+        // click to start and one to complete): the clicks leave the paragraph shown, the pane's
+        // order would leave it hidden.
+        let tl = ShowState::timeline(&doc, 0);
+        let hit = |id: ShapeId| [deckcraft_anim::HitShape { id, parent: None, is_group: false, link: None, under_pointer: true }];
+        for _ in 0..2 {
+            assert!(matches!(show.state.click(&doc, &tl, &hit(hide), &|_| true, 0.0, None), deckcraft_anim::Click::Animated));
+        }
+        for _ in 0..2 {
+            assert!(matches!(show.state.click(&doc, &tl, &hit(reveal), &|_| true, 0.0, None), deckcraft_anim::Click::Animated));
+        }
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        let go = show.state.goto(&doc, 1);
+        assert!(show.apply(go, &doc, 0.05));
+        for now in [0.05, 0.1, 0.3] {
+            let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
+        }
+        let p = show.trans.as_mut().map_or(f64::NAN, |tr| tr.progress(0.3));
+        assert!(p > 0.0 && p < 1.0, "fixture: the transition must be mid-flight, got {p}");
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let morph = prepared.morph.clone().ok_or("the morph transition prepared no morph frame")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, &morph, morph.revision()).ok_or("morph pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let m = deckcraft_anim::morph_frame(&doc, &doc.slides[0], &doc.slides[1], p, &|_| false);
+        // The frame's id of the departing text shape.
+        let text_id =
+            m.sources.iter().find(|s| s.old && s.original == text).map(|s| s.id).ok_or("fixture: the morph must carry the departing text")?;
+        let render = |para_shown: bool| {
+            let state = |id: ShapeId| {
+                let mut st = ShapeState { opacity: m.opacity_of(id), ..Default::default() };
+                if id == text_id {
+                    st.paras = vec![(0, deckcraft_render::ParaState { visible: para_shown, ..Default::default() })];
+                }
+                st
+            };
+            crate::textures::to_color_image(
+                &deckcraft_render::render_blend(
+                    &doc,
+                    (0, 1),
+                    m.mix,
+                    &m.shapes,
+                    &[],
+                    &[],
+                    &RenderOpts {
+                        scale: size.0 as f64 / doc.slide_size.width.max(1.0),
+                        size: Some(size),
+                        state: Some(&state),
+                        threads: render_threads(),
+                        ..Default::default()
+                    },
+                ),
+                false,
+            )
+        };
+        let shown = render(true);
+        let dropped = render(false);
+        assert_ne!(shown.pixels, dropped.pixels, "fixture: the paragraph must draw when shown");
+        assert_eq!(source.image.pixels, shown.pixels, "the morph must leave the paragraph as the clicks left it, not as the pane orders it");
         Ok(())
     }
 }

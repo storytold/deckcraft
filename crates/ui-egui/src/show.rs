@@ -118,6 +118,10 @@ struct Key {
     hidden: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
+    /// When the steps of the triggered sequences were started, in click order (trigger, step, at).
+    /// Effects of different triggers apply in this order, so a reconstruction matches what the
+    /// slide showed rather than the Animation Pane's order.
+    stamps: Vec<(ShapeId, usize, u64)>,
     /// The frames animated GIFs show.
     gif: u64,
 }
@@ -128,6 +132,11 @@ impl Key {
     /// not started, as the key cannot say how far into it the slide had got.
     fn shown_plays(&self) -> Vec<TriggerPlay> {
         self.plays.iter().map(|&(trigger, step)| TriggerPlay { trigger, step, t: 0.0 }).collect()
+    }
+
+    /// The trigger stamps this key recorded, in the click order they were started in.
+    fn shown_stamps(&self) -> Vec<StepStamp> {
+        self.stamps.iter().map(|&(trigger, step, at)| StepStamp { trigger, step, at }).collect()
     }
 }
 

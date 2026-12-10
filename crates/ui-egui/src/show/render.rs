@@ -204,8 +204,10 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
 /// Renders the backgrounds and contents of a transition's two slides once. The departing slide
 /// leaves in the state its captured frame describes — fully built when no picture was captured for
 /// it — and the arriving slide shows the state `new` describes, so a click exit the arriving slide
-/// has not reached yet still draws. Media a slide hides stays hidden, nested groups included, and
-/// whatever the timeline leaves invisible in that state joins it.
+/// has not reached yet still draws. The two endpoints are selected by side, not by slide index:
+/// same-slide navigation leaves with the captured state and arrives with the new one. Media a
+/// slide hides stays hidden, nested groups included, and whatever the timeline leaves invisible
+/// in that state joins it.
 pub(super) fn part_textures(
     doc: &Presentation,
     from: Option<usize>,
@@ -216,39 +218,50 @@ pub(super) fn part_textures(
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    let tex = |i: usize, part: SlidePart| {
-        let tl = ShowState::timeline(doc, i);
-        let (step, plays, mut hidden) = if Some(i) == from {
+    // The endpoint a side renders in: (step, trigger plays, trigger stamps, media hidden).
+    let endpoint = |departing: bool, i: usize| -> (usize, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>) {
+        if departing {
             match old {
-                Some(k) => (k.step, k.shown_plays(), k.hidden.clone()),
-                None => (tl.steps(), vec![], hidden_on_entry(doc, i)),
+                Some(k) => (k.step, k.shown_plays(), k.shown_stamps(), k.hidden.clone()),
+                None => (ShowState::timeline(doc, i).steps(), vec![], vec![], hidden_on_entry(doc, i)),
             }
         } else {
-            (new.step, new.shown_plays(), new.hidden.clone())
-        };
+            (new.step, new.shown_plays(), new.shown_stamps(), new.hidden.clone())
+        }
+    };
+    let tex = |i: usize, part: SlidePart, (step, plays, stamps, mut hidden): (usize, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>)| {
+        let tl = ShowState::timeline(doc, i);
         let mut ids = Vec::new();
         if let Some(s) = doc.slides.get(i) {
             deckcraft_model::walk(&s.shapes, &mut |sh, _| ids.push(sh.id));
         }
+        // Retain each shape's full animation state: the part renderer draws paragraphs and
+        // emphasis end states by it, so a slide the timeline hides paragraph by paragraph must
+        // not show all of it here.
+        let mut states = std::collections::HashMap::new();
         for id in ids {
             if hidden.contains(&id) {
                 continue;
             }
-            let state = state_for(&tl, id, step, 0.0, &plays, &[]);
+            let state = state_for(&tl, id, step, 0.0, &plays, &stamps);
             if !state.visible || state.opacity <= 0.0 {
                 hidden.push(id);
+            } else {
+                states.insert(id, state);
             }
         }
-        let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+        let state = move |id: ShapeId| {
+            states.get(&id).cloned().unwrap_or_else(|| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() })
+        };
         let opts =
             RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), state: Some(&state), threads, ..Default::default() };
         let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
         crate::textures::to_color_image(&img, false)
     };
     [
-        from.map(|i| tex(i, SlidePart::Backdrop)),
-        from.map(|i| tex(i, SlidePart::Content)),
-        Some(tex(to, SlidePart::Backdrop)),
-        Some(tex(to, SlidePart::Content)),
+        from.map(|i| tex(i, SlidePart::Backdrop, endpoint(true, i))),
+        from.map(|i| tex(i, SlidePart::Content, endpoint(true, i))),
+        Some(tex(to, SlidePart::Backdrop, endpoint(false, to))),
+        Some(tex(to, SlidePart::Content, endpoint(false, to))),
     ]
 }
