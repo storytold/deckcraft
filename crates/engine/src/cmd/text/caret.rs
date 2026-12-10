@@ -416,8 +416,17 @@ fn match_outline_moves(
         .collect();
     let senders: std::collections::HashSet<_> = moves.iter().map(|&(_, _, from, _)| from).collect();
     let receivers: std::collections::HashSet<_> = moves.iter().map(|&(_, _, _, to)| to).collect();
+    let mut unmatched = std::collections::HashMap::<&str, [usize; 2]>::new();
+    for &i in all[0].iter().filter(|&&i| !used[i]) {
+        unmatched.entry(&texts[0][i]).or_default()[0] += 1;
+    }
+    for &i in all[1].iter().filter(|&&i| originals[i].is_none()) {
+        unmatched.entry(&texts[1][i]).or_default()[1] += 1;
+    }
     for (source, target, from, to) in moves {
-        if senders.contains(&to) && receivers.contains(&from) {
+        let text = texts[0][source].as_str();
+        let unique = !text.trim().is_empty() && unmatched.get(text) == Some(&[1, 1]);
+        if unique || (senders.contains(&to) && receivers.contains(&from)) {
             originals[target] = Some(source);
             used[source] = true;
         }
@@ -882,6 +891,16 @@ mod outline_tests {
         s.execute("text.set", &json!({"id": id, "text": "A\nB\n\tApple\nC\n\tZebra\n\tApricot", "outline": true})).unwrap();
         let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
         assert_eq!(after, &[0, 2, 1, 4, 5, 3].map(|index| before[index].clone()));
+    }
+
+    #[test]
+    fn an_exact_transfer_wins_over_a_similar_replacement_in_the_old_section() {
+        let (mut s, id) = outline_with_styled_children("A\nApple\nB\nZebra", [1, 3]);
+        let apple = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs[1].clone();
+
+        s.execute("text.set", &json!({"id": id, "text": "B\n\tApple\nA\n\tApples", "outline": true})).unwrap();
+        let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
+        assert_eq!(after[1], apple);
     }
 
     #[test]
