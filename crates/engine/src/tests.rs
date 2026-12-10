@@ -8660,3 +8660,18 @@ fn connector_default_sites_keep_the_facing_pair_for_inset_sites() {
     assert_eq!(pick(&mut s, ell, ell2), (5, 1), "the ellipse's right site faces the other ellipse");
     assert_eq!(pick(&mut s, ell2, ell), (1, 5), "and back");
 }
+
+/// Two touching boxes: the facing sites are the same point on the shared edge, so the segment
+/// between them is empty and must not be counted as crossing either box.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_touching_boxes() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let pick = |s: &mut Session, from: u64, to: u64| {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, a, b), (3, 1), "right side to left side, the same point");
+    assert_eq!(pick(&mut s, b, a), (1, 3), "and back");
+}
