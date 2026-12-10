@@ -65,6 +65,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     let language = crate::squiggles::display_lang_name(ui.ctx(), &lang);
     let language = if no_proof { words.language_unchecked.fill(&[("language", &language)]) } else { language };
     let message = app.fresh_status().map(str::to_owned);
+    let read_only = app.session.read_only;
     let mut open_language = false;
     Bar::new(words.status_bar.clone(), BarKind::Status)
         .trailing(|ui, _| {
@@ -73,7 +74,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         })
         .show(ui, |ui, _| {
             Text::new(counter.clone()).shade(Shade::Muted).show(ui);
-            if app.session.read_only {
+            if read_only {
                 Text::new(words.read_only.clone()).shade(Shade::Muted).show(ui);
             }
             let link = with_env(
