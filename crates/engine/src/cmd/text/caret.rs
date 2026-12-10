@@ -392,8 +392,7 @@ fn replace_outline(body: &mut TextBody, mut next: TextBody, mut adjust: impl FnM
     body.paragraphs = next.paragraphs;
 }
 
-/// Reserve exact matches between sections that both gain and lose unchanged children.
-/// A one-way match may be an edit within one section, which gets first chance below.
+/// Reserve exact exchanges and unique transfers where the destination has no plausible local edit.
 fn match_outline_moves(
     bodies: [&TextBody; 2],
     texts: [&[String]; 2],
@@ -426,7 +425,9 @@ fn match_outline_moves(
     for (source, target, from, to) in moves {
         let text = texts[0][source].as_str();
         let unique = !text.trim().is_empty() && unmatched.get(text) == Some(&[1, 1]);
-        if unique || (senders.contains(&to) && receivers.contains(&from)) {
+        let exchange = senders.contains(&to) && receivers.contains(&from);
+        let local_edit = || all[0].iter().any(|&i| !used[i] && old_sections[i] == Some(to) && outline_overlap(&texts[0][i], text) > 0);
+        if exchange || (unique && !local_edit()) {
             originals[target] = Some(source);
             used[source] = true;
         }
