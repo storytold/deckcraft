@@ -53,7 +53,7 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         ("format.painter", app.session.painter.is_some()),
         ("animation.painter", app.session.anim_painter.is_some()),
         ("animation.preview", app.anim_preview_active()),
-        ("slide.hide", app.session.active().and_then(|st| st.current_slide()).is_some_and(|slide| slide.hidden)),
+        ("slide.hide", slides_to_hide_all_hidden(app)),
         ("show.presenter", app.ui.presenter_view),
         ("view.ruler", app.ui.ruler),
         ("view.gridlines", app.ui.gridlines),
@@ -77,6 +77,20 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})),
         CommandState::new().enabled(has_doc).checked(app.ui.pane.as_deref() == Some("comments")),
     );
+}
+
+/// Whether every slide the bare `slide.hide` acts on is already hidden: the selected slides, or the
+/// current one when none is selected, as the engine picks them. A click then shows them; on a mixed
+/// selection it hides them all, so the toggle reads off (#2732).
+pub(crate) fn slides_to_hide_all_hidden(app: &SlideApp) -> bool {
+    app.session.active().is_some_and(|state| {
+        let sel = &state.selection;
+        let mut targets: Vec<usize> = sel.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
+        if targets.is_empty() {
+            targets.push(sel.slide);
+        }
+        targets.iter().all(|at| state.doc.slides.get(*at).is_some_and(|slide| slide.hidden))
+    })
 }
 
 fn checked(states: &mut CommandStates, command: CommandRef, on: bool) {
@@ -142,6 +156,31 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::Button, "Black Pen").accesskit_node().toggled(), Some(Toggled::True));
         assert_eq!(h.get_by_role_and_label(Role::Button, "Select").accesskit_node().toggled(), off);
+        Ok(())
+    }
+
+    /// The ribbon's Hide Slide toggle shows on only when every selected slide is hidden, the same test its click
+    /// uses: a mixed selection led by a hidden slide reads off, because a click hides the rest (#2732).
+    #[test]
+    fn hide_slide_shows_on_only_when_the_whole_selection_is_hidden() -> deckcraft_engine::Result<()> {
+        let mut session = Session::with_new();
+        for _ in 0..3 {
+            session.execute("slide.new", &serde_json::json!({}))?;
+        }
+        session.execute("slide.hide", &serde_json::json!({"index": 0, "hidden": true}))?;
+        // A backward range makes the hidden slide 0 the current one of a half-hidden selection.
+        session.execute("slide.selectRange", &serde_json::json!({"from": 2, "to": 0}))?;
+        let mut h = harness(session, Services::default());
+        h.get_by_role_and_label(Role::Tab, "Slide Show").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc()?.selection.slide, 0, "the hidden slide is the current one");
+        let hide = |h: &egui_kittest::Harness<'_, crate::SlideApp>| h.get_by_role_and_label(Role::Button, "Hide Slide").accesskit_node().toggled();
+        assert_eq!(hide(&h), Some(Toggled::False), "a half-hidden selection reads off");
+        h.get_by_role_and_label(Role::Button, "Hide Slide").click();
+        h.run_steps(3);
+        let hidden: Vec<bool> = h.state().session.doc()?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(hidden, [true, true, true, false], "the click hid the whole selection");
+        assert_eq!(hide(&h), Some(Toggled::True), "a fully hidden selection reads on");
         Ok(())
     }
 }

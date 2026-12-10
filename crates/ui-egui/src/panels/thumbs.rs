@@ -258,16 +258,8 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         let _ = MenuItem::command(pane).label(tl!("Format Background…")).show(ui);
         // The row toggles every selected slide, as the ribbon's toggle does, so it reads "Show Slide" only when every
         // slide it targets is already hidden; a mixed selection hides. The targets are the engine's `slide.hide` ones.
-        // It stays a plain item: that command's checked state follows the current slide alone, so borrowing it would
-        // stamp a selection-wide row with one slide's on/off mark, against the label here.
-        let all_hidden = app.session.active().is_some_and(|state| {
-            let sel = &state.selection;
-            let mut targets: Vec<usize> = sel.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
-            if targets.is_empty() {
-                targets.push(sel.slide);
-            }
-            targets.iter().all(|at| state.doc.slides.get(*at).is_some_and(|slide| slide.hidden))
-        });
+        // It stays a plain item: the label already says what a click does.
+        let all_hidden = crate::ribbon::states::slides_to_hide_all_hidden(app);
         let label = if all_hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
         if MenuItem::new(label).show(ui).ran {
             let _ = app.run("slide.hide", json!({}));
