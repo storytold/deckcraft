@@ -80,3 +80,22 @@ fn add_animation_shows_effect_names_as_written() {
     h.run_steps(4);
     assert!(h.query_by_label("Grow & Turn").is_some(), "the ampersand of an effect name is taken as a mnemonic marker");
 }
+
+/// The Transitions gallery's tiles are as wide as the Animations gallery's, so the names under them read whole
+/// ("Fade", "Push" and "Reveal" were cut to "Fa…", "Pu…" and "Re…" on square tiles).
+#[test]
+fn transition_names_fit_under_their_tiles() {
+    let mut h = picture_format(WIDTH);
+    h.state_mut().ui.tab = "Animations".into();
+    h.run_steps(4);
+    let animation = h.get_by_role_and_label(Role::RadioButton, "Appear").rect();
+    h.state_mut().ui.tab = "Transitions".into();
+    h.run_steps(4);
+    let transition = h.get_by_role_and_label(Role::RadioButton, "Fade").rect();
+    assert!(
+        (transition.width() - animation.width()).abs() < 1.0,
+        "a transition tile ({} wide) is as wide as an animation tile ({} wide)",
+        transition.width(),
+        animation.width()
+    );
+}
