@@ -4,8 +4,10 @@
 use serde_json::json;
 
 use crate::Services;
+use crate::show::ShowZoomInputs;
+use crate::show::commands::{ShowCommands, ShowWindow, run_command};
 use crate::test_harness::{harness, harness_with};
-use craft::behavior::{Monitor, MonitorKey};
+use craft::behavior::{Monitor, MonitorKey, ZoomScheme};
 use craft::window::system::FakeSystem;
 use deckcraft_engine::Session;
 use std::sync::Arc;
@@ -109,4 +111,38 @@ fn flipping_the_screens_sends_each_window_to_the_other_monitor() {
     assert!(indices.contains(&0), "the presenter window moves to the audience's old monitor: {sent:?}");
     assert!(indices.contains(&1), "the audience window moves to the presenter's old monitor: {sent:?}");
     assert_eq!(h.state().show.as_ref().map(|show| show.placement_sent), Some(Some(1)), "the show records the new placement");
+}
+
+/// One display shows only slides, so the show never opens the presenter window on its own; the control
+/// bar's Presenter button reaches it there. The command opens the windowed view on the show's monitor.
+#[test]
+fn the_control_bar_opens_the_presenter_window_on_a_single_monitor() {
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("Display 0", [1280, 800]), [0, 0], [1280, 800], 1.0)]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    h.run_steps(4);
+    assert!(
+        h.state().show.as_ref().is_some_and(|show| !show.presenter && show.presenter_viewport.is_none()),
+        "one display starts the show without a presenter window"
+    );
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let now = h.ctx.input(|i| i.time);
+    let pixels_per_point = h.ctx.pixels_per_point();
+    let size = craft::behavior::kurbo::Size::new(doc.slide_size.width, doc.slide_size.height);
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let zoom = ShowZoomInputs { size, pixels_per_point, scheme: &scheme };
+    let show = h.state_mut().show.as_mut().unwrap();
+    assert!(run_command(show, &doc, now, ShowCommands::Presenter, ShowWindow::Audience, &zoom));
+    h.run_steps(4);
+    assert!(
+        h.state().show.as_ref().is_some_and(|show| show.presenter && show.presenter_viewport.is_some()),
+        "the command opens the windowed presenter view on the show's own monitor"
+    );
 }

@@ -84,6 +84,10 @@ pub(crate) enum ShowCommands {
     /// Swap the audience and presenter views between monitors.
     #[command(label = "Flip screens")]
     FlipScreens,
+    /// Open or close the presenter window while the show runs. The show opens it on its own when a second
+    /// display can take it; this reaches it on one display or for debugging.
+    #[command(label = "Presenter view")]
+    Presenter,
     /// Type the digit zero.
     #[command(label = "Type 0", default = "0")]
     Digit0,
@@ -240,6 +244,11 @@ pub(crate) fn run_command(
         FlipScreens => {
             // Swap the audience monitor with the presenter monitor (assuming monitor 1 is presenter).
             show.audience_monitor = if show.audience_monitor == 0 { 1 } else { 0 };
+            None
+        }
+        Presenter => {
+            // The presenter pass opens the window on the next frame, on the show's monitor when there is only one.
+            show.presenter = !show.presenter;
             None
         }
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
