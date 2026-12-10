@@ -439,6 +439,19 @@ fn shape_text_link_count(sh: &Shape, ctx: Option<&Ctx<'_>>) -> usize {
     non_descriptive_link_count(text, ctx, sh, shape_link)
 }
 
+const TITLE_READING_ORDER_ISSUE: &str = "Check reading order: the slide title follows other content";
+
+/// PresentationML §19.3.1.45 uses shape-tree sibling order for navigation.
+/// Count each nondecorative group once and skip empty placeholder prompts.
+fn title_after_content(shapes: &[Shape]) -> Option<&Shape> {
+    let index = shapes.iter().position(|shape| shape.ph_type().is_some_and(|kind| kind.is_title()))?;
+    let title = &shapes[index];
+    let has_earlier_content = shapes[..index].iter().filter(|shape| !shape.decorative).any(|shape| {
+        shape.ph.is_none() || !matches!(shape.kind, ShapeKind::Shape) || shape.text.as_ref().is_some_and(|text| !text.is_empty())
+    });
+    (!title.decorative && has_earlier_content).then_some(title)
+}
+
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut out = vec![];
@@ -446,6 +459,8 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
         let ctx = Ctx::for_slide(&st.doc, sl);
         if sl.title().trim().is_empty() {
             out.push(json!({"slide": i, "issue": "Missing slide title"}));
+        } else if let Some(title) = title_after_content(&sl.shapes) {
+            out.push(json!({"slide": i, "shape": title.id, "name": title.name, "issue": TITLE_READING_ORDER_ISSUE}));
         }
         deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
             let mut links = shape_text_link_count(sh, ctx.as_ref());
@@ -1347,6 +1362,56 @@ mod accessibility_contrast_tests {
     fn pptx_round_trip(s: &mut Session) {
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
         s.execute("file.openBytes", &json!({"name": "deck.pptx", "data": saved["data"]})).unwrap();
+    }
+
+    // Synthetic slides made with the engine's own authoring commands.
+    fn reading_order_slide(s: &mut Session, group: bool, decorative: bool, title_last: bool) {
+        let slide = s.execute("slide.new", &json!({"layout": "titleOnly", "title": "Project overview"})).unwrap();
+        let index = slide["index"].as_u64().unwrap() as usize;
+        let shapes = &s.doc().unwrap().doc.slides[index].shapes;
+        let title = shapes.iter().find(|shape| shape.ph_type().is_some_and(|kind| kind.is_title())).unwrap().id;
+        let body = s.execute("insert.textBox", &json!({"rect": [100, 220, 220, 80], "text": "First project step"})).unwrap()["id"].clone();
+        let object = if group {
+            let other = s.execute("insert.textBox", &json!({"rect": [350, 220, 220, 80], "text": "Second project step"})).unwrap()["id"].clone();
+            s.execute("arrange.group", &json!({"ids": [body, other]})).unwrap()["id"].clone()
+        } else {
+            body
+        };
+        if group || decorative {
+            s.execute("shape.altText", &json!({"ids": [object], "text": "Project steps", "decorative": decorative})).unwrap();
+        }
+        if title_last {
+            s.execute("arrange.reorder", &json!({"id": title, "index": 1})).unwrap();
+        }
+    }
+
+    #[test]
+    fn accessibility_flags_a_late_title_after_pptx_round_trip() {
+        let mut s = Session::with_new();
+        reading_order_slide(&mut s, false, false, false);
+        reading_order_slide(&mut s, false, false, true);
+        reading_order_slide(&mut s, false, true, true);
+        reading_order_slide(&mut s, true, true, true);
+        reading_order_slide(&mut s, true, false, true);
+        pptx_round_trip(&mut s);
+
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        assert_eq!(before.slides.len(), 6);
+        let expected: Vec<_> = [2, 5]
+            .into_iter()
+            .map(|i| {
+                let title = &before.slides[i].shapes[1];
+                assert!(title.ph_type().is_some_and(|kind| kind.is_title()));
+                json!({"slide": i, "shape": title.id, "name": title.name, "issue": TITLE_READING_ORDER_ISSUE})
+            })
+            .collect();
+
+        let findings = s.execute("review.accessibility", &json!({})).unwrap();
+        let (reading_order, other): (Vec<_>, Vec<_>) =
+            findings.as_array().unwrap().iter().partition(|item| item["issue"] == TITLE_READING_ORDER_ISSUE);
+        assert!(reading_order.into_iter().eq(&expected), "{findings}");
+        assert!(other.contains(&&json!({"slide": 0, "issue": "Missing slide title"})), "{findings}");
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     }
 
     #[test]
