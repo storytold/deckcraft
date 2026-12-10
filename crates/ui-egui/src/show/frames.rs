@@ -1,6 +1,6 @@
 use super::render::{
     below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
-    render_threads,
+    render_threads, settled_job,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -27,6 +27,8 @@ pub(super) enum FrameKey {
         doc: usize,
         /// Slide index.
         slide: usize,
+        /// The settled main-step state the preview renders; `None` is the whole slide with every shape shown.
+        settle: Option<usize>,
         /// Render resolution.
         size: (u32, u32),
     },
@@ -60,13 +62,44 @@ const PREVIEW_WIDTH: f32 = 480.0;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NextPreview;
 
-/// A completed preview, validated against the wanted document and slide before upload.
+/// What the presenter's next picture shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewTarget {
+    /// The whole slide, every shape shown.
+    Whole(usize),
+    /// The slide settled after `steps` main steps: the next stable state the audience waits on.
+    Settled {
+        /// The slide rendered.
+        slide: usize,
+        /// Main steps fully played in the picture.
+        steps: usize,
+    },
+}
+
+impl PreviewTarget {
+    /// The slide the target renders.
+    fn slide(&self) -> usize {
+        match self {
+            Self::Whole(slide) | Self::Settled { slide, .. } => *slide,
+        }
+    }
+
+    /// The settled main-step count, `None` for a whole-slide preview.
+    fn settle(&self) -> Option<usize> {
+        match self {
+            Self::Whole(_) => None,
+            Self::Settled { steps, .. } => Some(*steps),
+        }
+    }
+}
+
+/// A completed preview, validated against the wanted document and target before upload.
 pub(crate) struct PreviewFrame {
     /// The allocation that supplied the pixels.
     pub doc: Arc<Presentation>,
-    /// The slide rendered.
-    pub slide: usize,
-    /// The rendered slide, every shape shown.
+    /// The target that was rendered.
+    pub target: PreviewTarget,
+    /// The rendered preview.
     pub image: ColorImage,
 }
 
@@ -96,7 +129,7 @@ struct Queues {
 
 struct WantedPreview {
     doc: Arc<Presentation>,
-    slide: usize,
+    target: PreviewTarget,
     size: (u32, u32),
 }
 
@@ -159,14 +192,14 @@ impl ShowFrames {
     }
 
     /// Requests the latest preview; withdrawing or changing it immediately hides the previous picture.
-    pub(crate) fn request_preview(&mut self, ctx: &Context, doc: Arc<Presentation>, slide: Option<usize>) {
-        let wanted = slide.filter(|&slide| slide < doc.slides.len()).map(|slide| WantedPreview {
+    pub(crate) fn request_preview(&mut self, ctx: &Context, doc: Arc<Presentation>, target: Option<PreviewTarget>) {
+        let wanted = target.filter(|target| target.slide() < doc.slides.len()).map(|target| WantedPreview {
             size: render_size(ctx, &doc, Vec2::new(PREVIEW_WIDTH, PREVIEW_WIDTH / slide_aspect(&doc)) * ctx.pixels_per_point()),
             doc,
-            slide,
+            target,
         });
         let unchanged =
-            self.wanted.as_ref().zip(wanted.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc) && a.slide == b.slide && a.size == b.size);
+            self.wanted.as_ref().zip(wanted.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc) && a.target == b.target && a.size == b.size);
         if !unchanged {
             self.next = None;
             if let Some(queues) = &self.queues {
@@ -181,10 +214,13 @@ impl ShowFrames {
         let (Some(wanted), Some(queues)) = (&self.wanted, &self.queues) else { return };
         // Only prepare receives finished previews; a request must not replace one before validation.
         if self.next.is_none() && !queues.previews.contains(&NextPreview) && queues.previews.counts().finished == 0 {
-            let (doc, slide, size) = (wanted.doc.clone(), wanted.slide, wanted.size);
+            let (doc, target, size) = (wanted.doc.clone(), wanted.target, wanted.size);
             queues.previews.submit(NextPreview, Priority::NEAR, move |cancel| {
-                let image = preview_job(doc.clone(), slide, size)(cancel);
-                PreviewFrame { doc, slide, image }
+                let image = match target {
+                    PreviewTarget::Whole(slide) => preview_job(doc.clone(), slide, size)(cancel),
+                    PreviewTarget::Settled { slide, steps } => settled_job(doc.clone(), slide, steps, size)(cancel),
+                };
+                PreviewFrame { doc, target, image }
             });
         }
         queues.previews.resume();
@@ -215,10 +251,15 @@ impl ShowFrames {
             if let Some(wanted) = &self.wanted
                 && Arc::ptr_eq(&done.result.doc, doc)
                 && Arc::ptr_eq(&done.result.doc, &wanted.doc)
-                && done.result.slide == wanted.slide
+                && done.result.target == wanted.target
                 && done.result.image.size == [wanted.size.0 as usize, wanted.size.1 as usize]
             {
-                let key = FrameKey::Preview { doc: Arc::as_ptr(doc) as usize, slide: wanted.slide, size: wanted.size };
+                let key = FrameKey::Preview {
+                    doc: Arc::as_ptr(doc) as usize,
+                    slide: wanted.target.slide(),
+                    settle: wanted.target.settle(),
+                    size: wanted.size,
+                };
                 let texture = put_frame(&store, ctx, key.clone(), done.result.doc, done.result.image);
                 self.next = Some((key, texture));
             }
@@ -447,7 +488,7 @@ pub(crate) fn prepare(
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
-    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
+    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.target.slide())));
     let framed: Vec<_> =
         clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));

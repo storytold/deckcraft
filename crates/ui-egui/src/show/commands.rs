@@ -72,6 +72,9 @@ pub(crate) enum ShowCommands {
     /// Reset the presenter timer without changing its paused state.
     #[command(label = "Reset timer", default = "R")]
     TimerReset,
+    /// Arm or disarm resuming a paused timer on the next click.
+    #[command(label = "Resume timer on next click")]
+    TimerResume,
     /// Decrease speaker-note text size.
     #[command(label = "Smaller notes", default = "[")]
     NotesSmaller,
@@ -162,6 +165,10 @@ pub(crate) fn run_command(
                 // While the slide's transition plays, Next only finishes it (#2084).
                 None
             } else {
+                // A paused timer armed to resume on click restarts with this advance.
+                if show.timer.paused() && show.timer.resume_on_click() {
+                    show.timer.toggle(now);
+                }
                 Some(show.state.next(doc))
             }
         }
@@ -231,6 +238,10 @@ pub(crate) fn run_command(
         }
         TimerReset => {
             show.timer.reset(now);
+            None
+        }
+        TimerResume => {
+            show.timer.toggle_resume();
             None
         }
         NotesSmaller | NotesLarger => {

@@ -1,4 +1,5 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::frames::PreviewTarget;
 use super::{Presentation, Show, ShowZoomInputs, Ui};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
 use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
@@ -10,6 +11,7 @@ use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
 use craft::web_host::link::{LinkError, LinkState, WindowLink};
+use deckcraft_anim::ShowState;
 use deckcraft_render::RenderOpts;
 use std::sync::Arc;
 
@@ -21,17 +23,19 @@ pub(super) const NOTES_MAX: f32 = 48.0;
 
 pub(super) const NOTES_STEP: f32 = 4.0;
 
-/// Presenter-view elapsed time. Pausing freezes the number; the show keeps playing.
+/// Presenter-view elapsed time. Pausing freezes the number; the show keeps playing. With
+/// `resume_on_click` armed, the next show command that advances the show resumes a paused timer.
 #[derive(Clone, Copy)]
 pub(super) struct PresenterTimer {
     origin: f64,
     frozen: f64,
     paused: bool,
+    resume_on_click: bool,
 }
 
 impl PresenterTimer {
     pub(super) fn start(now: f64) -> Self {
-        PresenterTimer { origin: finite_time(now), frozen: 0.0, paused: false }
+        PresenterTimer { origin: finite_time(now), frozen: 0.0, paused: false, resume_on_click: false }
     }
 
     pub(super) fn elapsed(self, now: f64) -> f64 {
@@ -61,6 +65,15 @@ impl PresenterTimer {
         self.frozen = 0.0;
         self.origin = finite_time(now);
     }
+
+    /// Whether the next click resumes a paused timer.
+    pub(super) fn resume_on_click(self) -> bool {
+        self.resume_on_click
+    }
+
+    pub(super) fn toggle_resume(&mut self) {
+        self.resume_on_click = !self.resume_on_click;
+    }
 }
 
 fn finite_time(now: f64) -> f64 {
@@ -77,6 +90,21 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
     let s = finite_secs(secs) as u64;
     let s = s.min(99 * 3600 + 59 * 60 + 59);
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+}
+
+/// The presenter's "next" picture: while the current slide still builds in, the current slide settled
+/// after its next click — the next stable state the audience waits on; once it is fully built, the
+/// whole next slide. `None` at the end of the show.
+fn preview_target(show: &Show, doc: &Presentation) -> Option<PreviewTarget> {
+    if show.ended {
+        return None;
+    }
+    let steps = ShowState::steps(doc, show.state.slide);
+    if show.state.step < steps {
+        Some(PreviewTarget::Settled { slide: show.state.slide, steps: show.state.step + 1 })
+    } else {
+        show.state.peek_next(doc).map(PreviewTarget::Whole)
+    }
 }
 
 /// Shows one presenter pass and returns whether the audience show continues.
@@ -104,14 +132,14 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         }
         keep
     } else {
-        show.frames.request_preview(ui.ctx(), Arc::clone(doc), show.state.peek_next(doc));
+        let target = preview_target(show, doc);
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), target);
         let empty_notes = deckcraft_model::text::TextBody::default();
         let source = crate::thumb_source::DeckThumbs::new(Arc::clone(doc), false);
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
         let closed = {
-            let next = show.state.peek_next(doc);
             let model = PresenterModel {
                 aspect: slide_aspect((size.width / size.height) as f32),
                 slide: show.state.slide,
@@ -119,6 +147,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 ended: show.ended,
                 elapsed: show.timer.elapsed(now),
                 paused: show.timer.paused(),
+                timer_resume: show.timer.resume_on_click(),
                 notes: doc.slides.get(show.state.slide).map_or(&empty_notes, |slide| &slide.notes),
                 notes_px: show.notes_px,
                 blank: show.blank,
@@ -130,7 +159,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                         .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
                 }),
                 current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
-                next: match next {
+                next: match target {
                     None => NextPic::End,
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
                 },
@@ -168,7 +197,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         if !closed && keep {
             place_windows(ui.ctx(), show, viewport);
         }
-        show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { show.state.peek_next(doc) } else { None });
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { preview_target(show, doc) } else { None });
         keep
     };
     if !keep {
@@ -262,13 +291,13 @@ fn remote_pass(
             message = Some(link_message(ui, error));
         }
     }
-    let next = show.state.peek_next(doc);
-    show.frames.request_preview(ui.ctx(), Arc::clone(doc), next);
+    let target = preview_target(show, doc);
+    show.frames.request_preview(ui.ctx(), Arc::clone(doc), target);
     if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
         update_remote_grid(show, doc);
         let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
         let current = preview(show.frames.current_source(ui.ctx())).filter(|_| !show.presenter_grid);
-        let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| next.is_some() && !show.presenter_grid);
+        let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| target.is_some() && !show.presenter_grid);
         let snapshot = Snapshot {
             aspect: slide_aspect((zoom.size.width / zoom.size.height) as f32),
             slide: show.state.slide,
@@ -277,6 +306,7 @@ fn remote_pass(
             notes: doc.slides.get(show.state.slide).map(|slide| slide.notes.clone()).unwrap_or_default(),
             elapsed: show.timer.elapsed(now),
             paused: show.timer.paused(),
+            timer_resume: show.timer.resume_on_click(),
             notes_px: show.notes_px,
             blank: show.blank_name().map(str::to_owned),
             grid: show.presenter_grid,

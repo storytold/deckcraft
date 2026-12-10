@@ -51,6 +51,9 @@ pub struct Snapshot {
     /// Audience timer duration in seconds.
     pub elapsed: f64,
     pub paused: bool,
+    /// A paused timer restarts on the audience's next click.
+    #[serde(default)]
+    pub timer_resume: bool,
     pub notes_px: f32,
     pub blank: Option<String>,
     /// All slides is open in the presenter window (#1866); the audience keeps the current slide.
@@ -226,6 +229,7 @@ mod tests {
             notes: deckcraft_model::TextBody::default(),
             elapsed: 0.0,
             paused: false,
+            timer_resume: false,
             notes_px: 18.0,
             blank: None,
             grid: false,
@@ -404,6 +408,7 @@ mod tests {
                                     ended: snapshot.ended,
                                     elapsed: snapshot.elapsed,
                                     paused: snapshot.paused,
+                                    timer_resume: snapshot.timer_resume,
                                     notes: &snapshot.notes,
                                     notes_px: snapshot.notes_px,
                                     blank: None,
