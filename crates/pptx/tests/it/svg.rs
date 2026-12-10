@@ -92,13 +92,15 @@ fn an_svg_only_picture_keeps_its_image() {
 fn an_svg_only_picture_on_a_layout_keeps_its_image() {
     // A master logo PowerPoint writes as an SVG-only picture sits in a layout part, not a
     // slide: the rewrite covers those parts too, so the logo imports like a slide's picture.
+    // The extension declares its namespace before its `uri` — writers order attributes freely —
+    // so the rewrite must match the extension independently of attribute order.
     let mut files = entries(&deckcraft_pptx::export(&svg_deck()).expect("export"));
     let svg_part = files.iter().find(|(n, _)| n.starts_with("ppt/media/") && n.ends_with(".svg")).expect("svg media part").0.clone();
     let layout = "ppt/slideLayouts/slideLayout1.xml";
     let rels = "ppt/slideLayouts/_rels/slideLayout1.xml.rels";
     let pic = "<p:pic><p:nvPicPr><p:cNvPr id=\"999\" name=\"LayoutSvgPicture\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
-         <p:blipFill><a:blip><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\">\
-         <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rIdLayoutSvg\"/>\
+         <p:blipFill><a:blip><a:extLst><a:ext xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\">\
+         <asvg:svgBlip r:embed=\"rIdLayoutSvg\"/>\
          </a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
          <p:spPr><a:xfrm><a:off x=\"100000\" y=\"100000\"/><a:ext cx=\"500000\" cy=\"300000\"/></a:xfrm>\
          <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>";

@@ -174,18 +174,20 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
 /// enclosing `a:blip`, which is what the DrawingML reader takes as the picture's image. PowerPoint
 /// writes an SVG picture either as a blip with an `r:embed` of its own plus an `svgBlip` fallback,
 /// or as a blip with no `r:embed` whose image only the `svgBlip` references; the latter is what
-/// this fixes. The `svgBlip` may declare its `asvg` namespace inline and list its attributes in
-/// any order, so the reference is read from inside the tag rather than matched as a fixed string.
-/// Returns the rewritten XML, or `None` when there was nothing to copy.
+/// this fixes. The `a:ext` and the `svgBlip` may declare namespaces inline and list their
+/// attributes in any order, so the extension's `uri` and the reference are read from inside their
+/// tags rather than matched as fixed strings. Returns the rewritten XML, or `None` when there was
+/// nothing to copy.
 fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
-    /// The `<a:ext>` that holds an SVG picture's `svgBlip`.
-    const SVG_EXT: &str = "<a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
-    /// The element inside it that references the SVG.
+    /// The element inside an SVG picture's `<a:ext>` that references the SVG.
     const SVG_BLIP: &str = "<asvg:svgBlip";
 
     // (insertion position, attribute text), one per SVG-only picture, in document order.
     let mut fixes: Vec<(usize, String)> = Vec::new();
-    for (ext_start, _) in xml.match_indices(SVG_EXT) {
+    for (ext_start, _) in xml.match_indices("<a:ext") {
+        if !is_svg_ext(xml, ext_start) {
+            continue;
+        }
         // The svgBlip inside this ext, before the ext closes.
         let ext_end = ext_close(xml, ext_start);
         let Some(rel) = xml[ext_start..ext_end].find(SVG_BLIP) else { continue };
@@ -224,6 +226,17 @@ fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
     }
     out.push_str(&xml[last..]);
     Some(out)
+}
+
+/// Whether the `<a:ext>` start tag at `at` is an SVG picture's: the tag name ends there (so
+/// `<a:extLst>` does not match) and its `uri` attribute — which may sit behind a namespace
+/// declaration, as writers are free to order attributes — is the SVG extension's.
+fn is_svg_ext(xml: &str, at: usize) -> bool {
+    const URI: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+    if !matches!(xml.as_bytes().get(at + "<a:ext".len()), Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/') | Some(b'>')) {
+        return false;
+    }
+    xml[at..].find('>').is_some_and(|end| xml[at..=at + end].contains(URI))
 }
 
 /// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name, id).
