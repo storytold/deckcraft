@@ -218,32 +218,33 @@ pub(super) fn part_textures(
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    // The endpoint a side renders in: (step, trigger plays, trigger stamps, media hidden).
-    let endpoint = |departing: bool, i: usize| -> (usize, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>) {
+    // The endpoint a side renders in: (step, elapsed seconds into the playing step, trigger
+    // plays, trigger stamps, media hidden).
+    let endpoint = |departing: bool, i: usize| -> (usize, f64, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>) {
         if departing {
             match old {
-                Some(k) => (k.step, k.shown_plays(), k.shown_stamps(), k.hidden.clone()),
-                None => (ShowState::timeline(doc, i).steps(), vec![], vec![], hidden_on_entry(doc, i)),
+                Some(k) => (k.step, k.elapsed_secs(), k.shown_plays(), k.shown_stamps(), k.hidden.clone()),
+                None => (ShowState::timeline(doc, i).steps(), 0.0, vec![], vec![], hidden_on_entry(doc, i)),
             }
         } else {
-            (new.step, new.shown_plays(), new.shown_stamps(), new.hidden.clone())
+            (new.step, new.elapsed_secs(), new.shown_plays(), new.shown_stamps(), new.hidden.clone())
         }
     };
-    let tex = |i: usize, part: SlidePart, (step, plays, stamps, mut hidden): (usize, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>)| {
+    let tex = |i: usize, part: SlidePart, (step, t, plays, stamps, mut hidden): (usize, f64, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>)| {
         let tl = ShowState::timeline(doc, i);
         let mut ids = Vec::new();
         if let Some(s) = doc.slides.get(i) {
             deckcraft_model::walk(&s.shapes, &mut |sh, _| ids.push(sh.id));
         }
-        // Retain each shape's full animation state: the part renderer draws paragraphs and
-        // emphasis end states by it, so a slide the timeline hides paragraph by paragraph must
-        // not show all of it here.
+        // Retain each shape's full animation state, at the time this side's captured frame had
+        // reached: the part renderer draws paragraphs and emphasis end states by it, so a slide
+        // the timeline hides paragraph by paragraph must not show all of it here.
         let mut states = std::collections::HashMap::new();
         for id in ids {
             if hidden.contains(&id) {
                 continue;
             }
-            let state = state_for(&tl, id, step, 0.0, &plays, &stamps);
+            let state = state_for(&tl, id, step, t, &plays, &stamps);
             if !state.visible || state.opacity <= 0.0 {
                 hidden.push(id);
             } else {

@@ -372,6 +372,26 @@ fn remap_refs(s: &mut Shape, ids: &HashMap<ShapeId, ShapeId>, depth: u32) {
     }
 }
 
+/// Gives the shapes inside a group fresh frame ids and records each one's origin, as [`morph_frame`]'s
+/// push does for a top-level shape. The renderer queries the state of every child by its own id, and
+/// slides loaded from different documents can repeat the same child ids, so children keeping their
+/// slide ids would share one state between the children of two unmatched groups.
+fn reid_children(shapes: &mut [Shape], next: &mut u32, sources: &mut Vec<MorphSource>, old: bool, depth: u32) {
+    if depth > 64 {
+        return;
+    }
+    for s in shapes.iter_mut() {
+        let original = s.id;
+        let id = ShapeId(*next);
+        *next = next.saturating_add(1);
+        s.id = id;
+        sources.push(MorphSource { id, original, old, merged: None });
+        if let ShapeKind::Group { children, .. } = &mut s.kind {
+            reid_children(children, next, sources, old, depth + 1);
+        }
+    }
+}
+
 /// Whether two shapes differ in their geometry only, and it is drawn as an outline (shapes,
 /// pictures, connectors), so the outline can morph.
 fn reshaped(a: &Shape, b: &Shape) -> bool {
@@ -465,6 +485,9 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             f.opacity.push((id, op));
         }
         f.sources.push(MorphSource { id, original, old, merged });
+        if let ShapeKind::Group { children, .. } = &mut sh.kind {
+            reid_children(children, &mut next, &mut f.sources, old, 1);
+        }
         f.shapes.push((sh, old));
         id
     };

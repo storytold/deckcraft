@@ -116,22 +116,33 @@ struct Key {
     doc: usize,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
-    /// Clicks played of each triggered animation (what the shapes look like when none is running).
-    plays: Vec<(ShapeId, usize)>,
+    /// The triggered animations the slide had played and how far into each playing step it had got
+    /// (trigger, step, elapsed seconds in bits; a step still playing keeps its time, a done one
+    /// records `0.0`).
+    plays: Vec<(ShapeId, usize, u64)>,
     /// When the steps of the triggered sequences were started, in click order (trigger, step, at).
     /// Effects of different triggers apply in this order, so a reconstruction matches what the
     /// slide showed rather than the Animation Pane's order.
     stamps: Vec<(ShapeId, usize, u64)>,
+    /// How far into the playing step the frame was rendered, in seconds as bits (`0.0` when
+    /// nothing was playing): a reconstruction evaluates the recorded step at this time, so a step
+    /// left mid-play comes back part way shown instead of not started.
+    elapsed: u64,
     /// The frames animated GIFs show.
     gif: u64,
 }
 
 impl Key {
-    /// The trigger plays this key recorded, for redrawing the slide in the state it was shown in.
-    /// Elapsed time is not recorded: fully played steps stay done; a step still playing resets to
-    /// not started, as the key cannot say how far into it the slide had got.
+    /// Seconds into the playing step this key's frame was rendered (`0.0` when nothing was).
+    fn elapsed_secs(&self) -> f64 {
+        f64::from_bits(self.elapsed)
+    }
+
+    /// The trigger plays this key recorded, for redrawing the slide in the state it was shown in:
+    /// a step still playing comes back at the time the slide had reached, so its shape shows part
+    /// way in instead of not at all; a done step stays done.
     fn shown_plays(&self) -> Vec<TriggerPlay> {
-        self.plays.iter().map(|&(trigger, step)| TriggerPlay { trigger, step, t: 0.0 }).collect()
+        self.plays.iter().map(|&(trigger, step, elapsed)| TriggerPlay { trigger, step, t: f64::from_bits(elapsed) }).collect()
     }
 
     /// The trigger stamps this key recorded, in the click order they were started in.
