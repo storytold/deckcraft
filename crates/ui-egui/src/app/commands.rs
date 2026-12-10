@@ -401,9 +401,11 @@ impl SlideApp {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
         // Ctrl+= and Ctrl+Shift+= are also Subscript and Superscript: the key formats while text or shapes are
-        // selected and zooms only with nothing to format. Buttons keep zooming.
+        // selected and zooms only with nothing to format. Buttons keep zooming. With the File view open the
+        // remap is skipped, so the key zooms as before and formats nothing behind the File view (#2652).
         let id = if id == "view.zoomIn"
             && fired.source == FireSource::Key
+            && !self.backstage_open()
             && self.session.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty())
         {
             if fired.mods.shift || ctx.input(|i| i.modifiers.shift) { "format.superscript" } else { "format.subscript" }
