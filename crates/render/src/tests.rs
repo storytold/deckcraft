@@ -3529,3 +3529,40 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn master_shapes_take_the_slides_colour_map() {
+    use deckcraft_color::SchemeSlot;
+    use deckcraft_model::Background;
+    let map = |pairs: &[(&str, &str)]| Some(pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+    let box_in = |id: u32, x: f64| Shape {
+        id: ShapeId(id),
+        xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)),
+        fill: Some(Fill::Solid { color: ColorRef::scheme(SchemeSlot::Tx1) }),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let layout = p.slides[0].layout;
+    let m = std::sync::Arc::make_mut(&mut p.masters[0]);
+    m.shapes.push(Shape { text: Some(TextBody::from_text("Mark")), ..box_in(900, 100.0) });
+    let l = m.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.shapes.push(box_in(901, 400.0));
+    l.background = Some(Background::Fill { fill: Fill::Solid { color: ColorRef::scheme(SchemeSlot::Bg1) } });
+    let dark = p.masters[0].theme.colors.get(SchemeSlot::Dk1);
+    let light = p.masters[0].theme.colors.get(SchemeSlot::Lt1);
+    let at = |p: &Presentation, x: u32| {
+        let px = render_slide(p, 0, &RenderOpts { scale: 1.0, ..Default::default() }).pixel(x, 150);
+        Rgba::rgb(px[0], px[1], px[2])
+    };
+    let text_at = |p: &Presentation| place_slide(p, 0).texts[0].layout.runs[0].color;
+    // No override: the master's map, tx1 = dk1 on bg1 = lt1.
+    assert_eq!((at(&p, 200), at(&p, 500), at(&p, 50), text_at(&p)), (dark, dark, light, dark));
+    // A layout override recolours the master's and the layout's shapes on its slides.
+    let swapped = map(&[("bg1", "dk1"), ("tx1", "lt1"), ("bg2", "dk2"), ("tx2", "lt2")]);
+    let m = std::sync::Arc::make_mut(&mut p.masters[0]);
+    m.layouts.iter_mut().find(|l| l.id == layout).unwrap().color_map = swapped;
+    assert_eq!((at(&p, 200), at(&p, 500), at(&p, 50), text_at(&p)), (light, light, dark, light));
+    // The slide's own override wins over the layout's.
+    std::sync::Arc::make_mut(&mut p.slides[0]).color_map = map(&[("bg1", "lt1"), ("tx1", "dk1"), ("bg2", "lt2"), ("tx2", "dk2")]);
+    assert_eq!((at(&p, 200), at(&p, 500), at(&p, 50), text_at(&p)), (dark, dark, light, dark));
+}
