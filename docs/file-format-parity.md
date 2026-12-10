@@ -34,10 +34,12 @@ PowerPoint opens and saves; Viewer = opens only).
 | MP4 / MOV video of the deck | export | n/a | no | Needs timeline render + H.264 encode | none |
 | Print | yes | n/a | no | PR #66 (browser) open | none |
 
-Desktop Save As and Export append the chosen extension when the picked name has no writable
-extension (#1929). A fully typed writable extension stays unchanged. If appending the extension
-finds an existing file, the status bar asks for the full name. For single-file outputs, the picker
-can then confirm replacement.
+Desktop Save As and Export append the chosen extension when the picked name has no extension
+(#1929). Explicit suffixes stay unchanged: writable types retain their format, while unsupported
+types (including `.pptm` or a version suffix such as `.1`) are refused by the existing format
+validation instead of silently acquiring another suffix. If appending the extension finds an
+existing file, the status bar asks for the full name. For single-file outputs, the picker can
+then confirm replacement.
 Adjusted destinations use an atomic no-replace commit, including each numbered image output:
 another save creating the file after selection causes an error, not replacement. Filesystems
 without hard-link support refuse these adjusted saves safely. For numbered image exports, a

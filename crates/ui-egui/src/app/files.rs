@@ -113,12 +113,11 @@ fn is_presentation_name(lower: &str) -> bool {
         || lower.ends_with(".pps")
 }
 
-/// The Save dialog's path with `ext` added when it names no format DeckCraft writes. Typing a
-/// name over the suggested one leaves the extension off on Windows, and the file was then written
-/// under the bare name (#1929). A path that already names a writable format (`.deckcraft` typed in
-/// a `.pptx` Save As, `.jpeg` for `.jpg`) is kept as typed.
+/// The Save dialog's path with `ext` added when its name has no extension. Typing a name over
+/// the suggested one can leave the extension off on Windows (#1929). Any explicit extension
+/// is kept so the existing writable-format checks still reject unsupported file types.
 pub(crate) fn with_save_extension(path: String, ext: &str) -> String {
-    if deckcraft_engine::cmd::file::writable_format_for_path(&path).is_some() { path } else { format!("{path}.{ext}") }
+    if Path::new(&path).extension().is_some_and(|extension| !extension.is_empty()) { path } else { format!("{path}.{ext}") }
 }
 
 /// The path to write once the Save dialog returned `picked`: [`with_save_extension`] applied. When
@@ -1124,16 +1123,15 @@ fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String 
 mod save_extension_tests {
     use super::with_save_extension;
 
-    /// #1929: a bare name gets the chosen extension; a typed one DeckCraft writes stays, and one
-    /// it doesn't (a version number taken for an extension) is completed too.
+    /// #1929: a bare name gets the chosen extension; explicit suffixes retain their type.
     #[test]
-    fn a_bare_or_unknown_extension_gets_the_chosen_one() {
+    fn a_bare_name_gets_the_chosen_extension_and_explicit_suffixes_stay() {
         let p = |s: &str| with_save_extension(s.to_string(), "pptx");
         assert_eq!(p("/tmp/Quarterly"), "/tmp/Quarterly.pptx");
         assert_eq!(p("/tmp/Quarterly.pptx"), "/tmp/Quarterly.pptx");
         assert_eq!(p("/tmp/Quarterly.PPTX"), "/tmp/Quarterly.PPTX");
         assert_eq!(p("/tmp/Quarterly.deckcraft"), "/tmp/Quarterly.deckcraft", "a typed writable format is kept");
-        assert_eq!(p("/tmp/Plan v2.1"), "/tmp/Plan v2.1.pptx", "\"1\" names no format");
+        assert_eq!(p("/tmp/Plan v2.1"), "/tmp/Plan v2.1", "an explicit unsupported suffix is left for validation");
         assert_eq!(with_save_extension("/tmp/Slide 3.jpeg".into(), "jpg"), "/tmp/Slide 3.jpeg");
     }
 
