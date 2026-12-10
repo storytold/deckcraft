@@ -446,9 +446,10 @@ const TITLE_READING_ORDER_ISSUE: &str = "Check reading order: the slide title fo
 fn title_after_content(shapes: &[Shape]) -> Option<&Shape> {
     let index = shapes.iter().position(|shape| shape.ph_type().is_some_and(|kind| kind.is_title()))?;
     let title = &shapes[index];
-    let has_earlier_content = shapes[..index].iter().filter(|shape| !shape.decorative).any(|shape| {
-        shape.ph.is_none() || !matches!(shape.kind, ShapeKind::Shape) || shape.text.as_ref().is_some_and(|text| !text.is_empty())
-    });
+    let has_earlier_content = shapes[..index]
+        .iter()
+        .filter(|shape| !shape.decorative)
+        .any(|shape| shape.ph.is_none() || !matches!(shape.kind, ShapeKind::Shape) || shape.text.as_ref().is_some_and(|text| !text.is_empty()));
     (!title.decorative && has_earlier_content).then_some(title)
 }
 
