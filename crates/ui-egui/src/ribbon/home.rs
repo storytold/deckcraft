@@ -69,7 +69,12 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
         .arrangement(Arrangement::Stacked)
         .show(ui);
     if let Some(command) = output.chosen {
-        let _ = app.run(command, json!({}));
+        if matches!(command, "edit.paste" | "edit.pasteText") {
+            // Through the fired-command pipeline, which reads the system clipboard.
+            commands::fire(ui.ctx(), command, commands::FireSource::Menu);
+        } else {
+            let _ = app.run(command, json!({}));
+        }
     }
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
         Button::command("edit.cut").label(Word::plain(tl!("Cut"))).icon(Icon::Cut.id()).show(ui);
@@ -80,11 +85,14 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
     });
 }
 
+/// The height the New Slide menu's actions take under its layout gallery.
+const NEW_SLIDE_ACTIONS_HEIGHT: f32 = 160.0;
+
 fn slides(app: &mut SlideApp, ui: &mut Ui) {
     SplitButton::<()>::command(
         "slide.new",
         SplitMenu::Body(Box::new(|ui, cx| {
-            layout_gallery(app, ui, cx, "slide.new");
+            layout_gallery(app, ui, cx, "slide.new", NEW_SLIDE_ACTIONS_HEIGHT);
             Divider::horizontal().show(ui);
             MenuItem::command("slide.duplicate").label(Word::plain(tl!("Duplicate Selected Slides"))).show(ui);
             if MenuItem::new(Word::plain(tl!("Slides from Outline…"))).show(ui).ran {
@@ -118,7 +126,7 @@ fn slides(app: &mut SlideApp, ui: &mut Ui) {
             .show(ui);
         Menu::new(Word::plain(tl!("Layout")))
             .opened_by(&layout.response, Trigger::Click)
-            .show(ui, |ui, cx| layout_gallery(app, ui, cx, "slide.layout"));
+            .show(ui, |ui, cx| layout_gallery(app, ui, cx, "slide.layout", 0.0));
         Button::command("slide.reset").label(Word::plain(tl!("Reset"))).icon(Icon::ResetSlide.id()).show(ui);
         let section = Button::new(Word::plain(tl!("Section")))
             .icon(Icon::Section.id())
