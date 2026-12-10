@@ -336,6 +336,42 @@ fn home_shows_the_start_screen_over_the_open_presentation() {
     assert_eq!(harness.state().session.documents().len(), 2);
 }
 
+/// #2652: Ctrl+= is subscript while text is selected, but with the File view open it must not
+/// format the slide behind it.
+#[test]
+fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let baseline = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline
+    };
+    let before = baseline(&h);
+    h.state_mut().run("app.home", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().backstage_open());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    assert_eq!(baseline(&h), before, "Ctrl+= in the File view formats nothing behind it");
+
+    // The same chord subscripts the selected shape in the normal view.
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.set", &json!({"id": title.0, "text": "Hello"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [title.0]})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    let baseline =
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline;
+    assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
+}
+
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
 /// egui key events (Windows keys).
 #[test]
