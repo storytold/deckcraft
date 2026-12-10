@@ -203,6 +203,12 @@ selects the deeper-background icons recorded in
 
 **Download DeckCraft** from GitHub: the [latest release](https://github.com/storytold/deckcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/deckcraft/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 
+**With [Homebrew](https://brew.sh)** on macOS or Linux, which keeps it current with `brew upgrade`:
+
+```sh
+brew install --cask deckcraft
+```
+
 ### Windows
 
 | Build | Installer | Portable |
