@@ -166,15 +166,14 @@ fn recent_empty(query: &str) -> String {
     }
 }
 
-/// Applies Recent-list actions; whether a presentation was opened, so the caller can close
-/// the File view through its outcome instead of having the page restore it (#2661).
+/// Applies Recent-list actions and reports an immediate open, so the page can close itself
+/// even when the active document is unchanged (#2661). Background opens close it on adoption.
 fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) -> bool {
     let mut opened = false;
     for action in actions {
         match action {
             StartAction::OpenRecent(path) => {
-                opened = true;
-                app.open_path_in_background(&path.to_string_lossy());
+                opened |= app.request_path_open(&path.to_string_lossy());
             }
             StartAction::RemoveRecent(path) => {
                 let _ = app.run("app.forgetRecent", json!({"path": path.to_string_lossy()}));
