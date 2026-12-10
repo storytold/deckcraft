@@ -229,7 +229,13 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
             let mut notes = crate::notes::to_notes(model.notes);
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes).read_only(true).zoom(model.notes_px / 12.0).show(ui);
+                // A display, not a field: disabled, the editor takes no focus stop and its widget only hovers, so a
+                // press on the notes leaves focus where it was and every button keeps working.
+                craft::text::ui::notes::NotesEditor::new(Word::plain(tl!("Notes")), &mut notes)
+                    .read_only(true)
+                    .enabled(false)
+                    .zoom(model.notes_px / 12.0)
+                    .show(ui);
             });
         });
         // Right column: the timer above the next picture, which fills the room below it.

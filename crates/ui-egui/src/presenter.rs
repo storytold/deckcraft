@@ -456,6 +456,28 @@ mod tests {
         assert_eq!(h.state().snapshot.slide, original_slide, "only an audience snapshot changes the displayed position");
     }
 
+    /// The notes pane is a display: a press on it takes no focus, and the font-size buttons keep
+    /// working after such a press.
+    #[test]
+    fn the_notes_pane_takes_no_focus_and_leaves_its_buttons_working() {
+        use crate::show::commands::ShowCommands;
+        use craft::ui::runtime::commands::CommandSet as _;
+        use egui_kittest::kittest::Queryable;
+        let mut h = popup_harness(snapshot());
+        h.run_steps(2);
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()), "nothing holds focus to begin with");
+        let notes = h.get_by_label("Notes").rect().center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: notes, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()), "a press on the notes pane takes no focus");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "A+").click();
+        h.run_steps(2);
+        let larger = Command::Run { command: ShowCommands::NotesLarger.id().into() };
+        assert!(h.state().sent.contains(&larger), "the font-size buttons still work after a press on the notes pane");
+    }
+
     #[test]
     fn zoom_reads_on_while_the_audience_is_zoomed() {
         use egui::accesskit::Toggled;
