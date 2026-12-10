@@ -596,8 +596,8 @@ mod tests {
             let after = s.execute("animation.get", &json!({}))?;
             assert_eq!(after, json!([before[1].clone()]), "other shapes' effects keep their parameters and ordering");
             let slide = s.active().unwrap().current_slide().unwrap();
-            assert!(slide.shapes.iter().any(|shape| shape.id.0 == target));
-            assert!(slide.shapes.iter().any(|shape| shape.id.0 == other));
+            assert!(slide.shapes.iter().any(|shape| u64::from(shape.id.0) == target));
+            assert!(slide.shapes.iter().any(|shape| u64::from(shape.id.0) == other));
             s.execute("edit.undo", &json!({}))?;
             assert_eq!(s.execute("animation.get", &json!({}))?, before);
         }
