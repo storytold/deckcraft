@@ -30,16 +30,17 @@ fn native_ticket_saves_refresh_the_baseline_and_refuse_external_changes() {
     let mut h = files_harness(Session::new(), files.clone());
     let app = h.state_mut();
     app.open_path(path.to_str().unwrap()).unwrap();
+    let uid = app.session.active().unwrap().uid;
     for _ in 0..2 {
         app.session.execute("slide.new", &json!({})).unwrap();
-        app.run("file.save", json!({})).unwrap();
+        assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Saved));
         assert!(!app.session.active().unwrap().is_dirty(), "a successful save refreshes the baseline for the next save");
     }
     app.session.execute("slide.new", &json!({})).unwrap();
     let baseline = app.session.active().unwrap().file_fingerprint;
     files.write(path, b"external edit", WriteIntent::Save).unwrap();
-    let error = app.run("file.save", json!({})).unwrap_err();
-    assert!(error.contains("changed on disk"), "{error}");
+    let outcome = app.save_document(uid);
+    assert!(matches!(&outcome, crate::app::files::SaveOutcome::Failed(error) if error.contains("changed on disk")), "{outcome:?}");
     assert_eq!(files.file(path).unwrap(), b"external edit");
     assert!(app.session.active().unwrap().is_dirty());
     assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
