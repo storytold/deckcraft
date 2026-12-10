@@ -202,8 +202,14 @@ mod tests {
 
     #[test]
     fn document_changes_clear_warnings_even_while_copy_has_focus() {
+        #[derive(Clone, Copy, Debug)]
+        enum Destination {
+            New,
+            AlreadyNoted,
+            Closed,
+        }
         for reopen in [false, true] {
-            for destination in ["new", "already noted", "closed"] {
+            for destination in [Destination::New, Destination::AlreadyNoted, Destination::Closed] {
                 let mut h = harness(vec2(400.0, 300.0), String::new());
                 h.state_mut().font_warning = None;
                 note_missing_fonts(h.state_mut());
@@ -220,21 +226,20 @@ mod tests {
                 h.run_steps(2);
                 assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
                 match destination {
-                    "new" => {
+                    Destination::New => {
                         h.state_mut().session.execute("file.new", &serde_json::json!({})).unwrap();
                     }
-                    "already noted" => h.state_mut().session.set_active(0),
-                    "closed" => {
+                    Destination::AlreadyNoted => h.state_mut().session.set_active(0),
+                    Destination::Closed => {
                         h.state_mut().session.close_document(1);
                         h.state_mut().session.close_document(0);
                     }
-                    _ => unreachable!(),
                 }
                 note_missing_fonts(h.state_mut());
                 h.run_steps(2);
-                assert!(h.state().font_warning.is_none(), "{destination}: a different document must clear the previous warning");
+                assert!(h.state().font_warning.is_none(), "{destination:?}: a different document must clear the previous warning");
                 assert!(h.query_by_role_and_label(egui::Role::Button, "Copy").is_none());
-                if destination != "closed" {
+                if !matches!(destination, Destination::Closed) {
                     h.state_mut().session.set_active(1);
                     note_missing_fonts(h.state_mut());
                     h.run_steps(2);
