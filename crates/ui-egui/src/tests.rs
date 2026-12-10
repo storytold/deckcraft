@@ -826,6 +826,28 @@ fn ribbon_copy_and_cut_preserve_slide_selection_scope() {
 }
 
 #[test]
+fn bare_copy_and_cut_commands_preserve_slide_selection_scope() {
+    for cut in [false, true] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        let id = h.state().session.doc().unwrap().doc.slides[0].id;
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.session
+            .select(|_, sel| {
+                sel.slides = vec![id];
+                sel.shapes.clear();
+                sel.text = None;
+            })
+            .unwrap();
+        // Native-menu and palette commands have no ribbon-supplied parameters.
+        app.publish_clipboard(&ctx, cut);
+        assert_eq!(app.session.clipboard.slides[0].id, id);
+        assert_eq!(app.session.doc().unwrap().doc.slides.is_empty(), cut);
+    }
+}
+
+#[test]
 fn focused_slide_shortcuts_use_explicit_slide_scope() {
     for event in [egui::Event::Copy, egui::Event::Cut] {
         let cut = matches!(event, egui::Event::Cut);

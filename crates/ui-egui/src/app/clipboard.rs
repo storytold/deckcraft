@@ -63,7 +63,8 @@ impl SlideApp {
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let command = if cut { "edit.cut" } else { "edit.copy" };
-        if let Ok(reply) = self.run(command, json!({})) {
+        let params = if self.has_slide_only_selection() { json!({"scope": "slides"}) } else { json!({}) };
+        if let Ok(reply) = self.run(command, params) {
             self.offer_clipboard(ctx, &reply);
         }
     }
