@@ -1096,6 +1096,30 @@ impl SlideApp {
     }
 }
 
+/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
+/// is written in, and, when the file at `path` is of a type DeckCraft can't write, that file's
+/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
+/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
+pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
+    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
+        let name = format!("{title}.deckcraft");
+        let format = format_for_path(&name);
+        return (name, format, None);
+    };
+    match writable_format_for_path(&current) {
+        Some(format) => (current, format, None),
+        None => {
+            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
+            let name = format!("{title}.{ext}");
+            let format = format_for_path(&name);
+            (name, format, Some(current))
+        }
+    }
+}
+
+fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
+    if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
 #[cfg(test)]
 mod save_extension_tests {
     use super::with_save_extension;
@@ -1185,28 +1209,4 @@ mod save_extension_tests {
         assert_eq!(std::fs::read(&second).unwrap(), b"concurrent export");
         assert_eq!(std::fs::read(dir.join("Quarterly1.png")).unwrap(), b"first image");
     }
-}
-/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` is of a type DeckCraft can't write, that file's
-/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
-/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
-pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
-    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
-        let name = format!("{title}.deckcraft");
-        let format = format_for_path(&name);
-        return (name, format, None);
-    };
-    match writable_format_for_path(&current) {
-        Some(format) => (current, format, None),
-        None => {
-            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
-            let name = format!("{title}.{ext}");
-            let format = format_for_path(&name);
-            (name, format, Some(current))
-        }
-    }
-}
-
-fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
-    if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
 }
