@@ -612,7 +612,12 @@ fn title_reserve(c: &Chart, area: Rect, legend: Option<&LegendLayout>, base: f64
     } else {
         0.0
     };
-    area.height() - legend_area.height() + axis_band + 1.0
+    let plot_reserve = axis_band + 1.0;
+    if !c.legend_overlay && matches!(c.legend.as_deref(), Some("l" | "r" | "tr")) {
+        plot_reserve.max(legend.map_or(0.0, |legend| legend.size.1))
+    } else {
+        area.height() - legend_area.height() + plot_reserve
+    }
 }
 
 struct LegendDraw<'a, 'ctx> {
@@ -1650,6 +1655,20 @@ mod tests {
             let area = Rect::new(8.0, 2.4, 192.0, 57.6);
             let advance = title_advance(area, 22.0, 18.0, title_reserve(&chart, area, None, 18.0, false));
             assert!(advance > 0.0 && advance < area.height(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_leaves_room_for_each_side_legend() {
+        let area = Rect::new(0.0, 0.0, 260.0, 200.0);
+        let legend = LegendLayout { styles: Vec::new(), size: (70.0, 54.0) };
+        for position in ["l", "r", "tr"] {
+            let mut chart = Chart::sample(ChartType::Column);
+            chart.legend = Some(position.into());
+            let advance = title_advance(area, 1000.0, 18.0, title_reserve(&chart, area, Some(&legend), 18.0, false));
+            let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
+            let (origin, _) = legend_layout(position, legend.size, after_title, 18.0, false);
+            assert!(origin.y >= area.y0 && origin.y + legend.size.1 <= area.y1, "{position}");
         }
     }
 
