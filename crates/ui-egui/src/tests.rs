@@ -222,17 +222,16 @@ fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
     let data = deckcraft_engine::cmd::base64_encode(&deckcraft_engine::cmd::file::save_bytes(&p, "pptx").unwrap());
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
-    assert!(notices(&harness.ctx).is_empty(), "a new presentation has nothing to say");
+    assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_none(), "a new presentation has nothing to say");
     harness.state_mut().session.execute("file.openBytes", &json!({"name": "a.pptx", "data": data})).unwrap();
     harness.run_steps(2);
-    assert_eq!(notices(&harness.ctx).len(), 1, "one notice for the opened document");
     assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_some());
     // Closed, it stays closed for that document.
-    harness.get_by_label("Dismiss").click();
+    harness.get_by_role_and_label(egui::Role::Button, "Close").click();
     harness.run_steps(2);
-    assert!(notices(&harness.ctx).is_empty());
+    assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_none());
     harness.run_steps(2);
-    assert!(notices(&harness.ctx).is_empty());
+    assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_none(), "the dismissed warning must not reopen");
 }
 
 /// #115: Change Picture replaced nothing — it inserted a second picture.

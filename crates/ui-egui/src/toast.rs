@@ -62,6 +62,11 @@ pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
 
 /// Render and dismiss the active transient toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
+    // This viewport overlay contributes no size to the shell. Measuring the shell must not
+    // create its independent Area or claim its controls before the actual display pass.
+    if craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
     let Some(toast) = app.font_warning.as_mut() else { return };
     if app.session.active().map(|doc| doc.uid) != Some(toast.doc_uid) || craft::platform::clock::monotonic_ms() - toast.at > SHOW_MS {
         app.font_warning = None;
@@ -303,7 +308,7 @@ mod tests {
             if h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused() {
                 break;
             }
-            h.key_press(egui::Key::Tab);
+            h.key_press(egui::Key::ArrowDown);
             h.run_steps(1);
         }
         assert!(h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused());
