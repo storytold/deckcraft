@@ -704,6 +704,11 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
             log::warn!("pptx: retained byte budget exceeded by an object's parts");
             return None;
         }
+        // Descendants can consume the remaining slots while this edge waits on the stack.
+        if g.rels.len() >= MAX_OBJECT_RELS {
+            log::warn!("pptx: object part closure exceeds the relationship limit");
+            return None;
+        }
         g.rels.push((i, r.id.clone(), r.ty.clone(), reach));
     }
     Some(i)

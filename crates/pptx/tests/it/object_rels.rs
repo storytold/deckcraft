@@ -406,3 +406,29 @@ fn absolute_package_targets_are_kept() {
         assert_eq!(pkg.get(&icon), png([200, 10, 30]).as_slice());
     }
 }
+
+/// An ancestor edge still counts when its child fills the relationship budget first.
+#[test]
+fn nested_relationships_cannot_exceed_the_object_limit_when_unwinding() {
+    for (links, kept) in [(1023, true), (1024, false)] {
+        let child_rels: Vec<String> = (0..links).map(|i| external(&format!("rId{i}"), "hyperlink", &format!("https://example.com/{i}"))).collect();
+        let extra =
+            vec![("ppt/embeddings/child.bin".to_string(), b"child".to_vec()), ("ppt/embeddings/_rels/child.bin.rels".to_string(), rels(&child_rels))];
+        let src = ole_deck(&[rel("rIdChild", "package", "child.bin")], extra);
+        let p = deckcraft_pptx::import(&src).expect("import");
+        let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("object");
+        let ShapeKind::Opaque { parts, part_rels, .. } = &s.kind else { panic!("object") };
+        assert_eq!(!parts.is_empty(), kept, "the ancestor edge counts against the same limit");
+        if kept {
+            assert_eq!(part_rels.len(), links + 1);
+        } else {
+            assert!(part_rels.is_empty(), "an over-limit graph is rejected before anything is copied");
+        }
+        let pkg = Pkg::new(&deckcraft_pptx::export(&p).expect("export"));
+        assert_eq!(pkg.ole_rid("Package").is_some(), kept);
+        if !kept {
+            assert_eq!(pkg.picture_bytes("Object 3"), Some(png([10, 200, 30])));
+            assert!(!pkg.0.values().any(|d| d == OLE), "an over-limit embedding is not copied");
+        }
+    }
+}
