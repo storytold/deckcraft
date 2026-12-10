@@ -39,17 +39,51 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
     // A tie goes to the lowest site index: an exact diagonal leaves a box from its bottom (site 2,
     // before the right side, 3) and enters the other at its top (0, before the left side, 1), and
     // shapes with one centre, where every direction is as good, both take site 0.
-    let facing = |v: &[deckcraft_geom::Point], c: deckcraft_geom::Point, dx: f64, dy: f64| {
+    let site_cos = |v: &[deckcraft_geom::Point], c: deckcraft_geom::Point, dx: f64, dy: f64| {
         let len = dx.hypot(dy).max(1e-9);
-        let cos: Vec<f64> = v
-            .iter()
+        v.iter()
             .map(|q| {
                 let (sx, sy) = (q.x - c.x, q.y - c.y);
                 (sx * dx + sy * dy) / (sx.hypot(sy).max(1e-9) * len)
             })
-            .collect();
+            .collect::<Vec<f64>>()
+    };
+    let facing = |cos: &[f64]| {
         let best = cos.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         cos.iter().position(|x| *x >= best - 1e-9).unwrap_or(0)
+    };
+    // Whether the segment p0–p1 passes through the interior of `b` (grazing an edge or a corner
+    // is not crossing). Sites sit on their own box's edge, so a segment that heads into its own
+    // box crosses it just as one entering the other box through a side does.
+    fn crosses_interior(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, b: deckcraft_geom::Rect) -> bool {
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for (p, d, min, max) in [(p0.x, p1.x - p0.x, b.x0, b.x1), (p0.y, p1.y - p0.y, b.y0, b.y1)] {
+            if d.abs() <= 1e-12 {
+                if !(p > min && p < max) {
+                    return false;
+                }
+            } else {
+                let (t1, t2) = ((min - p) / d, (max - p) / d);
+                lo = lo.max(t1.min(t2));
+                hi = hi.min(t1.max(t2));
+            }
+        }
+        hi - lo > 1e-9
+    }
+    // Each shape's box in slide space, as its sites are there.
+    let slide_box = |id| {
+        crate::connect::locate(&st.doc, &st.selection, st.shapes(), id).map(|(sh, to_abs)| {
+            let x = xfrm_of(&st.doc, &st.selection, sh);
+            let m = to_abs * x.affine();
+            let corners = [
+                deckcraft_geom::Point::new(0.0, 0.0),
+                deckcraft_geom::Point::new(x.w, 0.0),
+                deckcraft_geom::Point::new(x.w, x.h),
+                deckcraft_geom::Point::new(0.0, x.h),
+            ]
+            .map(|p| m * p);
+            deckcraft_geom::Rect::from_points(corners[0], corners[2])
+        })
     };
     // With one site given, the other end is the site of the other shape closest to it, as before;
     // the facing rule is for the case where neither is given.
@@ -67,7 +101,35 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(i), Some(j)) => (i, j),
         (Some(i), None) => (i, closest(&b, a[i])),
         (None, Some(j)) => (closest(&a, b[j]), j),
-        (None, None) => (facing(&a, ca, cb.x - ca.x, cb.y - ca.y), facing(&b, cb, ca.x - cb.x, ca.y - cb.y)),
+        (None, None) => {
+            let (dx, dy) = (cb.x - ca.x, cb.y - ca.y);
+            let (cos_a, cos_b) = (site_cos(&a, ca, dx, dy), site_cos(&b, cb, -dx, -dy));
+            let pair = (facing(&cos_a), facing(&cos_b));
+            // The facing pair can still cross a box when one shape is much wider than the other
+            // (a header over a child near its right end): the header's right site faces the
+            // child's centre, but the segment enters the child through its top edge. When it
+            // crosses either box, take the best-aligned pair that crosses neither; when every
+            // pair crosses (concentric shapes), keep the facing pair.
+            match (slide_box(from), slide_box(to)) {
+                (Some(ba), Some(bb)) if crosses_interior(a[pair.0], b[pair.1], ba) || crosses_interior(a[pair.0], b[pair.1], bb) => {
+                    let mut best: Option<(usize, usize, f64, f64)> = None;
+                    for (i, qa) in a.iter().enumerate() {
+                        for (j, qb) in b.iter().enumerate() {
+                            if crosses_interior(*qa, *qb, ba) || crosses_interior(*qa, *qb, bb) {
+                                continue;
+                            }
+                            let score = cos_a[i] + cos_b[j];
+                            let len = (*qb - *qa).hypot();
+                            if best.is_none_or(|(_, _, s, l)| score > s + 1e-9 || ((score - s).abs() <= 1e-9 && len < l - 1e-9)) {
+                                best = Some((i, j, score, len));
+                            }
+                        }
+                    }
+                    best.map_or(pair, |(i, j, _, _)| (i, j))
+                }
+                _ => pair,
+            }
+        }
     };
     let (p0, p1) = (a[ia], b[ib]);
     let id = match id_param(p, "id", "shape.connect")? {

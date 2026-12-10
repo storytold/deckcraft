@@ -7561,6 +7561,45 @@ fn connector_default_sites_follow_the_dominant_direction() {
     assert_eq!((r["fromSite"].as_u64(), r["toSite"].as_u64()), (Some(2), Some(3)), "both given: {r}");
 }
 
+/// A wide header over a narrow child near its right end: the facing sites are the header's right
+/// side and the child's left side, and that segment enters the child through its top edge and
+/// runs inside the box. The default sites must instead join sites whose segment crosses the
+/// interior of neither box.
+#[test]
+fn connector_default_sites_do_not_cross_either_box() {
+    fn crosses(p0: [f64; 2], p1: [f64; 2], b: [f64; 4]) -> bool {
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for axis in 0..2 {
+            let (p, d, (min, max)) = (p0[axis], p1[axis] - p0[axis], (b[axis], b[axis + 2]));
+            if d.abs() <= 1e-12 {
+                if !(p > min && p < max) {
+                    return false;
+                }
+            } else {
+                let (t1, t2) = ((min - p) / d, (max - p) / d);
+                lo = lo.max(t1.min(t2));
+                hi = hi.min(t1.max(t2));
+            }
+        }
+        hi - lo > 1e-9
+    }
+    let mut s = session();
+    let header = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 400, 50]})).unwrap()["id"].as_u64().unwrap();
+    let child = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+    for (from, to) in [(header, child), (child, header)] {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        let mut sites = |id: u64| s.execute("shape.sites", &json!({"id": id})).unwrap();
+        let pick = |v: &Value, i: u64| {
+            let q = &v[i as usize];
+            [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]
+        };
+        let p0 = pick(&sites(from), r["fromSite"].as_u64().unwrap());
+        let p1 = pick(&sites(to), r["toSite"].as_u64().unwrap());
+        assert!(!crosses(p0, p1, [0.0, 0.0, 400.0, 50.0]), "segment {p0:?}->{p1:?} runs through the header box: {r}");
+        assert!(!crosses(p0, p1, [300.0, 100.0, 400.0, 150.0]), "segment {p0:?}->{p1:?} runs through the child box: {r}");
+    }
+}
+
 #[test]
 fn style_commands_given_nothing_to_set_are_refused() {
     let mut s = session();
