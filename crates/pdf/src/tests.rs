@@ -376,6 +376,49 @@ fn deck_with_body(n: usize, body: TextBody) -> Presentation {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn raster_text_layer_preserves_relative_glyph_baselines() {
+    use super::{Metadata, Writer, grey, krilla, text_layer_glyphs, write};
+    use deckcraft_model::text::Run;
+    use hayro_syntax::content::ops::TypedInstruction;
+    use krilla::geom::{Point, Size};
+    use krilla::page::PageSettings;
+
+    let text = "ABC";
+    let presentation = deck_with_body(1, ubuntu_runs(vec![Run::new(text)]));
+    let mut placed = deckcraft_render::place_slide(&presentation, 0);
+    let layout = &mut placed.texts.iter_mut().find(|placed| placed.body.text() == text).unwrap().layout;
+    let [run] = layout.runs.as_mut_slice() else { panic!("expected one font run") };
+    let [first, displaced, control] = run.glyphs.as_mut_slice() else { panic!("expected three glyphs") };
+    let baseline = first.2;
+    displaced.2 = baseline + 8.0;
+    control.2 = baseline;
+
+    let font = write::font(run.face.data(), run.face.index(), None).unwrap();
+    let mut writer = Writer::new(Default::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::new(Size::from_wh(120.0, 80.0).unwrap()));
+    let mut surface = page.surface();
+    surface.set_fill(Some(grey(0, 1.0)));
+    surface.draw_glyphs(Point::from_xy(12.0, 24.0), &text_layer_glyphs(run, text, baseline), font, text, run.size as f32, false);
+    surface.finish();
+    page.finish();
+    let bytes = writer.finish().unwrap();
+
+    let pdf = hayro_syntax::Pdf::new(bytes.clone()).unwrap();
+    let mut operations = pdf.pages()[0].typed_operations();
+    let mut baselines = Vec::new();
+    while let Some(operation) = operations.next() {
+        if let TypedInstruction::SetTextMatrix(matrix) = operation {
+            baselines.push(matrix.5.as_f64());
+        }
+    }
+    let [first, displaced, control] = baselines.as_slice() else { panic!("expected three glyph placements: {baselines:?}") };
+    assert!((displaced - first - 8.0).abs() < 0.01, "the second glyph should move down: {baselines:?}");
+    assert!((control - first).abs() < 0.01, "the third glyph should stay on the baseline: {baselines:?}");
+    assert_eq!(page_text(&bytes, 0), text);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn slide_number_field_is_recovered_from_the_page_text_layer() {
     use deckcraft_model::text::{Run, RunKind};
     let mut field = Run::new("<#>");
@@ -727,4 +770,18 @@ fn raster_scale_caps_total_pixels_not_each_side() {
     // A normal slide keeps the requested dpi.
     let s = raster_scale(720.0, (960.0, 540.0), 200.0);
     assert!((s - 720.0 / 72.0 * 200.0 / 960.0).abs() < 1e-12);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn huge_paper_and_long_notes_export_in_bounded_work() {
+    // At 1e19 pt adding a rule's 22 pt leaves y unchanged: the rules are counted, not stepped. A narrow page keeps the raster small.
+    let p = deck(1);
+    let bytes = export(&p, &PdfOptions { paper: (612.0, 1.0e19), ..opts(PageLayout::Handouts { per_page: 3 }) }).expect("export");
+    assert!(bytes.starts_with(b"%PDF-"));
+    // 20,000 short words of notes, wrapped with the line width kept as words are added.
+    let mut p = deck(1);
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"ab ".repeat(20_000));
+    let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
+    assert!(bytes.starts_with(b"%PDF-"));
 }
