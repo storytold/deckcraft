@@ -185,6 +185,10 @@ impl SlideApp {
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            window_locks: Vec::new(),
+            native_window_lock: false,
+            mouse_held: None,
+            show_window: None,
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -421,6 +425,7 @@ impl SlideApp {
     }
 
     fn ui_pass(&mut self, ui: &mut egui::Ui) {
+        self.window_locks.clear();
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             return;
@@ -434,6 +439,7 @@ impl SlideApp {
             self.host = self.host.with_lang(host_lang);
             self.host.clone().install(&ctx);
         }
+        show::window_fit::pass(self, &ctx);
         let started = craft::platform::clock::monotonic_ms();
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();

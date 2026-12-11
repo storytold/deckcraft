@@ -29,6 +29,7 @@ mod nightly_session;
 mod platform_dir;
 mod process_identity;
 mod profile_root;
+mod window_aspect;
 
 use std::sync::{Arc, OnceLock};
 
@@ -59,6 +60,8 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 struct App {
     app: SlideApp,
     panels: FilePanels,
+    /// Holds a browsed show's window in the slide's shape while it is resized (#2215).
+    window_aspect: window_aspect::WindowAspect,
     _control: Option<Listening>,
 }
 
@@ -80,9 +83,13 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
+        if self.window_aspect.sync(&self.app.window_locks) {
+            ui.ctx().request_repaint();
+        }
         self.panels.pump(Some(frame));
     }
     fn on_exit(&mut self) {
+        self.window_aspect.release();
         self.app.leave();
     }
 }
@@ -384,7 +391,7 @@ fn main() -> eframe::Result {
     let spec = AppSpec::new(
         deckcraft_ui_egui::os_window::app_id(),
         deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
-        Defaults::new([1440.0, 900.0], [900.0, 560.0]),
+        Defaults::new([1440.0, 900.0], deckcraft_ui_egui::EDITOR_MIN_INNER_SIZE.into()),
     )
     .shell_info(ShellInfo::default().backend(backend))
     .frame(decision.clone());
@@ -476,6 +483,16 @@ fn main() -> eframe::Result {
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
             }
+            // A browsed show's window keeps the slide's shape during a resize: macOS holds it itself
+            // (`window_aspect`); elsewhere the window is reshaped once the resize ends (#2215).
+            app.native_window_lock = cfg!(target_os = "macos");
+            #[cfg(windows)]
+            {
+                app.mouse_held = Some(Box::new(|| {
+                    use winsafe::co::VK;
+                    winsafe::GetAsyncKeyState(VK::LBUTTON) || winsafe::GetAsyncKeyState(VK::RBUTTON)
+                }));
+            }
             if !nightly {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
                 app.enable_update_checks();
@@ -509,7 +526,7 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App { app, panels, window_aspect: window_aspect::WindowAspect::default(), _control: listening }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -556,7 +573,8 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app =
+            App { app: SlideApp::new(&ctx, platform).unwrap(), panels, window_aspect: window_aspect::WindowAspect::default(), _control: None };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);
