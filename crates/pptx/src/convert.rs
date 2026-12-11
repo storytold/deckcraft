@@ -1975,12 +1975,30 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         has_notes_slide: s.has_notes_slide,
         comments: s.comments.iter().map(comment_to).collect(),
         color_map: s.color_map.clone(),
-        tags: s.tags.clone(),
+        tags: with_tag(&s.tags, s.placement.as_ref().map(deckcraft_model::spatial::Placement::to_tag)),
         raw_ext: s.raw_ext.clone(),
     }
 }
 
-fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
+/// `tags` with `extra` appended, replacing any tag of the same name.
+fn with_tag(tags: &[(String, String)], extra: Option<(String, String)>) -> Vec<(String, String)> {
+    let mut out = tags.to_vec();
+    if let Some(extra) = extra {
+        out.retain(|(name, _)| *name != extra.0);
+        out.push(extra);
+    }
+    out
+}
+
+/// Takes the first tag `read` understands out of `tags`; a tag it cannot read stays for the round trip.
+fn split_tag<T>(tags: &mut Vec<(String, String)>, read: impl Fn(&str, &str) -> Option<T>) -> Option<T> {
+    let at = tags.iter().position(|(name, value)| read(name, value).is_some())?;
+    let (name, value) = tags.remove(at);
+    read(&name, &value)
+}
+
+fn slide_from(mut s: craft_pptx::Slide) -> deckcraft_model::Slide {
+    let placement = split_tag(&mut s.tags, deckcraft_model::spatial::Placement::from_tag);
     deckcraft_model::Slide {
         id: slide_id_from(s.id),
         layout: layout_id_from(s.layout),
@@ -1996,6 +2014,7 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         comments: s.comments.into_iter().map(comment_from).collect(),
         color_map: s.color_map,
         tags: s.tags,
+        placement,
         raw_ext: s.raw_ext,
     }
 }
@@ -2184,7 +2203,7 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
             })
             .collect(),
         table_styles: p.table_styles.iter().map(table_style_def_to).collect(),
-        tags: p.tags.clone(),
+        tags: with_tag(&p.tags, p.spatial.as_ref().map(deckcraft_model::spatial::SpatialSettings::to_tag)),
         kept_parts: p
             .kept_parts
             .iter()
@@ -2234,7 +2253,9 @@ fn infer_date_format(slides: &[Arc<deckcraft_model::Slide>]) -> String {
     String::new()
 }
 
-pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::Presentation {
+pub(crate) fn pres_from_craft(mut p: craft_pptx::Presentation) -> deckcraft_model::Presentation {
+    let spatial = split_tag(&mut p.tags, deckcraft_model::spatial::SpatialSettings::from_tag);
+    let tags = std::mem::take(&mut p.tags);
     let slides: Vec<Arc<deckcraft_model::Slide>> = p.slides.into_iter().map(|s| Arc::new(slide_from((*s).clone()))).collect();
     let mut header_footer = deckcraft_model::HeaderFooter {
         date: p.header_footer.date,
@@ -2311,7 +2332,8 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             })
             .collect(),
         table_styles: p.table_styles.into_iter().map(table_style_def_from).collect(),
-        tags: p.tags,
+        tags,
+        spatial,
         kept_parts: p
             .kept_parts
             .into_iter()
