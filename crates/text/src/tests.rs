@@ -2205,3 +2205,289 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }
+
+/// A bottom-anchored box one and a half lines tall, holding a paragraph that wraps to several
+/// lines, with `vertOverflow` set to `ov`.
+fn overflow_box(ov: Option<deckcraft_model::text::TextOverflow>) -> (TextLayout, f64, Option<u32>) {
+    overflow_box_with(ov, |_| {})
+}
+
+fn overflow_box_with(ov: Option<deckcraft_model::text::TextOverflow>, edit: impl Fn(&mut TextBody)) -> (TextLayout, f64, Option<u32>) {
+    let text = "Every clause was read aloud before the papers were signed and filed away";
+    let (p, mut sh) = setup(text, 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    edit(tb);
+    tb.paragraphs[0].props.bullet = Some(Bullet::None);
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) = (Some(Anchor::Bottom), Some(true), Some(AutoFit::None), ov);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let pitch = tall.lines[0].bottom - tall.lines[0].top;
+    let h = pitch * 1.5;
+    let ellipsis = tall.runs.first().map(|r| r.face.glyph_for('\u{2026}'));
+    (lay(&p, &sh, 300.0, h), h, ellipsis)
+}
+
+fn baselines(l: &TextLayout) -> Vec<f64> {
+    let mut v: Vec<f64> = l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.2)).collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    v
+}
+
+#[test]
+fn text_overflows_the_box_by_default() {
+    let (l, h, _) = overflow_box(None);
+    assert!(l.lines.len() >= 2, "{} lines", l.lines.len());
+    assert!(baselines(&l).len() >= 2);
+    // Bottom-anchored: the earlier lines rise above the box.
+    assert!(l.runs.iter().flat_map(|r| &r.glyphs).any(|g| g.2 < 0.0 || g.2 > h));
+}
+
+#[test]
+fn clip_draws_only_the_lines_inside_the_box() {
+    let (over, _, ellipsis) = overflow_box(None);
+    let (l, h, _) = overflow_box(Some(deckcraft_model::text::TextOverflow::Clip));
+    let base = baselines(&l);
+    assert_eq!(base.len(), 1, "{base:?}");
+    assert!(base[0] > 0.0 && base[0] <= h, "{base:?} in {h}");
+    let glyphs = |l: &TextLayout| l.runs.iter().map(|r| r.glyphs.len()).sum::<usize>();
+    assert!(glyphs(&l) < glyphs(&over));
+    assert!(!l.runs.iter().flat_map(|r| &r.glyphs).any(|g| Some(g.0) == ellipsis));
+    // The hidden lines keep their caret geometry for editing.
+    assert_eq!(l.lines.len(), over.lines.len());
+}
+
+#[test]
+fn ellipsis_ends_the_last_line_that_fits_after_a_whole_word() {
+    let text = "Every clause was read aloud before the papers were signed and filed away";
+    let (l, h, ellipsis) = overflow_box(Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let base = baselines(&l);
+    assert_eq!(base.len(), 1, "{base:?}");
+    assert!(base[0] > 0.0 && base[0] <= h, "{base:?} in {h}");
+    let glyphs: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).collect();
+    let last = glyphs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert_eq!(Some(last.0), ellipsis, "the rightmost glyph is the ellipsis");
+    assert!(last.1 < 300.0, "the ellipsis is inside the box");
+    // The text before it stops at a word's end.
+    let drawn_end = l.runs.iter().flat_map(|r| &r.cells).map(|c| c.0 + 1).max().unwrap();
+    assert!(text[drawn_end..].starts_with(' '), "cut inside a word: {:?}", &text[..drawn_end]);
+}
+
+#[test]
+fn ellipsis_after_superscript_is_drawn_as_superscript() {
+    let (l, _, ellipsis) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| {
+        tb.paragraphs[0].runs[0].props.baseline = Some(0.3);
+    });
+    let text = l.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+    assert!((marker.size - text.size).abs() < 1e-6, "{} vs {}", marker.size, text.size);
+    assert!((marker.glyphs[0].2 - text.glyphs[0].2).abs() < 1e-6, "{} vs {}", marker.glyphs[0].2, text.glyphs[0].2);
+}
+
+#[test]
+fn ellipsis_on_an_unwrapped_line_cuts_at_the_last_grapheme_that_fits() {
+    let word = "abcdefghijklmnopqrstuvwxyz".repeat(8);
+    let (p, mut sh) = setup(&format!("{word}\nnext"), 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent) = (Some(0.0), Some(0.0));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(false), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let h = (tall.lines[0].bottom - tall.lines[0].top) * 1.5;
+    let l = lay(&p, &sh, 300.0, h);
+    let text = l.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&text.face, text.size, "\u{2026}").0;
+    let mut w = 0.0;
+    let expected = l.lines[0].edges.iter().take_while(|e| {
+        w += e.1 - e.0;
+        w + ell_w <= 300.0 + 0.01
+    });
+    let expected = expected.count();
+    let drawn = l.runs.iter().map(|r| r.cells.len()).sum::<usize>();
+    assert!(expected > 10 && expected < word.len(), "{expected}");
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+fn ellipsis_after_mixed_direction_text_stays_inside_the_box() {
+    // Cutting "cd \u{5D0}\u{5D1} \u{5D2}\u{5D3}" after its first Hebrew word keeps that word at
+    // the right end of the line, where the full line ended.
+    let db = FontDb::global();
+    if !db.cascade(&['\u{5D0}'], &[db.face("Inter", "Regular")], "Regular").covers('\u{5D0}') {
+        return;
+    }
+    let (p, mut sh) = setup("cd \u{5D0}\u{5D1} \u{5D2}\u{5D3}\nnext", 1000.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(Align::Left));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let wide = lay(&p, &sh, 1000.0, 1000.0);
+    let line = &wide.lines[0];
+    let latin = wide.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&latin.face, latin.size, "\u{2026}").0;
+    let w = line.extent.1 + ell_w / 2.0;
+    let h = (line.bottom - line.top) * 1.5;
+    let l = lay(&p, &sh, w, h);
+    let ellipsis = latin.face.glyph_for('\u{2026}');
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == ellipsis)).unwrap();
+    let marker_end = marker.glyphs[0].1 + measure_str(&marker.face, marker.size, "\u{2026}").0;
+    assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
+}
+
+/// A box with `text`, no bullets, margins or insets, `align`ed, that hides what overflows behind
+/// an ellipsis.
+fn ellipsis_box(text: &str, align: Align) -> (Presentation, Shape) {
+    let (p, mut sh) = setup(text, 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(align));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    (p, sh)
+}
+
+#[test]
+fn ellipsis_follows_the_last_word_not_the_spaces_after_it() {
+    let (p, sh) = ellipsis_box("hello   \nnext", Align::Left);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let l = lay(&p, &sh, 300.0, (tall.lines[0].bottom - tall.lines[0].top) * 1.5);
+    let drawn_end = l.runs.iter().flat_map(|r| &r.cells).map(|c| c.0 + 1).max().unwrap();
+    assert_eq!(drawn_end, 5, "the spaces are drawn");
+    let face = &l.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    let word_end = l.lines[0].edges[4].1;
+    assert!((marker.glyphs[0].1 - word_end).abs() < 0.01, "the ellipsis starts at {}, the word ends at {word_end}", marker.glyphs[0].1);
+}
+
+#[test]
+fn ellipsis_after_a_line_too_narrow_for_it_stays_inside_the_box() {
+    // Right-aligned "i" is narrower than the marker: no cut leaves room, so none of it is drawn
+    // and the marker ends at the box's right edge instead of past it.
+    let (p, sh) = ellipsis_box("i\nnext", Align::Right);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let l = lay(&p, &sh, 300.0, (tall.lines[0].bottom - tall.lines[0].top) * 1.5);
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let size = tall.runs[0].size;
+    let ell_w = measure_str(face, size, "\u{2026}").0;
+    assert!(tall.lines[0].extent.1 - tall.lines[0].extent.0 < ell_w, "the line is wider than the ellipsis");
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    let marker_end = marker.glyphs[0].1 + ell_w;
+    assert!(marker_end <= 300.0 + 0.01, "the ellipsis ends at {marker_end}, the box at 300");
+}
+
+#[test]
+fn ellipsis_stands_upright_in_stacked_text() {
+    for vert in [deckcraft_model::text::TextDir::Stacked, deckcraft_model::text::TextDir::StackedRtl] {
+        let (l, _, ellipsis) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| tb.body.vert = Some(vert));
+        let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+        assert!(marker.upright, "{vert:?}");
+    }
+    let (l, _, ellipsis) = overflow_box(Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| Some(g.0) == ellipsis)).unwrap();
+    assert!(!marker.upright);
+}
+
+#[test]
+fn ellipsis_ends_an_empty_paragraph_that_hides_the_rest() {
+    let (p, mut sh) = setup("\nnext", 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    assert!(tb.paragraphs[0].runs.is_empty());
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.autofit, b.vert_overflow) = (Some(Anchor::Top), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let l = lay(&p, &sh, 300.0, (tall.lines[0].bottom - tall.lines[0].top) * 1.5);
+    assert!(l.runs.iter().all(|r| r.cells.is_empty()), "next is hidden");
+    assert!(l.runs.iter().flat_map(|r| &r.glyphs).any(|g| g.0 == face.glyph_for('\u{2026}')), "no ellipsis");
+}
+
+#[test]
+fn ellipsis_on_an_empty_line_takes_the_style_of_its_end_mark() {
+    // 20pt text, a break, then the 10pt paragraph mark ends the empty second line.
+    let (p, mut sh) = setup("x\nnext", 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    tb.paragraphs[0].runs = vec![sized_run("text", 20.0), sized_break(20.0)];
+    tb.paragraphs[0].end_props.size = Some(10.0);
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.autofit, b.vert_overflow) = (Some(Anchor::Top), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    assert_eq!(tall.lines.len(), 3);
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let l = lay(&p, &sh, 300.0, (tall.lines[1].bottom + tall.lines[2].bottom) / 2.0);
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
+}
+
+#[test]
+fn ellipsis_on_a_line_of_spaces_takes_their_style() {
+    // 20pt text, a break, then a line of 10pt spaces.
+    let (p, mut sh) = setup("x\nnext", 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    tb.paragraphs[0].runs = vec![sized_run("text", 20.0), sized_break(20.0), sized_run("   ", 10.0)];
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.autofit, b.vert_overflow) = (Some(Anchor::Top), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    assert_eq!(tall.lines.len(), 3);
+    assert!(tall.lines[1].end > tall.lines[1].start, "the spaces are on the line");
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let l = lay(&p, &sh, 300.0, (tall.lines[1].bottom + tall.lines[2].bottom) / 2.0);
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    assert!((marker.size - 10.0).abs() < 1e-6, "{}", marker.size);
+}
+
+#[test]
+fn ellipsis_in_a_centred_block_stays_inside_the_box() {
+    // anchorCtr moves the line right, not the box's right edge.
+    let (p, mut sh) = setup("abc def\nnext", 1000.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(Align::Left));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.anchor_ctr, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    let wide = lay(&p, &sh, 1000.0, 1000.0);
+    let line = &wide.lines[0];
+    let run = wide.runs.iter().find(|r| !r.cells.is_empty()).unwrap();
+    let ell_w = measure_str(&run.face, run.size, "\u{2026}").0;
+    let w = line.extent.1 - line.extent.0 + ell_w * 1.6;
+    let l = lay(&p, &sh, w, (line.bottom - line.top) * 1.5);
+    let ellipsis = run.face.glyph_for('\u{2026}');
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == ellipsis)).unwrap();
+    let marker_end = marker.glyphs[0].1 + ell_w;
+    assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
+}
+
+#[test]
+fn ellipsis_falls_back_to_a_face_that_has_it() {
+    // A face that has "A" and nothing else.
+    FontDb::global().add_font(include_bytes!("../../fonts/tests/fixtures/legacy-regular.ttf").to_vec());
+    let (l, _, _) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| {
+        tb.paragraphs[0].runs[0].text = "AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA".into();
+        tb.paragraphs[0].runs[0].props.font = Some("DeckCraft Legacy".into());
+    });
+    assert!(l.runs.iter().any(|r| r.face.family == "DeckCraft Legacy" && !r.cells.is_empty()));
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.chars == (0, 0)).unwrap();
+    assert!(marker.face.covers('\u{2026}'), "drawn in {}", marker.face.family);
+    assert_eq!(marker.glyphs.first().map(|g| g.0), Some(marker.face.glyph_for('\u{2026}')));
+}
