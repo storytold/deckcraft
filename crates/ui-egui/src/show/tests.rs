@@ -728,6 +728,33 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     assert_eq!(tr.start, 10.0);
 }
 
+/// #2578 with #1385: a visible show clears a finished transition by its render clock, so a slow
+/// first frame does not clear it before it is drawn; a hidden show clears it from the key press.
+#[test]
+fn a_visible_show_clears_a_transition_by_its_render_clock() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, 10.0, &mut actions));
+    assert_eq!(show.trans.as_mut().unwrap().progress(10.0), 0.0, "the first frame renders for two seconds");
+    assert!(show.queue_clock_actions(&doc, 12.0, &mut actions));
+    assert!(show.trans.is_some(), "the slow first frame has not used up the fade");
+    assert_eq!(show.trans.as_mut().unwrap().progress(12.0), 0.0, "the next frame starts its clock");
+    assert!(show.queue_clock_actions(&doc, 12.25, &mut actions));
+    assert!(show.trans.is_some(), "half way through");
+    assert!(show.queue_clock_actions(&doc, 12.5, &mut actions));
+    assert!(show.trans.is_none(), "cleared once its render clock has run the duration");
+
+    let mut hidden = Show::new(&doc, 0, false, false);
+    assert!(hidden.apply(ShowAction::Slide(1), &doc, 10.0));
+    hidden.advance_hidden(&doc, 10.5);
+    assert!(hidden.trans.is_none(), "a hidden show clears it from the key press");
+}
+
 #[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
