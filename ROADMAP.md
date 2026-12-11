@@ -163,6 +163,18 @@ Every command is reachable from `deckcraft-cli` (`run`, `describe`, `commands`, 
 window, `render`, `convert`), from MCP (`deckcraft-cli mcp`, optionally `--connect PORT`), and from the
 app's JSON control channel (`deckcraft --control PORT`).
 
+## Pending dependency integration
+
+Linux X11 startup hardening (#2086, PR #2119) is **not landed**. The W28 setter fix in
+[storytold/winit#39](https://github.com/storytold/winit/pull/39) has been carried onto the current
+`craft/0.30.13` line, preserving the Windows Alt-code and Wayland pinch fixes. Adoption still
+requires that PR to be merged on the fork branch, followed by a coherent `Cargo.toml` and
+`Cargo.lock` update to the merged revision; an unmerged PR revision is not an adoption candidate.
+The dependency files retain main's `0dfcec0eb62fda5904137a63a6dd0c3d83295f45` pin together,
+removing the obsolete divergent `88e6f97a` candidate without regressing existing input fixes.
+That current pin does not contain W28: this branch is conflict-free but remains blocked on
+the prerequisite merge and subsequent adoption in both files. No startup fix is claimed landed.
+
 ## Pending clipboard integration
 
 Menu Paste uses the current shared command-board pipeline. Paste and Match Formatting
