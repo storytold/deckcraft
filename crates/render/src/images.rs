@@ -201,8 +201,10 @@ pub fn dpi(bytes: &[u8]) -> Option<(f64, f64)> {
     let be32 = |b: &[u8], i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
     let be16 = |b: &[u8], i: usize| b.get(i..i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]));
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // `pHYs` must come before the image data, after any number of other chunks: walk them all
+        // up to `IDAT`. Each step moves at least 12 bytes on, and reading past the end stops it.
         let mut i = 8usize;
-        for _ in 0..64 {
+        loop {
             let len = be32(bytes, i)? as usize;
             let kind = bytes.get(i + 4..i + 8)?;
             if kind == b"pHYs" {
@@ -214,7 +216,6 @@ pub fn dpi(bytes: &[u8]) -> Option<(f64, f64)> {
             }
             i = i.checked_add(12)?.checked_add(len)?;
         }
-        return None;
     }
     if bytes.starts_with(&[0xFF, 0xD8]) && bytes.get(6..11) == Some(b"JFIF\0".as_slice()) {
         let unit = *bytes.get(13)?;
