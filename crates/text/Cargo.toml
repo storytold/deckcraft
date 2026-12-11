@@ -15,6 +15,7 @@ deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-fonts = { workspace = true }
 unicode-linebreak = { workspace = true }
+craft-text = { workspace = true }
 unicode-segmentation = { workspace = true }
 unicode-bidi = { workspace = true }
 # Unconditional: `is_valid`/`weekday` use chrono on every target, including wasm32.

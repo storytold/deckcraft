@@ -869,7 +869,7 @@ fn a_word_does_not_break_after_a_slash_or_backslash() {
     let lines = wrapped("日本!語", one_line("日本!") + 0.5, |_| {});
     assert_eq!(lines[0], "日本!", "{lines:?}");
     // Nor before a symbol that only shares the letters' line-break class.
-    let (allowed, _) = break_opportunities("ab!&cd", false);
+    let (allowed, _) = break_opportunities("ab!&cd", false, true);
     assert!(allowed[3], "break after ! before &: {allowed:?}");
     // Latin text before CJK still breaks after the mark: "ab?" fits, "日本" moves down.
     let lines = wrapped("ab?日本", one_line("ab?") + 0.5, |_| {});
@@ -1699,9 +1699,9 @@ fn underlines_sit_at_the_font_underline_in_their_style() {
 
 #[test]
 fn no_break_after_a_zero_width_space_or_before_an_em_dash() {
-    let (allowed, _) = break_opportunities("ab\u{200B}cd", false);
+    let (allowed, _) = break_opportunities("ab\u{200B}cd", false, true);
     assert!(!allowed[3], "PowerPoint does not break after a zero-width space");
-    let (allowed, _) = break_opportunities("ab\u{2014}cd", false);
+    let (allowed, _) = break_opportunities("ab\u{2014}cd", false, true);
     assert!(!allowed[2] && allowed[3], "an em dash ends a line, never starts one");
 }
 
@@ -2204,4 +2204,48 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     let face = FontDb::global().face(&family, "Regular");
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
+}
+
+/// Thai is written without spaces between words; UAX #14 never breaks inside it. Lines break
+/// between Thai words, never before a vowel or tone mark, and the rest of the rules are as before.
+#[test]
+fn thai_wraps_between_words() {
+    let text = "ภาษาไทยเป็นภาษาที่เขียนติดกันโดยไม่เว้นวรรคระหว่างคำ";
+    let (allowed, _) = break_opportunities(text, false, true);
+    let at = |s: &str| s.chars().count();
+    assert!(allowed[at("ภาษา")] && allowed[at("ภาษาไทย")], "{allowed:?}");
+    let chars: Vec<char> = text.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if matches!(u32::from(*c), 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E) {
+            assert!(!allowed[i], "a break before the mark at {i}");
+        }
+    }
+    let lines = wrapped(text, one_line(text) / 3.0, |_| {});
+    assert!(lines.len() >= 3, "{lines:?}");
+    assert_eq!(lines.concat(), text);
+    // A width that fits ภาษา and part of ไทย breaks between the two words, not inside ไทย.
+    let narrow = (one_line("ภาษา") + one_line("ภาษาไทย")) / 2.0;
+    assert_eq!(wrapped(text, narrow, |_| {})[0], "ภาษา");
+    // Thai next to Latin keeps UAX #14's breaks; Latin words are untouched.
+    let (allowed, _) = break_opportunities("ab cd", false, true);
+    assert_eq!(allowed, [false, false, false, true, false, true]);
+}
+
+/// A box with wrapping off never reads soft breaks, so it skips the Thai dictionary pass; its lines
+/// are the ones the explicit line break makes.
+#[test]
+fn thai_without_wrapping_keeps_its_lines_and_skips_segmentation() {
+    let text = "ภาษาไทยเป็นภาษา
+ที่เขียนติดกัน";
+    let (allowed, _) = break_opportunities(text, false, false);
+    assert!(!allowed[text.chars().take_while(|&c| c != 'ไ').count()], "no break inside the Thai run: {allowed:?}");
+    let (p, mut sh) = bidi_setup(vec![Run::new(text)], 40.0, false, Align::Left);
+    let t = sh.text.as_mut().unwrap();
+    t.body.wrap = Some(false);
+    t.body.inset_l = Some(0.0);
+    t.body.inset_r = Some(0.0);
+    let l = lay(&p, &sh, 40.0, 600.0);
+    let chars: Vec<char> = text.chars().collect();
+    let lines: Vec<String> = l.lines.iter().map(|li| chars[li.start..li.end].iter().collect()).collect();
+    assert_eq!(lines, ["ภาษาไทยเป็นภาษา", "ที่เขียนติดกัน"]);
 }
