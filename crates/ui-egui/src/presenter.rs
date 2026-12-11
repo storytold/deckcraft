@@ -51,6 +51,9 @@ pub struct Snapshot {
     /// Audience timer duration in seconds.
     pub elapsed: f64,
     pub paused: bool,
+    /// A paused timer restarts on the audience's next click.
+    #[serde(default)]
+    pub timer_resume: bool,
     pub notes_px: f32,
     pub blank: Option<String>,
     /// All slides is open in the presenter window (#1866); the audience keeps the current slide.
@@ -226,6 +229,7 @@ mod tests {
             notes: deckcraft_model::TextBody::default(),
             elapsed: 0.0,
             paused: false,
+            timer_resume: false,
             notes_px: 18.0,
             blank: None,
             grid: false,
@@ -404,6 +408,7 @@ mod tests {
                                     ended: snapshot.ended,
                                     elapsed: snapshot.elapsed,
                                     paused: snapshot.paused,
+                                    timer_resume: snapshot.timer_resume,
                                     notes: &snapshot.notes,
                                     notes_px: snapshot.notes_px,
                                     blank: None,
@@ -449,6 +454,28 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().sent, vec![next.clone(), next], "Space and the focused button must emit one action per press");
         assert_eq!(h.state().snapshot.slide, original_slide, "only an audience snapshot changes the displayed position");
+    }
+
+    /// The notes pane is a display: a press on it takes no focus, and the font-size buttons keep
+    /// working after such a press.
+    #[test]
+    fn the_notes_pane_takes_no_focus_and_leaves_its_buttons_working() {
+        use crate::show::commands::ShowCommands;
+        use craft::ui::runtime::commands::CommandSet as _;
+        use egui_kittest::kittest::Queryable;
+        let mut h = popup_harness(snapshot());
+        h.run_steps(2);
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()), "nothing holds focus to begin with");
+        let notes = h.get_by_label("Notes").rect().center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: notes, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()), "a press on the notes pane takes no focus");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "A+").click();
+        h.run_steps(2);
+        let larger = Command::Run { command: ShowCommands::NotesLarger.id().into() };
+        assert!(h.state().sent.contains(&larger), "the font-size buttons still work after a press on the notes pane");
     }
 
     #[test]

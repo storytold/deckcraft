@@ -390,6 +390,7 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
         (ShowCommands::Black, show.blank == Some(Blank::Black)),
         (ShowCommands::White, show.blank == Some(Blank::White)),
         (ShowCommands::Grid, show.grid),
+        (ShowCommands::Presenter, show.presenter),
     ] {
         bcx.publish(command, CommandState::new().checked(checked));
     }

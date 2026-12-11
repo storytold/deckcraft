@@ -302,6 +302,70 @@ fn report_launch_profile_error(error: &str) {
     }
 }
 
+/// The OS window services with the connected monitors listed, for the show's presenter window.
+///
+/// The monitors go in the order winit reports them, deduplicated but keeping that order: the show places
+/// its windows with `ViewportCommand::SetMonitor`, which indexes winit's live monitor list, and an index
+/// that means one screen in one list must mean the same screen in the app's. Wayland may repeat an output
+/// handle, so each distinct handle is kept once, in first-seen order.
+fn listed_monitors(cc: &eframe::CreationContext<'_>) -> Arc<dyn craft::window::system::WindowSystem> {
+    use craft::behavior::{Monitor, MonitorKey};
+    use craft::window::system::{HeldButtons, SystemWindows, WindowSystem};
+
+    struct ListedMonitors {
+        system: SystemWindows,
+        monitors: Vec<Monitor>,
+    }
+
+    impl WindowSystem for ListedMonitors {
+        fn desktop_pointer(&self) -> Option<[f32; 2]> {
+            self.system.desktop_pointer()
+        }
+
+        fn buttons_held(&self) -> Option<HeldButtons> {
+            self.system.buttons_held()
+        }
+
+        fn discard_marked_text(&self) -> bool {
+            self.system.discard_marked_text()
+        }
+
+        fn command_held(&self) -> Option<bool> {
+            self.system.command_held()
+        }
+
+        fn warp_pointer(&self, to: [f32; 2]) -> bool {
+            self.system.warp_pointer(to)
+        }
+
+        fn monitors(&self) -> Vec<Monitor> {
+            self.monitors.clone()
+        }
+    }
+
+    let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
+        let mut seen: Vec<winit::monitor::MonitorHandle> = Vec::new();
+        let mut monitors = Vec::new();
+        for handle in window.available_monitors() {
+            if seen.contains(&handle) {
+                continue;
+            }
+            seen.push(handle.clone());
+            let position = handle.position();
+            let size = handle.size();
+            let size_px = [size.width, size.height];
+            monitors.push(Monitor::new(
+                MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                [position.x, position.y],
+                size_px,
+                handle.scale_factor() as f32,
+            ));
+        }
+        monitors
+    });
+    Arc::new(ListedMonitors { system: SystemWindows, monitors })
+}
+
 /// Install logging, parse startup arguments and environment, launch the native app, and
 /// propagate an eframe startup failure.
 /// The log folder's name in the profile (and the config folder), which the profile check expects.
@@ -433,11 +497,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             let _ = context.set(ctx.clone());
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-            let window_system = embed::listed_monitors(cc);
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
-            // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
-            let window_system = spec.window_system;
+            let window_system = listed_monitors(cc);
             let appearance_wake = wake.clone();
             let install = InstallSpec::new(spec.shell_info, window_system)
                 .placement(spec.placement)

@@ -72,6 +72,9 @@ pub(crate) enum ShowCommands {
     /// Reset the presenter timer without changing its paused state.
     #[command(label = "Reset timer", default = "R")]
     TimerReset,
+    /// Arm or disarm resuming a paused timer on the next click.
+    #[command(label = "Resume timer on next click")]
+    TimerResume,
     /// Decrease speaker-note text size.
     #[command(label = "Smaller notes", default = "[")]
     NotesSmaller,
@@ -81,6 +84,13 @@ pub(crate) enum ShowCommands {
     /// End the show from a control or automation request.
     #[command(label = "End show")]
     End,
+    /// Swap the audience and presenter views between monitors.
+    #[command(label = "Flip screens")]
+    FlipScreens,
+    /// Open or close the presenter window while the show runs. The show opens it on its own when a second
+    /// display can take it; this reaches it on one display or for debugging.
+    #[command(label = "Presenter view")]
+    Presenter,
     /// Type the digit zero.
     #[command(label = "Type 0", default = "0")]
     Digit0,
@@ -155,6 +165,10 @@ pub(crate) fn run_command(
                 // While the slide's transition plays, Next only finishes it (#2084).
                 None
             } else {
+                // A paused timer armed to resume on click restarts with this advance.
+                if show.timer.paused() && show.timer.resume_on_click() {
+                    show.timer.toggle(now);
+                }
                 Some(show.state.next(doc))
             }
         }
@@ -226,12 +240,26 @@ pub(crate) fn run_command(
             show.timer.reset(now);
             None
         }
+        TimerResume => {
+            show.timer.toggle_resume();
+            None
+        }
         NotesSmaller | NotesLarger => {
             show.nudge_notes(if command == NotesSmaller { -NOTES_STEP } else { NOTES_STEP });
             None
         }
         End => {
             keep = false;
+            None
+        }
+        FlipScreens => {
+            // Swap the audience monitor with the presenter monitor (assuming monitor 1 is presenter).
+            show.audience_monitor = if show.audience_monitor == 0 { 1 } else { 0 };
+            None
+        }
+        Presenter => {
+            // The presenter pass opens the window on the next frame, on the show's monitor when there is only one.
+            show.presenter = !show.presenter;
             None
         }
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
