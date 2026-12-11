@@ -283,8 +283,13 @@ impl Renderer {
                     self.background(&mut ctx, &f, &c, None, view);
                     if l.show_master_shapes {
                         let mc = Ctx::for_master(pres, m);
+                        // @rcmola 2026-11-29 (#2455): as on slides (`backdrop`), the master's
+                        // graphics under a layout take no shape states: their ids may clash with
+                        // the layout's, so a per-shape fade of layout shapes must not reach them.
+                        let mopts = RenderOpts { state: None, date_text: opts.date_text.clone(), ..*opts };
+                        let mf = Frame { pres, opts: &mopts, fields: f.fields.clone() };
                         for s in m.shapes.iter().filter(|s| s.ph.is_none()) {
-                            self.shape(&mut ctx, &f, &mc, s, view, 0);
+                            self.shape(&mut ctx, &mf, &mc, s, view, 0);
                         }
                     }
                     for s in &l.shapes {

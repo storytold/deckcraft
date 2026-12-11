@@ -17,6 +17,8 @@ use egui::{Rect, Ui};
 use crate::SlideApp;
 
 pub(crate) mod context_menu;
+// @rcmola 2026-12-02 (#2455): view-only per-shape fading (Isolate; reused by #2456).
+pub mod fade;
 pub(crate) mod guides;
 pub(crate) mod handles;
 mod media;
@@ -27,6 +29,17 @@ pub(crate) mod text_host;
 pub(crate) mod tool;
 
 pub(crate) use rulers::doc_unit;
+
+/// The view-only fade the editing canvas draws with this frame: Isolate fades every object of the
+/// edited tree that is not selected. Empty when no view fade is on.
+// @rcmola 2026-12-02 (#2455): one place that decides the canvas fade, so #2456 (fading the objects in
+// front of a hovered Selection Pane row) adds its case here.
+pub(crate) fn canvas_fade(app: &SlideApp) -> fade::Fade {
+    match app.session.active() {
+        Some(d) if app.ui.isolate => fade::isolate_fade(d.shapes(), &d.selection.shapes),
+        _ => fade::Fade::default(),
+    }
+}
 
 fn navigation() -> NavigationOptions {
     let mut navigation = NavigationOptions::default();
@@ -150,6 +163,10 @@ mod tests;
 
 #[cfg(test)]
 mod ruler_tests;
+
+// @rcmola 2026-12-02 (#2455): Isolate behaviour tests.
+#[cfg(test)]
+mod fade_tests;
 
 #[cfg(test)]
 mod guides_tests;
