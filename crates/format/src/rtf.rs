@@ -7,6 +7,8 @@
 //! or the `\li` indent) into the tab-indented outline [`crate::outline_to_slides`] understands, or,
 //! with [`rtf_to_slides`], straight into slides that keep empty titles and titles starting `- `.
 
+use std::collections::HashMap;
+
 use deckcraft_model::Presentation;
 use deckcraft_model::text::Paragraph;
 
@@ -91,11 +93,13 @@ const SKIP: &[&str] = &[
     "pntxtb",
 ];
 
-/// Group state: whether the text is being skipped, and the `\uc` fallback count.
+/// Group state: whether the text is being skipped, the `\uc` fallback count, and the font `\f`
+/// selected (the default font until then).
 #[derive(Clone, Copy)]
 struct St {
     skip: bool,
     uc: usize,
+    font: Option<i32>,
 }
 
 /// Parser state for [`rtf_to_outline`]: the cursor, the group stack and the outline so far.
@@ -115,6 +119,10 @@ struct Outline {
     line: String,
     /// The document's code page for `\'hh` bytes (Windows-1252 unless `\ansicpg` names a supported page).
     code_page: u16,
+    /// The code page each font-table entry names (`\fcharset` or `\cpg`), by font number.
+    font_cps: HashMap<i32, u16>,
+    /// The default font (`\deff`), whose code page applies until `\f` selects another.
+    deff: Option<i32>,
     hex_decoder: craft_rtf::TextDecoder,
     /// Paragraphs so far: outline level and text (empty only for an empty level-0 title).
     out: Vec<(usize, String)>,
@@ -191,10 +199,60 @@ fn heading_styles(rtf: &str) -> [bool; 10] {
     out
 }
 
+/// Whether `cp` is a code page the `\'hh` decoder reads.
+fn readable_code_page(cp: u16) -> bool {
+    craft_rtf::codepage::is_byte_code_page(cp) || craft_rtf::codepage::multibyte_encoding_name(cp).is_some()
+}
+
+/// The code page each font-table entry names, by font number: `\cpg` when given, else the one
+/// its `\fcharset` implies (`{\f1\fcharset0 Times;}` is Windows-1252). Entries that name no page
+/// the decoder reads, such as a symbol font, are left out, so the document's page applies.
+fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
+    let mut out = HashMap::new();
+    let mut depth = 0usize;
+    let mut fonttbl_depth: Option<usize> = None;
+    let (mut font, mut charset_cp, mut cpg): (Option<i32>, Option<u16>, Option<u16>) = (None, None, None);
+    for token in craft_rtf::Tokens::new(rtf.as_bytes()) {
+        let in_entry = |depth: usize| fonttbl_depth.is_some_and(|fd| depth == fd + 1);
+        match token {
+            craft_rtf::Token::Open => {
+                depth += 1;
+                if in_entry(depth) {
+                    (font, charset_cp, cpg) = (None, None, None);
+                }
+            }
+            craft_rtf::Token::Close => {
+                if in_entry(depth)
+                    && let Some((f, cp)) = font.zip(cpg.or(charset_cp))
+                {
+                    out.insert(f, cp);
+                }
+                depth = depth.saturating_sub(1);
+                if fonttbl_depth.is_some_and(|fd| depth < fd) {
+                    break;
+                }
+            }
+            craft_rtf::Token::Word { name: "fonttbl", .. } if fonttbl_depth.is_none() && depth > 0 => fonttbl_depth = Some(depth),
+            craft_rtf::Token::Word { name: "f", param: Some(n) } if in_entry(depth) => font = Some(n),
+            craft_rtf::Token::Word { name: "fcharset", param: Some(n) } if in_entry(depth) => {
+                // Charset 0 is Windows' ANSI_CHARSET, Western (Windows-1252) whatever the
+                // document's page; the shared helper leaves it to the document page.
+                let cp = if n == 0 { Some(1252) } else { craft_rtf::codepage::charset_code_page(n) };
+                charset_cp = cp.filter(|&cp| readable_code_page(cp));
+            }
+            craft_rtf::Token::Word { name: "cpg", param: Some(n) } if in_entry(depth) => {
+                cpg = u16::try_from(n).ok().filter(|&cp| readable_code_page(cp));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn paragraphs(rtf: &str) -> Vec<(usize, String)> {
     let mut p = Outline {
         stack: vec![],
-        st: St { skip: false, uc: 1 },
+        st: St { skip: false, uc: 1, font: None },
         level: None,
         style_level: None,
         indent: 0,
@@ -203,6 +261,8 @@ fn paragraphs(rtf: &str) -> Vec<(usize, String)> {
         skip_cont: 0,
         line: String::new(),
         code_page: 1252,
+        font_cps: font_code_pages(rtf),
+        deff: None,
         hex_decoder: craft_rtf::TextDecoder::new(),
         out: vec![],
     };
@@ -262,7 +322,7 @@ impl Outline {
     fn close_group(&mut self) {
         self.pending_skip = 0;
         self.skip_cont = 0;
-        self.st = self.stack.pop().unwrap_or(St { skip: false, uc: 1 });
+        self.st = self.stack.pop().unwrap_or(St { skip: false, uc: 1, font: None });
     }
 
     fn word(&mut self, word: &str, arg: Option<i32>) {
@@ -294,12 +354,15 @@ impl Outline {
             }
             "li" => self.indent = i64::from(arg.unwrap_or(0)),
             "ansicpg" => {
-                use craft_rtf::codepage::{is_byte_code_page, multibyte_encoding_name};
-                let cp = arg.and_then(|a| u16::try_from(a).ok());
-                if let Some(cp) = cp.filter(|&cp| is_byte_code_page(cp) || multibyte_encoding_name(cp).is_some()) {
+                if let Some(cp) = arg.and_then(|a| u16::try_from(a).ok()).filter(|&cp| readable_code_page(cp)) {
                     self.code_page = cp;
                 }
             }
+            "deff" => self.deff = arg,
+            // A run's font picks the code page of its escapes, as Word on East Asian locales
+            // writes Latin accents in a Latin font under a multibyte \ansicpg (#2637).
+            "f" => self.st.font = arg,
+            "plain" => self.st.font = None,
             "tab" | "line" => self.line.push(' '),
             "uc" => self.st.uc = arg.unwrap_or(1).clamp(0, 8) as usize,
             "u" => self.unicode(i64::from(arg.unwrap_or(0))),
@@ -321,14 +384,20 @@ impl Outline {
         self.pending_skip = self.st.uc;
     }
 
-    /// `\'hh`: one byte in the document's code page.
+    /// The code page `\'hh` bytes are read in: the one the current font (or, before any `\f`, the
+    /// default font) names, else the document's.
+    fn byte_code_page(&self) -> u16 {
+        self.st.font.or(self.deff).and_then(|f| self.font_cps.get(&f).copied()).unwrap_or(self.code_page)
+    }
+
+    /// `\'hh`: one byte in the current font's code page.
     fn hex_escape(&mut self, h: u8) {
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
             return;
         }
         if !self.st.skip && h != 0 {
-            self.hex_decoder.byte(h, self.code_page, &mut self.line);
+            self.hex_decoder.byte(h, self.byte_code_page(), &mut self.line);
         }
     }
 
@@ -348,7 +417,7 @@ impl Outline {
             return;
         }
         match n {
-            b'\\' | b'{' | b'}' => self.hex_decoder.byte(n, self.code_page, &mut self.line),
+            b'\\' | b'{' | b'}' => self.hex_decoder.byte(n, self.byte_code_page(), &mut self.line),
             b'~' => self.line.push('\u{a0}'),
             b'_' => self.line.push('\u{2011}'),
             b'\n' | b'\r' => self.flush(true),
@@ -377,10 +446,11 @@ impl Outline {
         if !self.st.skip {
             // The decoder consumes the first ASCII byte as a trail only when the code page allows it.
             // Any remaining text is already UTF-8.
-            if craft_rtf::codepage::multibyte_encoding_name(self.code_page).is_some()
+            let cp = self.byte_code_page();
+            if craft_rtf::codepage::multibyte_encoding_name(cp).is_some()
                 && let Some(&first) = s.as_bytes().first().filter(|b| b.is_ascii())
             {
-                self.hex_decoder.byte(first, self.code_page, &mut self.line);
+                self.hex_decoder.byte(first, cp, &mut self.line);
                 s = &s[1..];
             }
             self.hex_decoder.finish(&mut self.line);
@@ -679,6 +749,25 @@ mod tests {
         assert_eq!(outline(r"\ansicpg936", r"\'d6\'d0\'ce\'c4", r"\'bc\'f2\'cc\'e5"), "中文\n\t简体\nPlain\n");
         assert_eq!(outline(r"\ansicpg949", r"\'c7\'d1\'b1\'b9", r"\'be\'ee"), "한국\n\t어\nPlain\n");
         assert_eq!(outline(r"\ansicpg950", r"\'a4\'a4\'a4\'e5", r"\'a4\'e5"), "中文\n\t文\nPlain\n");
+    }
+
+    /// #2637: under an East Asian `\ansicpg`, a run in a font whose table entry names a Latin
+    /// charset reads its `\'hh` escapes in that charset's page, as Word on those locales writes
+    /// accents, while runs in the East Asian (or default) font keep the multibyte page.
+    #[test]
+    fn hex_escapes_follow_the_fonts_charset() {
+        let fonts = r"{\fonttbl{\f0\fcharset128 MS Mincho;}{\f1\fcharset0 Times;}{\f2\fcharset238 Arial CE;}}";
+        let rtf = |body: &str| format!(r"{{\rtf1\ansi\ansicpg932\deff0{fonts} {body}\par}}");
+        assert_eq!(rtf_to_outline(&rtf(r"\'93\'fa{\f1 Caf\'e9 au lait}")), "日Café au lait\n");
+        assert_eq!(rtf_to_outline(&rtf(r"{\f1 Caf\'e9}\'96\'7b")), "Café本\n", "the group's end brings back the default font");
+        assert_eq!(rtf_to_outline(&rtf(r"\f1 Caf\'e9\plain \'8c\'ea")), "Café語\n", r"\plain brings back the default font");
+        assert_eq!(rtf_to_outline(&rtf(r"{\f2 \'8elu\'9dou\'e8k\'fd}")), "Žluťoučký\n");
+        // A \cpg in the entry wins over its \fcharset.
+        let cpg = r"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset128\cpg1251 Odd;}} {\f0 \'cf\'f0\'e8}\par}";
+        assert_eq!(rtf_to_outline(cpg), "При\n");
+        // With a Latin default font, the document page still applies to a font with no charset.
+        let deff = r"{\rtf1\ansi\ansicpg936\deff1{\fonttbl{\f0 SimSun;}{\f1\fcharset0 Times;}} Caf\'e9 {\f0 \'d6\'d0}\par}";
+        assert_eq!(rtf_to_outline(deff), "Café 中\n");
     }
 
     #[test]
