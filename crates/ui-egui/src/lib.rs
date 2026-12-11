@@ -61,6 +61,7 @@ mod services;
 mod state;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use deckcraft_engine::{Session, Target, UiRequest};
 use deckcraft_model::{LayoutId, MasterId, SlideId};
