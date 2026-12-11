@@ -10,6 +10,18 @@ use deckcraft_model::Presentation;
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
 
+pub(crate) fn smaller_pdf_label() -> &'static str {
+    tl!("Smaller PDF (150 DPI)")
+}
+
+/// Keep the exporter default unless the user opted into a smaller raster.
+pub(crate) fn pdf_resolution(mut params: Value, smaller: bool) -> Value {
+    if smaller {
+        params["dpi"] = json!(150);
+    }
+    params
+}
+
 /// The operation retained until its picker answers.
 #[derive(Clone)]
 pub(crate) enum FileOperation {
