@@ -193,6 +193,9 @@ fn copying_caret(s: &Session) -> bool {
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     // A caret copies nothing; the previous clipboard must not leak into this answer.
     let caret = copying_caret(s);
+    if caret {
+        s.clipboard = crate::Clipboard::default();
+    }
     let t = copy_inner(s, p)?;
     let html = if caret { String::new() } else { copied_html(s) };
     Ok(json!({"text": t, "html": html}))
