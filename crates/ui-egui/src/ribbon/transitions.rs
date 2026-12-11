@@ -31,7 +31,7 @@ enum SoundChoice {
 pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let cur = app.session.active().and_then(|d| d.current_slide().and_then(|s| s.transition.clone()));
     let kind = cur.as_ref().map(|t| t.kind.clone()).unwrap_or_else(|| "none".into());
-    row.group(RibbonGroup::new("preview", "Preview", Icon::Preview.id().into()), |ui| {
+    row.group(RibbonGroup::new("preview", tl!("Preview"), Icon::Preview.id().into()), |ui| {
         let playing = app.show.as_ref().is_some_and(|s| s.preview_only);
         let output = ToggleButton::new(tl!("Preview"), Bind::given(playing))
             .icon(Icon::Preview.id())
@@ -48,7 +48,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         }
     });
-    row.group(RibbonGroup::new("transitions", "Transition to This Slide", Icon::EffectOptions.id().into()), |ui| {
+    row.group(RibbonGroup::new("transitions", tl!("Transition to This Slide"), Icon::EffectOptions.id().into()), |ui| {
         ui.horizontal(|ui| {
             let list = deckcraft_model::anim::TRANSITIONS;
             let shown: Vec<_> = list.iter().take(12).collect();
@@ -109,7 +109,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         });
     });
-    row.group(RibbonGroup::new("sound", "Sound", Icon::Sound.id().into()), |ui| {
+    row.group(RibbonGroup::new("sound", tl!("Sound"), Icon::Sound.id().into()), |ui| {
         let stop = cur.as_ref().is_some_and(|t| t.stop_sound);
         let has_sound = cur.as_ref().is_some_and(|t| t.sound.is_some());
         let stored_name = cur
@@ -163,11 +163,11 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         }
     });
-    row.group(RibbonGroup::new("timing", "Timing", Icon::Duration.id().into()), |ui| {
+    row.group(RibbonGroup::new("timing", tl!("Timing"), Icon::Duration.id().into()), |ui| {
         // Duration, On Mouse Click and After stand in three rows, as the old ribbon stacked them.
         Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref()));
     });
-    row.group(RibbonGroup::new("apply", "Apply To All", Icon::ApplyToAll.id().into()), |ui| {
+    row.group(RibbonGroup::new("apply", tl!("Apply To All"), Icon::ApplyToAll.id().into()), |ui| {
         Button::command("transition.applyAll").label(tl!("Apply\nTo All")).icon(Icon::ApplyToAll.id()).arrangement(Arrangement::Stacked).show(ui);
     });
 }
