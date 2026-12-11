@@ -173,6 +173,12 @@ pub(crate) fn draw_animated_layout(
     for d in l.decos.iter().filter(|d| d.behind) {
         deco(ctx, d);
     }
+    for marker in &l.picture_bullets {
+        let ps = para(marker.para);
+        if ps.visible && ps.opacity > 0.001 {
+            paint::picture_bullet(ctx, marker, m * Affine::translate(ps.offset), ps.opacity);
+        }
+    }
     // Text shadows, then glows, under all the text.
     for pass in [TextEffect::Shadow, TextEffect::Glow] {
         for run in &l.runs {

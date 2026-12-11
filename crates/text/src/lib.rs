@@ -89,8 +89,17 @@ pub struct LineInfo {
     pub start_offset: f64,
 }
 
+/// An embedded list marker placed in the same text-local coordinates as the glyph runs.
+#[derive(Clone, Debug)]
+pub struct PictureBullet {
+    pub data: Arc<Vec<u8>>,
+    pub bounds: Rect,
+    pub para: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TextLayout {
+    pub picture_bullets: Vec<PictureBullet>,
     pub runs: Vec<GlyphRun>,
     /// Empty list markers for the editor only; ordinary rendering and export omit them.
     /// Their space is still reserved so the caret starts where the first character will.

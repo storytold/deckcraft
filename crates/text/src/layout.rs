@@ -7,6 +7,8 @@ use super::{
     joins_following, joins_preceding, resolve,
 };
 
+use super::PictureBullet;
+
 #[cfg(test)]
 thread_local! {
     /// How many times `layout_scaled` ran on this thread (tests count autofit's passes).
@@ -208,6 +210,7 @@ struct PlacedLine {
     info: LineInfo,
     place: LinePlace,
     bullet: Option<(String, f64, f64)>,
+    picture_bullet: Option<PictureBullet>,
     /// Width of the line's text plus its start offset and right margin.
     content_w: f64,
 }
@@ -251,7 +254,8 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
     let first_last = bp.space_first_last.unwrap_or(false);
     let mut flow = Flow { y: 0.0, prev_after: 0.0, tail: 0.0, lines: vec![] };
     for (pi, p) in shaped_paras.iter().enumerate() {
-        place_paragraph(p, pi, &g, (reduce, first_last), &mut flow, &mut out);
+        let picture = picture_marker(ctx, p, scale);
+        place_paragraph(p, pi, &g, (reduce, first_last), &mut flow, &mut out, picture);
     }
     // The text ends at the last line's descent under exact spacing; the last paragraph's space
     // after counts only when the body says so.
@@ -268,6 +272,10 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
         if let Some(p) = shaped_paras.get(pl.info.para) {
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
+            if !to_empty && let Some(mut marker) = pl.picture_bullet.take() {
+                marker.bounds = marker.bounds + deckcraft_geom::Vec2::new(pl.info.extent.0, pl.info.baseline);
+                out.picture_bullets.push(marker);
+            }
             emit_line_runs(&mut out, p, &pl.info, &pl.place);
         }
         out.lines.push(pl.info);
@@ -301,16 +309,46 @@ fn first_line_start(has_bullet: bool, margin: f64, indent: f64, bullet_w: f64) -
     if indent < 0.0 && bx + bullet_w <= stop { stop } else { bx + bullet_w + if indent >= 0.0 { 0.0 } else { 3.0 } }
 }
 
+struct PictureMarker {
+    data: Arc<Vec<u8>>,
+    width: f64,
+    height: f64,
+}
+
+fn picture_marker(ctx: &Ctx, p: &ParaShaped, scale: f64) -> Option<PictureMarker> {
+    let Some(Bullet::Picture { media }) = &p.props.bullet else { return None };
+    let data = &ctx.pres.media(*media)?.data;
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(data.as_slice())).with_guessed_format().ok()?.into_dimensions().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let height = p.props.bullet_size_points.map_or_else(|| p.lead_size * p.props.bullet_size.unwrap_or(1.0), |points| points * scale);
+    if !height.is_finite() || height <= 0.0 {
+        return None;
+    }
+    let height = height.clamp(0.5, 4000.0);
+    Some(PictureMarker { data: data.clone(), width: height * f64::from(w) / f64::from(h), height })
+}
+
 /// Breaks one paragraph into lines and stacks them onto `flow`. `spacing` is
 /// (line spacing reduction, whether the first paragraph's space before counts).
-fn place_paragraph(p: &ParaShaped, pi: usize, g: &BoxGeom, spacing: (f64, bool), flow: &mut Flow, out: &mut TextLayout) {
+fn place_paragraph(
+    p: &ParaShaped,
+    pi: usize,
+    g: &BoxGeom,
+    spacing: (f64, bool),
+    flow: &mut Flow,
+    out: &mut TextLayout,
+    mut picture: Option<PictureMarker>,
+) {
     let (reduce, first_last) = spacing;
     let props = &p.props;
     let margin = props.margin_left.unwrap_or(0.0).max(0.0);
     let indent = props.indent.unwrap_or(0.0);
     let mr = props.margin_right.unwrap_or(0.0).max(0.0);
     let bullet_w = p.bullet.as_ref().map(|(s, st)| measure_str(&st.face, st.size, s).0).unwrap_or(0.0);
-    let first_x = first_line_start(p.bullet.is_some(), margin, indent, bullet_w);
+    let bullet_w = picture.as_ref().map_or(bullet_w, |marker| marker.width);
+    let first_x = first_line_start(p.bullet.is_some() || picture.is_some(), margin, indent, bullet_w);
     let rest_x = margin;
     let tabs = tabs_of(props);
     // A hanging first line (marL > 0, indent < 0) treats the indent position (marL) as an
@@ -341,7 +379,7 @@ fn place_paragraph(p: &ParaShaped, pi: usize, g: &BoxGeom, spacing: (f64, bool),
     let env = ParaEnv { p, g, reduce, margin, indent, mr, bullet_w, first_x, rest_x, tabs: &tabs, hang };
     for (li, rl) in raw.iter().enumerate() {
         let is_last = li + 1 == raw.len();
-        let placed = place_line(&env, pi, rl, li, is_last, flow);
+        let placed = place_line(&env, pi, rl, li, is_last, flow, picture.take());
         out.content_width = out.content_width.max(placed.content_w);
         flow.lines.push(placed);
     }
@@ -490,24 +528,25 @@ fn edges_and_carets(order: &[usize], levels: &[u8], adv: &[f64], left: f64, rtl:
 
 /// Bullet text, x and baseline for a paragraph's first line.
 fn line_bullet(env: &ParaEnv, align: Align, content_shift: f64, baseline: f64) -> Option<(String, f64, f64)> {
+    env.p.bullet.as_ref().map(|(s, _)| (s.clone(), bullet_x(env, align, content_shift), baseline))
+}
+
+fn bullet_x(env: &ParaEnv, align: Align, content_shift: f64) -> f64 {
     let p = env.p;
-    p.bullet.as_ref().map(|(s, _)| {
-        // Centred and end-aligned text carries its bullet along.
-        let end_aligned = if p.rtl { align == Align::Left } else { align == Align::Right };
-        let shifted = align == Align::Center || end_aligned;
-        let b = if shifted && p.cells.is_empty() {
-            content_shift + env.first_x - env.bullet_w
-        } else {
-            (env.margin + env.indent).max(0.0) + if shifted { content_shift } else { 0.0 }
-        };
-        // x_bullet = S - (marL + indent) for RTL: the bullet's start edge is its right.
-        let bx = if p.rtl { env.g.col_w - b - env.bullet_w } else { b };
-        (s.clone(), bx, baseline)
-    })
+    // Centred and end-aligned text carries its bullet along.
+    let end_aligned = if p.rtl { align == Align::Left } else { align == Align::Right };
+    let shifted = align == Align::Center || end_aligned;
+    let b = if shifted && p.cells.is_empty() {
+        content_shift + env.first_x - env.bullet_w
+    } else {
+        (env.margin + env.indent).max(0.0) + if shifted { content_shift } else { 0.0 }
+    };
+    // x_bullet = S - (marL + indent) for RTL: the bullet's start edge is its right.
+    if p.rtl { env.g.col_w - b - env.bullet_w } else { b }
 }
 
 /// Lays out line `li` (`rl`) of a paragraph at the flow's current height and advances the flow.
-fn place_line(env: &ParaEnv, pi: usize, rl: &RawLine, li: usize, is_last: bool, flow: &mut Flow) -> PlacedLine {
+fn place_line(env: &ParaEnv, pi: usize, rl: &RawLine, li: usize, is_last: bool, flow: &mut Flow, picture: Option<PictureMarker>) -> PlacedLine {
     let (p, g) = (env.p, env.g);
     let props = &p.props;
     let (asc, desc, size) = line_extent(p, rl);
@@ -551,6 +590,11 @@ fn place_line(env: &ParaEnv, pi: usize, rl: &RawLine, li: usize, is_last: bool, 
     let order = bidi::visual_order(&levels);
     let (edges, caret_x) = edges_and_carets(&order, &levels, &adv, left, p.rtl, line_w);
     let bullet = if li == 0 { line_bullet(env, align, content_shift, baseline) } else { None };
+    let picture_bullet = picture.map(|marker| {
+        // Keep the marker relative to the text so column and alignment shifts move it with the line.
+        let x = bullet_x(env, align, content_shift) - left;
+        PictureBullet { data: marker.data, bounds: Rect::new(x, -marker.height, x + marker.width, 0.0), para: pi }
+    });
     let boundary: Vec<bool> = line_cells.iter().map(|c| c.boundary).collect();
     PlacedLine {
         info: LineInfo {
@@ -571,6 +615,7 @@ fn place_line(env: &ParaEnv, pi: usize, rl: &RawLine, li: usize, is_last: bool, 
         },
         place: LinePlace { order, kashida },
         bullet,
+        picture_bullet,
         content_w: width + x0 + env.mr,
     }
 }
