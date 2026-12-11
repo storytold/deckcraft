@@ -514,15 +514,15 @@ fn writable_format(path: &str) -> Result<&'static str> {
     })
 }
 
-/// Whether an explicit save format names the same writer as the path. `txt`/`outline` are the
-/// same writer only for a `.txt` path, and `jpg`/`jpeg` are aliases; every other mismatch would
-/// write bytes that lie about the file type.
+/// Whether an explicit save format names the same writer as the path. `txt` and `outline`
+/// are aliases for `.txt` and `.md` paths, and `jpg` and `jpeg` are aliases for JPEG paths.
 fn same_save_format(path: &str, path_format: &str, format: &str) -> bool {
     if format == path_format {
         return true;
     }
     let lower = path.to_ascii_lowercase();
-    (lower.ends_with(".txt") && matches!((path_format, format), ("outline", "txt") | ("txt", "outline")))
+    let outline_path = lower.ends_with(".txt") || lower.ends_with(".md");
+    (outline_path && matches!((path_format, format), ("outline", "txt") | ("txt", "outline")))
         || matches!((path_format, format), ("jpeg", "jpg") | ("jpg", "jpeg"))
 }
 
