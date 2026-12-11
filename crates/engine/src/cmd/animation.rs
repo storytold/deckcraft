@@ -328,6 +328,12 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         bounce_end: easing_fraction(p, "bounceEnd", "animation.add")?.unwrap_or_default(),
         ..build(p, slide_extent(s)?)?
     };
+    if a.smooth_start + a.smooth_end > 1.0 {
+        return Err(bad(
+            "animation.add",
+            "`smoothStart` and `smoothEnd` must add up to 1 or less",
+        ));
+    }
     let path = a.path.clone();
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.add", "no slide"))?);
@@ -407,6 +413,14 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
     let smooth_start = easing_fraction(p, "smoothStart", "animation.timing")?;
     let smooth_end = easing_fraction(p, "smoothEnd", "animation.timing")?;
     let bounce_end = easing_fraction(p, "bounceEnd", "animation.timing")?;
+    if let (Some(start), Some(end)) = (smooth_start, smooth_end)
+        && start + end > 1.0
+    {
+        return Err(bad(
+            "animation.timing",
+            "`smoothStart` and `smoothEnd` must add up to 1 or less",
+        ));
+    }
     each_target(s, p, |a| {
         if let Some(x) = start {
             a.start = x;
@@ -596,6 +610,39 @@ mod tests {
         let reopened = deckcraft_pptx::import(&bytes).unwrap();
         let effect = &reopened.slides[0].animations[0];
         assert_eq!((effect.smooth_start, effect.smooth_end, effect.bounce_end), (0.25, 0.0, 0.75));
+    }
+
+    #[test]
+    fn smoothing_that_adds_up_to_more_than_one_is_rejected() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        // animation.add rejects the pair and stores nothing.
+        assert!(s
+            .execute(
+                "animation.add",
+                &json!({"effect": "float", "ids": [id], "smoothStart": 0.8, "smoothEnd": 0.8})
+            )
+            .is_err());
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert!(anims.get(0).is_none());
+
+        // A pair that adds up to exactly 1 is still fine.
+        s.execute(
+            "animation.add",
+            &json!({"effect": "float", "ids": [id], "smoothStart": 0.6, "smoothEnd": 0.4}),
+        )
+        .unwrap();
+
+        // animation.timing rejects the pair the same way and changes nothing.
+        assert!(s
+            .execute(
+                "animation.timing",
+                &json!({"index": 0, "smoothStart": 0.7, "smoothEnd": 0.7})
+            )
+            .is_err());
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(anims[0]["smoothStart"], 0.6);
+        assert_eq!(anims[0]["smoothEnd"], 0.4);
     }
 
     #[test]
