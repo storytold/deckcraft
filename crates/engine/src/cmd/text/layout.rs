@@ -93,7 +93,8 @@ fn fit_shrink_scale(s: &mut Session, id: ShapeId) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn ctx_for<'a>(doc: &'a Presentation, sel: &Selection) -> Option<Ctx<'a>> {
+/// Resolves model properties in the page targeted by the selection, including master editing.
+pub fn ctx_for<'a>(doc: &'a Presentation, sel: &Selection) -> Option<Ctx<'a>> {
     match sel.target {
         Target::Slides => doc.slides.get(sel.slide).and_then(|s| Ctx::for_slide(doc, s)),
         Target::Master { master } => doc.masters.get(master).map(|m| Ctx::for_master(doc, m)),
