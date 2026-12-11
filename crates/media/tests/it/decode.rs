@@ -392,10 +392,12 @@ fn player_plays_decoded_audio_through_the_mixer() {
 
 /// Damaged files found by mutation fuzzing the fixtures above (so CC0 like them): each must come
 /// back as an error or as audio — not panic (symphonia's Matroska reader panics on the first two)
-/// and not hang (the MP4 demuxer reported the same error forever on the last two).
+/// and not hang (the MP4 demuxer reported the same error forever on the last two). The last is
+/// `tone.m4a` rebuilt as a fragmented file with a 4 GB default sample size in its `trex`.
 #[test]
 fn damaged_media_neither_panics_nor_hangs() {
-    for name in ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a"] {
+    for name in ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a", "damaged/trex-size.m4a"]
+    {
         let b = fixture(name);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
