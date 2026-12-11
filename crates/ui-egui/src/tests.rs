@@ -110,6 +110,42 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+#[test]
+fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+    fn two_slide_outline() -> Session {
+        let mut session = Session::with_new();
+        for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
+            session.execute("slide.new", &json!({"layout": "titleAndContent", "title": title, "body": body})).unwrap();
+        }
+        session.execute("slide.delete", &json!({"index": 0})).unwrap();
+        session
+    }
+
+    let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
+    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
+    let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut h = files_harness(two_slide_outline(), browser.clone());
+    assert!(h.state_mut().export_as("outline", json!({})));
+    h.run_steps(2);
+    let paths = downloaded(&browser);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].extension().unwrap(), "txt");
+    assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
+
+    let names = ["outline.TXT", "outline.md", "outline"];
+    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut h = files_harness(two_slide_outline(), desktop.clone());
+    let original = h.state().session.active().unwrap().path.clone();
+    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+        let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
+        assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
+        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+    }
+    let active = h.state().session.active().unwrap();
+    assert_eq!(active.path, original);
+    assert!(active.is_dirty());
+}
+
 /// A PNG may omit the background; JPEG remains opaque.
 #[test]
 fn web_png_export_can_leave_the_background_transparent() {
