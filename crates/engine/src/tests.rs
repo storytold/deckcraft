@@ -1636,6 +1636,100 @@ fn connectors_follow_glued_shapes() {
 }
 
 #[test]
+fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
+    use deckcraft_geom::{PathEl, Point};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let close = |point: Point, expected: Point| assert!((point - expected).hypot() < 1e-6, "{point:?} versus {expected:?}");
+    let route = |shape: &Shape, start: Point, end: Point, vertical: bool| {
+        let x = shape.xfrm.unwrap();
+        let affine = x.affine();
+        let geo = deckcraft_render::shape_geometry(shape, x.w, x.h);
+        let points: Vec<_> = geo.paths[0]
+            .path
+            .elements()
+            .iter()
+            .map(|el| match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => affine * *p,
+                other => panic!("unexpected elbow path: {other:?}"),
+            })
+            .collect();
+        let [first, bend1, bend2, last] = points.as_slice() else { panic!("expected a three-leg elbow: {points:?}") };
+        close(*first, start);
+        close(*last, end);
+        let mid = start + (end - start) * 0.5;
+        if vertical {
+            close(*bend1, Point::new(start.x, mid.y));
+            close(*bend2, Point::new(end.x, mid.y));
+        } else {
+            close(*bend1, Point::new(mid.x, start.y));
+            close(*bend2, Point::new(mid.x, end.y));
+        }
+    };
+
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let connect = |s: &mut Session, from, to, from_site, to_site, preset: &str| {
+        s.execute("shape.connect", &json!({"from": from, "to": to, "fromSite": from_site, "toSite": to_site, "preset": preset})).unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let c = rect(&mut s, [40, 400, 100, 80]);
+    let forward = connect(&mut s, a, b, 2, 0, "bentConnector3");
+    let reverse = connect(&mut s, b, a, 0, 2, "bentConnector3");
+    let horizontal = connect(&mut s, a, b, 3, 1, "bentConnector3");
+    let curved = connect(&mut s, a, b, 2, 0, "curvedConnector3");
+
+    let top = Point::new(300.0, 160.0);
+    let bottom = Point::new(620.0, 300.0);
+    let st = s.doc().unwrap();
+    route(st.shape(ShapeId(forward as u32)).unwrap(), top, bottom, true);
+    route(st.shape(ShapeId(reverse as u32)).unwrap(), bottom, top, true);
+    route(st.shape(ShapeId(horizontal as u32)).unwrap(), Point::new(400.0, 120.0), Point::new(520.0, 340.0), false);
+    assert_eq!(st.shape(ShapeId(curved as u32)).unwrap().xfrm.unwrap().rot, 0.0);
+    let (curved_start, curved_end) = line_ends(&s, curved);
+    close(curved_start, top);
+    close(curved_end, bottom);
+
+    // Drag the selected end across the source to the top of a different box.
+    s.execute("edit.select", &json!({"ids": [forward]})).unwrap();
+    let left = Point::new(90.0, 400.0);
+    for (kind, p) in [(PointerKind::Down, bottom), (PointerKind::Drag, left), (PointerKind::Up, left)] {
+        s.pointer(PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 4.0, pressure: None }).unwrap();
+    }
+    let st = s.doc().unwrap();
+    let dragged = st.shape(ShapeId(forward as u32)).unwrap();
+    assert!(matches!(&dragged.kind, ShapeKind::Connector { end: Some((id, 0)), .. } if id.0 as u64 == c));
+    route(dragged, top, left, true);
+
+    s.execute("edit.select", &json!({"ids": [c]})).unwrap();
+    s.execute("shape.move", &json!({"dx": 30, "dy": 20})).unwrap();
+    let moved_end = Point::new(120.0, 420.0);
+    let st = s.doc().unwrap();
+    route(st.shape(ShapeId(forward as u32)).unwrap(), top, moved_end, true);
+
+    let bytes = cmd::file::save_bytes(&st.doc, "pptx").unwrap();
+    let mut reopened = session();
+    reopened.execute("file.openBytes", &json!({"name": "connectors.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+    let st = reopened.doc().unwrap();
+    let imported = st
+        .shapes()
+        .iter()
+        .find(|shape| {
+            shape.geom.preset_name() == Some("bentConnector3") && shape.xfrm.is_some_and(|x| (connect::endpoints(&x).1 - moved_end).hypot() < 1e-6)
+        })
+        .unwrap();
+    route(imported, top, moved_end, true);
+    let ShapeKind::Connector { start: Some((a, 2)), end: Some((c, 0)) } = &imported.kind else {
+        panic!("PPTX reopen did not preserve the connector's glued sites");
+    };
+    close(connect::sites(&st.doc, &st.selection, st.shape(*a).unwrap())[2], top);
+    close(connect::sites(&st.doc, &st.selection, st.shape(*c).unwrap())[0], moved_end);
+}
+
+#[test]
 fn drawing_a_line_between_shapes_glues_it() {
     let mut s = session();
     let a = s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
