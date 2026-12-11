@@ -1,6 +1,5 @@
 use crate::SlideApp;
-use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use egui::Context;
@@ -207,29 +206,25 @@ pub(crate) mod equation {
 pub(crate) mod smartart {
     use super::*;
 
-    /// Opens diagram kinds as segments alongside the item editor.
-    pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        let kind = Param::custom("kind", tl!("Graphic"), |ui, fields, custom| {
-            let entries: Vec<_> = [
-                ("list", "Basic List"),
-                ("process", "Basic Process"),
-                ("cycle", "Basic Cycle"),
-                ("hierarchy", "Hierarchy"),
-                ("pyramid", "Pyramid"),
-                ("matrix", "Matrix"),
-            ]
-            .into_iter()
-            .map(|(id, label)| Entry::new(id.to_owned(), crate::i18n::t(label)))
-            .collect();
-            let mut value = fields.text("kind").unwrap_or("process").to_owned();
-            let shown = Segmented::new(tl!("Graphic"), Bind::bound(&mut value), &entries).show(ui);
-            custom.gesture(&shown.events);
-            if !shown.events.is_empty() {
-                fields.set("kind", value);
+    /// Opens a layout gallery alongside the item editor. Picking a tile changes only the form.
+    pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
+        use crate::ribbon::diagram_thumbs::DiagramThumbs;
+        use crate::ribbon::{diagram_layout_selection, diagram_layout_tiles};
+
+        let source = app.session.active().map(|active| (active.doc.clone(), active.selection.slide));
+        let kind = Param::custom("kind", tl!("Graphic"), move |ui, fields, _| {
+            let Some((doc, slide)) = &source else { return ui.response() };
+            let pictures = DiagramThumbs::new(doc, *slide, "", "", None);
+            let current = fields.text("kind").unwrap_or("process");
+            let mut selection = diagram_layout_selection(current);
+            let shown = diagram_layout_tiles(ui, "insert.smartArt", &pictures, Bind::bound(&mut selection), 5);
+            if let Some(kind) = selection.lead.filter(|kind| *kind != current) {
+                fields.set("kind", kind);
             }
-            shown.response
+            shown.response.response
         })
-        .opens_with("process");
+        .opens_with("process")
+        .full_width();
         form(
             ctx,
             "smartart",
