@@ -674,5 +674,8 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   files upstream deleted). After one sync, pushing `d3da7991` to `agents/sync-bb36ef2` and
   pointing #2790's head at it makes the PR `MERGEABLE` with a one-file diff.
 - **State.** #2790 stays `c71f8b4d` (1 file, `AGENTS.md`) until that push; #2791 `dc3fa522`
-  untouched; truth `collab/integration` = this docs commit; `.github` unchanged. This is the
-  fifth measurement of the same platform class: it is queued once and not re-run.
+  untouched; truth `collab/integration` = the merge below plus this docs commit; `.github`
+  unchanged. This is the fifth measurement of the same platform class: queued once, not re-run.
+- **Drift.** `origin/main` `6a5abac8` (macOS packaging: `Cargo.lock`, `Cargo.toml`, `xtask/src/pdf_deps.rs`)
+  merged as **`c658670e`**; local `cargo xtask ci` on `gate/collab-mainmerge-6a5abac8` (`d0066878`,
+  gate-only `default = ["collab"]`) is **8/8**: 2480 passed, 0 failed, 2 ignored; log in artifacts.
