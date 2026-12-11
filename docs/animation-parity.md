@@ -94,7 +94,7 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-07 | trivial | Morph plays smoother (#1004): a group that is the same on both slides moves instead of cross-fading two copies, and a frame draws and uploads only the region where plain shapes moved. No change to scores |
+| 2026-11-07 | trivial | Morph does less work per frame (#1004): a group that is the same on both slides moves instead of cross-fading two copies, and a frame rasterises only the region where plain shapes moved; live-show frame rate not yet measured. No change to scores |
 | 2026-10-30 | trivial | Animation Effect Options show readable, effect-aware labels for all gallery option codes; stored values and command parameters stay unchanged |
 | 2026-10-29 | minor | Going back in the show plays the transition of the slide being left, reversed, instead of the previous slide's entrance transition (#1531); new row in the transition features. Scores unchanged |
 | 2026-10-22 | minor | Animation Pane ▸ Play From: with an effect selected, the preview starts at that effect on the play-all clock; the row says yes and the estimate drops to ~14–26 h |
