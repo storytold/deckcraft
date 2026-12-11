@@ -97,10 +97,10 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.clamp(-10.0, 0.95) } else { 0.0 });
-    let left_pad = ((-left).max(0.0) * sw as f64).round().clamp(0.0, sw as f64) as usize;
-    let right_pad = ((-right).max(0.0) * sw as f64).round().clamp(0.0, sw as f64) as usize;
-    let top_pad = ((-top).max(0.0) * sh as f64).round().clamp(0.0, sh as f64) as usize;
-    let bottom_pad = ((-bottom).max(0.0) * sh as f64).round().clamp(0.0, sh as f64) as usize;
+    let left_pad = if left < 0.0 { ((-left) * sw as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
+    let right_pad = if right < 0.0 { ((-right) * sw as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
+    let top_pad = if top < 0.0 { ((-top) * sh as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
+    let bottom_pad = if bottom < 0.0 { ((-bottom) * sh as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
     let left_px = if left > 0.0 { (left * sw as f64).floor().clamp(0.0, sw as f64) as usize } else { 0 };
     let right_px = if right > 0.0 { ((1.0 - right) * sw as f64).ceil().clamp(left_px as f64, sw as f64) as usize } else { sw };
     let top_px = if top > 0.0 { (top * sh as f64).floor().clamp(0.0, sh as f64) as usize } else { 0 };
@@ -114,6 +114,13 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
     let oh = top_pad.saturating_add(source_h).saturating_add(bottom_pad);
     if ow == 0 || oh == 0 {
         return Err(bad("picture.saveAs", "the exported picture is empty"));
+    }
+    if ow > deckcraft_render::MAX_SIDE as usize || oh > deckcraft_render::MAX_SIDE as usize {
+        return Err(bad("picture.saveAs", format!("the exported picture is too large ({ow}×{oh}); the limit is 16000 per side")));
+    }
+    let total = ow.checked_mul(oh).ok_or_else(|| bad("picture.saveAs", "the exported picture is too large"))?;
+    if total > 64_000_000 {
+        return Err(bad("picture.saveAs", "the exported picture exceeds the 64 megapixel limit"));
     }
 
     let mut pixels = vec![0u8; ow * oh * 4];
