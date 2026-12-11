@@ -1054,6 +1054,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn ui_set_keeps_the_presenter_preference_when_the_host_disables_presenter_view() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.presenter_view = true;
+        harness.state_mut().disable_presenter_view();
+
+        for on in [false, true] {
+            let reply = call(&mut harness, &sender, "ui.set", json!({"presenterView": on}))?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["result"]["presenterView"], on);
+            assert_eq!(harness.state().ui.presenter_view, on);
+        }
+
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.presenter", "params": {"on": true}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"], json!({"on": false, "window": false}));
+        assert!(harness.state().ui.presenter_view);
+        Ok(())
+    }
+
     /// A screenshot needs passes to settle before it is issued: an idle window keeps asking for them until it is.
     #[test]
     fn a_screenshot_keeps_an_idle_window_painting_until_it_is_issued() -> Result<(), Box<dyn Error>> {

@@ -221,10 +221,10 @@ impl SlideApp {
                 }
             }
             "show.presenter" => {
+                self.ui.presenter_view = self.flag(p, self.ui.presenter_view);
                 if self.presenter_disabled {
                     return Ok(json!({"on": false, "window": false}));
                 }
-                self.ui.presenter_view = self.flag(p, self.ui.presenter_view);
                 return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32") || self.services.presenter.is_some()}));
             }
             "show.keepCursor" => {
