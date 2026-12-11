@@ -30,7 +30,7 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session) -> Window {
         .build();
     let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
     let platform = Platform {
-        install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
+        install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::NoWindows))
             .app_id("deckcraft")
             .clipboard(clipboard),
         host,
