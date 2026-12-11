@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::Value;
 
 const SHARED_REPO: &str = "https://github.com/storytold/craft-libs";
-const SHARED_REV: &str = "aca493ea0d9ecbe0503b9bc8500d6899f8c3a709";
+const SHARED_REV: &str = "c03a60b9db26daa1260217c28c84fed49def0450";
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 pub fn run(root: &Path) -> Result<(), String> {
