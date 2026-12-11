@@ -33,6 +33,16 @@ impl SlideApp {
                 }
             });
         }
+        // ⌘`: craft-keymap reserves it for the system's window cycling, so the catalogue drops the binding (⇧⌘` it keeps
+        // and runs in the focused window only); with a window per presentation the app cycles its own windows. Once per
+        // frame: every window is drawn inside the root's pass and sees the same press.
+        let next = craft::ui::shell::window_cycle_pressed(ctx) == Some(true);
+        if next
+            && self.session.documents().len() > 1
+            && let Err(error) = self.run("window.next", serde_json::json!({}))
+        {
+            self.set_status(error);
+        }
         if self.session.active().is_none() || self.backstage_open() {
             return;
         }

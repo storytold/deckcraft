@@ -149,9 +149,9 @@ pub(crate) fn tabs(app: &SlideApp) -> Vec<RibbonTab<TabKey>> {
         .collect()
 }
 
-fn ribbon_id() -> egui::Id {
-    // This host belongs to the root window; another window needs its own explicit owner.
-    egui::Id::unique((egui::ViewportId::ROOT, "deckcraft.ribbon"))
+fn ribbon_id(app: &SlideApp) -> egui::Id {
+    // Each presentation's window has its own ribbon.
+    egui::Id::unique((egui::ViewportId::ROOT, "deckcraft.ribbon", &app.window_key))
 }
 
 struct QatPick {
@@ -199,7 +199,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     let mut pick = None;
     let mut menu = |ui: &mut Ui, request: &RibbonMenuRequest, cx: &mut BodyCx<'_>| qat_menu(ui, request, cx, &qat_items, &mut pick);
     let output = Ribbon::new("Ribbon", &tabs, Bind::given(current))
-        .id(ribbon_id())
+        .id(ribbon_id(app))
         .look(RibbonLook::new(30, 17).tabs(3).row(22).arrow(10).one_line(8).body(RibbonBody::Card).untitled().fit(RibbonFit::Scroll))
         .minimised(Bind::bound(&mut collapsed))
         .context_menu(&mut menu)
@@ -252,7 +252,7 @@ pub(crate) fn scroll_position(app: &SlideApp, ctx: &egui::Context) -> craft::beh
     if app.show.is_some() || app.backstage.is_some() || app.session.active().is_none() {
         return craft::behavior::ScrollPos::default();
     }
-    Ribbon::<TabKey>::scroll_position(ctx, ribbon_id(), &current_key(app))
+    Ribbon::<TabKey>::scroll_position(ctx, ribbon_id(app), &current_key(app))
 }
 
 #[cfg(test)]

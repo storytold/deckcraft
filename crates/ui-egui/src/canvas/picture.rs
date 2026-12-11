@@ -136,7 +136,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
     let revision = revision_of(region);
-    let texture = match store.state(ui.ctx(), &(), revision) {
+    let texture = match store.state(ui.ctx(), &app.window_key, revision) {
         TextureState::Ready(texture) => texture,
         _ => {
             let t0 = craft::platform::clock::monotonic_ms();
@@ -174,7 +174,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             let revision = revision_of(region);
             source.drawn = source.drawn.union(drawn);
             picture.last_render_ms = craft::platform::clock::monotonic_ms() - t0;
-            store.put(ui.ctx(), (), revision, crate::textures::to_color_image(&image, app.ui.grayscale))
+            store.put(ui.ctx(), app.window_key.clone(), revision, crate::textures::to_color_image(&image, app.ui.grayscale))
         }
     };
     // RasterDisplay's document and extent are slide points; only the raster uses device pixels.

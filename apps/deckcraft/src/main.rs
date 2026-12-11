@@ -46,6 +46,7 @@ use craft::settings::Location;
 use craft::ui::runtime::InstallSpec;
 use craft::ui::runtime::env::SystemReader;
 use craft::ui::runtime::windows::WindowHost;
+use craft::ui::shell::WindowModel;
 use craft::ui::shell::app::{AppSpec, native_options};
 use craft::ui::shell::embed;
 use craft::window::Prefix;
@@ -389,6 +390,8 @@ fn main() -> eframe::Result {
     .shell_info(ShellInfo::default().backend(backend))
     .frame(decision.clone());
     let mut options = native_options(&spec);
+    // Desktop: a window per presentation, the root a hidden host (craft-libs#5013).
+    options.viewport = WindowModel::platform().root(options.viewport);
     options.viewport = options.viewport.with_drag_and_drop(true);
     if let Some(icon) = app_icon() {
         options.viewport = options.viewport.with_icon(icon);
@@ -472,6 +475,9 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            if WindowModel::platform() == WindowModel::Peers {
+                app.doc_windows = Some(Default::default());
+            }
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));

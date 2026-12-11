@@ -181,7 +181,9 @@ impl SlideApp {
             table_pen: json!({"width": 1.0}),
             session,
             services: Services::default(),
-            ui: saved.ui,
+            ui: crate::doc_windows::relaunched(saved.ui),
+            window_key: WindowKey::main(),
+            doc_windows: None,
             squiggles,
             thesaurus_query: String::new(),
             show: None,
@@ -238,6 +240,12 @@ impl SlideApp {
         } else {
             embed::CloseDecision::Close
         }
+    }
+
+    /// Whether the app has left its run loop; tests quits by it.
+    #[cfg(test)]
+    pub(crate) fn has_left(&self) -> bool {
+        self.left
     }
 
     /// Completes the platform exit record, settings, update and preview cleanup once.
@@ -403,6 +411,17 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
+        // With a window per presentation (peers), the hidden root is closed only by the quit itself, once every window
+        // has answered; ⌘Q asks each unsaved presentation in its own window.
+        if let Some(mut windows) = self.doc_windows.take() {
+            craft::quit::set_peer_windows(ctx, true);
+            if craft::quit::take_quit_asked(ctx) && self.dialogs.closing.is_none() {
+                windows.start_quit();
+            }
+            windows.step_quit(self, ctx);
+            windows.keep_root_running(self, ctx);
+            self.doc_windows = Some(windows);
+        }
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
@@ -434,7 +453,21 @@ impl SlideApp {
             self.host = self.host.with_lang(host_lang);
             self.host.clone().install(&ctx);
         }
+        match self.doc_windows.take() {
+            Some(mut windows) => {
+                craft::ui::shell::hide_root(&ctx);
+                windows.show(self, ui);
+                self.doc_windows = Some(windows);
+            }
+            None => self.window_ui(ui),
+        }
+    }
+
+    /// Lays out the window being drawn ([`Self::window_key`]) for the active presentation.
+    pub(crate) fn window_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let started = craft::platform::clock::monotonic_ms();
+        crate::thumb_source::show_presentation(&ctx, self.session.active().map(|doc| doc.uid));
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
@@ -453,7 +486,7 @@ impl SlideApp {
         };
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
-        AppShell::new(WindowKey::main())
+        AppShell::new(self.window_key.clone())
             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
