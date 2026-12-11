@@ -111,6 +111,21 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
+                    if let Some(chrome) = query_param("chrome") {
+                        match chrome.as_str() {
+                            "none" => {
+                                app.ui.hide_titlebar = true;
+                                app.ui.hide_filetab = true;
+                            }
+                            "notitlebar" => {
+                                app.ui.hide_titlebar = true;
+                            }
+                            "nofiletab" => {
+                                app.ui.hide_filetab = true;
+                            }
+                            _ => {}
+                        }
+                    }
                     Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
                 }),
             )

@@ -248,6 +248,9 @@ impl SlideApp {
             "app.home" => {
                 let on = self.flag(p, self.backstage_open());
                 if on {
+                    if !super::catalog::file_view_available(self, id) {
+                        return Err("the File tab is turned off in this window".into());
+                    }
                     self.open_backstage(backstage::Page::Home);
                 } else {
                     self.close_backstage();
@@ -264,6 +267,9 @@ impl SlideApp {
                 };
                 if page.needs_doc() && self.session.active().is_none() {
                     return Err(format!("File › {} needs an open presentation", page.label()));
+                }
+                if self.ui.hide_filetab {
+                    return Err("the File tab is turned off in this window".into());
                 }
                 self.open_backstage(page);
                 if p.get("keyboard").and_then(Value::as_bool).unwrap_or(false)

@@ -311,6 +311,11 @@ impl SlideApp {
 
     /// Opens the File view on `page`, retaining its state across page navigation.
     pub fn open_backstage(&mut self, page: backstage::Page) {
+        // `?chrome=none|nofiletab` (web, #1897): hidden File chrome also disables Backstage.
+        // This is a presentation policy, not a restriction on file or document commands.
+        if self.ui.hide_filetab {
+            return;
+        }
         let key = self.docs_key();
         match &mut self.backstage {
             Some(b) => b.go(page),
@@ -329,7 +334,8 @@ impl SlideApp {
         let key = self.docs_key();
         let has_doc = self.session.active().is_some();
         let stale = self.backstage.as_ref().is_some_and(|b| b.docs != key);
-        if has_doc && stale {
+        if self.ui.hide_filetab || (has_doc && stale) {
+            // Hidden File chrome also closes an already-open view, including the start screen.
             self.backstage = None;
         } else if !has_doc && (stale || self.backstage.is_none()) {
             self.backstage = Some(backstage::Backstage::new(backstage::Page::Home, key));
@@ -466,7 +472,7 @@ impl SlideApp {
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
         AppShell::new(WindowKey::main())
-            .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
+            .title_bar_if(!self.ui.hide_titlebar, |_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
             .page(

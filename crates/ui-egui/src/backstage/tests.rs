@@ -105,6 +105,43 @@ fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
     h.run_steps(3);
 }
 
+/// Hidden File chrome disables every entrance, including Quick Access Home.
+#[test]
+fn without_the_file_tab_nothing_opens_the_backstage() {
+    let mut h = new_app();
+    h.state_mut().open_backstage(Page::Open);
+    h.run_steps(3);
+    assert!(h.state().backstage_open());
+    h.state_mut().ui.hide_filetab = true;
+    h.run_steps(3);
+    assert!(h.query_by_label("File").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, "Home").accesskit_node().is_disabled());
+    h.key_press_modifiers(Modifiers::ALT, Key::F);
+    h.run_steps(3);
+    assert!(!h.state().backstage_open());
+    assert!(h.query_by_role_and_label(Role::Group, "File view").is_none(), "hiding File closes an existing view too");
+    for command in ["app.home", "app.backstage"] {
+        assert!(h.state_mut().run(command, json!({"on": true})).unwrap_err().contains("File tab"));
+        assert!(!h.state().backstage_open());
+    }
+    h.state_mut().open_backstage(Page::Open);
+    assert!(!h.state().backstage_open());
+
+    h.state_mut().ui.hide_filetab = false;
+    h.state_mut().ui.hide_titlebar = true;
+    h.run_steps(3);
+    assert!(h.query_by_label("File").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Home").is_none(), "the Quick Access title bar is omitted");
+
+    let mut h = harness(Session::new(), Arc::new(ScriptedFiles::new()));
+    h.state_mut().ui.hide_filetab = true;
+    h.run_steps(3);
+    assert!(h.state().backstage.is_none());
+    assert!(h.query_by_label("Blank Presentation").is_none());
+    assert!(h.state_mut().run("app.home", json!({"on": true})).is_err());
+    assert!(h.state().backstage.is_none());
+}
+
 #[test]
 fn every_page_renders() {
     let mut h = new_app();

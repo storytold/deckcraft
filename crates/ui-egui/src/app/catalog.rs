@@ -224,6 +224,11 @@ pub(crate) fn edit_command_of(id: &str) -> &str {
     EDIT_IDS.iter().find(|(framework, _)| *framework == id).map_or(id, |(_, engine)| *engine)
 }
 
+/// Availability shared by File-view entry commands and their controls.
+pub(super) fn file_view_available(app: &SlideApp, id: &str) -> bool {
+    !app.ui.hide_filetab || !matches!(id, "app.home" | "app.backstage")
+}
+
 /// Publishes enabled states and the ribbon command states.
 pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
     let mut states = CommandStates::new();
@@ -240,7 +245,8 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
         if matches!(row.id, "app.find" | "show.start") {
             continue;
         }
-        states.set(CommandRef::new(row.id), CommandState::new().enabled(has_document || START_SCREEN.contains(&row.id)));
+        let enabled = (has_document || START_SCREEN.contains(&row.id)) && file_view_available(app, row.id);
+        states.set(CommandRef::new(row.id), CommandState::new().enabled(enabled));
     }
     for def in app.catalog.defs() {
         if def.command.key_text().as_ref() == def.command.id.as_str() {
@@ -258,7 +264,7 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
         } else {
             has_document || START_SCREEN.contains(&def.command.id.as_str())
         };
-        states.set(def.command.clone(), CommandState::new().enabled(enabled));
+        states.set(def.command.clone(), CommandState::new().enabled(enabled && file_view_available(app, &def.command.id)));
     }
     crate::ribbon::states::publish(app, &mut states);
     translate_labels(app, &mut states);
