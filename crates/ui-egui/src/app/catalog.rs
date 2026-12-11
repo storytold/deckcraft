@@ -64,6 +64,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.checkUpdates", label: "Check for Updates…", params: "{}" },
     UiCommand { id: "app.palette", label: "Command Palette", params: "{}" },
     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
+    UiCommand { id: "app.missingFonts", label: "Missing Fonts", params: "{}" },
     UiCommand { id: "app.language", label: "Interface Language", params: "{language?: auto|en|de} → {language, current, available}" },
     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
     UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },

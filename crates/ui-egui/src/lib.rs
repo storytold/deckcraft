@@ -157,6 +157,7 @@ pub struct SlideApp {
     agents: Option<Box<agents::Agents>>,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
+    font_warning: Option<toast::Toast>,
     palette_open: bool,
     palette_recents: Vec<craft::ui::runtime::commands::CommandRef>,
     palette_state: craft::ui::patterns::panels::PaletteState,

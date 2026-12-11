@@ -1,6 +1,23 @@
-//! Missing-font notices posted once per opened presentation.
+//! Brief notices over the window's bottom edge: shown once, gone a few seconds after the pointer and keyboard focus leave it, or when
+//! closed. Used to say a presentation's fonts aren't installed when it is first opened.
+
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Props as _, Show as _};
+use egui::{Align2, CornerRadius, Margin, Stroke, vec2};
 
 use crate::SlideApp;
+use crate::icons::Icon;
+use crate::theme::{self, Tokens};
+
+/// How long a toast stays once the pointer and keyboard focus are off it, in milliseconds.
+const SHOW_MS: f64 = 8000.0;
+
+pub struct Toast {
+    pub doc_uid: u64,
+    pub text: String,
+    pub at: f64,
+    pub(crate) focus_copy: bool,
+}
 
 /// The notice for fonts a presentation uses that aren't installed, or `None` when all are.
 pub fn missing_fonts_message(fonts: &[String]) -> Option<String> {
@@ -9,7 +26,11 @@ pub fn missing_fonts_message(fonts: &[String]) -> Option<String> {
         [a] => a.clone(),
         [a, b] => format!("{a} and {b}"),
         [a, b, c] => format!("{a}, {b} and {c}"),
-        [a, b, c, rest @ ..] => format!("{a}, {b}, {c} and {} more", rest.len()),
+        list => {
+            let (last, rest) = list.split_last()?;
+            let joined = rest.join(", ");
+            format!("{joined} and {last}")
+        }
     };
     let (it, them) = if fonts.len() == 1 { ("isn't", "it") } else { ("aren't", "them") };
     Some(format!("{names} {it} installed on this computer. Text that uses {them} is shown in a similar font."))
@@ -22,6 +43,324 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
         return;
     }
     if let Some(text) = missing_fonts_message(&d.missing_fonts) {
-        app.notify(text);
+        app.font_warning = Some(Toast { doc_uid: d.uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: false });
+    }
+}
+
+/// Reopen the active presentation's complete warning, independently of its automatic toast.
+pub fn reopen_missing_fonts(app: &mut SlideApp) -> Result<(), String> {
+    let doc = app.session.active().ok_or("No presentation is open.")?;
+    let text = missing_fonts_message(&deckcraft_engine::fonts::missing_fonts(&doc.doc));
+    if let Some(text) = text {
+        app.font_warning = Some(Toast { doc_uid: doc.uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: true });
+    } else {
+        app.font_warning = None;
+        app.set_status("No missing fonts in this presentation.");
+    }
+    Ok(())
+}
+
+/// Render and dismiss the active transient toast without disturbing the document.
+pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
+    // This viewport overlay contributes no size to the shell. Measuring the shell must not
+    // create its independent Area or claim its controls before the actual display pass.
+    if craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
+    let Some(toast) = app.font_warning.as_mut() else { return };
+    if app.session.active().map(|doc| doc.uid) != Some(toast.doc_uid) || craft::platform::clock::monotonic_ms() - toast.at > SHOW_MS {
+        app.font_warning = None;
+        return;
+    }
+    let t = Tokens::get(ctx);
+    let focus_copy = std::mem::take(&mut toast.focus_copy);
+    let text = toast.text.as_str();
+    let mut close = false;
+    let mut keep = false;
+    let viewport = ctx.content_rect();
+    // Include the frame margins/stroke and leave room above the bottom-edge anchor.
+    let width = (viewport.width() - 46.0).clamp(0.0, 520.0);
+    let message_height = (viewport.height() - 110.0).clamp(0.0, 280.0);
+    let area =
+        egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -44.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(t.card)
+                .stroke(Stroke::new(1.0, t.card_border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(14, 10))
+                .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: t.shadow })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    egui::ScrollArea::vertical().max_height(message_height).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::font(13.0)).color(t.text)).wrap());
+                    });
+                    // Controls get their own row, outside the scroll area: the label cannot
+                    // consume their width or scroll them out of view on a small viewport.
+                    ui.horizontal(|ui| {
+                        // Copy button
+                        let copy = IconButton::new(Icon::Copy.id())
+                            .label(crate::i18n::t_flat("Copy"))
+                            .tooltip(crate::i18n::t_flat("Copy warning to clipboard"))
+                            .show(ui);
+                        let copy_resp = &copy.response;
+                        let copy_r = copy_resp.rect;
+                        if focus_copy {
+                            copy_resp.request_focus();
+                        }
+                        if copy_resp.has_focus() {
+                            keep = true;
+                            ui.painter().rect_stroke(copy_r, CornerRadius::same(4), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+                        }
+                        if copy.clicked() {
+                            ui.ctx().copy_text(text.to_owned());
+                        }
+                        ui.add_space(4.0);
+                        // Close button
+                        let close_button = IconButton::new(Icon::Close.id()).label(crate::i18n::t_flat("Close")).show(ui);
+                        let resp = &close_button.response;
+                        let r = resp.rect;
+                        if resp.has_focus() {
+                            keep = true;
+                            ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+                        }
+                        if close_button.clicked() {
+                            close = true;
+                        }
+                    });
+                });
+        });
+    keep |= area.response.contains_pointer();
+    if close {
+        app.font_warning = None;
+    } else {
+        if keep && let Some(t) = app.font_warning.as_mut() {
+            t.at = craft::platform::clock::monotonic_ms();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckcraft_engine::Session;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn harness(size: egui::Vec2, text: String) -> Harness<'static, crate::test_harness::Framed> {
+        let mut h =
+            crate::test_harness::harness_framed(Session::with_new(), crate::Services::default(), Harness::builder().with_size(size), |app, ui| {
+                show(app, ui.ctx())
+            });
+        let doc_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().font_warning = Some(Toast { doc_uid, text, at: craft::platform::clock::monotonic_ms(), focus_copy: false });
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn long_warnings_keep_the_message_and_controls_in_the_viewport() {
+        let fonts: Vec<String> = (0..1000).map(|i| format!("MissingFont{i}")).collect();
+        let text = missing_fonts_message(&fonts).unwrap();
+        for size in [vec2(240.0, 200.0), vec2(800.0, 600.0)] {
+            let h = harness(size, text.clone());
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for name in ["Copy", "Close"] {
+                assert!(viewport.contains_rect(h.get_by_role_and_label(egui::Role::Button, name).rect()), "{name} must remain visible");
+            }
+            let warning = h
+                .output()
+                .shapes
+                .iter()
+                .find(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(t) if t.galley.text().starts_with("MissingFont0")))
+                .expect("the warning must be painted");
+            assert!(warning.clip_rect.height() <= 280.0);
+            assert!(viewport.contains_rect(warning.clip_rect));
+        }
+    }
+
+    #[test]
+    fn copy_shows_keyboard_focus_and_copies_the_complete_warning() {
+        let text = "Missing fonts: Alpha, Beta and Gamma".to_string();
+        let mut h = harness(vec2(320.0, 240.0), text.clone());
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let copy = h.get_by_role_and_label(egui::Role::Button, "Copy").rect();
+        let accent = Tokens::get(&h.ctx).accent;
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused(), "Tab must focus Copy");
+        assert!(
+            h.output().shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::epaint::Shape::Rect(r) if r.rect == copy && r.stroke.color == accent && r.stroke.width >= 1.0)
+            }),
+            "Copy must paint its keyboard focus"
+        );
+        h.key_down(egui::Key::Enter);
+        h.run_steps(1);
+        assert!(
+            h.output().platform_output.commands.iter().any(|command| { matches!(command, egui::OutputCommand::CopyText(copied) if copied == &text) })
+        );
+        h.key_up(egui::Key::Enter);
+        h.get_by_role_and_label(egui::Role::Button, "Close").click();
+        h.run_steps(1);
+        assert!(h.state().font_warning.is_none());
+    }
+
+    #[test]
+    fn document_changes_clear_warnings_even_while_copy_has_focus() {
+        #[derive(Clone, Copy, Debug)]
+        enum Destination {
+            New,
+            AlreadyNoted,
+            Closed,
+        }
+        for reopen in [false, true] {
+            for destination in [Destination::New, Destination::AlreadyNoted, Destination::Closed] {
+                let mut h = harness(vec2(400.0, 300.0), String::new());
+                h.state_mut().font_warning = None;
+                note_missing_fonts(h.state_mut());
+                h.state_mut().session.execute("file.new", &serde_json::json!({})).unwrap();
+                let fonts = vec!["PreviousDocumentFont".into()];
+                set_document_fonts(&mut h.state_mut().session, &fonts);
+                h.state_mut().session.active_mut().unwrap().missing_fonts = fonts;
+                note_missing_fonts(h.state_mut());
+                if reopen {
+                    reopen_missing_fonts(h.state_mut()).unwrap();
+                } else {
+                    h.key_press(egui::Key::Tab);
+                }
+                h.run_steps(2);
+                assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+                match destination {
+                    Destination::New => {
+                        h.state_mut().session.execute("file.new", &serde_json::json!({})).unwrap();
+                    }
+                    Destination::AlreadyNoted => h.state_mut().session.set_active(0),
+                    Destination::Closed => {
+                        h.state_mut().session.close_document(1);
+                        h.state_mut().session.close_document(0);
+                    }
+                }
+                note_missing_fonts(h.state_mut());
+                h.run_steps(2);
+                assert!(h.state().font_warning.is_none(), "{destination:?}: a different document must clear the previous warning");
+                assert!(h.query_by_role_and_label(egui::Role::Button, "Copy").is_none());
+                if !matches!(destination, Destination::Closed) {
+                    h.state_mut().session.set_active(1);
+                    note_missing_fonts(h.state_mut());
+                    h.run_steps(2);
+                    assert!(h.state().font_warning.is_none(), "returning to a document must not repeat its automatic warning");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expired_warning_can_be_reopened_and_copied_for_the_active_document() {
+        let fonts: Vec<String> = (0..40).map(|i| format!("UnavailableFont{i}")).collect();
+        let mut h = harness(vec2(400.0, 300.0), String::new());
+        set_document_fonts(&mut h.state_mut().session, &fonts);
+        h.state_mut().session.active_mut().unwrap().missing_fonts = fonts.clone();
+        h.state_mut().font_warning = None;
+        note_missing_fonts(h.state_mut());
+        h.state_mut().font_warning.as_mut().unwrap().at = craft::platform::clock::monotonic_ms() - SHOW_MS - 1.0;
+        h.run_steps(2);
+        assert!(h.state().font_warning.is_none(), "the automatic warning must have expired");
+        note_missing_fonts(h.state_mut());
+        assert!(h.state().font_warning.is_none(), "automatic warnings remain once per document");
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+        h.key_down(egui::Key::Enter);
+        h.run_steps(1);
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text) } else { None })
+            .expect("the reopened warning must be copyable from the keyboard");
+        for font in &fonts {
+            assert!(copied.contains(font), "the copied warning must retain {font}");
+        }
+        h.key_up(egui::Key::Enter);
+        h.get_by_role_and_label(egui::Role::Button, "Close").click();
+        h.run_steps(1);
+        set_document_fonts(&mut h.state_mut().session, &["OtherDocumentFont".into()]);
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(!h.state().font_warning.as_ref().unwrap().text.contains("UnavailableFont"));
+        assert!(h.state().font_warning.as_ref().unwrap().text.contains("OtherDocumentFont"));
+        set_document_fonts(&mut h.state_mut().session, &[]);
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().font_warning.is_none(), "a document without missing fonts must not retain another warning");
+    }
+
+    #[test]
+    fn file_menu_reopens_the_warning_with_keyboard_copy_focus() {
+        let fonts: Vec<String> = (0..20).map(|i| format!("MenuMissingFont{i}")).collect();
+        let mut session = Session::with_new();
+        set_document_fonts(&mut session, &fonts);
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), Harness::builder().with_size(vec2(1000.0, 720.0)), |_| {});
+        h.run_steps(3);
+        h.state_mut().font_warning = None;
+        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::F);
+        h.run_steps(2);
+        for _ in 0..64 {
+            if h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused() {
+                break;
+            }
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(1);
+        }
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Missing Fonts").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().font_warning.is_some());
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+        h.key_down(egui::Key::Enter);
+        h.run_steps(1);
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text) } else { None })
+            .expect("the File-menu warning must copy using Enter");
+        for font in &fonts {
+            assert!(copied.contains(font));
+        }
+        h.key_up(egui::Key::Enter);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        assert!(h.state().font_warning.is_none());
+        assert_eq!(h.state().session.documents().len(), 1, "closing the warning must not close the document");
+    }
+
+    #[test]
+    fn reopening_rechecks_the_live_font_database() {
+        let mut h = harness(vec2(400.0, 300.0), String::new());
+        set_document_fonts(&mut h.state_mut().session, &["DeckCraft Legacy".into()]);
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().font_warning.as_ref().unwrap().text.contains("DeckCraft Legacy"));
+        deckcraft_fonts::FontDb::global().add_font(include_bytes!("../../fonts/tests/fixtures/legacy-regular.ttf").to_vec());
+        h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
+        assert!(h.state().font_warning.is_none(), "a newly installed family must disappear from the reopened warning");
+    }
+
+    fn set_document_fonts(session: &mut Session, fonts: &[String]) {
+        let state = session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut state.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        slide.shapes.clear();
+        for (i, font) in fonts.iter().enumerate() {
+            let mut shape = deckcraft_model::Shape {
+                id: deckcraft_model::ShapeId(100 + i as u32),
+                text: Some(deckcraft_model::text::TextBody::from_text("text")),
+                ..Default::default()
+            };
+            shape.text.as_mut().unwrap().paragraphs[0].runs[0].props.font = Some(font.clone());
+            slide.shapes.push(shape);
+        }
     }
 }

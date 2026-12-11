@@ -295,6 +295,7 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.missingFonts" => crate::toast::reopen_missing_fonts(self)?,
             "app.language" => {
                 if let Some(v) = p.get("language") {
                     let code = v.as_str().and_then(i18n::normalize_pref).ok_or_else(|| {
