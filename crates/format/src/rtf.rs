@@ -205,27 +205,38 @@ fn readable_code_page(cp: u16) -> bool {
 }
 
 /// The code page each font-table entry names, by font number: `\cpg` when given, else the one
-/// its `\fcharset` implies (`{\f1\fcharset0 Times;}` is Windows-1252). Entries that name no page
-/// the decoder reads, such as a symbol font, are left out, so the document's page applies.
+/// its `\fcharset` implies (`{\f1\fcharset0 Times;}` is Windows-1252). Entries may be grouped
+/// (`{\f0 ...;}`) or not (`\f0 ...;`); a `;` or the entry group's end closes one. Entries that
+/// name no page the decoder reads, and symbol fonts (`\fcharset2`) even with a `\cpg`, are left
+/// out, so the document's page applies.
 fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
+    #[derive(Default)]
+    struct Entry {
+        font: Option<i32>,
+        charset_cp: Option<u16>,
+        cpg: Option<u16>,
+        symbol: bool,
+    }
+    fn finish(entry: &mut Entry, out: &mut HashMap<i32, u16>) {
+        let e = std::mem::take(entry);
+        if !e.symbol
+            && let Some((f, cp)) = e.font.zip(e.cpg.or(e.charset_cp))
+        {
+            out.insert(f, cp);
+        }
+    }
     let mut out = HashMap::new();
     let mut depth = 0usize;
     let mut fonttbl_depth: Option<usize> = None;
-    let (mut font, mut charset_cp, mut cpg): (Option<i32>, Option<u16>, Option<u16>) = (None, None, None);
+    let mut entry = Entry::default();
     for token in craft_rtf::Tokens::new(rtf.as_bytes()) {
-        let in_entry = |depth: usize| fonttbl_depth.is_some_and(|fd| depth == fd + 1);
+        // An ungrouped entry sits in the table's own group, a grouped one a level deeper.
+        let in_entry = |depth: usize| fonttbl_depth.is_some_and(|fd| depth == fd || depth == fd + 1);
         match token {
-            craft_rtf::Token::Open => {
-                depth += 1;
-                if in_entry(depth) {
-                    (font, charset_cp, cpg) = (None, None, None);
-                }
-            }
+            craft_rtf::Token::Open => depth += 1,
             craft_rtf::Token::Close => {
-                if in_entry(depth)
-                    && let Some((f, cp)) = font.zip(cpg.or(charset_cp))
-                {
-                    out.insert(f, cp);
+                if fonttbl_depth.is_some_and(|fd| depth == fd + 1) {
+                    finish(&mut entry, &mut out);
                 }
                 depth = depth.saturating_sub(1);
                 if fonttbl_depth.is_some_and(|fd| depth < fd) {
@@ -233,16 +244,18 @@ fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
                 }
             }
             craft_rtf::Token::Word { name: "fonttbl", .. } if fonttbl_depth.is_none() && depth > 0 => fonttbl_depth = Some(depth),
-            craft_rtf::Token::Word { name: "f", param: Some(n) } if in_entry(depth) => font = Some(n),
+            craft_rtf::Token::Word { name: "f", param: Some(n) } if in_entry(depth) => entry.font = Some(n),
             craft_rtf::Token::Word { name: "fcharset", param: Some(n) } if in_entry(depth) => {
                 // Charset 0 is Windows' ANSI_CHARSET, Western (Windows-1252) whatever the
                 // document's page; the shared helper leaves it to the document page.
                 let cp = if n == 0 { Some(1252) } else { craft_rtf::codepage::charset_code_page(n) };
-                charset_cp = cp.filter(|&cp| readable_code_page(cp));
+                entry.charset_cp = cp.filter(|&cp| readable_code_page(cp));
+                entry.symbol = n == 2;
             }
             craft_rtf::Token::Word { name: "cpg", param: Some(n) } if in_entry(depth) => {
-                cpg = u16::try_from(n).ok().filter(|&cp| readable_code_page(cp));
+                entry.cpg = u16::try_from(n).ok().filter(|&cp| readable_code_page(cp));
             }
+            craft_rtf::Token::Text(t) if in_entry(depth) && t.contains(&b';') => finish(&mut entry, &mut out),
             _ => {}
         }
     }
@@ -768,6 +781,12 @@ mod tests {
         // With a Latin default font, the document page still applies to a font with no charset.
         let deff = r"{\rtf1\ansi\ansicpg936\deff1{\fonttbl{\f0 SimSun;}{\f1\fcharset0 Times;}} Caf\'e9 {\f0 \'d6\'d0}\par}";
         assert_eq!(rtf_to_outline(deff), "Café 中\n");
+        // Entries without their own braces count too.
+        let bare = r"{\rtf1\ansi\ansicpg932\deff0{\fonttbl\f0\fnil\fcharset0 Times;\f1\fcharset128 MS Mincho;}\f0 Caf\'e9 {\f1 \'8c\'ea}\par}";
+        assert_eq!(rtf_to_outline(bare), "Café 語\n");
+        // A symbol font keeps the document's page, even with a \cpg.
+        let symbol = r"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\fcharset2\cpg1251 Symbol;}} {\f0 Caf\'e9}\par}";
+        assert_eq!(rtf_to_outline(symbol), "Café\n");
     }
 
     #[test]
