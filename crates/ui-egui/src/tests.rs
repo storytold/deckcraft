@@ -1024,24 +1024,42 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
 /// scroll inside it instead of making the field taller than the pane.
 #[test]
 fn the_notes_field_fills_its_pane_and_scrolls_inside() {
+    // `NOTES_SHOT_DIR` renders the harness, which must not run beside other rendering tests.
+    let _gpu = crate::gpu_lock::gpu_lock();
     let field = |text: &str| {
         let mut session = Session::with_new();
         session.execute("slide.notes", &json!({"index": 0, "text": text})).unwrap();
         let mut h = crate::test_harness::harness(session, Services::default());
         h.run_steps(3);
         let rect = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").rect();
-        if let (Ok(dir), Ok(img)) = (std::env::var("NOTES_SHOT_DIR"), h.render()) {
+        if let Ok(dir) = std::env::var("NOTES_SHOT_DIR")
+            && let Ok(img) = h.render()
+        {
             let lines = text.lines().count();
             img.save(format!("{dir}/notes-{lines}.png")).unwrap();
         }
-        (rect, h.state().canvas_rect().unwrap())
+        (rect, h.state().canvas_rect().unwrap(), h)
     };
-    let (short, canvas) = field("One line");
+    let (short, canvas, _) = field("One line");
     let long_text: Vec<String> = (1..=30).map(|i| format!("Line {i} of the speaker notes")).collect();
-    let (long, _) = field(&long_text.join("\n"));
+    let (long, _, mut h) = field(&long_text.join("\n"));
     eprintln!("short {short:?} long {long:?} canvas {canvas:?}");
     assert!(short.min.y >= canvas.max.y, "the field is under the canvas: {short:?} {canvas:?}");
     assert!((long.min.y - short.min.y).abs() < 1.0 && (long.width() - short.width()).abs() < 1.0, "{short:?} {long:?}");
+    // The accessibility rect is the text's own, which runs past the window when the notes are long. A field that grew
+    // with its text would leave nothing to scroll; this one scrolls its text inside the pane.
+    assert!(long.max.y > h.ctx.content_rect().max.y, "thirty lines run past the pane: {long:?}");
+    h.hover_at(egui::pos2(long.center().x, long.min.y + 20.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -5.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(3);
+    let scrolled = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").rect();
+    assert!(scrolled.min.y < long.min.y - 1.0, "the wheel scrolls the notes inside the field: {long:?} {scrolled:?}");
 }
 
 fn step_app(services: Services) -> egui_kittest::Harness<'static, SlideApp> {
