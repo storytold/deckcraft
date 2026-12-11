@@ -775,6 +775,67 @@ fn morph_text_ends_match_the_slides() {
     assert!(ink > 50, "ink {ink}");
 }
 
+#[test]
+fn morph_text_picture_bullets_crossfade_with_the_moving_text() {
+    use deckcraft_model::text::{Bullet, TextDir};
+
+    let png = |rgb| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let image = image::RgbImage::from_pixel(12, 12, image::Rgb(rgb));
+        image::DynamicImage::ImageRgb8(image).write_to(&mut bytes, image::ImageFormat::Png).expect("marker PNG");
+        bytes.into_inner()
+    };
+    let from = Xfrm::new(100.0, 60.0, 600.0, 120.0);
+    let to = Xfrm::new(260.0, 300.0, 600.0, 120.0);
+    let now = Xfrm::new(180.0, 180.0, 600.0, 120.0);
+    let opts = RenderOpts::default();
+    let assert_rgb = |frame: &Image, at: Point, expected: [u8; 3]| {
+        let [r, g, b, _] = frame.pixel(at.x.round() as u32, at.y.round() as u32);
+        assert!([r, g, b].into_iter().zip(expected).all(|(got, want)| got.abs_diff(want) <= 4), "at {at:?}: {:?}", [r, g, b]);
+    };
+    for dir in [TextDir::Horizontal, TextDir::Vertical] {
+        let mut p = Presentation::default();
+        let red = p.add_media("red.png", "image/png", png([255, 0, 0])).expect("red");
+        let green = p.add_media("green.png", "image/png", png([0, 255, 0])).expect("green");
+        let blue = p.add_media("blue.png", "image/png", png([0, 0, 255])).expect("blue");
+        let make = |id, text, x: Xfrm, markers: [Option<deckcraft_model::MediaId>; 2]| {
+            let mut shape = text_shape(id, text, x.x, x.y);
+            let body = shape.text.as_mut().expect("the text box has text");
+            body.body.vert = Some(dir);
+            for (para, marker) in body.paragraphs.iter_mut().zip(markers) {
+                para.props.margin_left = Some(45.0);
+                para.props.indent = Some(if marker.is_some() { -45.0 } else { 0.0 });
+                para.props.bullet = Some(marker.map_or(Bullet::None, |media| Bullet::Picture { media }));
+            }
+            shape
+        };
+        let mut old = make(11, "One\nOld", from, [Some(red), Some(green)]);
+        let mut new = make(10, "One\nNew", to, [Some(blue), None]);
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![old.clone()];
+        let mut next = (*p.slides[0]).clone();
+        next.shapes = vec![new.clone()];
+        p.slides.push(std::sync::Arc::new(next));
+        let ordinary = render_slide(&p, 0, &opts);
+        let placed = place_slide(&p, 0);
+        let text = placed.texts.iter().find(|text| text.body.paragraphs.len() == 2).expect("the text box");
+        let [first, second] = text.layout.picture_bullets.as_slice() else { panic!("expected two old markers") };
+        let at_old = |bounds: Rect| text.transform * bounds.center();
+        let delta = kurbo::Vec2::new(now.x - from.x, now.y - from.y);
+        assert_rgb(&ordinary, at_old(first.bounds), [255, 0, 0]);
+        assert_rgb(&ordinary, at_old(second.bounds), [0, 255, 0]);
+
+        old.xfrm = Some(now);
+        new.xfrm = Some(now);
+        let tm = TextMorph { old: old.id, new: new.id, from, to, chars: false, t: 0.5 };
+        let mid = render_blend(&p, (0, 1), 0.5, &[(new, false), (old, true)], &[tm], &[], &opts);
+        // At the midpoint, half red and then half blue are painted over white. The unmatched
+        // green marker only fades out. Both are well away from either endpoint's position.
+        assert_rgb(&mid, at_old(first.bounds) + delta, [128, 64, 192]);
+        assert_rgb(&mid, at_old(second.bounds) + delta, [128, 255, 128]);
+        assert_rgb(&mid, at_old(first.bounds), [255, 255, 255]);
+    }
+}
+
 /// A text box holding one run of `kind` (a field type, or plain text for `None`) saved as `saved`.
 fn field_shape(kind: Option<&str>, saved: &str) -> Shape {
     let mut sh = text_shape(1, saved, 40.0, 40.0);

@@ -312,6 +312,26 @@ pub fn tile_origin(bounds: Rect, align: &str, tile: (f64, f64), offset: (f64, f6
     Point::new(bounds.x0 + ax * (bounds.width() - tile.0) + ox, bounds.y0 + ay * (bounds.height() - tile.1) + oy)
 }
 
+pub(crate) fn picture_bullet(ctx: &mut RenderContext, marker: &deckcraft_text::PictureBullet, m: Affine, alpha: f64, desaturation: f64) {
+    let bounds = marker.bounds;
+    let want = (bounds.width().max(bounds.height()) * crate::scale_of(m)).max(1.0);
+    let Some(mut pm) = images::decode_for(&marker.data, want, &Default::default()) else { return };
+    if desaturation > 0.0 {
+        // This linear colour mix works on premultiplied channels as well. Keep the original
+        // alpha and cached pixels, without retaining a separate image for each animation frame.
+        for pixel in std::sync::Arc::make_mut(&mut pm).data_mut() {
+            let color = deckcraft_anim::desaturate_color(Rgba::rgba(pixel.r, pixel.g, pixel.b, pixel.a), desaturation);
+            (pixel.r, pixel.g, pixel.b) = (color.r, color.g, color.b);
+        }
+    }
+    let (w, h) = (f64::from(pm.width()), f64::from(pm.height()));
+    let image = vello_cpu::Image {
+        image: vello_cpu::ImageSource::Pixmap(pm),
+        sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
+    };
+    draw_image(ctx, &image, w, h, bounds, m, alpha.clamp(0.0, 1.0));
+}
+
 fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f64, dest: Rect, m: Affine, alpha: f64) {
     let t = m * Affine::translate(dest.origin().to_vec2()) * Affine::scale_non_uniform(dest.width() / iw, dest.height() / ih);
     ctx.set_transform(t);
