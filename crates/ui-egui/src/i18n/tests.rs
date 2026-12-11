@@ -121,7 +121,11 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "de"]);
+    let mut expected = vec!["en", "de"];
+    if CRAFT_I18N.iter().any(|(code, ..)| *code == "ru") {
+        expected.push("ru");
+    }
+    assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -205,6 +209,33 @@ fn embedded_catalogs_parse_cleanly() {
             assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
         }
     }
+}
+
+/// The Russian catalogs reached the strings the UI draws, including the shared `common.tsv`
+/// rows, a two-line ribbon label and a named-placeholder status line. Skipped without
+/// `CRAFT_I18N_DIR`; with catalogs embedded but no Russian among them, it fails.
+#[test]
+fn the_russian_catalog_translates_core_labels() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    // With catalogs embedded, Russian must be among them: `LANGUAGES` offers it, so a missing
+    // `locales/ru/deckcraft.tsv` at the pinned craft-i18n commit fails here instead of passing.
+    let russian = Lang::from_code("ru").expect("craft-i18n.rev must pin a commit that has locales/ru/deckcraft.tsv");
+    assert_eq!(tr(russian, "Insert"), "Вставка");
+    assert_eq!(tr(russian, "Cancel"), "Отмена");
+    assert_eq!(tr(russian, "Slide Show"), "Слайд-шоу");
+    assert_eq!(tr(russian, "Diagram Design"), "Конструктор схем");
+    assert_eq!(tr(russian, "New\nSlide"), "Создать\nслайд");
+    assert_eq!(fmt(tr(russian, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Слайд 1 из 8");
+    assert_eq!(lang_from_tag("ru-SK"), Some(russian));
+    // Russian has three plural forms: 1 and 21 take one, 2 to 4 another, 5 to 20 a third.
+    let count = |n| russian.i18n().trn(russian.lang, n, "{n} presentation", "{n} presentations").replace("{n}", &n.to_string());
+    assert_eq!(count(1), "1 презентация");
+    assert_eq!(count(2), "2 презентации");
+    assert_eq!(count(5), "5 презентаций");
+    assert_eq!(count(21), "21 презентация");
 }
 
 /// Buttons that set their own accessible name (Insert › Date & Time, Design › Colors) keep the
