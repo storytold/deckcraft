@@ -85,11 +85,21 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
 pub(crate) fn slides_to_hide_all_hidden(app: &SlideApp) -> bool {
     app.session.active().is_some_and(|state| {
         let sel = &state.selection;
-        let mut targets: Vec<usize> = sel.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
-        if targets.is_empty() {
-            targets.push(sel.slide);
+        let current_hidden = || state.doc.slides.get(sel.slide).is_some_and(|slide| slide.hidden);
+        if sel.slides.is_empty() {
+            return current_hidden();
         }
-        targets.iter().all(|at| state.doc.slides.get(*at).is_some_and(|slide| slide.hidden))
+        // This runs on every command-state publication: one pass over the deck against the
+        // selected ids, not a lookup per selected slide.
+        let selected: std::collections::HashSet<_> = sel.slides.iter().copied().collect();
+        let mut found = false;
+        for slide in state.doc.slides.iter().filter(|slide| selected.contains(&slide.id)) {
+            if !slide.hidden {
+                return false;
+            }
+            found = true;
+        }
+        found || current_hidden()
     })
 }
 
