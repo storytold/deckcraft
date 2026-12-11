@@ -272,9 +272,13 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
         if let Some(p) = shaped_paras.get(pl.info.para) {
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
-            if !to_empty && let Some(mut marker) = pl.picture_bullet.take() {
+            if let Some(mut marker) = pl.picture_bullet.take() {
                 marker.bounds = marker.bounds + deckcraft_geom::Vec2::new(pl.info.extent.0, pl.info.baseline);
-                out.picture_bullets.push(marker);
+                if to_empty {
+                    out.empty_picture_bullets.push(marker);
+                } else {
+                    out.picture_bullets.push(marker);
+                }
             }
             emit_line_runs(&mut out, p, &pl.info, &pl.place);
         }

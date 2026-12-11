@@ -100,6 +100,8 @@ pub struct PictureBullet {
 #[derive(Clone, Debug, Default)]
 pub struct TextLayout {
     pub picture_bullets: Vec<PictureBullet>,
+    /// Positioned picture markers for empty paragraphs, drawn only while editing their text.
+    pub empty_picture_bullets: Vec<PictureBullet>,
     pub runs: Vec<GlyphRun>,
     /// Empty list markers for the editor only; ordinary rendering and export omit them.
     /// Their space is still reserved so the caret starts where the first character will.

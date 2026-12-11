@@ -2,15 +2,19 @@
 
 use std::{io::Cursor, sync::Arc};
 
-use deckcraft_engine::render::{RenderOpts, place_slide, render_slide};
+use deckcraft_engine::render::{ParaState, RenderOpts, ShapeState, place_slide, render_slide};
 use deckcraft_geom::Xfrm;
 use deckcraft_model::text::{BodyProps, Bullet, ParaProps, Paragraph, Run, RunProps, TextBody};
 use deckcraft_model::{Presentation, Shape, ShapeId};
 
-fn marker_png(w: u32, h: u32) -> Vec<u8> {
+fn marker_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
     let mut out = Cursor::new(Vec::new());
-    let image = image::RgbImage::from_pixel(w, h, image::Rgb([230, 16, 160]));
-    image::DynamicImage::ImageRgb8(image).write_to(&mut out, image::ImageFormat::Png).expect("marker PNG");
+    let image = if alpha == 255 {
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb([230, 16, 160])))
+    } else {
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([230, 16, 160, alpha])))
+    };
+    image.write_to(&mut out, image::ImageFormat::Png).expect("marker PNG");
     out.into_inner()
 }
 
@@ -24,8 +28,8 @@ fn paragraph(text: &str, bullet: Bullet, size: f64) -> Paragraph {
 
 #[test]
 fn picture_bullets_render_and_keep_hanging_indents_after_pptx_reopen() {
-    let standard_bytes = marker_png(18, 12);
-    let wide_bytes = marker_png(48, 12);
+    let standard_bytes = marker_png(18, 12, 255);
+    let wide_bytes = marker_png(48, 12, 255);
     let mut original = Presentation::default();
     let standard = original.add_media("marker.png", "image/png", standard_bytes.clone()).expect("marker");
     let wide = original.add_media("wide.png", "image/png", wide_bytes.clone()).expect("wide marker");
@@ -77,4 +81,64 @@ fn picture_bullets_render_and_keep_hanging_indents_after_pptx_reopen() {
         let [r, g, b, _] = image.pixel(point.x.round() as u32, point.y.round() as u32);
         assert!(r > 200 && g < 50 && b > 120, "the embedded PNG is painted for paragraph {}", marker.para);
     }
+}
+
+#[test]
+fn picture_bullets_follow_text_desaturation_and_only_preview_empty_markers_during_editing() {
+    let mut deck = Presentation::default();
+    let media = deck.add_media("marker.png", "image/png", marker_png(18, 12, 128)).expect("marker");
+    let id = ShapeId(deck.alloc_id().expect("shape id"));
+    let other = ShapeId(deck.alloc_id().expect("other shape id"));
+    let shape = Shape {
+        id,
+        xfrm: Some(Xfrm::new(100.0, 60.0, 430.0, 300.0)),
+        text: Some(TextBody {
+            paragraphs: ["Partly desaturated", "Fully desaturated", ""].map(|line| paragraph(line, Bullet::Picture { media }, 1.0)).into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Arc::make_mut(&mut deck.slides[0]).shapes = vec![
+        shape,
+        Shape { id: other, xfrm: Some(Xfrm::new(550.0, 60.0, 80.0, 60.0)), text: Some(TextBody::from_text("Other")), ..Default::default() },
+    ];
+    let placed = place_slide(&deck, 0);
+    let text = placed.texts.iter().find(|text| text.body.paragraphs.len() == 3).expect("picture bullets");
+    let [partial, full] = text.layout.picture_bullets.as_slice() else { panic!("expected two nonempty markers") };
+    let [empty] = text.layout.empty_picture_bullets.as_slice() else { panic!("expected one editor-only marker") };
+    let first = |para: usize| &text.layout.lines[text.layout.para_lines[para].0];
+    assert_eq!(empty.para, 2);
+    assert!((first(2).start_offset - first(0).start_offset).abs() < 0.1, "the empty paragraph keeps its hanging indent");
+    assert!(first(2).caret_x[0] >= empty.bounds.x1 - 0.1, "the caret starts after the marker");
+    let at = |bounds: deckcraft_geom::Rect| {
+        let point = text.transform * bounds.center();
+        (point.x.round() as u32, point.y.round() as u32)
+    };
+    let (px, py) = at(partial.bounds);
+    let (fx, fy) = at(full.bounds);
+    let (ex, ey) = at(empty.bounds);
+
+    let opts = || RenderOpts { transparent_background: true, ..Default::default() };
+    let normal = render_slide(&deck, 0, &opts());
+    let near = |actual: [u8; 4], expected: [u8; 4]| {
+        assert!(actual.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3), "{actual:?} versus {expected:?}");
+    };
+    near(normal.pixel(px, py), [230, 16, 160, 128]);
+    let state = |_: ShapeId| ShapeState {
+        text_desaturation: 0.5,
+        paras: vec![(0, ParaState { text_desaturation: 0.5, ..Default::default() }), (1, ParaState { text_desaturation: 1.0, ..Default::default() })],
+        ..Default::default()
+    };
+    let animated = render_slide(&deck, 0, &RenderOpts { state: Some(&state), ..opts() });
+    near(animated.pixel(px, py), [130, 76, 112, 128]);
+    near(animated.pixel(fx, fy), [96, 96, 96, 128]);
+
+    let editing_other = render_slide(&deck, 0, &RenderOpts { edit: true, editing_text: Some(other), ..opts() });
+    assert_eq!(editing_other.pixel(ex, ey), [0; 4]);
+    let editing_bullets = render_slide(&deck, 0, &RenderOpts { edit: true, editing_text: Some(id), ..opts() });
+    near(editing_bullets.pixel(ex, ey), [230, 16, 160, 128]);
+    near(editing_bullets.pixel(px, py), [230, 16, 160, 128]);
+    assert_eq!(normal.pixel(ex, ey), [0; 4]);
+    let exported = image::load_from_memory(&normal.to_png()).expect("rendered PNG").to_rgba8();
+    assert_eq!(exported.get_pixel(ex, ey).0, [0; 4]);
 }
