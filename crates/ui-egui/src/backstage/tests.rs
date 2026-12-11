@@ -323,6 +323,67 @@ fn save_as_to_an_unwritable_extension_is_refused() {
 }
 
 #[test]
+fn presentation_save_as_refuses_export_suffixes_but_can_export_a_copy() {
+    let answers = ["existing.pdf", "existing.txt", "copy.pdf", "saved.potx"].map(|path| Picked::Saved { path: path.into(), file_type: None });
+    let original_pdf = b"old PDF".to_vec();
+    let original_txt = b"old outline".to_vec();
+    let files =
+        Arc::new(ScriptedFiles::answering(answers).with_file("existing.pdf", original_pdf.clone()).with_file("existing.txt", original_txt.clone()));
+    let mut session = Session::with_new();
+    session.doc_mut().unwrap().path = Some("original.deckcraft".into());
+    let mut h = harness(session, files.clone());
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    for (name, original) in [("existing.pdf", original_pdf), ("existing.txt", original_txt)] {
+        h.state_mut().save_as_dialog("deckcraft");
+        assert_eq!(files.file(Path::new(name)), Some(original));
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.path.as_deref(), Some("original.deckcraft"));
+        assert!(doc.is_dirty());
+    }
+    assert!(files.written().is_empty());
+
+    assert!(h.state_mut().export_as("pdf", json!({"dpi": 36})));
+    assert!(files.file(Path::new("copy.pdf")).unwrap().starts_with(b"%PDF"));
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("original.deckcraft"));
+    assert!(doc.is_dirty());
+
+    h.state_mut().save_as_dialog("pptx");
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("saved.potx"));
+    assert!(!doc.is_dirty());
+    let bytes = files.file(Path::new("saved.potx")).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.openBytes", &json!({"name": "saved.potx", "data": deckcraft_engine::cmd::base64_encode(&bytes)})).unwrap();
+    assert_eq!(reopened.doc().unwrap().doc.slides.len(), doc.doc.slides.len());
+}
+
+#[test]
+fn saving_on_close_to_an_outline_keeps_the_dirty_presentation_open() {
+    let old_outline = b"old outline".to_vec();
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Saved { path: "discarded.txt".into(), file_type: None }]).with_file("previous.txt", old_outline.clone()),
+    );
+    let mut session = Session::with_new();
+    session.doc_mut().unwrap().path = Some("previous.txt".into());
+    let mut h = harness(session, files.clone());
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.run_steps(3);
+    assert!(close_prompt_open(&h));
+    h.get_by_role(Role::AlertDialog).get_by_role_and_label(Role::Button, "Save").click();
+    h.run_steps(4);
+    assert!(close_prompt_open(&h));
+    assert_eq!(files.file(Path::new("previous.txt")), Some(old_outline));
+    assert!(files.file(Path::new("discarded.txt")).is_none());
+    assert!(files.written().is_empty());
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("previous.txt"));
+    assert!(doc.is_dirty());
+}
+
+#[test]
 fn change_file_type_exports_all_slides_as_pictures() {
     let files = Arc::new(ScriptedFiles::new().saving_suggested());
     let mut h = harness(Session::with_new(), files.clone());

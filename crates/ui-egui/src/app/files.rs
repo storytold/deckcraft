@@ -1063,10 +1063,13 @@ impl SlideApp {
             let encoded;
             let bytes = match &transfer.source {
                 SaveSource::Document(snapshot) => {
-                    // A document is never written under a name whose type DeckCraft can't write
-                    // (a Save As typed back to .pptm): its bytes would not be that type.
-                    let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
-                        format!("DeckCraft can't save the file type of {}; it saves as .{}", out.display(), WRITABLE_EXTENSIONS.join(", ."))
+                    let format = presentation_save_format(&out.to_string_lossy()).ok_or_else(|| {
+                        let allowed = WRITABLE_EXTENSIONS.iter().copied().filter(|format| is_presentation_save_format(format)).collect::<Vec<_>>();
+                        format!(
+                            "DeckCraft can't save the file type of {} as a presentation. Choose .{} or use Export to make a copy.",
+                            out.display(),
+                            allowed.join(", .")
+                        )
                     })?;
                     if format == format_for_path(name) {
                         bytes
@@ -1089,8 +1092,16 @@ impl SlideApp {
     }
 }
 
+fn is_presentation_save_format(format: &str) -> bool {
+    matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
+}
+
+fn presentation_save_format(path: &str) -> Option<&'static str> {
+    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
+}
+
 /// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` is of a type DeckCraft can't write, that file's
+/// is written in, and, when the file at `path` can't be saved as a presentation, that file's
 /// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
 /// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
 pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
@@ -1099,7 +1110,7 @@ pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static 
         let format = format_for_path(&name);
         return (name, format, None);
     };
-    match writable_format_for_path(&current) {
+    match presentation_save_format(&current) {
         Some(format) => (current, format, None),
         None => {
             let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
