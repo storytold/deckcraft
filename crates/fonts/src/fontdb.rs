@@ -1779,8 +1779,8 @@ mod fallback_coverage_tests {
     fn preferred_fallback_skips_uncovered_family_and_rechecks_on_rescan() {
         const PREFERRED: &str = "Arial Unicode MS";
         const OTHER: &str = "Noto Color Emoji";
-        let dir = std::env::temp_dir().join(format!("dc-fallback-cov-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        let scratch = craft::platform::temp::TempDir::new("dc-fallback-cov").unwrap();
+        let dir = scratch.path();
         let preferred = dir.join("z-preferred.ttf");
         let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
         let fixture = |family: &str, map_b: bool| {
@@ -1803,7 +1803,7 @@ mod fallback_coverage_tests {
             bytes
         };
         std::fs::write(&preferred, fixture(PREFERRED, false)).unwrap();
-        let db = FontDb::with_font_dirs(vec![dir.clone()]);
+        let db = FontDb::with_font_dirs(vec![dir.to_path_buf()]);
         let accept = |face: &FontFace| face.family == PREFERRED || face.family == OTHER;
         assert!(db.catalog.families().iter().any(|f| f == PREFERRED));
         assert!(db.fallback_for_filtered('B', u32::MAX, accept).is_none());
@@ -1816,6 +1816,5 @@ mod fallback_coverage_tests {
         let selected = db.fallback_for_filtered('B', u32::MAX, accept).unwrap();
         assert_eq!(selected.family, PREFERRED);
         assert!(!db.is_loaded(OTHER));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
