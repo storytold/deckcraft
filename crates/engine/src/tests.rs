@@ -46,18 +46,46 @@ fn picture_save_as_exports_only_the_visible_cropped_picture() {
 }
 
 #[test]
+fn picture_save_as_rejects_empty_fractional_crops() {
+    let mut s = session();
+    let png = deckcraft_render::Image { width: 40, height: 20, pixels: [255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "empty-crop.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [40.0, 50.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.crop", &json!({"left": 0.99, "right": 0.01})).unwrap();
+    let crop = match &s.doc().unwrap().selected_shapes()[0].kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
+        _ => panic!("not a picture"),
+    };
+    assert!(1.0 - crop[0] - crop[2] <= 1e-9, "{crop:?}");
+    let error = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap_err();
+    assert!(error.to_string().contains("visible crop is empty"));
+}
+
+#[test]
 fn picture_save_as_preserves_transparency_without_brightening() {
     let mut s = session();
     let mut png = vec![];
     let img = image::RgbaImage::from_pixel(2, 1, image::Rgba([100, 40, 20, 128]));
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "translucent.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [100.0, 100.0, 200.0, 100.0],
+            }),
+        )
         .unwrap();
-    let inserted = s.execute("insert.picture", &json!({
-        "name": "translucent.png",
-        "data": crate::cmd::base64_encode(&png),
-        "rect": [100.0, 100.0, 200.0, 100.0],
-    })).unwrap();
     let id = inserted["id"].as_u64().unwrap();
     s.execute("picture.adjust", &json!({"ids": [id], "transparency": 0.5})).unwrap();
     let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
@@ -73,16 +101,17 @@ fn picture_save_as_preserves_transparency_without_brightening() {
 #[test]
 fn picture_save_as_preserves_negative_crop_padding() {
     let mut s = session();
-    let png = deckcraft_render::Image {
-        width: 40,
-        height: 20,
-        pixels: [255, 0, 0, 255].repeat(40 * 20),
-    }.to_png();
-    let inserted = s.execute("insert.picture", &json!({
-        "name": "padded.png",
-        "data": crate::cmd::base64_encode(&png),
-        "rect": [100.0, 100.0, 200.0, 100.0],
-    })).unwrap();
+    let png = deckcraft_render::Image { width: 40, height: 20, pixels: [255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "padded.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [100.0, 100.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
     let id = inserted["id"].as_u64().unwrap();
     s.execute("picture.crop", &json!({"left": -0.5, "right": -0.5})).unwrap();
     let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
@@ -97,16 +126,17 @@ fn picture_save_as_preserves_negative_crop_padding() {
 #[test]
 fn picture_save_as_preserves_large_negative_crop_padding() {
     let mut s = session();
-    let png = deckcraft_render::Image {
-        width: 40,
-        height: 20,
-        pixels: [255, 0, 0, 255].repeat(40 * 20),
-    }.to_png();
-    let inserted = s.execute("insert.picture", &json!({
-        "name": "large-padded.png",
-        "data": crate::cmd::base64_encode(&png),
-        "rect": [100.0, 100.0, 200.0, 100.0],
-    })).unwrap();
+    let png = deckcraft_render::Image { width: 40, height: 20, pixels: [255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "large-padded.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [100.0, 100.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
     let id = inserted["id"].as_u64().unwrap();
     s.execute("picture.crop", &json!({"left": -2.0})).unwrap();
     let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
@@ -117,16 +147,17 @@ fn picture_save_as_preserves_large_negative_crop_padding() {
 #[test]
 fn picture_save_as_preserves_positive_crop_above_ninety_five_percent() {
     let mut s = session();
-    let png = deckcraft_render::Image {
-        width: 40,
-        height: 20,
-        pixels: (0..40).flat_map(|x| [x as u8, 0, 0, 255].repeat(20)).collect(),
-    }.to_png();
-    let inserted = s.execute("insert.picture", &json!({
-        "name": "crop-99.png",
-        "data": crate::cmd::base64_encode(&png),
-        "rect": [100.0, 100.0, 200.0, 100.0],
-    })).unwrap();
+    let png = deckcraft_render::Image { width: 40, height: 20, pixels: (0..40).flat_map(|x| [x as u8, 0, 0, 255].repeat(20)).collect() }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "crop-99.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [100.0, 100.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
     let id = inserted["id"].as_u64().unwrap();
     s.execute("picture.crop", &json!({"left": 0.99})).unwrap();
     let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
@@ -137,16 +168,17 @@ fn picture_save_as_preserves_positive_crop_above_ninety_five_percent() {
 #[test]
 fn picture_save_as_rejects_empty_visible_crop() {
     let mut s = session();
-    let png = deckcraft_render::Image {
-        width: 40,
-        height: 20,
-        pixels: [255, 0, 0, 255].repeat(40 * 20),
-    }.to_png();
-    let inserted = s.execute("insert.picture", &json!({
-        "name": "empty-crop.png",
-        "data": crate::cmd::base64_encode(&png),
-        "rect": [100.0, 100.0, 200.0, 100.0],
-    })).unwrap();
+    let png = deckcraft_render::Image { width: 40, height: 20, pixels: [255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "empty-crop.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [100.0, 100.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
     let id = inserted["id"].as_u64().unwrap();
     s.execute("picture.crop", &json!({"left": 0.5, "right": 0.5})).unwrap();
     let error = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap_err();

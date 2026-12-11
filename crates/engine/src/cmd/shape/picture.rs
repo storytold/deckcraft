@@ -97,11 +97,13 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v } else { 0.0 });
-    if 1.0 - left - right <= 0.0 || 1.0 - top - bottom <= 0.0 {
+    if 1.0 - left - right <= 1e-9 || 1.0 - top - bottom <= 1e-9 {
         return Err(bad("picture.saveAs", "the visible crop is empty"));
     }
     let pad = |crop: f64, source: usize| -> Result<usize> {
-        if crop >= 0.0 { return Ok(0); }
+        if crop >= 0.0 {
+            return Ok(0);
+        }
         let amount = (-crop * source as f64).round();
         if !amount.is_finite() || amount > deckcraft_render::MAX_SIDE as f64 {
             return Err(bad("picture.saveAs", "the exported picture is too large"));
