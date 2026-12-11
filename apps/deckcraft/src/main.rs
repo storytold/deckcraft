@@ -24,6 +24,7 @@ mod build_channel;
 mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
+mod keep_awake;
 mod launch_profile;
 mod nightly_session;
 mod platform_dir;
@@ -59,12 +60,15 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 struct App {
     app: SlideApp,
     panels: FilePanels,
+    /// Keeps the display awake while a slide show runs.
+    keep_awake: keep_awake::KeepAwake,
     _control: Option<Listening>,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
+        self.keep_awake.sync(self.app.show.is_some());
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
     /// runtime this frame's root values.
@@ -81,8 +85,12 @@ impl eframe::App for App {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
         self.panels.pump(Some(frame));
+        // A show can end inside the UI pass (a timer, the last slide) with no input to bring another
+        // frame, so release the request in the frame that ended it.
+        self.keep_awake.sync(self.app.show.is_some());
     }
     fn on_exit(&mut self) {
+        self.keep_awake.release();
         self.app.leave();
     }
 }
@@ -509,7 +517,7 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App { app, panels, keep_awake: keep_awake::KeepAwake::default(), _control: listening }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -556,7 +564,7 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, keep_awake: keep_awake::KeepAwake::default(), _control: None };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);
