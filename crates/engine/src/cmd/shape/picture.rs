@@ -82,12 +82,14 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             fill.media = media;
             fill.crop = [0.0; 4];
             fill.artistic = None;
-        }
-        if let (Some((pw, ph)), Some(xfrm)) = (replacement, sh.xfrm.as_mut()) {
-            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && xfrm.w.is_finite() && xfrm.w > 0.0 {
-                let height = xfrm.w * ph / pw;
-                if height.is_finite() && height > 0.0 {
-                    xfrm.h = height;
+            if !sh.locked
+                && let (Some((pw, ph)), Some(xfrm)) = (replacement, sh.xfrm.as_mut())
+            {
+                if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && xfrm.w.is_finite() && xfrm.w > 0.0 {
+                    let height = xfrm.w * ph / pw;
+                    if height.is_finite() && height > 0.0 {
+                        xfrm.h = height;
+                    }
                 }
             }
         }

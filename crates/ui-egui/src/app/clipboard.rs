@@ -61,6 +61,7 @@ impl SlideApp {
 
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
+        self.clipboard_owned_picture = None;
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
         let mut items = if self.session.clipboard.slides.is_empty()
@@ -86,10 +87,11 @@ impl SlideApp {
             let Some(image) = deckcraft_render::decode_image(&media.data) else {
                 return;
             };
-            items.push(ClipItem::Image(Arc::new(egui::ColorImage::from_rgba_unmultiplied(
-                [image.width() as usize, image.height() as usize],
-                image.as_raw(),
-            ))));
+            let color = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+            if let Ok(png) = color_image_png(&color) {
+                self.clipboard_owned_picture = Some(Arc::new(png));
+                items.push(ClipItem::Image(Arc::new(color)));
+            }
             image_added = true;
         });
         if items.is_empty() {
@@ -105,6 +107,21 @@ impl SlideApp {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
             let pasted = pasted.unwrap_or_default();
+            if let Some(image) = if pasted.image.is_some() {
+                pasted.image.clone()
+            } else {
+                clipboard.read_image().map_err(|e| e.to_string())?.map(|image| {
+                    let size = [image.width as usize, image.height as usize];
+                    egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)
+                })
+            } {
+                if let Some(owned) = self.clipboard_owned_picture.as_ref()
+                    && let Ok(png) = color_image_png(&image)
+                    && png.as_slice() == owned.as_slice()
+                {
+                    return self.run("edit.paste", json!({})).map(|_| ());
+                }
+            }
             if let Some(image) = pasted.image {
                 return self.paste_picture(&image);
             }
