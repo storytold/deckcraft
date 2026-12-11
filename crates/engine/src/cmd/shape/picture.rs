@@ -62,6 +62,23 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+fn in_group(doc: &deckcraft_model::Presentation, sel: &crate::Selection, id: deckcraft_model::ShapeId) -> bool {
+    fn rec(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId, grouped: bool) -> bool {
+        for shape in shapes {
+            if shape.id == id {
+                return grouped;
+            }
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind
+                && rec(children, id, true)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    crate::cmd::current_shapes(doc, sel).is_some_and(|shapes| rec(shapes, id, false))
+}
+
 pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = crate::cmd::insert::media_bytes(p, "picture.change")?;
     let replacement = if craft_metafile::is_metafile(&bytes)
@@ -79,13 +96,22 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|(w, h)| *w > 0 && *h > 0)
             .map(|(w, h)| (w as f64, h as f64))
     };
-    let effective: HashMap<deckcraft_model::ShapeId, deckcraft_geom::Xfrm> = {
+    let effective: HashMap<deckcraft_model::ShapeId, (deckcraft_geom::Xfrm, bool)> = {
         let ids = targets(s, p)?;
         let st = s.doc()?;
-        ids.into_iter().filter_map(|id| st.shape(id).map(|shape| (id, xfrm_of(&st.doc, &st.selection, shape)))).collect()
+        ids.into_iter()
+            .filter_map(|id| {
+                st.shape(id).and_then(|shape| match &shape.kind {
+                    deckcraft_model::ShapeKind::Picture { .. } if !shape.locked => {
+                        Some((id, (xfrm_of(&st.doc, &st.selection, shape), in_group(&st.doc, &st.selection, id))))
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
     };
     if let Some((pw, ph)) = replacement {
-        for shape in effective.values() {
+        for (shape, _) in effective.values() {
             if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && shape.w.is_finite() && shape.w > 0.0 {
                 let effective_height = shape.w * ph / pw;
                 if effective_height.is_finite() && effective_height > 15_840.0 {
@@ -103,12 +129,36 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             fill.artistic = None;
             if !sh.locked
                 && let Some((pw, ph)) = replacement
+                && let Some((effective, grouped)) = effective.get(&sh.id)
+                && pw.is_finite()
+                && ph.is_finite()
+                && pw > 0.0
+                && ph > 0.0
+                && effective.w.is_finite()
+                && effective.w > 0.0
+            {
+                let effective_height = effective.w * ph / pw;
+                if effective_height.is_finite()
+                    && effective_height > 0.0
+                    && effective_height <= 15_840.0
+                    && let Some(xfrm) = sh.xfrm.as_mut()
+                {
+                    let scale_y = if *grouped && xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { 1.0 };
+                    let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
+                    let height = effective_height / scale_y;
+                    if height.is_finite() && height > 0.0 && height <= 15_840.0 {
+                        xfrm.h = height.copysign(xfrm.h);
+                    }
+                }
+            }
+            if !sh.locked
+                && let Some((pw, ph)) = replacement
             {
                 if pw.is_finite()
                     && ph.is_finite()
                     && pw > 0.0
                     && ph > 0.0
-                    && let Some(effective) = effective.get(&sh.id)
+                    && let Some((effective, grouped)) = effective.get(&sh.id)
                     && effective.w.is_finite()
                     && effective.w > 0.0
                 {
@@ -120,8 +170,7 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
                         && effective_height > 0.0
                         && let Some(xfrm) = sh.xfrm.as_mut()
                     {
-                        let scale_x = if xfrm.w.abs() > 1e-9 { effective.w / xfrm.w.abs() } else { 1.0 };
-                        let scale_y = if xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { scale_x };
+                        let scale_y = if *grouped && xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { 1.0 };
                         let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
                         let height = effective_height / scale_y;
                         if height.is_finite() && height > 0.0 && height <= 15_840.0 {

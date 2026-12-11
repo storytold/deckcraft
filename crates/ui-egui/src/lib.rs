@@ -220,6 +220,7 @@ pub struct SlideApp {
     /// before a native image flavor is interpreted.
     pub(crate) clipboard_owned_picture: Option<Arc<Vec<u8>>>,
     pub(crate) clipboard_owned_revision: u64,
+    pub(crate) clipboard_owned_text: Option<String>,
     /// The browser presenter connection.
     pub services: Services,
     /// Persisted window preferences.
