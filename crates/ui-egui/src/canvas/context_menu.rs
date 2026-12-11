@@ -41,6 +41,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui, canvas: &Response, ask: Opti
             MenuItem::command(id).label(tl!(label)).show(ui);
         }
         Divider::horizontal().show(ui);
+        if app.session.active().is_some_and(|st| st.selection.math.is_some()) {
+            equation_items(app, ui);
+            Divider::horizontal().show(ui);
+        }
         let editing = app.session.active().is_some_and(|st| st.selection.text.as_ref().is_some_and(|text| !text.notes));
         if editing {
             text_items(app, ui);
@@ -54,6 +58,38 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui, canvas: &Response, ask: Opti
         app.canvas_menu = None;
         app.squiggles.menu_word = None;
     }
+}
+
+/// Adds equation context menu items for structure actions, display mode, justification, and conversions.
+pub(super) fn equation_items(app: &mut SlideApp, ui: &mut Ui) {
+    let actions: Vec<(usize, String, String)> = app
+        .session
+        .execute("equation.structureActions", &json!({}))
+        .ok()
+        .and_then(|v| v.get("actions").and_then(|a| a.as_array()).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| {
+            let level = a.get("level").and_then(|l| l.as_u64()).unwrap_or(0) as usize;
+            let act = a.get("action")?.as_str()?.to_string();
+            let label = a.get("label")?.as_str()?.to_string();
+            Some((level, act, label))
+        })
+        .collect();
+    if !actions.is_empty() {
+        for (level, act, label) in actions {
+            MenuItem::command(CommandRef::with_params("equation.structure", json!({"action": act, "level": level}))).label(label).show(ui);
+        }
+        Divider::horizontal().show(ui);
+    }
+    let display = app.session.execute("equation.get", &json!({})).ok().and_then(|v| v.get("display").and_then(|v| v.as_bool())).unwrap_or(false);
+    let label = if display { "Change to Inline" } else { "Change to Display" };
+    MenuItem::command(CommandRef::with_params("equation.display", json!({"value": !display}))).label(tl!(label)).show(ui);
+    MenuItem::command(CommandRef::with_params("equation.convert", json!({"to": "professional"}))).label(tl!("Professional")).show(ui);
+    MenuItem::command(CommandRef::with_params("equation.convert", json!({"to": "linear"}))).label(tl!("Linear")).show(ui);
+    MenuItem::command("equation.number").label(tl!("Equation Number")).show(ui);
+    Divider::horizontal().show(ui);
+    MenuItem::command("equation.exit").label(tl!("Close Equation")).show(ui);
 }
 
 fn edit_points_menu(app: &SlideApp, ui: &mut Ui, shape: &deckcraft_model::Shape) {

@@ -111,6 +111,9 @@ impl SlideApp {
                 Some(text) => Some(text.to_string()),
                 None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
             };
+            if self.session.active().is_some_and(|d| d.selection.math.is_some()) && text.is_none() {
+                return Ok(());
+            }
             let mut params = json!({});
             if let Some(text) = text {
                 params["text"] = json!(text);

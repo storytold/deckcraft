@@ -174,9 +174,14 @@ impl TextEditorHost for EngineTextHost<'_> {
     }
 
     fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let state = self.session.active()?;
+        if state.selection.math.is_some() {
+            let (top, bottom) = deckcraft_engine::cmd::equation::math_caret_line(state)?;
+            return Some(CaretLine::new(Point::new(top.x, top.y), Point::new(bottom.x, bottom.y)));
+        }
         let mut target = self.target.clone();
         self.offsets.apply(TextSelection::caret_at(offset).with_affinity(affinity), &mut target);
-        let (top, bottom) = text::caret_line(self.session.active()?, &target)?;
+        let (top, bottom) = text::caret_line(state, &target)?;
         Some(CaretLine::new(Point::new(top.x, top.y), Point::new(bottom.x, bottom.y)))
     }
 
@@ -474,4 +479,58 @@ pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &Can
         ime.change_cause = update.change_cause;
         output.ime = Some(ime);
     });
+}
+
+/// Paints the active equation's argument highlight, bounding frame, grip, and options menu button.
+pub(super) fn show_equation_overlay(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) {
+    let painter = ui.painter_at(space.view.rect);
+    if let Some(st) = app.session.active()
+        && st.selection.math.is_some()
+        && let Some((r, to_slide)) = deckcraft_engine::cmd::equation::active_arg_rect(st)
+    {
+        let pts = [
+            deckcraft_geom::Point::new(r.x0, r.y0),
+            deckcraft_geom::Point::new(r.x1, r.y0),
+            deckcraft_geom::Point::new(r.x1, r.y1),
+            deckcraft_geom::Point::new(r.x0, r.y1),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            pts.iter().map(|q| space.view.to_screen(to_slide * *q)).collect(),
+            egui::Color32::from_rgba_unmultiplied(80, 120, 180, 38),
+            egui::Stroke::NONE,
+        ));
+    }
+    let eq_box = app.session.active().and_then(deckcraft_engine::cmd::equation::placed_equation);
+    if let Some((eq, to_slide)) = eq_box {
+        let p0 = space.view.to_screen(to_slide * deckcraft_geom::Point::new(eq.x, eq.top));
+        let p1 = space.view.to_screen(to_slide * deckcraft_geom::Point::new(eq.x + f64::from(eq.math.width), eq.bottom));
+        let er = egui::Rect::from_two_pos(p0, p1).expand2(egui::vec2(6.0, 2.0));
+        let grip_w = 8.0;
+        let opt_w = 14.0;
+        let outer = egui::Rect::from_min_max(egui::pos2(er.min.x - grip_w, er.min.y), egui::pos2(er.max.x + opt_w, er.max.y));
+        let frame = egui::Color32::from_rgb(160, 175, 200);
+        let fill = egui::Color32::from_rgba_unmultiplied(180, 195, 220, 45);
+        painter.rect_stroke(outer, 2.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Outside);
+        let grip = egui::Rect::from_min_max(outer.min, egui::pos2(er.min.x, outer.max.y));
+        painter.rect_filled(grip, 2.0, fill);
+        let c = grip.center();
+        for dy in [-3.0, 0.0, 3.0] {
+            painter.circle_filled(egui::pos2(c.x, c.y + dy), 1.0, frame);
+        }
+        let _ = ui.interact(grip, ui.make_persistent_id("deckcraft_equation_grip_btn"), egui::Sense::click_and_drag());
+        let opt = egui::Rect::from_min_max(egui::pos2(er.max.x, outer.min.y), outer.max);
+        painter.rect_filled(opt, 2.0, fill);
+        let oc = opt.center();
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(oc.x - 3.0, oc.y - 1.5), egui::pos2(oc.x + 3.0, oc.y - 1.5), egui::pos2(oc.x, oc.y + 2.0)],
+            egui::Color32::from_rgb(90, 105, 130),
+            egui::Stroke::NONE,
+        ));
+        let opt_resp = ui
+            .interact(opt, ui.make_persistent_id("deckcraft_equation_options_btn"), egui::Sense::click_and_drag())
+            .on_hover_text("Equation Options");
+        egui::Popup::menu(&opt_resp).show(|ui| {
+            super::context_menu::equation_items(app, ui);
+        });
+    }
 }

@@ -19,6 +19,7 @@ mod chart;
 mod design;
 pub(crate) mod diagram_thumbs;
 mod draw;
+mod equation;
 pub(crate) mod fonts;
 mod galleries;
 mod home;
@@ -91,6 +92,9 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     }
     if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Media(_))) {
         v.push("Playback");
+    }
+    if deckcraft_engine::cmd::equation::is_near_equation(&app.session).is_ok() {
+        v.push("Equation");
     }
     v
 }
@@ -187,6 +191,16 @@ fn qat_menu(ui: &mut Ui, request: &RibbonMenuRequest, _cx: &mut BodyCx<'_>, item
 
 /// Tab row and the ribbon card.
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+    let in_math = app.session.active().is_some_and(|d| d.selection.math.is_some());
+    let entered_math = ui.ctx().data_mut(|d| {
+        let id = egui::Id::unique("ribbon_in_math");
+        let was = d.get_temp::<bool>(id).unwrap_or(false);
+        d.insert_temp(id, in_math);
+        in_math && !was
+    });
+    if entered_math && contextual(app).contains(&"Equation") {
+        app.ui.tab = "Equation".into();
+    }
     let current = current_key(app);
     if let TabKey::Tab(id) = current
         && app.ui.tab != id
@@ -221,6 +235,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             TabKey::Tab("Chart Design") => chart_design(app, row),
             TabKey::Tab(DIAGRAM_TAB_ID) => smartart_design(app, row),
             TabKey::Tab("Playback") => playback(app, row),
+            TabKey::Tab("Equation") => equation::show(app, row),
             TabKey::Tab("Slide Master") => slide_master(app, row),
             TabKey::Tab("Handout Master") => handout_master(app, row),
             TabKey::Tab("Notes Master") => notes_master(app, row),

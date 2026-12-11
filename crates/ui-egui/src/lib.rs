@@ -260,6 +260,7 @@ pub struct SlideApp {
     pub doc_window: Option<doc_window::DocWindow>,
     /// Slide Sorter's folded sections and inline editing state.
     pub sorter: sorter::State,
+    pub(crate) math_atlas: textures::MathAtlas,
     recent_checked: HashMap<String, bool>,
     pending_files: Vec<PendingFile>,
     host_start: Option<u64>,
