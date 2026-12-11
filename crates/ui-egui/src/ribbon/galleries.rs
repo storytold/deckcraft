@@ -1,12 +1,14 @@
+use super::diagram_thumbs::{DiagramThumbs, thumbnails};
 use super::{SlideApp, Ui, Value, json};
 use crate::theme;
+use craft::behavior::Selection;
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{DataColor, TypeRole, UiTokens};
-use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGridOutput, TileGroup};
 use egui::{Color32, Rect, Stroke, pos2};
 use std::sync::LazyLock;
 
@@ -83,11 +85,32 @@ pub(crate) struct LayoutPick<'a> {
 
 /// Shows diagram layouts by category, with a preview of the graphic's outline in each tooltip.
 pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, pick: LayoutPick<'_>) {
-    use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
     let LayoutPick { cmd, extra, current, style, colors, nodes } = pick;
     let Some((doc, slide)) = app.session.active().map(|active| (active.doc.clone(), active.selection.slide)) else { return };
-    let thumbs = super::diagram_thumbs::thumbnails(ui.ctx());
-    let pictures = super::diagram_thumbs::DiagramThumbs::new(&doc, slide, style, colors, nodes);
+    let pictures = DiagramThumbs::new(&doc, slide, style, colors, nodes);
+    let out = diagram_layout_tiles(ui, cmd, &pictures, Bind::given(diagram_layout_selection(current)), 20);
+    if let Some(kind) = activated(&out.response.events) {
+        let mut args = extra;
+        args["kind"] = json!(kind);
+        let _ = app.run(cmd, args);
+        cx.request_close();
+    }
+}
+
+pub(crate) fn diagram_layout_selection(kind: &str) -> Selection<&'static str> {
+    deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(key, _)| *key == kind).map_or_else(Selection::default, |(key, _)| Selection::single(*key))
+}
+
+/// The shared layout tiles. The caller decides whether selecting a layout edits a document or a form.
+pub(crate) fn diagram_layout_tiles(
+    ui: &mut Ui,
+    salt: &str,
+    pictures: &DiagramThumbs<'_>,
+    selection: Bind<'_, Selection<&'static str>>,
+    max_rows: u16,
+) -> TileGridOutput<&'static str> {
+    use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
+    let thumbs = thumbnails(ui.ctx());
     let mut layouts = Vec::new();
     let mut groups = Vec::new();
     for (cat, title) in [
@@ -109,36 +132,29 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
         }
     }
     let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
-    let selected = layouts.iter().find(|(kind, _)| *kind == current).map(|(kind, _)| craft::behavior::Selection::single(*kind)).unwrap_or_default();
-    let out = TileGrid::new("Diagram layouts")
-        .id_salt(cmd)
+    TileGrid::new("Diagram layouts")
+        .id_salt(salt)
         .card_columns(4)
         .aspect(DIAGRAM_TILE_ASPECT)
         .caption(CaptionPlace::Below)
         .groups(&groups)
-        .selection(Bind::given(selected))
+        .selection(selection)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .slow_click_rename(false)
-        .max_rows(20)
+        .max_rows(max_rows)
         .show_items(ui, &source, &mut |kind, item| {
             let label = layouts.iter().find(|(name, _)| name == kind).map_or(*kind, |(_, label)| *label);
             // Layout pictures are opaque drawings on the tile: no transparency grid behind them.
-            let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, &pictures)
+            let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, pictures)
                 .aspect(ThumbAspect::new(96, 60))
                 .extent(PictureSize::Thumb(craft::ui::list::ThumbSize::Large))
                 .checker(false);
             item.tip(move |ui| {
                 preview.show(ui);
             });
-            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, &pictures).checker(false))
-        });
-    if let Some(kind) = activated(&out.response.events) {
-        let mut args = extra;
-        args["kind"] = json!(kind);
-        let _ = app.run(cmd, args);
-        cx.request_close();
-    }
+            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, pictures).checker(false))
+        })
 }
 
 #[derive(craft::ui::contract::MemoProps)]
