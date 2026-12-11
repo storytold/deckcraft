@@ -122,11 +122,16 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     Stack::new().id_salt(("sorter-scope", uid)).command_scope(CommandScope::new("sorter")).fill().show(ui, |ui, cx| {
         let words = cx.words::<SorterWords>();
         cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!keys.is_empty()));
-        while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-            if command == EditCommands::SelectAll {
-                let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
-            } else {
-                let _ = app.run(&fired.command.id, fired.command.params);
+        for (command, id) in [(EditCommands::Copy, "edit.copy"), (EditCommands::Cut, "edit.cut")] {
+            let enabled = deckcraft_engine::find_command(id).is_some_and(|spec| (spec.enabled)(&app.session).is_ok());
+            cx.publish(command, CommandState::new().enabled(enabled));
+        }
+        while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
+            if command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()) {
+                fired.command.params = json!({"scope": "slides"});
+            }
+            if command != EditCommands::Delete {
+                app.fire(ui.ctx(), &fired);
             }
         }
         // The button stands off the window's edge, as production's 24 pt inset row.
@@ -137,6 +142,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         let make_grid = || {
             TileGrid::new(words.sorter.clone())
                 .id_salt(("sorter", uid))
+                .deletable(true)
                 .caption(CaptionPlace::Below)
                 .detail_line()
                 .groups(&heads)
@@ -217,6 +223,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                             .collect();
                         let _ = app.run("slide.move", json!({"ids": ids, "to": movement.to}));
                     }
+                }
+                CollectionEvent::Delete(_)
+                    if ui.input(|input| input.modifiers.is_none())
+                        && craft::ui::runtime::keys::held(ui.ctx()).contains(&craft::keymap::Key::Delete) =>
+                {
+                    let _ = app.run("edit.delete", json!({"scope": "slides"}));
                 }
                 _ => {}
             }

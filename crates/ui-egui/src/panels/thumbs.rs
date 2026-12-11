@@ -97,12 +97,17 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // Measuring does not consume app requests. A real pass takes the reveal once; a second pass only applies its own events.
     let reveal = if craft::ui::runtime::measure::active(ui.ctx()) { None } else { app.slide_reveal.take().map(|id| u64::from(id.0)) };
     cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!doc.slides.is_empty()));
+    for (command, id) in [(EditCommands::Copy, "edit.copy"), (EditCommands::Cut, "edit.cut")] {
+        let enabled = deckcraft_engine::find_command(id).is_some_and(|spec| (spec.enabled)(&app.session).is_ok());
+        cx.publish(command, CommandState::new().enabled(enabled));
+    }
     let mut grid = TileGrid::new(words.slides.clone())
         .id_salt(("slides", uid))
         .column_rule(ColumnRule::FillRow)
         .caption(CaptionPlace::Start)
         .aspect((doc.slide_size.width / doc.slide_size.height) as f32)
         .picture_edge(PictureEdge::Framed)
+        .deletable(true)
         .groups(&groups)
         .collapsible()
         .header_scroll(HeaderScroll::WithTiles)
@@ -158,15 +163,23 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                     }
                 }
             }
+            CollectionEvent::Delete(_)
+                if ui.input(|input| input.modifiers.is_none()) && craft::ui::runtime::keys::held(ui.ctx()).contains(&craft::keymap::Key::Delete) =>
+            {
+                let _ = app.run("edit.delete", json!({"scope": "slides"}));
+            }
             _ => {}
         }
     }
     // The board drains commands once. A Select All with the focus in the pane is delivered to the pane, which
     // declares it, and selects slides; app commands fall through to the same run path the editor root uses.
-    while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-        if command == EditCommands::SelectAll && fired.target.is_some() {
-            let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
-        } else {
+    while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
+        if fired.target.is_some()
+            && (command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()))
+        {
+            fired.command.params = json!({"scope": "slides"});
+        }
+        if command != EditCommands::Delete {
             app.fire(ui.ctx(), &fired);
         }
     }

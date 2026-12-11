@@ -77,8 +77,10 @@ fn clipboard(app: &mut SlideApp, ui: &mut Ui) {
         }
     }
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
-        Button::command("edit.cut").label(Word::plain(tl!("Cut"))).icon(Icon::Cut.id()).show(ui);
-        Button::command("edit.copy").label(Word::plain(tl!("Copy"))).icon(Icon::Copy.id()).show(ui);
+        let slides = app.has_slide_only_selection();
+        let params = if slides { json!({"scope": "slides"}) } else { json!({}) };
+        Button::command(CommandRef::with_params("edit.cut", params.clone())).label(Word::plain(tl!("Cut"))).icon(Icon::Cut.id()).show(ui);
+        Button::command(CommandRef::with_params("edit.copy", params)).label(Word::plain(tl!("Copy"))).icon(Icon::Copy.id()).show(ui);
         let armed = app.session.painter.is_some();
         let tooltip = Env::of(ui).view().resolve(&Word::plain(tl!("Format Painter (double-click to keep it on)")).into());
         painter_toggle(app, ui, (Icon::FormatPainter, Arrangement::Inline), tl!("Format"), "format.painter", armed, tooltip.as_str());
