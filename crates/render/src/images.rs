@@ -36,6 +36,12 @@ struct Cache {
     bad: HashMap<usize, Arc<Vec<u8>>>,
     bad_order: VecDeque<usize>,
     bad_bytes: usize,
+    /// Sources refused at one size bucket, by (address, bucket): a refusal says nothing about
+    /// other buckets, so they stay decodable and this stays out of `bad`. Each entry holds its
+    /// bytes so the address can't be reused while listed; `refused_order` is oldest first.
+    refused: HashMap<(usize, u32), Arc<Vec<u8>>>,
+    refused_order: VecDeque<(usize, u32)>,
+    refused_bytes: usize,
     /// GIFs by bytes address and adjustments (`None`: not animated); the bytes stay alive with them.
     /// Decoded animations by (bytes, adjustments), each with the clock of its last use.
     anims: HashMap<(usize, u64), (Arc<Vec<u8>>, Option<Arc<Anim>>, u64)>,
@@ -118,43 +124,86 @@ fn duotone_rgb(a: &PictureAdjust) -> Option<(deckcraft_color::Rgba, deckcraft_co
     Some((rgb(d, deckcraft_color::Rgba::BLACK), rgb(l, deckcraft_color::Rgba::WHITE)))
 }
 
-/// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF and EMF drawn at
+/// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF, EMF and SVG drawn at
 /// [`crate::metafile::DEFAULT_SIDE`]) to straight RGBA.
 pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
-    decode_at(bytes, crate::metafile::DEFAULT_SIDE)
+    match decode_at(bytes, crate::metafile::DEFAULT_SIDE) {
+        Decoded::Drawn(img) => Some(img),
+        Decoded::Bad | Decoded::Refused => None,
+    }
 }
 
-/// [`decode`], with a metafile drawn with its longer side `side` px.
-fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// What decoding a picture at one size produced.
+enum Decoded {
+    /// The picture drew.
+    Drawn(image::RgbaImage),
+    /// The source will not decode at any size: remember it as unreadable.
+    Bad,
+    /// This size's drawing was refused — an SVG over its draw budget: another size may still
+    /// draw, so the source must not be remembered as unreadable.
+    Refused,
+}
+
+/// [`decode`], with a metafile or SVG drawn with its longer side `side` px.
+fn decode_at(bytes: &[u8], side: u32) -> Decoded {
     if bytes.len() > 512 << 20 {
-        return None;
+        return Decoded::Bad;
     }
     if crate::metafile::is_metafile(bytes) {
-        return crate::metafile::rasterize(bytes, side);
+        return crate::metafile::rasterize(bytes, side).map_or(Decoded::Bad, Decoded::Drawn);
     }
-    decode_raster(bytes, MAX_RGBA)
+    if crate::svg::is_svg(bytes) {
+        return match crate::svg::rasterize(bytes, side) {
+            Ok(img) => Decoded::Drawn(img),
+            Err(crate::svg::DecodeError::Malformed) => Decoded::Bad,
+            Err(crate::svg::DecodeError::Refused) => Decoded::Refused,
+        };
+    }
+    decode_raster(bytes, MAX_RGBA).map_or(Decoded::Bad, Decoded::Drawn)
 }
 
 impl Cache {
     /// Remember that `bytes` doesn't decode, within [`BAD_MAX`] and [`BAD_BUDGET`].
     fn mark_bad(&mut self, addr: usize, bytes: &Arc<Vec<u8>>) {
-        if bytes.len() > BAD_BUDGET || self.bad.contains_key(&addr) {
-            return;
-        }
-        while self.bad.len() >= BAD_MAX || self.bad_bytes + bytes.len() > BAD_BUDGET {
-            let Some(old) = self.bad_order.pop_front() else { break };
-            if let Some(b) = self.bad.remove(&old) {
-                self.bad_bytes = self.bad_bytes.saturating_sub(b.len());
-            }
-        }
-        self.bad.insert(addr, bytes.clone());
-        self.bad_order.push_back(addr);
-        self.bad_bytes += bytes.len();
+        remember(&mut self.bad, &mut self.bad_order, &mut self.bad_bytes, addr, bytes);
+    }
+
+    /// Remember that `bytes` drew nothing at one size bucket, within the same bounds.
+    fn mark_refused(&mut self, key: (usize, u32), bytes: &Arc<Vec<u8>>) {
+        remember(&mut self.refused, &mut self.refused_order, &mut self.refused_bytes, key, bytes);
     }
 
     fn is_bad(&self, addr: usize, bytes: &Arc<Vec<u8>>) -> bool {
         self.bad.get(&addr).is_some_and(|b| Arc::ptr_eq(b, bytes))
     }
+
+    fn is_refused(&self, key: (usize, u32), bytes: &Arc<Vec<u8>>) -> bool {
+        self.refused.get(&key).is_some_and(|b| Arc::ptr_eq(b, bytes))
+    }
+}
+
+/// Records `bytes` against `key`, forgetting the oldest entries past [`BAD_MAX`] or
+/// [`BAD_BUDGET`]; an input larger than the byte budget isn't kept at all. The map holds the
+/// bytes so the key's address can't be reused while the entry is listed.
+fn remember<K: std::hash::Hash + Eq + Clone>(
+    map: &mut HashMap<K, Arc<Vec<u8>>>,
+    order: &mut VecDeque<K>,
+    used: &mut usize,
+    key: K,
+    bytes: &Arc<Vec<u8>>,
+) {
+    if bytes.len() > BAD_BUDGET || map.contains_key(&key) {
+        return;
+    }
+    while map.len() >= BAD_MAX || *used + bytes.len() > BAD_BUDGET {
+        let Some(old) = order.pop_front() else { break };
+        if let Some(b) = map.remove(&old) {
+            *used = used.saturating_sub(b.len());
+        }
+    }
+    map.insert(key.clone(), bytes.clone());
+    order.push_back(key);
+    *used += bytes.len();
 }
 
 /// Whether a `w` × `h` picture fits [`MAX_RGBA`] (`max`: the cap in bytes).
@@ -180,10 +229,14 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
 
 /// A raster picture's own size in 96-dpi pixels (so 0.75 pt each), read from its header: its
 /// pixel size, scaled by the resolution it records (PNG `pHYs`, JPEG JFIF density) when that
-/// isn't 96 dpi, as PowerPoint sizes pictures. `None` for metafiles and anything unreadable.
+/// isn't 96 dpi, as PowerPoint sizes pictures. An SVG's is its viewport size. `None` for
+/// metafiles and anything unreadable.
 pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     if crate::metafile::is_metafile(bytes) {
         return None;
+    }
+    if crate::svg::is_svg(bytes) {
+        return crate::svg::natural_size(bytes);
     }
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
     if w == 0 || h == 0 {
@@ -339,9 +392,24 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
         return Some(pm);
     }
     let target = 1u32 << bucket;
-    let Some(mut img) = decode_at(bytes, target) else {
-        with(|c| c.mark_bad(addr, bytes));
+    let refused = (addr, bucket);
+    if with(|c| c.is_refused(refused, bytes)) {
         return None;
+    }
+    let mut img = match decode_at(bytes, target) {
+        Decoded::Drawn(img) => img,
+        // A refusal of this size says nothing about other sizes or about pictures already
+        // cached, so the source is not remembered as bad; only a source that will not decode at
+        // any size is. The refusal itself is remembered for this size, so a repaint at it skips
+        // the parse and the budget check.
+        Decoded::Refused => {
+            with(|c| c.mark_refused(refused, bytes));
+            return None;
+        }
+        Decoded::Bad => {
+            with(|c| c.mark_bad(addr, bytes));
+            return None;
+        }
     };
     let (w, h) = img.dimensions();
     if w.max(h) > target.max(16) && w.max(h) > 4096.min(target * 2) {
@@ -668,6 +736,33 @@ mod tests {
         let b = decode_for(&good, 64.0, &PictureAdjust::default()).expect("cached");
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!((a.width(), a.height()), (20, 10));
+    }
+
+    #[test]
+    fn an_svg_refusal_at_one_size_leaves_other_sizes_decodable() {
+        // Two nested full-canvas groups each keep a target-sized layer alive, so the draw budget
+        // refuses this at 8192 px; the refusal at that size must not block the smaller one.
+        let svg: Arc<Vec<u8>> = Arc::new(
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><g opacity=\"0.5\"><g opacity=\"0.5\"><rect width=\"64\" height=\"64\" fill=\"#e02020\"/></g></g></svg>"
+                .to_vec(),
+        );
+        assert!(decode_for(&svg, 8192.0, &PictureAdjust::default()).is_none(), "refused past the draw budget");
+        // The refusal is remembered for its size bucket, so a repaint at it returns nothing
+        // without parsing the document and checking the budget again...
+        let addr = Arc::as_ptr(&svg) as usize;
+        assert!(with(|c| c.refused.keys().any(|&(a, _)| a == addr)), "the refusal is remembered for repaints");
+        assert!(decode_for(&svg, 8192.0, &PictureAdjust::default()).is_none());
+        // ...and the source stays out of the source-wide bad cache: the smaller bucket still draws.
+        assert!(!with(|c| c.is_bad(addr, &svg)), "a refusal is not a bad source");
+        let pm = decode_for(&svg, 256.0, &PictureAdjust::default()).expect("a smaller size still draws");
+        assert_eq!(pm.width(), 256, "drawn at the smaller side");
+    }
+
+    #[test]
+    fn an_unreadable_svg_is_remembered_as_bad() {
+        let svg = Arc::new(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect".to_vec());
+        assert!(decode_for(&svg, 64.0, &PictureAdjust::default()).is_none());
+        assert!(with(|c| c.is_bad(Arc::as_ptr(&svg) as usize, &svg)), "a document that will not parse is bad at every size");
     }
 
     #[test]

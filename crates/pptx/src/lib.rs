@@ -79,6 +79,252 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
 
 const MAX_SLIDE_ENTRIES: usize = 10_000;
 
+/// Does this part carry pictures that may be SVG-only? Slides, and the master, layout,
+/// notes-master and handout-master parts all draw pictures, and a PowerPoint SVG picture keeps
+/// its SVG in an svgBlip extension wherever it sits. Part names are case-insensitive and the
+/// package index normalizes them to lower case, so the comparison lower-cases too.
+fn carries_pictures(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("ppt/slides/slide")
+        || n.starts_with("ppt/slidelayouts/")
+        || n.starts_with("ppt/slidemasters/")
+        || n.starts_with("ppt/notesmasters/")
+        || n.starts_with("ppt/handoutmasters/")
+}
+
+#[cfg(test)]
+mod carries_pictures_tests {
+    use super::carries_pictures;
+
+    #[test]
+    fn the_picture_carrying_parts_match_in_either_case() {
+        for name in [
+            "ppt/slides/slide1.xml",
+            "ppt/SLIDES/SLIDE1.xml",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/SLIDELAYOUT1.xml",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/notesMasters/notesMaster1.xml",
+            "ppt/handoutMasters/handoutMaster1.xml",
+        ] {
+            assert!(carries_pictures(name), "{name} carries pictures");
+        }
+        for name in
+            ["ppt/slides/_rels/slide1.xml.rels", "ppt/media/image1.svg", "ppt/theme/theme1.xml", "ppt/presentation.xml", "ppt/tablestyles.xml"]
+        {
+            assert!(!carries_pictures(name), "{name} carries no pictures");
+        }
+    }
+}
+
+#[cfg(test)]
+mod svg_ext_scan_tests {
+    /// A part whose `<a:ext` candidates never close does not turn the scan into a rescan of the
+    /// rest of the part per candidate: the scan walks the part once, and the fixable svgBlip
+    /// before the fragments still gets its reference copied.
+    #[test]
+    fn unterminated_ext_candidates_do_not_rescan_the_part() {
+        let head = concat!(
+            "<a:blip><a:extLst><a:ext xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" ",
+            "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip r:embed=\"rId5\"/></a:ext></a:extLst></a:blip>",
+        );
+        let mut xml = String::from(head);
+        // Fragments whose start tags never close: no `>` after any of them, so a scan that
+        // restarts per candidate walks the tail again for each one.
+        for _ in 0..200_000 {
+            xml.push_str("<a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"");
+        }
+        let fixed = super::copy_svg_refs_onto_blips(&xml).expect("the fixable ext before the fragments keeps its fix");
+        assert!(fixed.contains("<a:blip r:embed=\"rId5\""), "the svgBlip's reference is copied onto the blip");
+    }
+}
+
+/// Fix SVG-only pictures in PPTX bytes: when `<a:blip>` has no `r:embed` but its
+/// `extLst/ext/svgBlip` has one, copy it onto the blip so `craft_drawingml::read::blip_fill`
+/// can parse it as a picture. Slides and the master, layout, notes-master and handout-master
+/// parts are rewritten; every other part is copied through.
+fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
+    let mut pkg = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
+    let rewrite_names: Vec<String> = pkg.names().iter().filter(|p| carries_pictures(p)).map(|p| p.to_string()).collect();
+    let other_names: Vec<String> = pkg.names().iter().filter(|p| !carries_pictures(p)).map(|p| p.to_string()).collect();
+
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut changed = false;
+
+    for part in &rewrite_names {
+        let canonical = pkg.canonical(part).unwrap_or_else(|| part.clone());
+        // A part that will not read — damaged, oversized or gone — is left out of the rewrite
+        // rather than failing the import: the shared importer reports it as lost, as it does for
+        // any malformed part. Reading optionally keeps one damaged part from spending the whole
+        // budget and starving the parts after it.
+        let data = match pkg.read_optional_limited(&canonical, craft_pptx::MAX_XML_PART as u64) {
+            Ok(Some(data)) => data,
+            // A part that is simply gone stays silent; one that failed to read is reported here,
+            // as the parts copied through below are.
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!("pptx: part {part} is unreadable and left out of the rewrite: {e}");
+                continue;
+            }
+        };
+        // A part without an svgBlip — or not valid UTF-8 — is kept as it is, so no part is
+        // dropped when another one is rewritten.
+        let rewritten = std::str::from_utf8(&data).ok().filter(|xml| xml.contains("svgBlip")).and_then(copy_svg_refs_onto_blips);
+        let fixed = match rewritten {
+            Some(xml) => {
+                changed = true;
+                xml.into_bytes()
+            }
+            None => data,
+        };
+        parts.push((canonical, fixed));
+    }
+
+    if !changed {
+        return Ok(bytes.to_vec());
+    }
+
+    for name in &other_names {
+        let canonical = pkg.canonical(name).unwrap_or_else(|| name.clone());
+        // A damaged part is charged only its own allowance, so the parts after it still read and
+        // the deck is not truncated; what is left out is reported here, as the importer does for
+        // other malformed parts.
+        match pkg.read_optional_limited(&canonical, u64::MAX) {
+            Ok(Some(data)) => parts.push((canonical, data)),
+            Ok(None) => {}
+            Err(e) => log::warn!("pptx: part {name} is unreadable and left out of the rewrite: {e}"),
+        }
+    }
+
+    craft_opc::zip_entries(&parts).map_err(|e| PptxError::Write(e.to_string()))
+}
+
+/// Copies each SVG-only picture's image relationship from its `extLst/ext/svgBlip` onto the
+/// enclosing `a:blip`, which is what the DrawingML reader takes as the picture's image. PowerPoint
+/// writes an SVG picture either as a blip with an `r:embed` of its own plus an `svgBlip` fallback,
+/// or as a blip with no `r:embed` whose image only the `svgBlip` references; the latter is what
+/// this fixes. The `a:ext` and the `svgBlip` may declare namespaces inline and list their
+/// attributes in any order, so the extension's `uri` and the reference are read from inside their
+/// tags rather than matched as fixed strings. Returns the rewritten XML, or `None` when there was
+/// nothing to copy.
+fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
+    /// The element inside an SVG picture's `<a:ext>` that references the SVG.
+    const SVG_BLIP: &str = "<asvg:svgBlip";
+    /// The SVG picture extension's `uri` attribute.
+    const URI: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+
+    // The positions of the extension's `uri` attribute, so each candidate's check searches these
+    // positions instead of rescanning its tag: a part may hold any number of `<a:ext` candidates,
+    // and a rescan per candidate is quadratic in them.
+    let uris: Vec<usize> = xml.match_indices(URI).map(|(at, _)| at).collect();
+    // (insertion position, attribute text), one per SVG-only picture, in document order.
+    let mut fixes: Vec<(usize, String)> = Vec::new();
+    // The first `>` at or after the previous candidate: the end of its start tag, which serves
+    // every later candidate starting at or before it, so no span is scanned twice.
+    let mut known_tag_end: Option<usize> = None;
+    for (ext_start, _) in xml.match_indices("<a:ext") {
+        let tag_end = match known_tag_end {
+            Some(end) if end >= ext_start => end,
+            _ => {
+                // A start tag with no `>` leaves the rest of the part unterminated: no later
+                // candidate's tag can close either, so the scan stops here.
+                let Some(offset) = xml[ext_start..].find('>') else { break };
+                ext_start + offset
+            }
+        };
+        known_tag_end = Some(tag_end);
+        if !is_svg_ext(xml, ext_start, tag_end, &uris) {
+            continue;
+        }
+        // The svgBlip inside this ext, before the ext closes.
+        let ext_end = ext_close(xml, ext_start);
+        let Some(rel) = xml[ext_start..ext_end].find(SVG_BLIP) else { continue };
+        let blip_abs = ext_start + rel;
+        // The svgBlip's start tag ends at its first `>`, and its image reference is an attribute
+        // of that tag.
+        let Some(tag_end) = xml[blip_abs..ext_end].find('>') else { continue };
+        let Some((name, rid)) = image_ref_attr(&xml[blip_abs..blip_abs + tag_end]) else { continue };
+        // The nearest `a:blip` before it that has not closed yet.
+        let Some(blip_open) = xml[..blip_abs].rfind("<a:blip") else { continue };
+        if xml[blip_open..blip_abs].contains("</a:blip") {
+            continue;
+        }
+        // Copy only when the blip does not already reference an image.
+        let Some(offset) = xml[blip_open..].find('>') else { continue };
+        let gt = blip_open + offset;
+        if xml[blip_open..=gt].contains("r:embed") || xml[blip_open..=gt].contains("r:link") {
+            continue;
+        }
+        fixes.push((gt, format!(" {name}=\"{rid}\"")));
+    }
+
+    if fixes.is_empty() {
+        return None;
+    }
+    fixes.sort_by_key(|&(pos, _)| pos);
+    let mut out = String::with_capacity(xml.len() + fixes.len() * 24);
+    let mut last = 0;
+    for (pos, attr) in fixes {
+        if pos < last {
+            continue; // Overlaps an earlier fix; leave it alone.
+        }
+        out.push_str(&xml[last..pos]);
+        out.push_str(&attr);
+        last = pos; // The `>` at `pos` goes in with the next chunk.
+    }
+    out.push_str(&xml[last..]);
+    Some(out)
+}
+
+/// Whether the `<a:ext>` start tag at `at`, whose end the caller found at `tag_end`, is an SVG
+/// picture's: the tag name ends there (so `<a:extLst>` does not match) and its `uri` attribute —
+/// which may sit behind a namespace declaration, as writers are free to order attributes — is the
+/// SVG extension's. `uris` are the positions of that attribute in the part, in order.
+fn is_svg_ext(xml: &str, at: usize, tag_end: usize, uris: &[usize]) -> bool {
+    if !matches!(xml.as_bytes().get(at + "<a:ext".len()), Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/') | Some(b'>')) {
+        return false;
+    }
+    // The attribute lies inside the tag when the first occurrence at or after the tag's start
+    // does not reach past its end; the pattern holds no `>`, so a start at or before the end
+    // cannot reach past it.
+    let first = uris.partition_point(|&uri| uri < at);
+    first < uris.len() && uris[first] <= tag_end
+}
+
+/// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name, id).
+fn image_ref_attr(tag: &str) -> Option<(&'static str, &str)> {
+    for name in ["r:embed", "r:link"] {
+        let pat = format!("{name}=\"");
+        if let Some(start) = tag.find(&pat) {
+            let rest = &tag[start + pat.len()..];
+            if let Some(end) = rest.find('"') {
+                let rid = &rest[..end];
+                if !rid.is_empty() {
+                    return Some((name, rid));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The byte just past the `>` of the `<a:ext>` closing tag at or after `from`: `</a:ext>` may
+/// carry whitespace before its `>`, and `</a:extLst>` must not match. The document's end when no
+/// such closing tag follows, so the search for an extension's content stays bounded per extension.
+fn ext_close(xml: &str, from: usize) -> usize {
+    let mut i = from;
+    while let Some(rel) = xml[i..].find("</a:ext") {
+        let at = i + rel;
+        let after = at + "</a:ext".len();
+        let ws = xml[after..].bytes().take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')).count();
+        if xml.as_bytes().get(after + ws) == Some(&b'>') {
+            return after + ws + 1;
+        }
+        i = after;
+    }
+    xml.len()
+}
+
 /// Checks `ppt/presentation.xml` for > 10,000 slide-list entries (refused instead of truncated)
 /// and collects any `sldId` entries whose relationship is missing so `import_checked` /
 /// `import_report` report them as lost slides.
@@ -646,8 +892,9 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = fix_svg_blips(bytes)?;
+    let mut pres = craft_pptx::import(&bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 
@@ -663,10 +910,11 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let bytes = fix_svg_blips(bytes)?;
+    let (p, lost, warnings) = craft_pptx::import_report(&bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
-    post_import_timing(bytes, &mut pres);
+    post_import_timing(&bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
 
@@ -675,8 +923,9 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = fix_svg_blips(bytes)?;
+    let mut pres = craft_pptx::import_with_chart_budget(&bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 
@@ -1266,5 +1515,20 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod ext_close_tests {
+    use super::ext_close;
+
+    #[test]
+    fn the_ext_closing_tag_ends_at_its_bracket_and_extlst_does_not_match() {
+        assert_eq!(ext_close("x</a:ext>y", 0), 9, "one past the closing bracket");
+        assert_eq!(ext_close("x</a:ext  \t>y", 0), 12, "whitespace before the bracket is part of the tag");
+        assert_eq!(ext_close("x</a:extLst>y", 0), 13, "</a:extLst> is not </a:ext>, so the search runs on");
+        assert_eq!(ext_close("unclosed", 0), 8, "an extension that never closes ends the document");
+        assert_eq!(ext_close("a</a:ext>b</a:ext>c", 0), 9, "the first closing tag wins");
+        assert_eq!(ext_close("a</a:ext>b</a:ext>c", 2), 18, "a tag straddling `from` does not count");
     }
 }

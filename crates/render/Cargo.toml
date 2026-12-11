@@ -12,6 +12,7 @@ workspace = true
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 craft-metafile = { workspace = true }
+craft-svg = { workspace = true, features = ["draw"] }
 deckcraft-model = { workspace = true }
 deckcraft-anim = { workspace = true }
 deckcraft-fonts = { workspace = true }
@@ -28,3 +29,4 @@ vello_cpu = { workspace = true, features = ["multithreading"] }
 
 [dev-dependencies]
 craft-metafile = { workspace = true, features = ["write"] }
+flate2 = { workspace = true }

@@ -1,7 +1,8 @@
 //! Every [`MediaId`] the model can reference, found by type rather than by scanning JSON keys.
 //!
 //! One walker, written once ([`walkers!`]) and expanded twice: [`visit`] reads ids, [`visit_mut`]
-//! rewrites them in place. It covers pictures (and their artistic-effect originals), picture fills
+//! rewrites them in place. It covers pictures (and their artistic-effect originals and SVG
+//! fallbacks), picture fills
 //! wherever a fill can sit (shapes, lines, text runs, table cells and styles, chart series and
 //! points, backgrounds, theme format schemes), media clips and their posters, 3-D models, OLE and
 //! SmartArt previews and kept parts, SmartArt node pictures, picture bullets, hyperlink, transition and
@@ -28,6 +29,9 @@ macro_rules! walkers {
 
         pub fn picture(p: &$($m)? PictureFill, f: &mut F) {
             f(&$($m)? p.media);
+            if let Some(s) = &$($m)? p.svg {
+                f(s);
+            }
             if let Some(a) = &$($m)? p.artistic {
                 f(&$($m)? a.original);
             }
@@ -337,7 +341,11 @@ mod tests {
         let mut s = (*p.slides.first().cloned().unwrap_or_default()).clone();
         let pic = Shape {
             kind: ShapeKind::Picture {
-                fill: PictureFill { artistic: Some(Artistic { effect: "artisticBlur".into(), original: MediaId(9002) }), ..pf(9001) },
+                fill: PictureFill {
+                    artistic: Some(Artistic { effect: "artisticBlur".into(), original: MediaId(9002) }),
+                    svg: Some(MediaId(9011)),
+                    ..pf(9001)
+                },
             },
             ..Default::default()
         };
@@ -378,10 +386,12 @@ mod tests {
         let p = deck();
         let mut got = presentation_media(&p);
         got.sort();
-        assert_eq!(got, (9001..=9010).map(MediaId).collect::<Vec<_>>());
+        assert_eq!(got, (9001..=9011).map(MediaId).collect::<Vec<_>>(), "the SVG fallback counts too");
         let mut slide = p.slides.first().map(|s| slide_media(s)).unwrap_or_default();
         slide.sort();
-        assert_eq!(slide, (9001..=9008).map(MediaId).collect::<Vec<_>>());
+        let mut want: Vec<MediaId> = (9001..=9008).map(MediaId).collect();
+        want.push(MediaId(9011));
+        assert_eq!(slide, want);
     }
 
     #[test]
@@ -391,7 +401,9 @@ mod tests {
         visit_mut::slide(&mut s, &mut |id: &mut MediaId| id.0 += 100);
         let mut got = slide_media(&s);
         got.sort();
-        assert_eq!(got, (9101..=9108).map(MediaId).collect::<Vec<_>>());
+        let mut want: Vec<MediaId> = (9101..=9108).map(MediaId).collect();
+        want.push(MediaId(9111));
+        assert_eq!(got, want);
     }
 
     /// SmartArt and OLE objects keep their parts as media items (#209); those count as used.

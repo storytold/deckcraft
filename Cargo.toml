@@ -78,6 +78,8 @@ craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.1.0", default-features = false, features = ["h264-decode", "hevc-decode", "vp9-decode", "av1-decode", "threads"] }
 # WMF, EMF and EMF+ reader.
 craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.1.0" }
+# Bounded SVG parsing and drawing (usvg/resvg behind craft-svg's checked entry points).
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.1.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "82ae5969349f2f70175011e01983eea32e4ae905", version = "=0.1.0", default-features = false, features = ["write", "write-simple-text"] }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "82ae5969349f2f70175011e01983eea32e4ae905", features = ["ui"] }
@@ -92,6 +94,8 @@ i_overlay = "9"
 quick-xml = "0.41"
 zip = { version = "3", default-features = false, features = ["deflate"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# Gzip streams (SVGZ test input); the same pure-Rust backend craft-svg unpacks with.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # ui
 egui = { version = "0.37", default-features = false }
