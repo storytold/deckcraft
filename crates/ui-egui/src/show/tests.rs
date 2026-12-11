@@ -888,6 +888,68 @@ fn show_wheel(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Pos2, 
     harness.run_steps(40);
 }
 
+/// A single line and fractional lines use the same immediate, cooldown-free path.
+#[test]
+fn fractional_mouse_wheel_notches_accumulate_to_turn_slide() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -0.5, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0);
+    show_wheel(&mut h, centre, -0.5, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 2);
+}
+
+/// Reversing a fractional notch discards the previous direction's partial movement.
+#[test]
+fn changing_wheel_direction_resets_the_fraction() {
+    let mut h = show_of_three();
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    for y in [-0.9, 0.5] {
+        show_wheel(&mut h, centre, y, egui::Modifiers::NONE);
+        assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
+    }
+    show_wheel(&mut h, centre, 0.5, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0);
+}
+
+/// Tilt and Shift+wheel keep the reviewed dominant-axis navigation after the canvas cutover.
+#[test]
+fn tilt_and_shift_wheel_notches_turn_the_page() {
+    let mut h = show_of_three();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos2(500.0, 350.0)));
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(-1.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
+    show_wheel(&mut h, pos2(500.0, 350.0), -1.0, egui::Modifiers::SHIFT);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 2);
+    show_wheel(&mut h, pos2(500.0, 350.0), 1.0, egui::Modifiers::SHIFT);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
+}
+
+/// An extreme delta stays bounded by the deck, including looping shows.
+#[test]
+fn a_huge_wheel_delta_takes_a_bounded_number_of_steps() {
+    let mut h = show_of_three();
+    let st = h.state_mut().session.active_mut().unwrap();
+    Arc::make_mut(&mut st.doc).show.loop_until_esc = true;
+    let centre = pos2(500.0, 350.0);
+    show_wheel(&mut h, centre, 1e12, egui::Modifiers::NONE);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0);
+    show_wheel(&mut h, centre, -1e12, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.state.slide < h.state().session.active().unwrap().doc.slides.len());
+    assert!(!show.ended);
+}
+
 /// #1286: in the show, Ctrl+wheel (Cmd+wheel on a Mac) zooms the slide and does not turn the
 /// page; the plain wheel still turns it.
 #[test]

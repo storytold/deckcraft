@@ -87,6 +87,7 @@ pub struct Show {
     last_move: f64,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
+    /// Negative is forward; reversing direction clears the previous direction's fraction.
     wheel_carry: f32,
     /// A discrete wheel line was handled this frame, so the canvas tool must not turn the page too.
     wheel_taken: bool,
