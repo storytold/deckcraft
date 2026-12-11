@@ -84,6 +84,9 @@ fn shape_pattern_fill_keeps_preset_and_system_colors() {
         let fg = json!({"preset": "red", "lumMod": 50000});
         let bg = json!({"system": "window", "last": "#F0F0F0"});
         let command = if pane == "format" { "shape.fill" } else { "design.background" };
+        if pane == "background" {
+            s.execute("edit.select", &json!({"ids": []})).unwrap();
+        }
         s.execute(command, &json!({"pattern": {"preset": "pct25", "fg": fg, "bg": bg}})).unwrap();
         let mut h = harness(s, pane);
         let pattern = |h: &Harness<'_, SlideApp>| if pane == "format" { shape_pattern(h, id) } else { background_pattern(h) };

@@ -178,7 +178,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 app.ui.ribbon_collapsed = false;
             }
             if let Some(pv) = p.get("pane") {
-                app.ui.pane = pv.as_str().map(String::from);
+                let pane = pv.as_str().map(String::from);
+                if pane.as_deref() == Some("background") {
+                    let _ = app.run("edit.select", json!({"ids": []}));
+                }
+                app.ui.pane = pane;
             }
             if let Some(v) = s("view") {
                 app.ui.view = match v {
@@ -1326,6 +1330,37 @@ mod tests {
         client.join().map_err(|_| "the client thread panicked")??;
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        Ok(())
+    }
+
+    #[test]
+    fn ui_set_background_pane_clears_shape_selection() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        let inserted = session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 120.0]}))?;
+        let id = inserted.get("id").and_then(Value::as_u64).ok_or("missing shape id")?;
+        session.execute("edit.select", &json!({"ids": [id]}))?;
+
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+        harness.run_steps(2);
+
+        let reply = call(&mut harness, &sender, "ui.set", json!({"pane": "format"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(harness.state().ui.pane.as_deref(), Some("format"));
+        assert!(harness.state().session.active().is_some_and(|d| !d.selection.shapes.is_empty()));
+
+        let reply = call(&mut harness, &sender, "ui.set", json!({"pane": "background"}))?;
+        harness.run_steps(3);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(harness.state().ui.pane.as_deref(), Some("background"));
+        assert!(harness.state().session.active().is_some_and(|d| d.selection.shapes.is_empty()));
+
+        let reply = call(&mut harness, &sender, "ui.set", json!({"pane": null}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(harness.state().ui.pane.is_none());
         Ok(())
     }
 }
