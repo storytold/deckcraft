@@ -728,6 +728,33 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     assert_eq!(tr.start, 10.0);
 }
 
+/// #2578 with #1385: a visible show clears a finished transition by its render clock, so a slow
+/// first frame does not clear it before it is drawn; a hidden show clears it from the key press.
+#[test]
+fn a_visible_show_clears_a_transition_by_its_render_clock() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, 10.0, &mut actions));
+    assert_eq!(show.trans.as_mut().unwrap().progress(10.0), 0.0, "the first frame renders for two seconds");
+    assert!(show.queue_clock_actions(&doc, 12.0, &mut actions));
+    assert!(show.trans.is_some(), "the slow first frame has not used up the fade");
+    assert_eq!(show.trans.as_mut().unwrap().progress(12.0), 0.0, "the next frame starts its clock");
+    assert!(show.queue_clock_actions(&doc, 12.25, &mut actions));
+    assert!(show.trans.is_some(), "half way through");
+    assert!(show.queue_clock_actions(&doc, 12.5, &mut actions));
+    assert!(show.trans.is_none(), "cleared once its render clock has run the duration");
+
+    let mut hidden = Show::new(&doc, 0, false, false);
+    assert!(hidden.apply(ShowAction::Slide(1), &doc, 10.0));
+    hidden.advance_hidden(&doc, 10.5);
+    assert!(hidden.trans.is_none(), "a hidden show clears it from the key press");
+}
+
 #[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
@@ -1858,6 +1885,30 @@ fn paused_video_with_hide_stays_targetable() {
     let show = harness.state().show.as_ref().unwrap();
     assert!(show.frames.hidden(0).unwrap().contains(&id), "stopped grouped video is hidden again");
     assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
+}
+
+/// #2578: on a visible show a transition that has finished is cleared, so the slide's After timing
+/// moves the show on and the next slide is prefetched, instead of waiting for a key press.
+#[test]
+fn a_visible_show_moves_on_after_a_transition_with_an_after_timing() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 250})).unwrap();
+    session.execute("transition.timing", &json!({"index": 1, "after": 500})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the key brings in slide 2 with its fade");
+    harness.run_steps(12);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.trans.is_none(), "the finished fade is cleared");
+    assert_eq!(show.state.slide, 2, "the After timing moved the show on without a key press");
 }
 
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
