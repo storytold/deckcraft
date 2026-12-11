@@ -21,7 +21,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     TitleBar::new().title_when_native().show_titled(
         ui,
         title,
-        |ui, _| super::qat::bar(app, ui),
+        |ui, cx| super::qat::bar(app, ui, cx),
         |ui, _| {
             // The icon names the appearance, so the button rests flat in both, as the old title bar's did: no on plate.
             switch_appearance =
