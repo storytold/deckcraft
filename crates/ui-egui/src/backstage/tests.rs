@@ -272,6 +272,26 @@ fn save_as_and_export_run_the_file_commands() {
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
 }
 
+#[test]
+fn backstage_save_as_pdf_uses_the_selected_resolution() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut session = Session::with_new();
+    session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+    let mut h = harness(session, files.clone());
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the option is hidden for presentations");
+    select_option(&mut h, "Save as type", "PDF (*.pdf)");
+    h.get_by_role_and_label(Role::Group, "File view").get_by_role_and_label(Role::CheckBox, "Smaller PDF (150 DPI)").click();
+    h.run_steps(2);
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    let bytes = files.file(&saved_path(&files, "pdf")).unwrap();
+    let image_size = b"/Width 300/Height 150";
+    assert!(bytes.starts_with(b"%PDF") && bytes.windows(image_size.len()).any(|part| part == image_size));
+    assert!(h.state().session.active().unwrap().path.is_none(), "export keeps the presentation's file association");
+}
+
 /// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
 /// native DeckCraft bytes over it in place.
 #[test]

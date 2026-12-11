@@ -114,6 +114,35 @@ fn export_dialog_writes_an_animated_gif() {
     assert!(!bytes.windows(11).any(|w| w == b"NETSCAPE2.0"), "Loop forever unticked: plays once");
 }
 
+#[test]
+fn export_dialog_uses_the_selected_pdf_resolution() {
+    for (smaller, dimensions) in [(false, b"/Width 400/Height 200"), (true, b"/Width 300/Height 150")] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("insert.textBox", &json!({"rect": [12, 12, 100, 22], "text": "Small text"})).unwrap();
+        let mut h = export_harness(session, files.clone());
+        h.run_steps(2);
+        h.state_mut().run("app.exportDialog", json!({})).unwrap();
+        h.run_steps(2);
+        assert!(!dialog_fields(&h, "export")["smallerPdf"].as_bool().unwrap_or(false));
+        if smaller {
+            dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "smallerPdf", "value": true})).unwrap();
+        }
+        dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
+        h.run_steps(6);
+        let written = files.written();
+        assert_eq!(written.len(), 1);
+        let bytes = files.file(&written[0]).unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+        // The pinned writer emits image dictionaries directly in the PDF.
+        assert!(bytes.windows(dimensions.len()).any(|part| part == dimensions));
+        assert!(bytes.windows(6).any(|part| part == b"/SMask"), "the rasterized text still composites over the backdrop");
+        assert!(bytes.windows(10).any(|part| part == b"/ToUnicode"), "the PDF still carries selectable text");
+    }
+}
+
 /// The transparent PNG option omits the slide background from the exported pixels.
 #[test]
 fn export_dialog_writes_a_png_with_a_transparent_background() {
@@ -123,6 +152,8 @@ fn export_dialog_writes_a_png_with_a_transparent_background() {
     h.state_mut().run("app.exportDialog", json!({})).unwrap();
     h.run_steps(2);
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "fmt", "value": "png"})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the PDF option is hidden for PNG");
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "pngTransparent", "value": true})).unwrap();
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
     h.run_steps(6);
