@@ -10,7 +10,7 @@ use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::settings::Location;
 use craft::ui::runtime::InstallSpec;
 use craft::ui::runtime::env::SystemReader;
-use craft::web_host::link::role_token;
+use craft::web_host::{Mode, link::role_token};
 use craft::window::policy::Frame;
 use craft::window::system::SystemWindows;
 use deckcraft_ui_egui::{Platform, SlideApp};
@@ -43,6 +43,8 @@ pub fn start() {
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
+        let presenter_disabled =
+            bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
@@ -90,7 +92,12 @@ pub fn start() {
                         bridge.listen(cc.egui_ctx.clone());
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
-                    app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
+                    app.services.presenter = if presenter_disabled {
+                        app.disable_presenter_view();
+                        None
+                    } else {
+                        crate::presenter::opener(&cc.egui_ctx)
+                    };
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {

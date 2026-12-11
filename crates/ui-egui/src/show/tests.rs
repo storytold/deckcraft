@@ -8,15 +8,17 @@ use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
@@ -1459,64 +1461,98 @@ fn step_until(h: &mut egui_kittest::Harness<'static, SlideApp>, done: impl Fn() 
     }
 }
 
+#[derive(Default)]
+struct PresenterBridge {
+    opens: usize,
+    closes: usize,
+    commands: Vec<Command>,
+    last: Option<Snapshot>,
+    posts: Vec<(bool, bool, bool, bool, bool)>,
+    gone: bool,
+    ready: bool,
+}
+struct MockPresenterWindow(Rc<RefCell<PresenterBridge>>);
+impl WindowLink for MockPresenterWindow {
+    fn open(&mut self) -> Result<(), LinkError> {
+        let mut bridge = self.0.borrow_mut();
+        bridge.opens += 1;
+        bridge.gone = false;
+        bridge.ready = true;
+        Ok(())
+    }
+    fn state(&self) -> LinkState {
+        if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
+    }
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
+    }
+    fn take_ready(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().ready)
+    }
+    fn post(&mut self, payload: &str) -> Result<(), LinkError> {
+        let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
+        let mut bridge = self.0.borrow_mut();
+        bridge.posts.push((
+            delta.snapshot.grid,
+            delta.current_changed,
+            delta.next_changed,
+            delta.snapshot.current.is_some(),
+            delta.snapshot.next.is_some(),
+        ));
+        bridge.last = Some(merge(bridge.last.as_ref(), delta));
+        Ok(())
+    }
+    fn close(&mut self) {
+        let mut bridge = self.0.borrow_mut();
+        bridge.closes += 1;
+        bridge.gone = true;
+    }
+}
+
+#[test]
+fn disabling_presenter_view_keeps_the_audience_show_available() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut embedded = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    embedded.state_mut().services.presenter = Some(Box::new(MockPresenterWindow(bridge.clone())));
+    embedded.state_mut().ui.presenter_view = true;
+    embedded.state_mut().disable_presenter_view();
+    embedded.state_mut().ui.tab = "Slide Show".into();
+    embedded.run_steps(3);
+    assert!(embedded.query_by_label("Play from Start").is_some());
+    assert!(embedded.query_by_label("Presenter View").is_none());
+    let result = embedded.state_mut().run("show.presenter", json!({"on": true})).unwrap();
+    assert_eq!(result, json!({"on": false, "window": false}));
+
+    for forced in [false, true] {
+        if forced {
+            embedded.state_mut().start_show_with(0, false, super::PresenterStart::Forced);
+        } else {
+            embedded.state_mut().start_show(0, false);
+        }
+        embedded.run_steps(2);
+        let show = embedded.state().show.as_ref().unwrap();
+        assert!(!show.presenter && show.presenter_viewport.is_none());
+        assert_eq!(bridge.borrow().opens, 0);
+        assert!(embedded.query_by_label("Open presenter window").is_none());
+        embedded.key_press(egui::Key::ArrowRight);
+        embedded.run_steps(2);
+        assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
+    }
+}
+
 #[test]
 fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
-    use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
     use craft::ui::runtime::commands::CommandSet;
-    use craft::web_host::link::{LinkError, LinkState, WindowLink};
-    use std::{cell::RefCell, rc::Rc};
-    #[derive(Default)]
-    struct Bridge {
-        opens: usize,
-        closes: usize,
-        commands: Vec<Command>,
-        last: Option<Snapshot>,
-        posts: Vec<(bool, bool, bool, bool, bool)>,
-        gone: bool,
-        ready: bool,
-    }
-    struct Mock(Rc<RefCell<Bridge>>);
-    impl WindowLink for Mock {
-        fn open(&mut self) -> Result<(), LinkError> {
-            let mut bridge = self.0.borrow_mut();
-            bridge.opens += 1;
-            bridge.gone = false;
-            bridge.ready = true;
-            Ok(())
-        }
-        fn state(&self) -> LinkState {
-            if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
-        }
-        fn take(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
-        }
-        fn take_ready(&mut self) -> bool {
-            std::mem::take(&mut self.0.borrow_mut().ready)
-        }
-        fn post(&mut self, payload: &str) -> Result<(), LinkError> {
-            let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
-            let mut bridge = self.0.borrow_mut();
-            bridge.posts.push((
-                delta.snapshot.grid,
-                delta.current_changed,
-                delta.next_changed,
-                delta.snapshot.current.is_some(),
-                delta.snapshot.next.is_some(),
-            ));
-            bridge.last = Some(merge(bridge.last.as_ref(), delta));
-            Ok(())
-        }
-        fn close(&mut self) {
-            let mut bridge = self.0.borrow_mut();
-            bridge.closes += 1;
-            bridge.gone = true;
-        }
-    }
-    let bridge = Rc::new(RefCell::new(Bridge::default()));
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))) };
+    let services = Services { presenter: Some(Box::new(MockPresenterWindow(bridge.clone()))) };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);
