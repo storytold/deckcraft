@@ -139,7 +139,7 @@ pub struct Assistant {
     /// Files attached to the next message.
     pending: Vec<attach::Attachment>,
     /// Where the pane was at the last paint: files dropped there are attached.
-    drop_rect: Option<egui::Rect>,
+    drop_rect: Option<(u64, egui::Rect)>,
     /// The file picker opened from "Attach files…", until it answers.
     pick: Option<craft::host::PickId>,
 }
@@ -552,7 +552,7 @@ pub fn pane(app: &mut SlideApp, ui: &mut Ui) {
         return;
     }
     let area = ui.available_rect_before_wrap();
-    app.assistant.drop_rect = Some(area);
+    app.assistant.drop_rect = Some((ctx.cumulative_frame_nr(), area));
     if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
         ui.painter().rect_stroke(area, 10.0, egui::Stroke::new(2.0, ink.accent), egui::StrokeKind::Inside);
         ui.painter().text(
@@ -866,9 +866,13 @@ pub(crate) fn take_drops<T>(
             _ => {}
         }
     }
-    let over_pane = match (app.assistant.drop_rect, pointer) {
+    // The pane's place when it was last drawn, if that was the last frame: a pane left open in a
+    // view that doesn't show it (Slide Sorter) takes no files.
+    let shown = app.assistant.drop_rect.filter(|(frame, _)| ctx.cumulative_frame_nr().saturating_sub(*frame) <= 1).map(|(_, rect)| rect);
+    let over_pane = match (shown, pointer) {
         (Some(rect), Some(pos)) => rect.contains(pos),
-        // The pane isn't showing the conversation (a setup screen): the files open as usual.
+        // The pane isn't showing the conversation (a setup screen, or not drawn): the files open
+        // as usual.
         (None, _) => false,
         // No pointer position during the drag: the open assistant takes the files.
         (Some(_), None) => true,
@@ -1461,9 +1465,16 @@ fn cap(mut s: String) -> String {
 fn endpoint(base: &str) -> Result<String, String> {
     let base = base.trim().trim_end_matches('/');
     let lower = base.to_ascii_lowercase();
-    let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
-        .iter()
-        .any(|p| lower.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
+    // The host is all up to the path, and only a port may follow it: `user@host` is refused, so
+    // `http://localhost:80@example.com` doesn't pass for this computer.
+    let local = lower.strip_prefix("http://").is_some_and(|rest| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+            authority
+                .strip_prefix(host)
+                .is_some_and(|port| port.is_empty() || port.strip_prefix(':').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+        })
+    });
     if lower.starts_with("https://") || local {
         Ok(format!("{base}/v1/messages"))
     } else {
@@ -1512,7 +1523,9 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".new");
+    // Named for this process: another instance saving at the same moment has its own file, and
+    // neither moves or removes the other's.
+    name.push(format!(".{}.new", std::process::id()));
     let temp = path.with_file_name(name);
     // A leftover from an interrupted write would keep its own permissions: start afresh.
     match std::fs::remove_file(&temp) {
@@ -1682,6 +1695,9 @@ mod tests {
         assert!(endpoint("http://127.0.0.1").is_ok());
         assert!(endpoint("http://example.com").is_err());
         assert!(endpoint("http://localhost.example.com").is_err());
+        assert!(endpoint("http://localhost:80@example.com").is_err());
+        assert!(endpoint("http://127.0.0.1@example.com/").is_err());
+        assert!(endpoint("http://[::1]:8080/proxy").is_ok());
     }
 
     /// Opening the assistant from Slide Sorter shows it: the pane needs Normal view.
@@ -1692,6 +1708,25 @@ mod tests {
         app.run("view.pane", json!({"pane": PANE})).expect("the pane opens");
         assert_eq!(app.ui.view, crate::ViewMode::Normal);
         assert_eq!(app.ui.pane.as_deref(), Some(PANE));
+    }
+
+    /// A pane that a view no longer draws (Slide Sorter keeps it open) takes no dropped files.
+    #[test]
+    fn a_pane_not_drawn_takes_no_drops() {
+        let (mut app, ctx, _requests, _events) = app_with_job();
+        app.assistant.saved_key = Some("test-key".into());
+        app.ui.pane = Some(PANE.to_string());
+        let raw = egui::RawInput::default();
+        let dropped = || vec![std::path::PathBuf::from("missing.txt")];
+        // Drawn in this frame: the pane takes the drop.
+        app.assistant.drop_rect = Some((ctx.cumulative_frame_nr(), egui::Rect::EVERYTHING));
+        assert!(take_drops(&mut app, &ctx, &raw, dropped(), |p| Some(p.clone())).is_empty());
+        // Two frames later without being drawn: the files open as usual.
+        for _ in 0..2 {
+            // Nothing takes in the uploads in a headless test.
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        assert_eq!(take_drops(&mut app, &ctx, &raw, dropped(), |p| Some(p.clone())).len(), 1);
     }
 
     fn shapes_on_current_slide(app: &SlideApp) -> usize {
