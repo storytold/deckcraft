@@ -624,3 +624,27 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `.github` unchanged in the diff. **Next:** relay/`wss` (shared envelope, `app:"deckcraft"`)
   and the shared contracts (`craft-libs#3235`, `craft-crdt`); the 15 CodeRabbit Major threads on
   #2791 stay queued.
+
+## 2026-12-11 — the integration branch takes origin/main bc784335
+
+- **What merged.** `collab/integration` (`ed1f3580`) merged `origin/main` `bc784335` (137 commits
+  since `e6817ee1`, ahead/behind 80/137) as merge **`74cbb4aa`**, pushed to the fork as a
+  fast-forward from `ed1f3580`.
+- **The conflicts.** Three: `.github/workflows/release.yml` keeps the truth line (the delivery
+  token has no `workflow` scope, so `.github` stays byte-identical to `ed1f3580`), and the two
+  same-anchor additions in `crates/ui-egui/src/app.rs` (`take_local_edits` beside upstream's
+  `set_standing_status`/`shown_status`) and `src/tests.rs` (the participants-pane test beside the
+  standing-notice test) keep both sides — the adapter seam over upstream's text, not a choice.
+  `Cargo.lock` and `main.rs` auto-merged.
+- **Gate — 8/8 on `gate/collab-mainmerge-bc784335` (`00f15a82`: the merge plus a gate-only
+  `default = ["collab"]`).** fmt, pdf-deps, clippy (`--workspace --all-targets -D warnings`),
+  test (**2480 passed, 0 failed, 2 ignored**), doctest, assets (55 files), layers (20 crates, no
+  violations), wasm (14 crates). Log: `.craft/artifacts/20261211/deckcraft-gate-74cbb4aa.log`.
+- **Channel.** The 137 commits forced a near-full rebuild on a box with 4.8 GB free, so the target
+  was rebuilt with `CARGO_PROFILE_DEV_DEBUG=0`/`CARGO_PROFILE_TEST_DEBUG=0` (no effect on
+  results). The first run failed five `egui_kittest` render tests with "No adapter found": the
+  lavapipe ICD needs `/tmp/vk/root/usr/lib/x86_64-linux-gnu` (its `libwayland-client.so.0`) on
+  `LD_LIBRARY_PATH`; with it they pass. Environment, not source.
+- **Truth.** `collab/integration` = `74cbb4aa` plus this docs commit; `.github` unchanged in the
+  diff vs `ed1f3580`. **Next:** relay/`wss` (shared envelope, `app:"deckcraft"`) and shared
+  `craft-libs#3235`/`craft-crdt`; the 15 CodeRabbit Major threads on #2791 stay queued.

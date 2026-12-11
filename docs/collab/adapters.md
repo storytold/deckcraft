@@ -592,3 +592,11 @@ assets, layers and wasm all pass. The channel additionally stages `libasound2-de
 brought `cpal`/`alsa-sys`), a lavapipe Vulkan ICD for the `egui_kittest` render tests, and the
 `craft-fonts` checkout at `37827adc` that the `ui-egui` font tests require. This supersedes the
 earlier "re-runs once Actions return": the merge content is gated, and the truth branch carries it.
+
+**Next base (2026-12-11).** `collab/integration` (`ed1f3580`) merged `origin/main` `bc784335`
+(137 commits) as **`74cbb4aa`**. Three conflicts: `release.yml` keeps the truth line (`.github`
+byte-identical to `ed1f3580`), and `app.rs`/`tests.rs` keep both sides at two same-anchor spots
+(the seam beside upstream's standing-status API and test) — no adapter code changed. Gate branch
+`gate/collab-mainmerge-bc784335` (`00f15a82`) is 8/8 locally: 2480 tests, assets 55, layers 20,
+wasm 14. The lavapipe ICD now needs `/tmp/vk/root/usr/lib/x86_64-linux-gnu` on `LD_LIBRARY_PATH`
+for the five `egui_kittest` render tests.
