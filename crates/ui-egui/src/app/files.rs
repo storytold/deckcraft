@@ -165,10 +165,12 @@ impl SlideApp {
         let name = reply.get("name").and_then(Value::as_str).unwrap_or("Picture.png");
         let data = reply.get("data").and_then(Value::as_str).ok_or_else(|| "the exported picture has no image data".to_string())?;
         let bytes = deckcraft_engine::cmd::base64_decode(data).ok_or_else(|| "the exported picture has invalid image data".to_string())?;
-        let request = PickRequest::save("picture").file_name(name).suggested_extension("png").filter("PNG", &["png"]).save_as(true);
-        let ticket = self.host.files().save(request, bytes);
-        let _ = ticket;
-        Ok(())
+        let uid = self.session.active().map(|d| d.uid).ok_or_else(|| "no presentation is open".to_string())?;
+        match self.submit_save(uid, None, vec![(name.to_string(), bytes)], name, true, None) {
+            SaveOutcome::Pending | SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(()),
+            SaveOutcome::Cancelled => Ok(()),
+            SaveOutcome::Failed(error) => Err(error),
+        }
     }
 
     /// Does this recent path exist on disk? Probed once per path per session and only on

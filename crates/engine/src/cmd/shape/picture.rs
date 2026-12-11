@@ -96,24 +96,40 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("picture.saveAs", "the picture is empty"));
     }
 
-    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.95) } else { 0.0 });
-    let left_px = (left * sw as f64).floor().clamp(0.0, sw as f64) as usize;
-    let top_px = (top * sh as f64).floor().clamp(0.0, sh as f64) as usize;
-    let right_px = ((1.0 - right) * sw as f64).ceil().clamp(left_px as f64, sw as f64) as usize;
-    let bottom_px = ((1.0 - bottom) * sh as f64).ceil().clamp(top_px as f64, sh as f64) as usize;
-    let ow = right_px.saturating_sub(left_px).max(1);
-    let oh = bottom_px.saturating_sub(top_px).max(1);
+    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.clamp(-10.0, 0.95) } else { 0.0 });
+    let left_pad = ((-left).max(0.0) * sw as f64).round().clamp(0.0, sw as f64) as usize;
+    let right_pad = ((-right).max(0.0) * sw as f64).round().clamp(0.0, sw as f64) as usize;
+    let top_pad = ((-top).max(0.0) * sh as f64).round().clamp(0.0, sh as f64) as usize;
+    let bottom_pad = ((-bottom).max(0.0) * sh as f64).round().clamp(0.0, sh as f64) as usize;
+    let left_px = if left > 0.0 { (left * sw as f64).floor().clamp(0.0, sw as f64) as usize } else { 0 };
+    let right_px = if right > 0.0 { ((1.0 - right) * sw as f64).ceil().clamp(left_px as f64, sw as f64) as usize } else { sw };
+    let top_px = if top > 0.0 { (top * sh as f64).floor().clamp(0.0, sh as f64) as usize } else { 0 };
+    let bottom_px = if bottom > 0.0 { ((1.0 - bottom) * sh as f64).ceil().clamp(top_px as f64, sh as f64) as usize } else { sh };
+    let source_w = right_px.saturating_sub(left_px);
+    let source_h = bottom_px.saturating_sub(top_px);
+    if source_w == 0 || source_h == 0 {
+        return Err(bad("picture.saveAs", "the visible crop is empty"));
+    }
+    let ow = left_pad.saturating_add(source_w).saturating_add(right_pad);
+    let oh = top_pad.saturating_add(source_h).saturating_add(bottom_pad);
+    if ow == 0 || oh == 0 {
+        return Err(bad("picture.saveAs", "the exported picture is empty"));
+    }
 
-    let mut pixels = Vec::with_capacity(ow * oh * 4);
-    for y in top_px..bottom_px {
-        for x in left_px..right_px {
-            let px = pm.data()[y * sw + x];
-            let a = px.a as u16;
+    let mut pixels = vec![0u8; ow * oh * 4];
+    let alpha_scale = fill.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    for sy in top_px..bottom_px {
+        for sx in left_px..right_px {
+            let dx = left_pad + sx - left_px;
+            let dy = top_pad + sy - top_px;
+            let px = pm.data()[sy * sw + sx];
+            let a = (px.a as f64 * alpha_scale).round().clamp(0.0, 255.0) as u16;
             let straight = |v: u8| if a == 0 { 0u8 } else { ((v as u16 * 255 + a / 2) / a).min(255) as u8 };
-            pixels.push(straight(px.r));
-            pixels.push(straight(px.g));
-            pixels.push(straight(px.b));
-            pixels.push(px.a);
+            let at = (dy * ow + dx) * 4;
+            pixels[at] = straight(px.r);
+            pixels[at + 1] = straight(px.g);
+            pixels[at + 2] = straight(px.b);
+            pixels[at + 3] = a as u8;
         }
     }
 

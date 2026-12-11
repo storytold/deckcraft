@@ -187,7 +187,10 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
     if MenuItem::new(tl!("Link…")).show(ui).ran {
         app.open_dialog("hyperlink", json!({}));
     }
-    if picture && MenuItem::new(tl!("Save as Picture…")).show(ui).ran {
+    let exactly_one_picture = app.session.active().is_some_and(|st| {
+        st.selection.shapes.len() == 1 && st.selected_shapes().iter().any(|shape| matches!(shape.kind, deckcraft_model::ShapeKind::Picture { .. }))
+    });
+    if exactly_one_picture && MenuItem::new(tl!("Save as Picture…")).show(ui).ran {
         if let Err(error) = app.save_selected_picture() {
             app.set_status(error);
         }
