@@ -124,6 +124,13 @@ pub struct ModelEntry {
     pub description: String,
 }
 
+/// Paginated model listing returned by a provider, with truncation status when more pages remain.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelListResult {
+    pub models: Vec<ModelEntry>,
+    pub truncated: bool,
+}
+
 impl ModelEntry {
     pub fn simple(id: impl Into<String>) -> Self {
         let id = id.into();
@@ -143,6 +150,9 @@ pub struct ApiConnection {
     /// Empty string means `Default (Auto-Best for DeckCraft)`.
     pub model: String,
     pub custom_cli_path: String,
+    /// Optional specific environment variable to read when `api_key` is blank (e.g. `GOOGLE_API_KEY`).
+    #[serde(default)]
+    pub env_var: String,
     pub enabled: bool,
 }
 
@@ -156,6 +166,7 @@ impl Default for ApiConnection {
             base_url: String::new(),
             model: String::new(),
             custom_cli_path: String::new(),
+            env_var: String::new(),
             enabled: true,
         }
     }
@@ -167,15 +178,26 @@ impl ApiConnection {
         if self.name.trim().is_empty() { self.provider.short_name().to_owned() } else { self.name.trim().to_owned() }
     }
 
-    /// Masked preview of the key (or "Local / No key").
+    /// Masked preview of the key (or "Local / No key"), safe for arbitrary UTF-8 characters.
     pub fn key_preview(&self) -> String {
         let k = self.api_key.trim();
         if k.is_empty() {
-            if self.provider.uses_api_key() { tl!("Env / No key").to_owned() } else { tl!("Local / Device").to_owned() }
-        } else if k.len() <= 8 {
-            "••••".to_owned()
+            if !self.env_var.trim().is_empty() {
+                fmt(tl!("Env: {var}"), &[("var", self.env_var.trim())])
+            } else if self.provider.uses_api_key() {
+                tl!("Env / No key").to_owned()
+            } else {
+                tl!("Local / Device").to_owned()
+            }
         } else {
-            format!("{}…{}", &k[..4], &k[k.len() - 4..])
+            let count = k.chars().count();
+            if count <= 8 {
+                "••••".to_owned()
+            } else {
+                let head: String = k.chars().take(4).collect();
+                let tail: String = k.chars().skip(count - 4).collect();
+                format!("{head}…{tail}")
+            }
         }
     }
 }
@@ -234,6 +256,7 @@ impl AssistantConfig {
                 base_url: std::mem::take(&mut self.base_url),
                 model: std::mem::take(&mut self.model),
                 custom_cli_path: std::mem::take(&mut self.custom_opencode_path),
+                env_var: String::new(),
                 enabled: true,
             });
             self.active_connection_id = Some(id);
@@ -260,6 +283,7 @@ pub struct DetectedEndpoint {
     pub label: String,
     pub kind: ProviderKind,
     pub detail: String,
+    pub env_var: Option<String>,
     pub models: Vec<String>,
     pub recommended_model: String,
 }
@@ -268,7 +292,7 @@ pub struct DetectedEndpoint {
 #[derive(Clone, Debug)]
 pub enum ResolvedTarget {
     OpenCodeCli { display_name: String, executable: PathBuf, model: String },
-    OpenAiCompatible { display_name: String, base_url: String, api_key: Option<String>, model: String, is_openrouter: bool },
+    OpenAiCompatible { display_name: String, kind: ProviderKind, base_url: String, api_key: Option<String>, model: String },
     Gemini { display_name: String, base_url: String, api_key: String, model: String },
     Anthropic { display_name: String, base_url: String, api_key: String, model: String },
 }
@@ -284,15 +308,40 @@ impl ResolvedTarget {
         }
     }
 
-    /// Signature identifying the endpoint credentials/URL for caching fetched models.
+    /// Signature identifying the endpoint credentials/URL for caching fetched models without exposing raw keys.
     pub fn cache_key(&self) -> String {
         match self {
             Self::OpenCodeCli { executable, .. } => format!("opencode:{}", executable.display()),
-            Self::OpenAiCompatible { base_url, api_key, .. } => {
-                format!("oai:{base_url}:{}", api_key.as_deref().map_or(0, str::len))
+            Self::OpenAiCompatible { kind, base_url, api_key, .. } => {
+                let norm = normalize_url(base_url);
+                let fp = key_fingerprint(api_key.as_deref().unwrap_or(""));
+                format!("oai:{kind:?}:{norm}:{fp}")
             }
-            Self::Gemini { base_url, api_key, .. } => format!("gemini:{base_url}:{}", api_key.len()),
-            Self::Anthropic { base_url, api_key, .. } => format!("anthropic:{base_url}:{}", api_key.len()),
+            Self::Gemini { base_url, api_key, .. } => {
+                let norm = normalize_url(base_url);
+                let fp = key_fingerprint(api_key);
+                format!("gemini:{norm}:{fp}")
+            }
+            Self::Anthropic { base_url, api_key, .. } => {
+                let norm = normalize_url(base_url);
+                let fp = key_fingerprint(api_key);
+                format!("anthropic:{norm}:{fp}")
+            }
+        }
+    }
+
+    /// Signature identifying an exact request destination including its selected model for candidate deduplication.
+    pub fn request_dedup_key(&self) -> String {
+        format!("{}|model:{}", self.cache_key(), self.model_name())
+    }
+
+    /// Normalized base URL for HTTP endpoints.
+    pub fn normalized_base_url(&self) -> Option<String> {
+        match self {
+            Self::OpenAiCompatible { base_url, .. } | Self::Gemini { base_url, .. } | Self::Anthropic { base_url, .. } => {
+                Some(normalize_url(base_url))
+            }
+            Self::OpenCodeCli { .. } => None,
         }
     }
 
@@ -300,21 +349,7 @@ impl ResolvedTarget {
     pub fn provider_kind(&self) -> ProviderKind {
         match self {
             Self::OpenCodeCli { .. } => ProviderKind::OpenCodeCli,
-            Self::OpenAiCompatible { base_url, is_openrouter, .. } => {
-                if *is_openrouter {
-                    ProviderKind::OpenRouter
-                } else if base_url.contains("groq.com") {
-                    ProviderKind::Groq
-                } else if base_url.contains("opencode.ai") {
-                    ProviderKind::OpenCodeZen
-                } else if base_url.contains("openai.com") {
-                    ProviderKind::OpenAi
-                } else if base_url.contains("11434") {
-                    ProviderKind::Ollama
-                } else {
-                    ProviderKind::CustomOpenAi
-                }
-            }
+            Self::OpenAiCompatible { kind, .. } => *kind,
             Self::Gemini { .. } => ProviderKind::Gemini,
             Self::Anthropic { .. } => ProviderKind::Anthropic,
         }
@@ -343,6 +378,7 @@ impl ResolvedTarget {
 /// One candidate in the priority/failover chain.
 #[derive(Clone, Debug)]
 pub struct CandidateTarget {
+    pub connection_id: Option<u64>,
     pub target: ResolvedTarget,
     pub auto_select_best_model: bool,
 }
@@ -376,6 +412,7 @@ pub fn scan_device(custom_opencode_path: &str) -> Vec<DetectedEndpoint> {
                 label: label.to_owned(),
                 kind,
                 detail: format!("Environment variable {env_name}"),
+                env_var: Some(env_name.to_owned()),
                 models: Vec::new(),
                 recommended_model: kind.default_model().to_owned(),
             });
@@ -393,7 +430,7 @@ pub fn scan_device(_custom_opencode_path: &str) -> Vec<DetectedEndpoint> {
 pub fn resolve_connection(conn: &ApiConnection, detected: &[DetectedEndpoint], cached_models: &[ModelEntry]) -> Result<ResolvedTarget, String> {
     let best = pick_best_model(conn.provider, cached_models).unwrap_or_else(|| conn.provider.default_model().to_owned());
     let model = pick_model(&conn.model, &best);
-    let key = effective_key(conn.provider, &conn.api_key);
+    let key = effective_key(conn.provider, &conn.api_key, &conn.env_var);
     let base = effective_base_url(conn.provider, &conn.base_url);
     let display_name = conn.display_title();
     match conn.provider {
@@ -431,13 +468,39 @@ pub fn resolve_connection(conn: &ApiConnection, detected: &[DetectedEndpoint], c
             if matches!(conn.provider, ProviderKind::Groq | ProviderKind::OpenRouter | ProviderKind::OpenAi) && key.is_none() {
                 return Err(fmt(tl!("{provider} requires an API key."), &[("provider", conn.provider.label())]));
             }
-            Ok(ResolvedTarget::OpenAiCompatible {
-                display_name,
-                base_url: base,
-                api_key: key,
-                model,
-                is_openrouter: conn.provider == ProviderKind::OpenRouter,
-            })
+            Ok(ResolvedTarget::OpenAiCompatible { display_name, kind: conn.provider, base_url: base, api_key: key, model })
+        }
+    }
+}
+
+/// Resolves one enabled connection into a deduplicated `CandidateTarget` in the failover chain.
+fn push_candidate(
+    conn: &ApiConnection,
+    config: &AssistantConfig,
+    detected: &[DetectedEndpoint],
+    model_cache: &[(String, Vec<ModelEntry>)],
+    seen_targets: &mut Vec<String>,
+    out: &mut Vec<CandidateTarget>,
+) {
+    if !conn.enabled || (!config.auto_failover && !out.is_empty()) {
+        return;
+    }
+    if let Ok(mut target) = resolve_connection(conn, detected, &[]) {
+        let ck = target.cache_key();
+        if let Some((_, cached)) = model_cache.iter().find(|(k, _)| k == &ck)
+            && conn.model.trim().is_empty()
+            && let Some(best) = pick_best_model(conn.provider, cached)
+        {
+            target = target.with_model(best);
+        }
+        let dedup = target.request_dedup_key();
+        if !seen_targets.contains(&dedup) {
+            seen_targets.push(dedup);
+            out.push(CandidateTarget {
+                connection_id: (conn.id > 0).then_some(conn.id),
+                target,
+                auto_select_best_model: conn.model.trim().is_empty(),
+            });
         }
     }
 }
@@ -449,32 +512,13 @@ pub fn resolve_candidate_chain(
     model_cache: &[(String, Vec<ModelEntry>)],
 ) -> Vec<CandidateTarget> {
     let mut out = Vec::new();
-    let mut seen_keys = Vec::new();
+    let mut seen_targets = Vec::new();
 
-    let mut push_conn = |conn: &ApiConnection| {
-        if !conn.enabled {
-            return;
-        }
-        if let Ok(mut target) = resolve_connection(conn, detected, &[]) {
-            let ck = target.cache_key();
-            if let Some((_, cached)) = model_cache.iter().find(|(k, _)| k == &ck)
-                && conn.model.trim().is_empty()
-                && let Some(best) = pick_best_model(conn.provider, cached)
-            {
-                target = target.with_model(best);
-            }
-            if !seen_keys.contains(&ck) {
-                seen_keys.push(ck);
-                out.push(CandidateTarget { target, auto_select_best_model: conn.model.trim().is_empty() });
-            }
-        }
-    };
-
-    // 1. If a specific connection is pinned as active, try it first.
+    // 1. If a specific connection is pinned as active, try it first (and exclusively if failover is off).
     if let Some(active_id) = config.active_connection_id
         && let Some(conn) = config.connections.iter().find(|c| c.id == active_id)
     {
-        push_conn(conn);
+        push_candidate(conn, config, detected, model_cache, &mut seen_targets, &mut out);
         if !config.auto_failover {
             return out;
         }
@@ -483,13 +527,19 @@ pub fn resolve_candidate_chain(
     // 2. Remaining enabled user-saved connections in priority order.
     for conn in &config.connections {
         if config.active_connection_id != Some(conn.id) {
-            push_conn(conn);
+            push_candidate(conn, config, detected, model_cache, &mut seen_targets, &mut out);
+            if !config.auto_failover && !out.is_empty() {
+                return out;
+            }
         }
     }
 
     // 3. Auto-detected local servers (Ollama / LM Studio), OpenCode CLI, and environment keys as fallbacks.
     if config.active_connection_id.is_none() || config.auto_failover {
         for ep in detected {
+            if !config.auto_failover && !out.is_empty() {
+                break;
+            }
             let conn = match ep.kind {
                 ProviderKind::Ollama | ProviderKind::CustomOpenAi => ApiConnection {
                     id: 0,
@@ -499,6 +549,7 @@ pub fn resolve_candidate_chain(
                     base_url: ep.detail.clone(),
                     model: String::new(),
                     custom_cli_path: String::new(),
+                    env_var: String::new(),
                     enabled: true,
                 },
                 ProviderKind::OpenCodeCli => ApiConnection {
@@ -509,50 +560,63 @@ pub fn resolve_candidate_chain(
                     base_url: String::new(),
                     model: String::new(),
                     custom_cli_path: ep.detail.clone(),
+                    env_var: String::new(),
                     enabled: true,
                 },
-                kind if env_key_for(kind).is_some() => ApiConnection {
-                    id: 0,
-                    name: ep.label.clone(),
-                    provider: kind,
-                    api_key: env_key_for(kind).unwrap_or_default(),
-                    base_url: String::new(),
-                    model: String::new(),
-                    custom_cli_path: String::new(),
-                    enabled: true,
-                },
-                _ => continue,
+                kind => {
+                    let Some(var_name) = ep.env_var.as_deref() else {
+                        continue;
+                    };
+                    if std::env::var(var_name).ok().is_none_or(|v| v.trim().is_empty()) {
+                        continue;
+                    }
+                    ApiConnection {
+                        id: 0,
+                        name: ep.label.clone(),
+                        provider: kind,
+                        api_key: String::new(),
+                        base_url: String::new(),
+                        model: String::new(),
+                        custom_cli_path: String::new(),
+                        env_var: var_name.to_owned(),
+                        enabled: true,
+                    }
+                }
             };
-            push_conn(&conn);
+            push_candidate(&conn, config, detected, model_cache, &mut seen_targets, &mut out);
         }
     }
 
     out
 }
 
-/// Fetches ALL live accessible models from the resolved provider's API or CLI (with pagination).
+/// Fetches ALL live accessible chat models from the resolved provider's API or CLI (with pagination).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn fetch_live_models(target: &ResolvedTarget) -> Result<Vec<ModelEntry>, String> {
-    let mut models = match target {
-        ResolvedTarget::OpenCodeCli { executable, .. } => query_opencode_models(executable).into_iter().map(ModelEntry::simple).collect(),
+pub fn fetch_live_models(target: &ResolvedTarget) -> Result<ModelListResult, String> {
+    let mut listing = match target {
+        ResolvedTarget::OpenCodeCli { executable, .. } => {
+            ModelListResult { models: query_opencode_models(executable)?.into_iter().map(ModelEntry::simple).collect(), truncated: false }
+        }
         ResolvedTarget::Gemini { base_url, api_key, .. } => fetch_gemini_models(base_url, api_key)?,
-        ResolvedTarget::Anthropic { base_url, api_key, .. } => fetch_anthropic_models(base_url, api_key)?,
-        ResolvedTarget::OpenAiCompatible { display_name, base_url, api_key, .. } => {
-            if base_url.contains("11434") {
-                fetch_ollama_models(base_url)?
+        ResolvedTarget::Anthropic { base_url, api_key, .. } => {
+            ModelListResult { models: fetch_anthropic_models(base_url, api_key)?, truncated: false }
+        }
+        ResolvedTarget::OpenAiCompatible { display_name, kind, base_url, api_key, .. } => {
+            if *kind == ProviderKind::Ollama {
+                ModelListResult { models: fetch_ollama_models(base_url)?, truncated: false }
             } else {
-                fetch_openai_models(display_name, base_url, api_key.as_deref())?
+                ModelListResult { models: fetch_openai_models(display_name, base_url, api_key.as_deref())?, truncated: false }
             }
         }
     };
     let kind = target.provider_kind();
-    models.sort_by(|a, b| score_model(kind, &b.id).cmp(&score_model(kind, &a.id)).then_with(|| a.id.cmp(&b.id)));
-    Ok(models)
+    listing.models.sort_by(|a, b| score_model(kind, &b.id).cmp(&score_model(kind, &a.id)).then_with(|| a.id.cmp(&b.id)));
+    Ok(listing)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn fetch_live_models(_target: &ResolvedTarget) -> Result<Vec<ModelEntry>, String> {
-    Ok(Vec::new())
+pub fn fetch_live_models(_target: &ResolvedTarget) -> Result<ModelListResult, String> {
+    Ok(ModelListResult::default())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -561,48 +625,59 @@ fn api_probe_agent() -> ureq::Agent {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_gemini_models(base_url: &str, api_key: &str) -> Result<Vec<ModelEntry>, String> {
+fn fetch_gemini_models(base_url: &str, api_key: &str) -> Result<ModelListResult, String> {
     let agent = api_probe_agent();
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
+    let mut truncated = false;
 
-    for _ in 0..10 {
-        let mut url = format!("{}/models?key={api_key}&pageSize=1000", base_url.trim_end_matches('/'));
+    for page_idx in 0..10 {
+        let mut url = format!("{}/models?pageSize=1000", base_url.trim_end_matches('/'));
         if let Some(tok) = &page_token {
             url.push_str("&pageToken=");
             url.push_str(tok);
         }
-        let resp = agent.get(&url).call().map_err(|e| format!("Failed listing Gemini models: {e}"))?;
+        let resp = agent.get(&url).header("x-goog-api-key", api_key).call().map_err(|e| format!("Failed listing Gemini models: {e}"))?;
         let status = resp.status().as_u16();
         let text = resp.into_body().read_to_string().map_err(|e| format!("Failed reading Gemini models: {e}"))?;
-        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status >= 400 {
-            let msg = json["error"]["message"].as_str().unwrap_or(&text);
+            let parsed = serde_json::from_str::<Value>(&text).ok();
+            let msg = parsed.as_ref().and_then(|j| j["error"]["message"].as_str()).unwrap_or(&text);
             return Err(format!("Gemini models HTTP {status}: {msg}"));
         }
-        if let Some(arr) = json["models"].as_array() {
-            for m in arr {
-                let methods = m["supportedGenerationMethods"].as_array();
-                let supports_generate = methods.is_some_and(|list| list.iter().any(|v| v.as_str() == Some("generateContent")));
-                if !supports_generate {
-                    continue;
-                }
-                let Some(raw_name) = m["name"].as_str() else { continue };
-                let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).to_owned();
-                if out.iter().any(|existing: &ModelEntry| existing.id == id) {
-                    continue;
-                }
-                let display_name = m["displayName"].as_str().unwrap_or(&id).to_owned();
-                let description = m["description"].as_str().unwrap_or("").to_owned();
-                out.push(ModelEntry { id, display_name, description });
+        let json: Value = serde_json::from_str(&text).map_err(|e| format!("Failed parsing Gemini models response: {e}"))?;
+        let arr = json["models"].as_array().ok_or_else(|| "Gemini returned no models array".to_owned())?;
+        for m in arr {
+            let methods = m["supportedGenerationMethods"].as_array();
+            let supports_generate = methods.is_some_and(|list| list.iter().any(|v| v.as_str() == Some("generateContent")));
+            if !supports_generate {
+                continue;
             }
+            let Some(raw_name) = m["name"].as_str() else { continue };
+            let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).to_owned();
+            if out.iter().any(|existing: &ModelEntry| existing.id == id) {
+                continue;
+            }
+            let display_name = m["displayName"].as_str().unwrap_or(&id).to_owned();
+            let description = m["description"].as_str().unwrap_or("").to_owned();
+            out.push(ModelEntry { id, display_name, description });
         }
         match json["nextPageToken"].as_str().filter(|s| !s.is_empty()) {
-            Some(next) => page_token = Some(next.to_owned()),
-            None => break,
+            Some(next) => {
+                if page_idx == 9 {
+                    truncated = true;
+                } else {
+                    page_token = Some(next.to_owned());
+                }
+            }
+            None => {
+                page_token = None;
+                break;
+            }
         }
     }
-    Ok(out)
+    let _ = page_token;
+    Ok(ModelListResult { models: out, truncated })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -800,6 +875,8 @@ fn extract_version(s: &str) -> (i32, i32) {
                     {
                         min = parsed_min;
                     }
+                    // Consume the minor component so `.8` or `-5` is not re-scanned as a major version.
+                    i = mend;
                 }
                 if (maj, min) > best {
                     best = (maj, min);
@@ -829,6 +906,140 @@ pub fn infer_provider_from_key(key: &str, base_url: &str) -> ProviderKind {
     }
 }
 
+pub(crate) fn normalize_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn key_fingerprint(key: &str) -> String {
+    if key.is_empty() {
+        return "none".to_owned();
+    }
+    let digest = sha256(key.as_bytes());
+    let mut out = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Compact FIPS 180-4 SHA-256 hash so cache keys distinguish credentials without exposing raw secrets.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let b = &chunk[i * 4..i * 4 + 4];
+            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        let next = [a, b, c, d, e, f, g, hh];
+        for (slot, add) in h.iter_mut().zip(next) {
+            *slot = slot.wrapping_add(add);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
 fn pick_model(configured: &str, default_model: &str) -> String {
     let trimmed = configured.trim();
     if trimmed.is_empty() { default_model.to_owned() } else { trimmed.to_owned() }
@@ -839,10 +1050,14 @@ fn effective_base_url(kind: ProviderKind, configured: &str) -> String {
     if trimmed.is_empty() { kind.default_base_url().to_owned() } else { trimmed.to_owned() }
 }
 
-fn effective_key(kind: ProviderKind, configured: &str) -> Option<String> {
+fn effective_key(kind: ProviderKind, configured: &str, env_var: &str) -> Option<String> {
     let trimmed = configured.trim();
     if !trimmed.is_empty() {
         return Some(trimmed.to_owned());
+    }
+    let var = env_var.trim();
+    if !var.is_empty() {
+        return std::env::var(var).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     }
     env_key_for(kind)
 }
@@ -863,7 +1078,7 @@ fn env_key_for(kind: ProviderKind) -> Option<String> {
 #[cfg(not(target_arch = "wasm32"))]
 fn detect_opencode_cli(custom: &str) -> Option<DetectedEndpoint> {
     let exe = find_opencode_executable(custom)?;
-    let models = query_opencode_models(&exe);
+    let models = query_opencode_models(&exe).unwrap_or_default();
     let entries: Vec<ModelEntry> = models.iter().map(ModelEntry::simple).collect();
     let recommended = pick_best_model(ProviderKind::OpenCodeCli, &entries).unwrap_or_else(|| ProviderKind::OpenCodeCli.default_model().to_owned());
     let label = if models.is_empty() {
@@ -871,7 +1086,14 @@ fn detect_opencode_cli(custom: &str) -> Option<DetectedEndpoint> {
     } else {
         fmt(tl!("OpenCode ({count} models)"), &[("count", &models.len().to_string())])
     };
-    Some(DetectedEndpoint { label, kind: ProviderKind::OpenCodeCli, detail: exe.display().to_string(), models, recommended_model: recommended })
+    Some(DetectedEndpoint {
+        label,
+        kind: ProviderKind::OpenCodeCli,
+        detail: exe.display().to_string(),
+        env_var: None,
+        models,
+        recommended_model: recommended,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -951,17 +1173,92 @@ fn platform_opencode_candidates() -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn query_opencode_models(exe: &Path) -> Vec<String> {
+fn query_opencode_models(exe: &Path) -> Result<Vec<String>, String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("models").stdin(std::process::Stdio::null());
     hide_console_window(&mut cmd);
-    let Ok(output) = cmd.output() else {
-        return Vec::new();
-    };
+    let output = run_command_bounded(cmd, Duration::from_secs(12), None).map_err(|e| format!("OpenCode models probe failed: {e}"))?;
     if !output.status.success() {
-        return Vec::new();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+        return Err(if detail.is_empty() {
+            format!("OpenCode models exited with {}", output.status)
+        } else {
+            format!("OpenCode models exited with {}: {detail}", output.status)
+        });
     }
-    String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty() && line.contains('/')).map(str::to_owned).collect()
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.contains('/'))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Runs a child process bounded by `timeout` and optional `cancel` signal, terminating and reaping it on expiry/stop.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_command_bounded(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<std::process::Output, String> {
+    use std::io::Read as _;
+    use std::sync::atomic::Ordering;
+
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to start process: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_reader = std::thread::Builder::new()
+        .name("deckcraft-child-stdout".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stdout_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+        .ok();
+    let err_reader = std::thread::Builder::new()
+        .name("deckcraft-child-stderr".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stderr_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+        .ok();
+
+    let start = std::time::Instant::now();
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Cancelled.".to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                return Ok(std::process::Output { status, stdout, stderr });
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Timed out waiting for child process.".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for child process: {e}"));
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -970,8 +1267,8 @@ fn detect_ollama() -> Option<DetectedEndpoint> {
     let resp = agent.get("http://127.0.0.1:11434/api/tags").call().ok()?;
     let body = resp.into_body().read_to_string().ok()?;
     let json: Value = serde_json::from_str(&body).ok()?;
-    let models: Vec<String> =
-        json["models"].as_array().map(|arr| arr.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let arr = json["models"].as_array()?;
+    let models: Vec<String> = arr.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
     let recommended = models.first().cloned().unwrap_or_else(|| ProviderKind::Ollama.default_model().to_owned());
     Some(DetectedEndpoint {
         label: if models.is_empty() {
@@ -981,6 +1278,7 @@ fn detect_ollama() -> Option<DetectedEndpoint> {
         },
         kind: ProviderKind::Ollama,
         detail: "http://127.0.0.1:11434/v1".to_owned(),
+        env_var: None,
         models,
         recommended_model: recommended,
     })
@@ -993,13 +1291,14 @@ fn detect_openai_local(label: &str, base_url: &str) -> Option<DetectedEndpoint> 
     let resp = agent.get(&url).call().ok()?;
     let body = resp.into_body().read_to_string().ok()?;
     let json: Value = serde_json::from_str(&body).ok()?;
-    let models: Vec<String> =
-        json["data"].as_array().map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let arr = json["data"].as_array()?;
+    let models: Vec<String> = arr.iter().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect();
     let recommended = models.first().cloned().unwrap_or_else(|| "default".to_owned());
     Some(DetectedEndpoint {
         label: label.to_owned(),
         kind: ProviderKind::CustomOpenAi,
         detail: base_url.to_owned(),
+        env_var: None,
         models,
         recommended_model: recommended,
     })

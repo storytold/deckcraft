@@ -1,16 +1,20 @@
 //! HTTP and local-CLI clients supporting multimodal attachments and auto-failover classification.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::discovery::ProviderKind;
 use super::discovery::ResolvedTarget;
 #[cfg(not(target_arch = "wasm32"))]
-use super::discovery::hide_console_window;
+use super::discovery::{hide_console_window, run_command_bounded};
 
 /// A file or image attached to a user prompt.
 #[derive(Clone, Debug)]
@@ -18,6 +22,7 @@ pub struct AttachmentPayload {
     pub name: String,
     pub mime: String,
     pub is_image: bool,
+    pub raw_bytes: usize,
     pub base64_data: String,
     pub text_excerpt: String,
 }
@@ -51,10 +56,24 @@ impl ClientError {
 /// Calls the resolved AI backend and returns the assistant's raw text response.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn complete(target: &ResolvedTarget, system: &str, messages: &[PromptMessage]) -> Result<String, ClientError> {
+    complete_cancellable(target, system, messages, None)
+}
+
+/// Calls the resolved AI backend with optional cancellation support for subprocess runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn complete_cancellable(
+    target: &ResolvedTarget,
+    system: &str,
+    messages: &[PromptMessage],
+    cancel: Option<&AtomicBool>,
+) -> Result<String, ClientError> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(ClientError::fatal("Cancelled."));
+    }
     match target {
-        ResolvedTarget::OpenCodeCli { executable, model, .. } => call_opencode_cli(executable, model, system, messages),
-        ResolvedTarget::OpenAiCompatible { display_name, base_url, api_key, model, is_openrouter } => {
-            call_openai_compatible(display_name, base_url, api_key.as_deref(), model, *is_openrouter, system, messages)
+        ResolvedTarget::OpenCodeCli { executable, model, .. } => call_opencode_cli(executable, model, system, messages, cancel),
+        ResolvedTarget::OpenAiCompatible { display_name, kind, base_url, api_key, model } => {
+            call_openai_compatible(display_name, base_url, api_key.as_deref(), model, *kind == ProviderKind::OpenRouter, system, messages)
         }
         ResolvedTarget::Gemini { base_url, api_key, model, .. } => call_gemini(base_url, api_key, model, system, messages),
         ResolvedTarget::Anthropic { base_url, api_key, model, .. } => call_anthropic(base_url, api_key, model, system, messages),
@@ -76,46 +95,81 @@ fn should_failover_http(status: u16, msg: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMessage]) -> Result<String, ClientError> {
+struct TempDirGuard(PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_private_temp_dir() -> Result<TempDirGuard, String> {
+    static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(1);
+    let root = std::env::temp_dir();
+    for _ in 0..32 {
+        let seq = NEXT_INVOCATION.fetch_add(1, Ordering::Relaxed);
+        let dir = root.join(format!("deckcraft-ai-{}-{seq}", std::process::id()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(TempDirGuard(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed creating temporary OpenCode directory: {e}")),
+        }
+    }
+    Err("Failed creating unique temporary OpenCode directory".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sanitize_ext(name: &str) -> String {
+    let raw = name.rsplit('.').next().unwrap_or("png");
+    let clean: String = raw.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    if clean.is_empty() { "png".to_owned() } else { clean }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMessage], cancel: Option<&AtomicBool>) -> Result<String, ClientError> {
     let combined = format_opencode_prompt(system, messages);
-    let mut temp_files: Vec<std::path::PathBuf> = Vec::new();
+    let temp_dir = create_private_temp_dir().map_err(ClientError::failover)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("run").arg("--format").arg("json").arg("-m").arg(model);
 
-    if let Some(last) = messages.last() {
-        for (idx, att) in last.attachments.iter().enumerate() {
-            if att.is_image
-                && let Some(raw) = deckcraft_engine::cmd::base64_decode(&att.base64_data)
-            {
-                let ext = att.name.rsplit('.').next().unwrap_or("png");
-                let path = std::env::temp_dir().join(format!("deckcraft-att-{}-{idx}.{ext}", std::process::id()));
-                if std::fs::write(&path, raw).is_ok() {
-                    cmd.arg("-f").arg(&path);
-                    temp_files.push(path);
-                }
+    if let Some(att_msg) = messages.iter().rev().find(|m| !m.attachments.is_empty()) {
+        for (idx, att) in att_msg.attachments.iter().enumerate() {
+            if !att.is_image {
+                continue;
             }
+            let raw = deckcraft_engine::cmd::base64_decode(&att.base64_data)
+                .ok_or_else(|| ClientError::failover(format!("Failed decoding attached image {}", att.name)))?;
+            let ext = sanitize_ext(&att.name);
+            let path = temp_dir.0.join(format!("att-{idx}.{ext}"));
+            std::fs::write(&path, raw).map_err(|e| ClientError::failover(format!("Failed staging OpenCode image {}: {e}", att.name)))?;
+            cmd.arg("-f").arg(&path);
         }
     }
 
     if combined.len() > 10_000 {
-        let path = std::env::temp_dir().join(format!("deckcraft-ai-{}.txt", std::process::id()));
-        if let Err(e) = std::fs::write(&path, &combined) {
-            cleanup_temp_files(&temp_files);
-            return Err(ClientError::failover(format!("Failed writing OpenCode prompt file: {e}")));
-        }
+        let path = temp_dir.0.join("prompt.txt");
+        std::fs::write(&path, &combined).map_err(|e| ClientError::failover(format!("Failed writing OpenCode prompt file: {e}")))?;
         cmd.arg("-f").arg(&path);
         cmd.arg("Read the attached instructions and presentation state file, then reply with ONLY the JSON response object.");
-        temp_files.push(path);
     } else {
         cmd.arg(&combined);
     }
 
     cmd.stdin(std::process::Stdio::null());
     hide_console_window(&mut cmd);
-    let output = cmd.output();
-    cleanup_temp_files(&temp_files);
+    let output = match run_command_bounded(cmd, Duration::from_secs(90), cancel) {
+        Ok(out) => out,
+        Err(msg) if msg == "Cancelled." => return Err(ClientError::fatal(msg)),
+        Err(msg) => return Err(ClientError::failover(format!("{} {msg}", exe.display()))),
+    };
+    drop(temp_dir);
 
-    let output = output.map_err(|e| ClientError::failover(format!("Failed to start {}: {e}", exe.display())))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let mut text = String::new();
@@ -144,9 +198,6 @@ fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMe
             }
         }
     }
-    if !text.trim().is_empty() {
-        return Ok(text);
-    }
     if let Some(err) = error_msg {
         return Err(ClientError::failover(format!("OpenCode error: {err}")));
     }
@@ -154,14 +205,10 @@ fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMe
         let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
         return Err(ClientError::failover(format!("OpenCode exited with {}: {detail}", output.status)));
     }
-    Err(ClientError::failover("OpenCode returned an empty response."))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn cleanup_temp_files(paths: &[std::path::PathBuf]) {
-    for p in paths {
-        let _ = std::fs::remove_file(p);
+    if !text.trim().is_empty() {
+        return Ok(text);
     }
+    Err(ClientError::failover("OpenCode returned an empty response."))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -257,13 +304,16 @@ fn call_openai_compatible(
     let content = parsed["choices"][0]["message"]["content"]
         .as_str()
         .ok_or_else(|| ClientError::failover(format!("{label} returned unexpected response format")))?;
+    if content.trim().is_empty() {
+        return Err(ClientError::failover(format!("{label} returned an empty response.")));
+    }
     Ok(content.to_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn call_gemini(base_url: &str, api_key: &str, model: &str, system: &str, messages: &[PromptMessage]) -> Result<String, ClientError> {
     let model_id = model.strip_prefix("models/").unwrap_or(model);
-    let url = format!("{}/models/{model_id}:generateContent?key={api_key}", base_url.trim_end_matches('/'));
+    let url = format!("{}/models/{model_id}:generateContent", base_url.trim_end_matches('/'));
     let contents: Vec<Value> = messages
         .iter()
         .map(|m| {
@@ -293,6 +343,7 @@ fn call_gemini(base_url: &str, api_key: &str, model: &str, system: &str, message
     let resp = agent
         .post(&url)
         .header("Content-Type", "application/json")
+        .header("x-goog-api-key", api_key)
         .send(&payload)
         .map_err(|e| ClientError::failover(format!("Gemini request failed: {e}")))?;
     let status = resp.status().as_u16();
@@ -305,7 +356,7 @@ fn call_gemini(base_url: &str, api_key: &str, model: &str, system: &str, message
     }
     let parts = parsed["candidates"][0]["content"]["parts"].as_array().ok_or_else(|| ClientError::failover("Gemini returned no candidates"))?;
     let out: String = parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("");
-    if out.is_empty() {
+    if out.trim().is_empty() {
         return Err(ClientError::failover("Gemini returned an empty text response."));
     }
     Ok(out)
@@ -361,7 +412,7 @@ fn call_anthropic(base_url: &str, api_key: &str, model: &str, system: &str, mess
     }
     let content =
         parsed["content"].as_array().map(|arr| arr.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("")).unwrap_or_default();
-    if content.is_empty() {
+    if content.trim().is_empty() {
         return Err(ClientError::failover("Anthropic returned an empty response."));
     }
     Ok(content)

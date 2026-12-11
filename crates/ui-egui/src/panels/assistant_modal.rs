@@ -48,9 +48,10 @@ fn draw_top_controls(app: &mut SlideApp, ui: &mut Ui) {
             .checkbox(&mut failover, tl!("Auto-failover on limit / error"))
             .on_hover_text(tl!("Automatically tries the next enabled API if rate limits, quota, or connection errors occur."))
             .changed()
+            && let Err(err) = app.assistant.update_and_save(|cfg| cfg.auto_failover = failover)
         {
-            app.assistant.config.auto_failover = failover;
-            app.assistant.save();
+            app.assistant.config_error = Some(err.clone());
+            app.set_status(err);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(tl!("Scan Device")).clicked() {
@@ -64,11 +65,26 @@ fn draw_top_controls(app: &mut SlideApp, ui: &mut Ui) {
 
     ui.horizontal_wrapped(|ui| {
         let auto_selected = app.assistant.config.active_connection_id.is_none();
-        if ui.selectable_label(auto_selected, tl!("Auto Mode (Use priority order + device tools)")).clicked() {
-            app.assistant.config.active_connection_id = None;
-            app.assistant.save();
+        if ui.selectable_label(auto_selected, tl!("Auto Mode (Use priority order + device tools)")).clicked()
+            && let Err(err) = app.assistant.update_and_save(|cfg| cfg.active_connection_id = None)
+        {
+            app.assistant.config_error = Some(err.clone());
+            app.set_status(err);
         }
     });
+
+    if let Some(err) = &app.assistant.config_error {
+        let red = Color32::from_rgb(216, 63, 107);
+        Frame::NONE
+            .fill(red.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, red.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(RichText::new(err).small().color(red)).wrap());
+            });
+    }
 }
 
 fn draw_saved_connections(app: &mut SlideApp, ui: &mut Ui) {
@@ -121,10 +137,18 @@ fn draw_saved_connections(app: &mut SlideApp, ui: &mut Ui) {
     let mut action: Option<ConnAction> = None;
     let total = app.assistant.config.connections.len();
     let active_id = app.assistant.config.active_connection_id;
+    let resolved_primary_id = app.assistant.candidates().first().and_then(|c| c.connection_id);
 
     for (idx, conn) in app.assistant.config.connections.iter().enumerate() {
-        let is_primary = active_id == Some(conn.id) || (active_id.is_none() && conn.enabled && idx == 0);
-        let border_color = if is_primary { Color32::from_rgb(46, 163, 111) } else { ui.visuals().widgets.noninteractive.bg_stroke.color };
+        let is_active_used = resolved_primary_id == Some(conn.id);
+        let is_pinned_unusable = active_id == Some(conn.id) && !is_active_used;
+        let border_color = if is_active_used {
+            Color32::from_rgb(46, 163, 111)
+        } else if is_pinned_unusable {
+            Color32::from_rgb(218, 145, 25)
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
         Frame::NONE
             .fill(ui.visuals().faint_bg_color)
             .stroke(Stroke::new(1.0, border_color))
@@ -140,8 +164,11 @@ fn draw_saved_connections(app: &mut SlideApp, ui: &mut Ui) {
                     let model_label = if conn.model.trim().is_empty() { tl!("Default (Auto-Best)") } else { conn.model.as_str() };
                     ui.label(RichText::new(conn.display_title()).strong());
                     ui.label(RichText::new(format!("· {} · {}", conn.key_preview(), model_label)).small().weak());
-                    if is_primary {
+                    if is_active_used {
                         ui.label(RichText::new(tl!("ACTIVE")).small().strong().color(Color32::from_rgb(46, 163, 111)));
+                    } else if is_pinned_unusable {
+                        let pinned_label = if !conn.enabled { tl!("PINNED (DISABLED)") } else { tl!("PINNED (UNAVAILABLE)") };
+                        ui.label(RichText::new(pinned_label).small().strong().color(Color32::from_rgb(218, 145, 25)));
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -177,43 +204,50 @@ enum ConnAction {
 
 fn apply_conn_action(app: &mut SlideApp, ctx: &egui::Context, action: Option<ConnAction>) {
     let Some(action) = action else { return };
-    match action {
-        ConnAction::Toggle(idx, enabled) => {
-            if let Some(c) = app.assistant.config.connections.get_mut(idx) {
+    let res = match action {
+        ConnAction::Toggle(idx, enabled) => app.assistant.update_and_save(|cfg| {
+            if let Some(c) = cfg.connections.get_mut(idx) {
                 c.enabled = enabled;
             }
-            app.assistant.save();
-        }
-        ConnAction::SetActive(id) => {
-            app.assistant.config.active_connection_id = Some(id);
-            if let Some(c) = app.assistant.config.connections.iter_mut().find(|c| c.id == id) {
-                c.enabled = true;
-            }
-            app.assistant.save();
-        }
+        }),
+        ConnAction::SetActive(id) => app.assistant.activate_connection(id),
         ConnAction::Edit(idx) => {
             if let Some(c) = app.assistant.config.connections.get(idx).cloned() {
                 let next_nonce = app.assistant.draft.edit_nonce.wrapping_add(1);
-                app.assistant.draft = ConnectionDraft::from_connection(&c, next_nonce);
+                let next_rev = app.assistant.draft.revision.wrapping_add(1);
+                app.assistant.draft = ConnectionDraft::from_connection(&c, next_nonce, next_rev);
                 app.assistant.test_result = None;
                 app.assistant.models_error = None;
                 app.assistant.fetch_draft_models(ctx);
             }
+            Ok(())
         }
-        ConnAction::Move(from, to) => {
-            app.assistant.config.connections.swap(from, to);
-            app.assistant.save();
-        }
-        ConnAction::Remove(idx) => {
-            let removed = app.assistant.config.connections.remove(idx);
-            if app.assistant.config.active_connection_id == Some(removed.id) {
-                app.assistant.config.active_connection_id = None;
+        ConnAction::Move(from, to) => app.assistant.update_and_save(|cfg| {
+            if from < cfg.connections.len() && to < cfg.connections.len() {
+                cfg.connections.swap(from, to);
             }
-            if app.assistant.draft.editing_id == Some(removed.id) {
+        }),
+        ConnAction::Remove(idx) => {
+            let editing_id = app.assistant.draft.editing_id;
+            let mut removed_editing = false;
+            let save_res = app.assistant.update_and_save(|cfg| {
+                if idx < cfg.connections.len() {
+                    let removed = cfg.connections.remove(idx);
+                    if cfg.active_connection_id == Some(removed.id) {
+                        cfg.active_connection_id = None;
+                    }
+                    removed_editing = editing_id == Some(removed.id);
+                }
+            });
+            if save_res.is_ok() && removed_editing {
                 app.assistant.reset_draft();
             }
-            app.assistant.save();
+            save_res
         }
+    };
+    if let Err(err) = res {
+        app.assistant.config_error = Some(err.clone());
+        app.set_status(err);
     }
 }
 
@@ -239,12 +273,16 @@ fn draw_detected_devices(app: &mut SlideApp, ui: &mut Ui) {
             if ui.small_button(tl!("+ Add / Configure")).clicked() {
                 let mut draft = ConnectionDraft::default();
                 draft.edit_nonce = app.assistant.draft.edit_nonce.wrapping_add(1);
+                draft.revision = app.assistant.draft.revision.wrapping_add(1);
                 draft.provider = ep.kind;
                 draft.name = ep.label.clone();
                 if matches!(ep.kind, ProviderKind::Ollama | ProviderKind::CustomOpenAi) {
                     draft.base_url = ep.detail.clone();
                 } else if ep.kind == ProviderKind::OpenCodeCli {
                     draft.custom_cli_path = ep.detail.clone();
+                }
+                if let Some(env_name) = &ep.env_var {
+                    draft.env_var = env_name.clone();
                 }
                 app.assistant.draft = draft;
                 app.assistant.test_result = None;
@@ -283,16 +321,18 @@ fn draw_editor_provider_and_name(app: &mut SlideApp, ui: &mut Ui) {
     let salt = (app.assistant.draft.editing_id, app.assistant.draft.edit_nonce);
     ui.label(RichText::new(tl!("Service")).small().strong());
     let current = app.assistant.draft.provider;
+    let mut chosen = current;
     egui::ComboBox::from_id_salt(("ai_modal_provider_combo", salt)).width(ui.available_width()).selected_text(current.label()).show_ui(ui, |ui| {
         for &kind in ProviderKind::CONNECTABLE {
-            if ui.selectable_value(&mut app.assistant.draft.provider, kind, kind.label()).clicked() {
+            if ui.selectable_value(&mut chosen, kind, kind.label()).clicked() && kind != current {
+                app.assistant.draft.switch_provider(kind);
                 app.assistant.test_result = None;
                 app.assistant.models_error = None;
-                app.assistant.draft.model_filter.clear();
-                if app.assistant.draft.name.trim().is_empty() {
-                    app.assistant.draft.name = kind.short_name().to_owned();
+                let has_key =
+                    !kind.uses_api_key() || !app.assistant.draft.api_key.trim().is_empty() || !app.assistant.draft.env_var.trim().is_empty();
+                if has_key {
+                    app.assistant.fetch_draft_models(ui.ctx());
                 }
-                app.assistant.fetch_draft_models(ui.ctx());
             }
         }
     });
@@ -312,6 +352,7 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
     let kind = app.assistant.draft.provider;
     if kind.uses_api_key() {
         ui.label(RichText::new(tl!("API Key")).small().strong());
+        let prev_key = app.assistant.draft.api_key.clone();
         let mut field = TextField::new(Word::plain(tl!("API Key")), Bind::bound(&mut app.assistant.draft.api_key))
             .id_salt(("ai_modal_api_key", salt))
             .placeholder(tl!("Paste API key…"))
@@ -322,8 +363,13 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
             field = field.masked();
         }
         let out = field.show(ui);
-        if out.events.iter().next().is_some() {
+        if app.assistant.draft.api_key != prev_key || out.events.iter().next().is_some() {
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
             app.assistant.test_result = None;
+        }
+        if !app.assistant.draft.env_var.trim().is_empty() && app.assistant.draft.api_key.trim().is_empty() {
+            let env_hint = fmt(tl!("Using environment variable: {var}"), &[("var", app.assistant.draft.env_var.trim())]);
+            ui.label(RichText::new(env_hint).small().weak());
         }
         if out.text_lost_focus && !app.assistant.draft.api_key.trim().is_empty() {
             app.assistant.fetch_draft_models(ui.ctx());
@@ -333,6 +379,7 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
 
     if kind.uses_base_url() {
         ui.label(RichText::new(tl!("Base URL")).small().strong());
+        let prev_url = app.assistant.draft.base_url.clone();
         TextField::new(Word::plain(tl!("Base URL")), Bind::bound(&mut app.assistant.draft.base_url))
             .id_salt(("ai_modal_base_url", salt))
             .placeholder(kind.default_base_url())
@@ -340,10 +387,15 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
             .sizing(Sizing::FillWidth)
             .keeps_on_escape()
             .show(ui);
+        if app.assistant.draft.base_url != prev_url {
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+            app.assistant.test_result = None;
+        }
     }
 
     if kind == ProviderKind::OpenCodeCli {
         ui.label(RichText::new(tl!("OpenCode CLI Path (Optional)")).small().strong());
+        let prev_cli = app.assistant.draft.custom_cli_path.clone();
         TextField::new(Word::plain(tl!("OpenCode CLI Path")), Bind::bound(&mut app.assistant.draft.custom_cli_path))
             .id_salt(("ai_modal_cli_path", salt))
             .placeholder(tl!("Auto-detected opencode executable"))
@@ -351,6 +403,10 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
             .sizing(Sizing::FillWidth)
             .keeps_on_escape()
             .show(ui);
+        if app.assistant.draft.custom_cli_path != prev_cli {
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+            app.assistant.test_result = None;
+        }
     }
 }
 
@@ -396,6 +452,8 @@ fn draw_editor_model_picker(app: &mut SlideApp, ui: &mut Ui) {
         if ui.selectable_label(is_default, default_label).clicked() {
             app.assistant.draft.model.clear();
             app.assistant.draft.custom_model_mode = false;
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+            app.assistant.test_result = None;
         }
         ui.separator();
 
@@ -417,15 +475,18 @@ fn draw_editor_model_picker(app: &mut SlideApp, ui: &mut Ui) {
             if resp.clicked() {
                 app.assistant.draft.model = entry.id.clone();
                 app.assistant.draft.custom_model_mode = false;
+                app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+                app.assistant.test_result = None;
             }
         }
         if models.is_empty() {
-            ui.label(RichText::new(tl!("Click 'Fetch Live Models' to load every model accessible with this key.")).small().weak());
+            ui.label(RichText::new(tl!("Click 'Fetch Live Models' to load compatible chat models accessible with this key.")).small().weak());
         }
     });
 
     ui.checkbox(&mut app.assistant.draft.custom_model_mode, tl!("Enter custom model ID manually"));
     if app.assistant.draft.custom_model_mode {
+        let prev_model = app.assistant.draft.model.clone();
         TextField::new(Word::plain(tl!("Model ID")), Bind::bound(&mut app.assistant.draft.model))
             .id_salt(("ai_modal_custom_model", salt))
             .placeholder(tl!("Leave blank for Default (Auto-Best)"))
@@ -433,17 +494,35 @@ fn draw_editor_model_picker(app: &mut SlideApp, ui: &mut Ui) {
             .sizing(Sizing::FillWidth)
             .keeps_on_escape()
             .show(ui);
+        if app.assistant.draft.model != prev_model {
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+            app.assistant.test_result = None;
+        }
     }
 
     if let Some(err) = &app.assistant.models_error {
         ui.add(Label::new(RichText::new(err).small().color(Color32::from_rgb(216, 63, 107))).wrap());
     }
 
+    if app.assistant.draft_models_truncated() {
+        let amber = Color32::from_rgb(218, 145, 25);
+        ui.add(
+            Label::new(
+                RichText::new(tl!("Showing the first 10 pages of compatible chat models; some later-page models may not appear."))
+                    .small()
+                    .color(amber),
+            )
+            .wrap(),
+        );
+    }
+
     ui.add(
         Label::new(
-            RichText::new(tl!("Lists every model exposed by your API key (now & future). Models appear when your API key has access to them."))
-                .small()
-                .weak(),
+            RichText::new(tl!(
+                "Lists compatible chat models returned by your API key (now & future). Models appear when your key has access and pagination completes."
+            ))
+            .small()
+            .weak(),
         )
         .wrap(),
     );
@@ -455,18 +534,16 @@ fn draw_editor_buttons(app: &mut SlideApp, ui: &mut Ui) {
             app.assistant.test_draft_connection(ui.ctx());
         }
         if ui.button(tl!("Save Connection")).clicked() {
-            let id = app.assistant.save_draft_connection();
-            if app.assistant.config.active_connection_id.is_none() && app.assistant.config.connections.len() == 1 {
-                app.assistant.config.active_connection_id = Some(id);
-                app.assistant.save();
+            match app.assistant.save_draft_connection(false) {
+                Ok(_) => app.set_status(tl!("Saved AI connection")),
+                Err(err) => app.set_status(err),
             }
-            app.set_status(tl!("Saved AI connection"));
         }
         if ui.button(tl!("Save & Use First")).clicked() {
-            let id = app.assistant.save_draft_connection();
-            app.assistant.config.active_connection_id = Some(id);
-            app.assistant.save();
-            app.set_status(tl!("Saved and activated AI connection"));
+            match app.assistant.save_draft_connection(true) {
+                Ok(_) => app.set_status(tl!("Saved and activated AI connection")),
+                Err(err) => app.set_status(err),
+            }
         }
     });
 

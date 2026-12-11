@@ -224,28 +224,39 @@ pub fn build_snapshot(session: &mut Session, focus_on_selection: bool, attachmen
     .unwrap_or_else(|_| "{}".to_owned())
 }
 
-/// Parses an LLM reply into a `PlannerTurn`, tolerating markdown fences or surrounding text.
-pub fn parse_planner_turn(raw: &str) -> PlannerTurn {
+/// Parses an LLM reply into a `PlannerTurn`, rejecting malformed structured JSON plans while keeping plain prose working.
+pub fn parse_planner_turn(raw: &str) -> Result<PlannerTurn, String> {
     let trimmed = raw.trim();
     if let Ok(turn) = serde_json::from_str::<PlannerTurn>(trimmed) {
-        return turn;
+        return Ok(turn);
     }
-    if let Some(extracted) = extract_json_object(trimmed)
-        && let Ok(turn) = serde_json::from_str::<PlannerTurn>(extracted)
-    {
-        return turn;
+    if let Some((fenced, is_fence)) = extract_json_object(trimmed) {
+        match serde_json::from_str::<PlannerTurn>(fenced) {
+            Ok(turn) => return Ok(turn),
+            Err(err) if is_fence || trimmed.starts_with('{') || looks_like_planner_json(fenced) => {
+                return Err(format!("Malformed AI assistant JSON plan: {err}"));
+            }
+            Err(_) => {}
+        }
+    } else if trimmed.starts_with('{') || trimmed.contains("```json") {
+        return Err("Malformed or incomplete AI assistant JSON plan.".to_owned());
     }
-    PlannerTurn { message: trimmed.to_owned(), inspect_slides: Vec::new(), commands: Vec::new(), done: true }
+    Ok(PlannerTurn { message: trimmed.to_owned(), inspect_slides: Vec::new(), commands: Vec::new(), done: true })
 }
 
-fn extract_json_object(text: &str) -> Option<&str> {
+fn looks_like_planner_json(s: &str) -> bool {
+    s.contains("\"commands\"") || s.contains("\"inspect_slides\"") || s.contains("\"message\"")
+}
+
+fn extract_json_object(text: &str) -> Option<(&str, bool)> {
     if let Some(start) = text.find("```json") {
         let after = &text[start + 7..];
         if let Some(end) = after.find("```") {
-            return Some(after[..end].trim());
+            return Some((after[..end].trim(), true));
         }
+        return None;
     }
     let first = text.find('{')?;
     let last = text.rfind('}')?;
-    (last > first).then_some(&text[first..=last])
+    (last > first).then_some((&text[first..=last], false))
 }

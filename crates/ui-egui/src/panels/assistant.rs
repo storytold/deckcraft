@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::SlideApp;
 use crate::assistant::context::describe_selection;
-use crate::assistant::{ChatMessage, ChatRole, submit_prompt};
+use crate::assistant::{ChatMessage, ChatRole, run_pending_approval, submit_prompt};
 use crate::i18n::{fmt, tn};
 
 /// Renders the docked AI Assistant side pane with zero spacer gap above the composer.
@@ -29,6 +29,7 @@ pub(super) fn assistant(app: &mut SlideApp, ui: &mut Ui) {
         draw_compact_latest(app, ui);
     }
 
+    draw_pending_approvals(app, ui);
     ui.separator();
     draw_composer(app, ui);
 }
@@ -156,22 +157,23 @@ fn draw_compact_latest(app: &mut SlideApp, ui: &mut Ui) {
     let last_user_idx = app.assistant.messages.iter().rposition(|m| m.role == ChatRole::User).unwrap_or(0);
     let recent_notice_idx = app.assistant.messages[last_user_idx..].iter().rposition(|m| m.role == ChatRole::Notice).map(|off| last_user_idx + off);
 
-    let mut undo_count: Option<usize> = None;
+    let mut undo_msg_idx: Option<usize> = None;
 
     if let Some(n_idx) = recent_notice_idx
         && n_idx + 1 != total
         && let Some(msg) = app.assistant.messages.get_mut(n_idx)
     {
-        draw_one_message(ui, n_idx, msg, &mut undo_count, true);
+        draw_one_message(ui, n_idx, msg, false, &mut undo_msg_idx, true);
     }
 
     let last_idx = total.saturating_sub(1);
+    let can_undo_last = app.assistant.messages.get(last_idx).and_then(|m| m.undo_turn.as_ref()).is_some_and(|u| u.can_undo(&app.session));
     if let Some(msg) = app.assistant.messages.get_mut(last_idx) {
-        draw_one_message(ui, last_idx, msg, &mut undo_count, true);
+        draw_one_message(ui, last_idx, msg, can_undo_last, &mut undo_msg_idx, true);
     }
 
-    if let Some(steps) = undo_count {
-        run_undo_steps(app, steps);
+    if let Some(msg_idx) = undo_msg_idx {
+        run_undo_turn(app, msg_idx);
     }
 
     ui.horizontal_wrapped(|ui| {
@@ -187,20 +189,44 @@ fn draw_compact_latest(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 fn draw_all_messages(app: &mut SlideApp, ui: &mut Ui) {
-    let mut undo_count: Option<usize> = None;
+    let mut undo_msg_idx: Option<usize> = None;
+    let can_undo_flags: Vec<bool> = app.assistant.messages.iter().map(|m| m.undo_turn.as_ref().is_some_and(|u| u.can_undo(&app.session))).collect();
     for (idx, msg) in app.assistant.messages.iter_mut().enumerate() {
-        draw_one_message(ui, idx, msg, &mut undo_count, false);
+        let can_undo = can_undo_flags.get(idx).copied().unwrap_or(false);
+        draw_one_message(ui, idx, msg, can_undo, &mut undo_msg_idx, false);
     }
-    if let Some(steps) = undo_count {
-        run_undo_steps(app, steps);
+    if let Some(msg_idx) = undo_msg_idx {
+        run_undo_turn(app, msg_idx);
     }
 }
 
-fn run_undo_steps(app: &mut SlideApp, steps: usize) {
-    for _ in 0..steps {
-        let _ = app.run("edit.undo", json!({}));
+fn run_undo_turn(app: &mut SlideApp, msg_idx: usize) {
+    let Some(turn_state) = app.assistant.messages.get(msg_idx).and_then(|m| m.undo_turn.as_ref()).cloned() else {
+        return;
+    };
+    if !turn_state.can_undo(&app.session) {
+        app.set_status(tl!("Undo Turn is unavailable because the presentation history changed."));
+        return;
     }
-    app.set_status(tn(steps as u64, "Undid 1 AI action", "Undid {n} AI actions"));
+
+    let steps = turn_state.committed_entry_docs.len();
+    let mut completed = 0usize;
+    for _ in 0..steps {
+        match app.run("edit.undo", json!({})) {
+            Ok(val) if val.get("label").is_some() => completed += 1,
+            Ok(_) | Err(_) => break,
+        }
+    }
+
+    if let Some(u) = app.assistant.messages.get_mut(msg_idx).and_then(|m| m.undo_turn.as_mut()) {
+        u.used = true;
+    }
+
+    if completed == 0 {
+        app.set_status(tl!("Nothing to undo"));
+    } else {
+        app.set_status(tn(completed as u64, "Undid 1 AI action", "Undid {n} AI actions"));
+    }
 }
 
 fn compact_preview(text: &str, max_chars: usize) -> String {
@@ -215,7 +241,7 @@ fn compact_preview(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn draw_one_message(ui: &mut Ui, idx: usize, msg: &mut ChatMessage, undo_count: &mut Option<usize>, compact: bool) {
+fn draw_one_message(ui: &mut Ui, idx: usize, msg: &mut ChatMessage, can_undo: bool, undo_msg_idx: &mut Option<usize>, compact: bool) {
     if msg.role == ChatRole::Notice {
         let amber = Color32::from_rgb(218, 145, 25);
         Frame::NONE
@@ -268,8 +294,15 @@ fn draw_one_message(ui: &mut Ui, idx: usize, msg: &mut ChatMessage, undo_count: 
                 if ui.small_button(toggle_text).clicked() {
                     msg.actions_expanded = !msg.actions_expanded;
                 }
-                if msg.undo_steps > 0 && ui.small_button(tl!("Undo Turn")).clicked() {
-                    *undo_count = Some(msg.undo_steps);
+                if msg.undo_turn.as_ref().is_some_and(|u| !u.committed_entry_docs.is_empty()) {
+                    let tip = if can_undo {
+                        tl!("Undo only the changes applied in this turn")
+                    } else {
+                        tl!("Unavailable after later edits, undo/redo, or switching presentations")
+                    };
+                    if ui.add_enabled(can_undo, egui::Button::new(tl!("Undo Turn")).small()).on_hover_text(tip).clicked() {
+                        *undo_msg_idx = Some(idx);
+                    }
                 }
             });
             if msg.actions_expanded {
@@ -294,6 +327,33 @@ fn draw_action_details(ui: &mut Ui, idx: usize, msg: &ChatMessage) {
             }
         }
     });
+}
+
+fn draw_pending_approvals(app: &mut SlideApp, ui: &mut Ui) {
+    if app.assistant.pending_approvals.is_empty() {
+        return;
+    }
+    let approval = app.assistant.pending_approvals[0].clone();
+    let amber = Color32::from_rgb(218, 145, 25);
+    Frame::NONE
+        .fill(amber.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0, amber.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = fmt(tl!("Approval required: `{cmd}`"), &[("cmd", &approval.command_id)]);
+            ui.add(Label::new(RichText::new(title).small().strong().color(amber)).wrap());
+            ui.add(Label::new(RichText::new(&approval.params_summary).small().weak()).wrap());
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(tl!("Approve & Run")).clicked() {
+                    run_pending_approval(app, approval.id, true);
+                }
+                if ui.small_button(tl!("Decline")).clicked() {
+                    run_pending_approval(app, approval.id, false);
+                }
+            });
+        });
 }
 
 fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
@@ -366,7 +426,7 @@ fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
             tl!("File attachments are available in the desktop app.")
         };
         if ui.add_enabled(can_attach, egui::Button::new(tl!("+ File / Image"))).on_hover_text(attach_tip).clicked() {
-            app.assistant.attach_via_dialog();
+            app.assistant.attach_via_dialog(ui.ctx());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let has_content = !app.assistant.input.trim().is_empty() || !app.assistant.attachments.is_empty();
@@ -378,8 +438,10 @@ fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
     });
 
     if should_send {
-        let prompt = std::mem::take(&mut app.assistant.input);
+        let prompt = app.assistant.input.clone();
         let ctx = ui.ctx().clone();
-        submit_prompt(app, &ctx, prompt);
+        if submit_prompt(app, &ctx, prompt) {
+            app.assistant.input.clear();
+        }
     }
 }
