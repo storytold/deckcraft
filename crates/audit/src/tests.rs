@@ -22,6 +22,46 @@ fn package(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// A ZIP whose central directory lists `name` twice, both records pointing
+/// at the same local entry: what a package with two entries for one part
+/// name looks like to a reader. The `zip` writer refuses to build one, so
+/// the duplicate central-directory record is spliced in by hand.
+fn with_duplicate_central_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    // End of central directory: the last 22 bytes, no comment.
+    let eocd = bytes.len() - 22;
+    assert_eq!(&bytes[eocd..eocd + 4], b"PK\x05\x06");
+    let total = u16::from_le_bytes(bytes[eocd + 10..eocd + 12].try_into().unwrap());
+    let cd_size = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+    let cd_offset = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    // Find the central-directory record for `name`.
+    let mut pos = cd_offset;
+    let mut record: Option<(usize, usize)> = None;
+    while pos < cd_offset + cd_size {
+        assert_eq!(&bytes[pos..pos + 4], b"PK\x01\x02");
+        let name_len = u16::from_le_bytes(bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        let len = 46 + name_len + extra_len + comment_len;
+        if &bytes[pos + 46..pos + 46 + name_len] == name.as_bytes() {
+            record = Some((pos, len));
+            break;
+        }
+        pos += len;
+    }
+    let (start, len) = record.expect("entry to duplicate not found");
+    let mut out = Vec::with_capacity(bytes.len() + len);
+    out.extend_from_slice(&bytes[..eocd]);
+    out.extend_from_slice(&bytes[start..start + len]);
+    out.extend_from_slice(&bytes[eocd..]);
+    // Bump the end-of-central-directory counts: one more entry, and the
+    // central directory is one record larger. Its offset is unchanged.
+    let new_eocd = out.len() - 22;
+    out[new_eocd + 8..new_eocd + 10].copy_from_slice(&(total + 1).to_le_bytes());
+    out[new_eocd + 10..new_eocd + 12].copy_from_slice(&(total + 1).to_le_bytes());
+    out[new_eocd + 12..new_eocd + 16].copy_from_slice(&((cd_size + len) as u32).to_le_bytes());
+    out
+}
+
 fn content_types() -> Vec<u8> {
     br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#.to_vec()
 }
@@ -193,6 +233,92 @@ fn slide_outside_conventional_directory_is_scanned() {
     let hidden_slides: Vec<_> = findings.iter().filter(|f| f.id == "hidden/slide").collect();
     assert_eq!(hidden_slides.len(), 1, "{findings:?}");
     assert!(hidden_slides[0].location.contains("ppt/custom/slide99.xml"), "{hidden_slides:?}");
+}
+
+#[test]
+fn rel_target_slide_uppercase_extension_is_scanned() {
+    // A slide is a slide by its relationship type, not its file name: an
+    // uppercase `.XML` target must be loaded and scanned like any other.
+    let hidden = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="{P}" show="0"><p:cSld><p:spTree/></p:cSld></p:sld>"#);
+    let bytes = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.XML"/>"#,
+            ),
+        ),
+        ("ppt/slides/slide1.XML", hidden.as_bytes()),
+        ("ppt/slides/_rels/slide1.XML.rels", &slide_rels("")),
+    ]);
+    let findings = findings_of(&bytes);
+    let hidden_slides: Vec<_> = findings.iter().filter(|f| f.id == "hidden/slide").collect();
+    assert_eq!(hidden_slides.len(), 1, "{findings:?}");
+    assert!(hidden_slides[0].location.contains("ppt/slides/slide1.XML"), "{hidden_slides:?}");
+}
+
+#[test]
+fn rel_target_slide_without_extension_is_scanned() {
+    // Same, for an extensionless slide part whose content type is supplied
+    // by `[Content_Types].xml` override: the relationship still reaches it,
+    // so the audit must scan it, not pass the deck.
+    let hidden = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="{P}" show="0"><p:cSld><p:spTree/></p:cSld></p:sld>"#);
+    let types = br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/slides/slide1" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>"#;
+    let bytes = package(&[
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1"/>"#,
+            ),
+        ),
+        ("ppt/slides/slide1", hidden.as_bytes()),
+        ("ppt/slides/_rels/slide1.rels", &slide_rels("")),
+    ]);
+    let findings = findings_of(&bytes);
+    let hidden_slides: Vec<_> = findings.iter().filter(|f| f.id == "hidden/slide").collect();
+    assert_eq!(hidden_slides.len(), 1, "{findings:?}");
+    assert!(hidden_slides[0].location.contains("ppt/slides/slide1"), "{hidden_slides:?}");
+}
+
+#[test]
+fn duplicate_zip_part_names_are_rejected() {
+    // Two central-directory entries share one part name. The `zip` reader
+    // keys entries by name and silently keeps one copy, so the audit
+    // cross-checks the raw central-directory count against the distinct
+    // names the reader surfaces: a shortfall fails the audit closed
+    // instead of scanning one copy and blessing the other.
+    let base = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>"#,
+            ),
+        ),
+        ("ppt/slides/slide1.xml", &plain_slide()),
+        ("ppt/slides/_rels/slide1.xml.rels", &slide_rels("")),
+    ]);
+    let bytes = with_duplicate_central_entry(&base, "ppt/slides/slide1.xml");
+    assert!(matches!(audit_bytes(&bytes), Err(AuditError::Limit(_))));
+}
+
+#[test]
+fn zip64_entry_count_over_cap_is_rejected() {
+    // 65,536 entries do not fit the 16-bit EOCD count, so the writer must
+    // use the ZIP64 record: the audit must read the count from there and
+    // reject the package as over the part cap, not miscount it.
+    let slide = plain_slide();
+    let names: Vec<String> = (0..65_536).map(|i| format!("ppt/slides/slide{i}.xml")).collect();
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), slide.as_slice())).collect();
+    let bytes = package(&entries);
+    assert!(matches!(audit_bytes(&bytes), Err(AuditError::Limit(_))));
 }
 
 #[test]

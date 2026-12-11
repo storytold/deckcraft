@@ -16,6 +16,9 @@
 //!   PresentationML namespace with an unusual prefix is still scanned.
 //! - Transitional and Strict namespaces are both recognized: a Strict
 //!   package is scanned, not silently passed over.
+//! - Duplicate ZIP part names are rejected: the reader keys entries by
+//!   name and silently keeps one copy, so the audit cross-checks the raw
+//!   central-directory count before scanning.
 //! - A hidden slide is `show="false"` (W3C boolean) on the `p:sld` root of a
 //!   slide part (`CT_Slide`, ECMA-376 Part 1 §19.3.1.38); omitted `show` means
 //!   shown.
@@ -219,11 +222,12 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     // One archive for the whole scan: re-opening it per part would re-parse
     // the central directory each time (quadratic on hostile input).
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| AuditError::Zip(e.to_string()))?;
-    let names = part_names(&mut archive)?;
+    let names = part_names(&mut archive, bytes)?;
     let mut parts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total: u64 = 0;
     for name in names.iter().filter(|n| is_scanned_part(n)) {
-        let data = read_part(&mut archive, name, &mut total)?;
+        // Every part `is_scanned_part` matches is XML (`.xml` or `.rels`).
+        let data = read_part(&mut archive, name, &mut total, true)?;
         parts.insert(name.clone(), data);
     }
 
@@ -237,8 +241,12 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     // target: with many slides and many entries the scan is quadratic.
     let name_set: BTreeSet<&str> = names.iter().map(String::as_str).collect();
     for name in &slides {
-        if !parts.contains_key(name) && name.ends_with(".xml") && name_set.contains(name.as_str()) {
-            let data = read_part(&mut archive, name, &mut total)?;
+        // The relationship type is what makes a target a slide, not its file
+        // name: a valid slide part may end in uppercase `.XML` or carry no
+        // extension at all (content type by `[Content_Types].xml` override),
+        // and a recipient opens it through the relationship either way.
+        if !parts.contains_key(name) && name_set.contains(name.as_str()) {
+            let data = read_part(&mut archive, name, &mut total, true)?;
             parts.insert(name.clone(), data);
         }
     }
@@ -279,20 +287,142 @@ fn is_scanned_part(name: &str) -> bool {
 }
 
 /// Every non-directory entry name in the ZIP, in archive order.
-fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, AuditError> {
-    let len = archive.len();
-    if len > MAX_PARTS {
-        return Err(AuditError::Limit(format!("too many ZIP entries: {len}")));
+///
+/// Duplicate names are an error, never silently deduped. The check has two
+/// layers: the raw central-directory count (see
+/// [`central_directory_entry_count`]) catches names the reader already
+/// collapsed, and the `seen` set below catches any the reader surfaces.
+fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, bytes: &[u8]) -> Result<Vec<String>, AuditError> {
+    // The reader keys entries by name and silently collapses duplicates
+    // (last wins), so `archive.len()` alone cannot prove the names are
+    // unique: cross-check it against the raw central-directory count. A
+    // shortfall means a name appeared twice and one entry's bytes are
+    // unreachable by name, while a recipient using another unzipper may
+    // see the other entry's content. Fail closed.
+    let total = central_directory_entry_count(bytes)?;
+    if total > MAX_PARTS as u64 {
+        return Err(AuditError::Limit(format!("too many ZIP entries: {total}")));
     }
+    if total as usize != archive.len() {
+        return Err(AuditError::Limit(format!(
+            "duplicate ZIP entry names: central directory lists {total} entries but only {} distinct names",
+            archive.len()
+        )));
+    }
+    let len = archive.len();
     let mut names = Vec::with_capacity(len.min(1024));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for i in 0..len {
         let file = archive.by_index(i).map_err(|e| AuditError::Zip(e.to_string()))?;
         let name = file.name().to_string();
         if !name.ends_with('/') {
+            if !seen.insert(name.clone()) {
+                return Err(AuditError::Limit(format!("duplicate ZIP entry: {name}")));
+            }
             names.push(name);
         }
     }
     Ok(names)
+}
+
+/// Little-endian readers that fail softly on a short slice (no panics on
+/// hostile input): `None` means "not enough bytes".
+fn le_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn le_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes.get(at..at + 8).map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+/// Number of entries in the ZIP central directory, read from the raw
+/// end-of-central-directory record (and the ZIP64 record when the count
+/// does not fit in 16 bits).
+///
+/// The audit needs the raw count because the `zip` reader keys entries by
+/// name and silently collapses duplicates (last wins), so `archive.len()`
+/// alone cannot prove the part names are unique.
+fn central_directory_entry_count(bytes: &[u8]) -> Result<u64, AuditError> {
+    const EOCD_SIG: &[u8] = b"PK\x05\x06";
+    const EOCD_LEN: usize = 22;
+    // The EOCD record is 22 bytes plus a comment of at most 2^16-1 bytes,
+    // so it starts within the last 65557 bytes of the file. Scan backwards
+    // for its signature; a candidate inside a comment (or file data) fails
+    // the validation in `eocd_entry_count_at` and the search continues
+    // before it.
+    let search_from = bytes.len().saturating_sub(EOCD_LEN + u16::MAX as usize);
+    let mut end = bytes.len();
+    loop {
+        let Some(rel) = bytes[search_from..end].windows(EOCD_SIG.len()).rposition(|w| w == EOCD_SIG) else {
+            return Err(AuditError::Zip("missing end-of-central-directory record".to_string()));
+        };
+        let pos = search_from + rel;
+        if let Some(count) = eocd_entry_count_at(bytes, pos)? {
+            return Ok(count);
+        }
+        end = pos;
+    }
+}
+
+/// Entry count for one end-of-central-directory candidate at `pos`, or
+/// `Ok(None)` when the candidate fails validation (a `PK\x05\x06` inside a
+/// comment or file data, not the record).
+fn eocd_entry_count_at(bytes: &[u8], pos: usize) -> Result<Option<u64>, AuditError> {
+    const CD_SIG: &[u8] = b"PK\x01\x02";
+    const ZIP64_LOCATOR_SIG: &[u8] = b"PK\x06\x07";
+    const ZIP64_EOCD_SIG: &[u8] = b"PK\x06\x06";
+    // The comment length must reach exactly the end of the file.
+    let Some(comment_len) = le_u16(bytes, pos + 20) else { return Ok(None) };
+    if pos.checked_add(22).and_then(|e| e.checked_add(comment_len as usize)) != Some(bytes.len()) {
+        return Ok(None);
+    }
+    let Some(total) = le_u16(bytes, pos + 10) else { return Ok(None) };
+    if total != u16::MAX {
+        // Plain record: the central directory it points at must start with
+        // a `PK\x01\x02` record and end at or before this record.
+        let (Some(cd_offset), Some(cd_size)) = (le_u32(bytes, pos + 16), le_u32(bytes, pos + 12)) else {
+            return Ok(None);
+        };
+        if (cd_offset as u64).checked_add(cd_size as u64).is_none_or(|end| end > pos as u64) {
+            return Ok(None);
+        }
+        if cd_size > 0 {
+            let head = (cd_offset as usize).checked_add(4).and_then(|e| bytes.get(cd_offset as usize..e));
+            if head != Some(CD_SIG) {
+                return Ok(None);
+            }
+        }
+        return Ok(Some(total as u64));
+    }
+    // ZIP64: the count lives in the ZIP64 end-of-central-directory record,
+    // located through the 20-byte locator immediately before this record.
+    let Some(locator) = pos.checked_sub(20) else { return Ok(None) };
+    if bytes.get(locator..locator + 4) != Some(ZIP64_LOCATOR_SIG) {
+        return Ok(None);
+    }
+    let Some(record_offset) = le_u64(bytes, locator + 8).map(|v| v as usize) else { return Ok(None) };
+    if bytes.get(record_offset..record_offset + 4) != Some(ZIP64_EOCD_SIG) {
+        return Ok(None);
+    }
+    let Some(total64) = le_u64(bytes, record_offset + 32) else { return Ok(None) };
+    // Validate the directory the ZIP64 record points at, as above.
+    let (Some(cd_offset), Some(cd_size)) = (le_u64(bytes, record_offset + 48), le_u64(bytes, record_offset + 40)) else {
+        return Ok(None);
+    };
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > pos as u64) {
+        return Ok(None);
+    }
+    if cd_size > 0 {
+        let head = cd_offset.checked_add(4).and_then(|e| bytes.get(cd_offset as usize..e as usize));
+        if head != Some(CD_SIG) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(total64))
 }
 
 /// Read one part, capped against decompression bombs, and charge it against
@@ -302,11 +432,12 @@ fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String
 /// detect overflow, so an oversized part cannot allocate its full size
 /// before the limit fires. Fails closed: with a single archive for the whole
 /// scan, a listed name that can't be read is an error, never a silent skip.
-fn read_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, total: &mut u64) -> Result<Vec<u8>, AuditError> {
-    // Every part the audit reads today is XML (`.xml` or `.rels`), so the
-    // XML-part limit is the applicable per-part limit; anything else keeps
-    // the general part limit.
-    let part_limit = if name.ends_with(".xml") || name.ends_with(".rels") { MAX_XML_PART_BYTES } else { MAX_PART_BYTES };
+fn read_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, total: &mut u64, xml: bool) -> Result<Vec<u8>, AuditError> {
+    // `xml` says the part will be parsed as XML: the XML-part limit is then
+    // the applicable per-part limit, even when the name carries no `.xml`
+    // suffix to infer it from (a slide identified by its relationship, not
+    // its file name). Anything else keeps the general part limit.
+    let part_limit = if xml || name.ends_with(".xml") || name.ends_with(".rels") { MAX_XML_PART_BYTES } else { MAX_PART_BYTES };
     let remaining = MAX_TOTAL_BYTES.saturating_sub(*total);
     let read_limit = remaining.min(part_limit).saturating_add(1);
     let mut data = Vec::new();
