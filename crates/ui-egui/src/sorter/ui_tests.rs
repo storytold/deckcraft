@@ -47,7 +47,7 @@ fn section_slides(h: &Harness<'_, Framed>) -> Vec<Vec<u32>> {
     h.state().session.active().unwrap().doc.sections.iter().map(|s| s.slides.iter().map(|id| id.0).collect()).collect()
 }
 
-fn double_click(h: &mut Harness<'_, Framed>, p: Pos2) {
+pub(crate) fn double_click(h: &mut Harness<'_, Framed>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     for _ in 0..2 {
@@ -332,4 +332,19 @@ fn the_outline_gives_every_slide_a_title_field_and_wraps_long_paragraphs() {
         .find(|node| node.value().is_some_and(|value| value == long.trim()))
         .expect("the long body shows in the Outline");
     assert!(body.rect().height() > 2.0 * line, "the long paragraph wraps: {} against a title line of {line}", body.rect().height());
+}
+
+/// #2185: the first gap under a sorter header belongs to that section.
+#[test]
+fn dropping_under_a_section_header_joins_that_section() {
+    let mut h = harness(true);
+    let ids = slide_order(&h);
+    let beta = header_rect(&h, 1);
+    let last = h.get_by_role_and_label(Role::ListItem, "4").rect();
+    drag(&mut h, last.center(), Pos2::new(beta.left() + 30.0, beta.bottom() + 3.0));
+    assert_eq!(section_slides(&h), [ids[..2].to_vec(), vec![ids[3], ids[2]]]);
+    let beta = header_rect(&h, 1);
+    let last_a = h.get_by_role_and_label(Role::ListItem, "2").rect();
+    drag(&mut h, last_a.center(), Pos2::new(beta.left() + 30.0, beta.bottom() + 3.0));
+    assert_eq!(section_slides(&h), [vec![ids[0]], vec![ids[1], ids[3], ids[2]]]);
 }
