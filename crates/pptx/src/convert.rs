@@ -2310,6 +2310,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
                 bold_italic: f.bold_italic.map(media_id_from),
             })
             .collect(),
+        font_aliases: Arc::default(),
         table_styles: p.table_styles.into_iter().map(table_style_def_from).collect(),
         tags: p.tags,
         kept_parts: p

@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use deckcraft_model::edit::Pos;
+use deckcraft_model::resolve::{Ctx, Owner};
 use deckcraft_model::text::TextBody;
-use deckcraft_model::{MediaId, Shape, ShapeId, Slide, SlideId};
+use deckcraft_model::{MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide, SlideId};
 use serde_json::{Value, json};
 
 use super::{
@@ -76,6 +78,21 @@ fn slides_scope(s: &Session, p: &Value) -> bool {
 }
 
 fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
+    let caret = copying_caret(s);
+    let plain = copy_content(s, p)?;
+    if !caret {
+        let st = s.doc()?;
+        let aliases = st.doc.font_aliases.clone();
+        let fonts = st.doc.embedded_fonts.clone();
+        let media = st.doc.media.iter().filter(|m| fonts.iter().any(|f| f.faces().contains(&Some(m.id)))).cloned().collect();
+        s.clipboard.source_font_aliases = aliases;
+        s.clipboard.source_fonts = fonts;
+        s.clipboard.source_font_media = media;
+    }
+    Ok(plain)
+}
+
+fn copy_content(s: &mut Session, p: &Value) -> Result<String> {
     let st = s.doc()?;
     // Text selection.
     if let Some(t) = &st.selection.text {
@@ -321,6 +338,120 @@ fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deck
     Ok(map)
 }
 
+fn retain_pasted_canvas_fonts(s: &mut Session) -> Result<()> {
+    // Inspect the pasted result, not the source's layout or placeholder formatting.
+    let mut families = Vec::<String>::new();
+    {
+        let st = s.doc()?;
+        let mut add = |family: &str| collect_family(&mut families, family);
+        let visit = |ctx: &Ctx<'_>, shapes: &[Shape], add: &mut dyn FnMut(&str)| {
+            deckcraft_model::walk(shapes, &mut |shape, _| {
+                if let Some(body) = &shape.text {
+                    crate::fonts::body_fonts(ctx, shape, body, true, None, add);
+                }
+                if let deckcraft_model::ShapeKind::Table(table) = &shape.kind {
+                    for cell in table.rows.iter().flat_map(|r| &r.cells) {
+                        crate::fonts::body_fonts(ctx, shape, &cell.text, true, None, add);
+                    }
+                }
+            });
+        };
+        if !s.clipboard.slides.is_empty() {
+            for slide in st.doc.slides.iter().filter(|slide| st.selection.slides.contains(&slide.id)) {
+                let ctx = Ctx::for_slide(&st.doc, slide);
+                if let Some(ctx) = &ctx {
+                    visit(ctx, &slide.shapes, &mut add);
+                }
+                pasted_notes_fonts(&st.doc, &slide.notes, None, || ctx, &mut add);
+            }
+        } else if !s.clipboard.shapes.is_empty()
+            && let Some(ctx) = super::text::ctx_for(&st.doc, &st.selection)
+        {
+            for id in &st.selection.shapes {
+                if let Some(shape) = st.shape(*id) {
+                    visit(&ctx, std::slice::from_ref(shape), &mut add);
+                }
+            }
+        }
+    }
+    retain_pasted_fonts(s, &families)
+}
+
+fn collect_family(families: &mut Vec<String>, family: &str) {
+    let family = family.trim();
+    if !family.is_empty() && !families.iter().any(|f| f.eq_ignore_ascii_case(family)) {
+        families.push(family.to_owned());
+    }
+}
+
+/// Notes inherit from the destination notes master's body placeholder, not the slide layout.
+fn pasted_notes_fonts<'a>(
+    doc: &'a Presentation,
+    body: &TextBody,
+    range: Option<(Pos, Pos)>,
+    slide_ctx: impl FnOnce() -> Option<Ctx<'a>>,
+    add: &mut dyn FnMut(&str),
+) {
+    let (ctx, ph) = if let Some(master) = doc.notes_master.as_deref().filter(|master| !master.shapes.is_empty()) {
+        let ctx = Ctx { owner: Owner::Slide, ..Ctx::for_master(doc, master) };
+        (ctx, Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }))
+    } else {
+        let Some(ctx) = slide_ctx() else { return };
+        (ctx, None)
+    };
+    crate::fonts::body_fonts(&ctx, &Shape { ph, ..Default::default() }, body, true, range, add);
+}
+
+pub(super) fn retain_pasted_text_fonts(s: &mut Session, a: deckcraft_model::edit::Pos, b: deckcraft_model::edit::Pos) -> Result<()> {
+    if a == b || s.clipboard.source_fonts.is_empty() {
+        return Ok(());
+    }
+    let mut families = Vec::<String>::new();
+    let st = s.doc()?;
+    if let Some(t) = &st.selection.text
+        && let Some(body) = super::text::body_of(st, t)
+    {
+        let range = Some((a, b));
+        let mut add = |family: &str| collect_family(&mut families, family);
+        if t.notes {
+            pasted_notes_fonts(&st.doc, body, range, || st.current_slide().and_then(|slide| Ctx::for_slide(&st.doc, slide)), &mut add);
+        } else if let (Some(shape), Some(ctx)) = (st.shape(t.shape), super::text::ctx_for(&st.doc, &st.selection)) {
+            crate::fonts::body_fonts(&ctx, shape, body, true, range, &mut add);
+        }
+    }
+    retain_pasted_fonts(s, &families)
+}
+
+fn retain_pasted_fonts(s: &mut Session, families: &[String]) -> Result<()> {
+    let clip = &s.clipboard;
+    let doc = &s.doc()?.doc;
+    let fonts: Vec<_> = clip
+        .source_fonts
+        .iter()
+        .filter(|font| {
+            families.iter().any(|f| f.eq_ignore_ascii_case(font.typeface.trim()))
+                && !doc.embedded_fonts.iter().any(|f| f.typeface.trim().eq_ignore_ascii_case(font.typeface.trim()))
+                && clip.source_font_aliases.iter().any(|(f, _)| f.eq_ignore_ascii_case(font.typeface.trim()))
+        })
+        .cloned()
+        .collect();
+    if !fonts.is_empty() {
+        let media: Vec<_> = clip.source_font_media.iter().filter(|m| fonts.iter().any(|f| f.faces().contains(&Some(m.id)))).cloned().collect();
+        let aliases: Vec<_> =
+            clip.source_font_aliases.iter().filter(|(f, _)| fonts.iter().any(|font| font.typeface.trim().eq_ignore_ascii_case(f))).cloned().collect();
+        s.edit(|doc, _| {
+            let media_map = bring_media("edit.paste", doc, &media)?;
+            for mut font in fonts {
+                crate::media_refs::visit_mut::font(&mut font, &mut remap_media(&media_map));
+                doc.embedded_fonts.push(font);
+            }
+            Arc::make_mut(&mut doc.font_aliases).extend(aliases);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     // External plain text (from the system clipboard) wins when given and differs from ours.
     // HTML from Pages or Keynote keeps bold, italic and underline when it says the same words.
@@ -339,11 +470,20 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
     if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
         if let Some(body) = s.clipboard.text.clone() {
-            return super::text::paste_body(s, &body);
+            return super::text::paste_body(s, &body, true);
         }
         let plain = s.clipboard.plain.clone();
         return paste_plain(s, &plain);
     }
+
+    let pasted = paste_on_canvas(s)?;
+    if !s.clipboard.source_fonts.is_empty() && (!s.clipboard.slides.is_empty() || !s.clipboard.shapes.is_empty()) {
+        retain_pasted_canvas_fonts(s)?;
+    }
+    Ok(pasted)
+}
+
+fn paste_on_canvas(s: &mut Session) -> Result<Value> {
     let clip = s.clipboard.clone();
     if !clip.slides.is_empty() {
         let at = s.doc()?.selection.slide + 1;
@@ -429,7 +569,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn paste_external_body(s: &mut Session, body: &TextBody) -> Result<Value> {
     if s.doc()?.selection.text.is_some() {
-        return super::text::paste_body(s, body);
+        return super::text::paste_body(s, body, false);
     }
     let plain = body.text();
     let st = s.doc()?;
@@ -549,6 +689,7 @@ fn paste_picture(s: &mut Session) -> Result<Value> {
     }
     let st = s.doc()?;
     let mut doc = (*st.doc).clone();
+    doc.font_aliases = clip.source_font_aliases.clone();
     let media = bring_media("edit.pasteSpecial", &mut doc, &clip.media)?;
     crate::media_refs::visit_mut::shapes(&mut clip.shapes, &mut remap_media(&media));
     let mut slide = st.current_slide().cloned().ok_or_else(|| bad("edit.pasteSpecial", "no slide"))?;

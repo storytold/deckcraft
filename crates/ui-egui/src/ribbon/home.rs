@@ -145,10 +145,13 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             let family = state["font"].as_str().unwrap_or_default().to_owned();
-            let theme = fonts::theme_font_rows(app);
-            let groups = [HostFontGroup::new(None, &theme)];
+            let mut rows = fonts::theme_font_rows(app);
+            let catalog = fonts::catalog();
+            let doc = app.session.active().map(|state| state.doc.as_ref());
+            fonts::append_document_font_rows(doc, catalog, &mut rows);
+            let groups = [HostFontGroup::new(None, &rows)];
             let actions = [Word::plain(tl!("Rescan Installed Fonts")).into()];
-            let picked = FontPicker::new(Word::plain(tl!("Font")), Bind::given(family), fonts::catalog())
+            let picked = FontPicker::new(Word::plain(tl!("Font")), Bind::given(family), catalog)
                 .kind(FontPickerKind::Plain)
                 .name_click(NameClick::OpensList)
                 .host(&groups)
@@ -497,4 +500,49 @@ pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn font_picker_keeps_only_active_document_embedded_families() {
+        fn select_text_shape(session: &mut deckcraft_engine::Session) {
+            let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80], "text": "A"})).unwrap()["id"].clone();
+            session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        }
+
+        let mut p = deckcraft_model::Presentation::default();
+        let id = p.add_media("local.ttf", "font/ttf", include_bytes!("../../../fonts/tests/fixtures/legacy-regular.ttf").to_vec()).unwrap();
+        p.embedded_fonts.push(deckcraft_model::EmbeddedFont { typeface: "DeckCraft Legacy".into(), regular: Some(id), ..Default::default() });
+        let mut session = deckcraft_engine::Session::new();
+        session.add_document(deckcraft_engine::DocState::new(p, None, "Embedded".into()));
+        let alias = session.active().unwrap().doc.font_aliases[0].1.clone();
+        select_text_shape(&mut session);
+
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::ComboBox, "Font").click();
+        harness.run_steps(2);
+        assert!(harness.query_all_by_label(&alias).next().is_none(), "private aliases must not appear in the picker");
+        harness.get_by_role_and_label(Role::TreeItem, "DeckCraft Legacy").click();
+        harness.run_steps(2);
+        let state = harness.state_mut().session.execute("format.state", &json!({})).unwrap();
+        assert_eq!(state["font"], "DeckCraft Legacy", "picking the face must store its original family name");
+
+        let session = &mut harness.state_mut().session;
+        let other = deckcraft_model::Presentation::default();
+        let heading_label = format!("{} (Headings)", other.masters[0].theme.fonts.major.latin);
+        session.add_document(deckcraft_engine::DocState::new(other, None, "Other".into()));
+        select_text_shape(session);
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::ComboBox, "Font").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_role_and_label(Role::TreeItem, &heading_label).is_some(), "the font picker must open in the second deck");
+        assert!(harness.query_all_by_label("DeckCraft Legacy").next().is_none(), "another document must not offer the embedded family");
+    }
 }

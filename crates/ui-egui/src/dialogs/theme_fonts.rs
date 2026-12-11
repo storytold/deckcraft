@@ -28,21 +28,22 @@ fn font_row(key: &'static str, label: &'static str, rows: Arc<Vec<HostFontRow>>)
 }
 
 /// Opens a theme font scheme with the built-in schemes' faces alongside the shared catalogue.
-pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
+pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
     let major = params["major"].as_str().unwrap_or("Inter");
     let mut fields = DialogFields::new();
     fields.set("schemeName", params["name"].as_str().unwrap_or("Custom"));
     fields.set("major", major);
     fields.set("minor", params["minor"].as_str().unwrap_or(major));
     let mut seen = std::collections::HashSet::new();
-    let rows = Arc::new(
-        deckcraft_model::theme::builtin_font_schemes()
-            .into_iter()
-            .flat_map(|scheme| [scheme.major.latin, scheme.minor.latin])
-            .filter(|face| !face.is_empty() && seen.insert(face.clone()))
-            .map(|face| HostFontRow::face(face.clone(), face, None))
-            .collect::<Vec<_>>(),
-    );
+    let mut rows: Vec<_> = deckcraft_model::theme::builtin_font_schemes()
+        .into_iter()
+        .flat_map(|scheme| [scheme.major.latin, scheme.minor.latin])
+        .filter(|face| !face.is_empty() && seen.insert(face.clone()))
+        .map(|face| HostFontRow::face(face.clone(), face, None))
+        .collect();
+    let doc = app.session.active().map(|state| state.doc.as_ref());
+    crate::ribbon::fonts::append_document_font_rows(doc, crate::ribbon::fonts::catalog(), &mut rows);
+    let rows = Arc::new(rows);
     HostedParamDialog::new(ctx, "themeFonts", fields, move |fields| {
         ParamDialog::new(
             "themeFonts",
