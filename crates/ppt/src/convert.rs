@@ -716,7 +716,13 @@ impl<'a> Ctx<'a> {
             }),
             anchor_ctr: Some(matches!(props.get(prop::ANCHOR_TEXT), Some(3 | 4 | 5 | 8 | 9))),
             wrap: Some(props.get(prop::WRAP_TEXT) != Some(2)),
-            autofit: Some(AutoFit::None),
+            // [MS-PPT] keeps no cached shrink percentage the way `<a:normAutofit fontScale=.../>`
+            // does: PowerPoint 97-2003 recomputed "shrink text on overflow" live from the box size
+            // every time it drew the placeholder. `font_scale: Some(1.0)` (not `None`) asks the
+            // generic layout engine to redo that fit now rather than drawing the saved-file branch
+            // of `AutoFit::Shrink` as-is (see `text::layout`'s `#724` comment) — otherwise overflowing
+            // placeholders render at full nominal size and spill into neighbouring shapes.
+            autofit: Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 }),
             ..Default::default()
         };
         TextBody { body, paragraphs: self.paragraphs(block, scope), ..Default::default() }
