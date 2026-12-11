@@ -67,13 +67,13 @@ pub fn place_slide_with(pres: &Presentation, index: usize, opts: &crate::RenderO
     let fields = SlideFields::new(pres.slide_number(index), pres.header_footer.footer_text.clone(), opts);
     let (show_layout, show_master) = resolve::show_master_shapes(slide, rctx.layout);
     if show_master {
-        let mctx = Ctx::for_master(pres, rctx.master);
+        let mctx = Ctx::for_master(pres, rctx.master).with_colors_of(&rctx);
         for s in rctx.master.shapes.iter().filter(|s| s.ph.is_none()) {
             place(&mut out, &mctx, &fields, s, Affine::IDENTITY, 0, None, false);
         }
     }
     if show_layout && let Some(l) = rctx.layout {
-        let lctx = Ctx::for_layout(pres, rctx.master, l);
+        let lctx = Ctx::for_layout(pres, rctx.master, l).with_colors_of(&rctx);
         for s in l.shapes.iter().filter(|s| s.ph.is_none()) {
             place(&mut out, &lctx, &fields, s, Affine::IDENTITY, 0, None, false);
         }
