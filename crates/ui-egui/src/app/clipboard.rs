@@ -87,11 +87,15 @@ impl SlideApp {
             let Some(image) = deckcraft_render::decode_image(&media.data) else {
                 return;
             };
-            let color = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
-            if let Ok(png) = color_image_png(&color) {
-                self.clipboard_owned_picture = Some(Arc::new(png));
-                items.push(ClipItem::Image(Arc::new(color)));
+            let width = image.width() as usize;
+            let height = image.height() as usize;
+            if width == 0 || height == 0 || width > 16_000 || height > 16_000 || width.saturating_mul(height) > 64_000_000 {
+                return;
             }
+            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: image.as_raw().to_vec() }.to_png();
+            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
+            self.clipboard_owned_picture = Some(Arc::new(png));
+            items.push(ClipItem::Image(Arc::new(color)));
             image_added = true;
         });
         if items.is_empty() {
@@ -107,18 +111,24 @@ impl SlideApp {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
             let pasted = pasted.unwrap_or_default();
-            if let Some(image) = if pasted.image.is_some() {
-                pasted.image.clone()
-            } else {
-                clipboard.read_image().map_err(|e| e.to_string())?.map(|image| {
-                    let size = [image.width as usize, image.height as usize];
-                    egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)
-                })
-            } {
-                if let Some(owned) = self.clipboard_owned_picture.as_ref()
-                    && let Ok(png) = color_image_png(&image)
-                    && png.as_slice() == owned.as_slice()
-                {
+            if let Some(owned) = self.clipboard_owned_picture.as_ref() {
+                let recognized_png = if let Some(image) = pasted.image.as_ref() {
+                    color_image_png(image).ok()
+                } else {
+                    match clipboard.read_image() {
+                        Ok(Some(image)) => {
+                            let size = [image.width as usize, image.height as usize];
+                            if paste_image_pixels(size).is_ok() {
+                                let color = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
+                                color_image_png(&color).ok()
+                            } else {
+                                None
+                            }
+                        }
+                        Ok(None) | Err(_) => None,
+                    }
+                };
+                if recognized_png.as_deref() == Some(owned.as_slice()) {
                     return self.run("edit.paste", json!({})).map(|_| ());
                 }
             }
@@ -127,7 +137,7 @@ impl SlideApp {
             }
             let event_text = pasted.text.filter(|text| !text.is_empty());
             let read_image = || -> Result<Option<egui::ColorImage>, String> {
-                let Some(image) = clipboard.read_image().map_err(|e| e.to_string())? else { return Ok(None) };
+                let Some(image) = clipboard.read_image().ok().flatten() else { return Ok(None) };
                 let size = [image.width as usize, image.height as usize];
                 paste_image_pixels(size)?;
                 Ok(Some(egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)))
