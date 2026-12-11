@@ -59,13 +59,13 @@ pub fn slides_to_rtf(p: &Presentation, include_hidden: bool) -> String {
         if !include_hidden && s.hidden {
             continue;
         }
-        let title = s.shapes.iter().find(|sh| sh.ph_type().is_some_and(|k| k.is_title())).and_then(|sh| sh.text.as_ref());
+        let title = s.shapes.iter().find(|sh| (include_hidden || !sh.hidden) && sh.ph_type().is_some_and(|k| k.is_title())).and_then(|sh| sh.text.as_ref());
         out.push_str("\\pard\\outlinelevel0\\sb240\\b\\fs32 ");
         // The title stays one outline paragraph (a `\par` would start another slide on re-import),
         // so its paragraphs are joined with line breaks.
         let mut tps = title.into_iter().flat_map(|t| &t.paragraphs).filter(|p| !p.is_empty()).peekable();
         if tps.peek().is_none() {
-            escape(&mut out, &s.title());
+            escape(&mut out, &crate::shown_title(s, include_hidden));
         }
         for (k, tp) in tps.enumerate() {
             if k > 0 {
@@ -75,6 +75,9 @@ pub fn slides_to_rtf(p: &Presentation, include_hidden: bool) -> String {
         }
         out.push_str("\\b0\\par\n");
         for sh in &s.shapes {
+            if sh.hidden && !include_hidden {
+                continue;
+            }
             // As in the text outline: footer, date and slide-number placeholders are not body text.
             if sh.ph_type().is_some_and(|k| k.is_title() || k.is_footer_kind()) {
                 continue;

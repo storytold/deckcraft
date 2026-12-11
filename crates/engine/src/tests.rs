@@ -5721,6 +5721,21 @@ fn find_and_replace_across_shapes_and_notes() {
     assert_eq!(s.execute("text.find", &q).unwrap().as_array().unwrap().len(), n - 1);
 }
 
+/// A hidden group hides its children, none of which need the flag themselves: a replacement
+/// that lands in a hidden group is counted as hidden, so the dialog warns the user.
+#[test]
+fn replace_counts_matches_inside_a_hidden_group() {
+    let mut s = session();
+    let a = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 60], "text": "secret"})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("insert.textBox", &json!({"rect": [10, 80, 200, 60], "text": "plain"})).unwrap()["id"].as_u64().unwrap();
+    let g = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.visible", &json!({"id": g, "visible": false})).unwrap();
+    assert!(s.execute("text.replace", &json!({"text": "secret", "with": "x"})).is_err(), "a hidden group is outside the show");
+    let r = s.execute("text.replace", &json!({"text": "secret", "with": "x", "includeHidden": true})).unwrap();
+    assert_eq!(r["replaced"].as_u64(), Some(1), "{r}");
+    assert_eq!(r["hidden"].as_u64(), Some(1), "the group hides its child: {r}");
+}
+
 /// Find and Replace count a line break as one character, so offsets agree with the editor and no
 /// match spans the break.
 #[test]

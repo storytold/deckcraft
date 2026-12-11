@@ -590,3 +590,51 @@ fn outline_includes_table_text() {
     assert!(out.contains("Cell A1\tCell B1"), "{out}");
     assert!(out.contains("Cell A2\tCell B2"), "{out}");
 }
+
+/// A shape hidden in the Selection Pane is outside the show: the outline and RTF exports
+/// leave its text out unless `include_hidden`, and a hidden title does not leak either.
+#[test]
+fn outline_and_rtf_skip_hidden_shapes() {
+    use deckcraft_model::{Shape, Xfrm};
+    let mut p = defaults::new_presentation(None);
+    let layout = defaults::layout_of_kind(&p, LayoutType::TitleAndContent).unwrap();
+    let mut s = defaults::new_slide(&mut p, layout).expect("slide");
+    s.shapes.retain(|sh| !sh.ph_type().is_some_and(|k| k.is_title()));
+    let mut shown = Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 600.0, 60.0)), ..Default::default() };
+    shown.text = Some(TextBody::from_text("Shown body"));
+    s.shapes.push(shown);
+    let mut hidden = Shape { xfrm: Some(Xfrm::new(0.0, 80.0, 600.0, 60.0)), hidden: true, ..Default::default() };
+    hidden.text = Some(TextBody::from_text("Hidden body"));
+    s.shapes.push(hidden);
+    p.slides = vec![std::sync::Arc::new(s)];
+
+    let o = slides_to_outline(&p, false);
+    assert!(o.contains("Shown body"), "{o}");
+    assert!(!o.contains("Hidden body"), "a hidden shape is outside the show: {o}");
+    let r = rtf::slides_to_rtf(&p, false);
+    assert!(r.contains("Shown body"), "{r}");
+    assert!(!r.contains("Hidden body"), "a hidden shape is outside the show: {r}");
+
+    let o = slides_to_outline(&p, true);
+    assert!(o.contains("Hidden body"), "include_hidden keeps it: {o}");
+    let r = rtf::slides_to_rtf(&p, true);
+    assert!(r.contains("Hidden body"), "include_hidden keeps it: {r}");
+}
+
+/// A title shape hidden in the Selection Pane leaves the outline's title line empty rather
+/// than leaking its text into the export.
+#[test]
+fn outline_and_rtf_skip_a_hidden_title() {
+    let mut p = defaults::new_presentation(None);
+    assert_eq!(outline_to_slides(&mut p, "Leaked title\n\tBody"), 1);
+    // `new_presentation` starts with an empty title slide; the outline slide is the last one.
+    let last = p.slides.len() - 1;
+    let title = Arc::make_mut(&mut p.slides[last]).shapes.iter_mut().find(|sh| sh.ph_type().is_some_and(|k| k.is_title())).expect("title placeholder");
+    title.hidden = true;
+    let o = slides_to_outline(&p, false);
+    assert!(!o.contains("Leaked title"), "{o}");
+    let r = rtf::slides_to_rtf(&p, false);
+    assert!(!r.contains("Leaked title"), "{r}");
+    assert!(slides_to_outline(&p, true).contains("Leaked title"));
+    assert!(rtf::slides_to_rtf(&p, true).contains("Leaked title"));
+}

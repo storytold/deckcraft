@@ -44,32 +44,34 @@ struct Loc {
 /// do. The callback is told whether the body sits on a hidden shape (only possible with
 /// `include_hidden`); a hidden slide's bodies are told by the caller's own slide check.
 fn bodies(slide: &mut Slide, include_hidden: bool, f: &mut dyn FnMut(Loc, bool, &mut TextBody)) {
-    fn rec(shapes: &mut [Shape], depth: usize, include_hidden: bool, f: &mut dyn FnMut(Loc, bool, &mut TextBody)) {
+    fn rec(shapes: &mut [Shape], depth: usize, include_hidden: bool, hidden: bool, f: &mut dyn FnMut(Loc, bool, &mut TextBody)) {
         if depth > 64 {
             return;
         }
         for sh in shapes {
-            if sh.hidden && !include_hidden {
+            let hidden = hidden || sh.hidden;
+            if hidden && !include_hidden {
                 continue;
             }
             let id = Some(u64::from(sh.id.0));
             if let Some(t) = &mut sh.text {
-                f(Loc { shape: id, cell: None }, sh.hidden, t);
+                f(Loc { shape: id, cell: None }, hidden, t);
             }
             match &mut sh.kind {
                 ShapeKind::Table(t) => {
                     for (r, row) in t.rows.iter_mut().enumerate() {
                         for (c, cell) in row.cells.iter_mut().enumerate() {
-                            f(Loc { shape: id, cell: Some((r, c)) }, sh.hidden, &mut cell.text);
+                            f(Loc { shape: id, cell: Some((r, c)) }, hidden, &mut cell.text);
                         }
                     }
                 }
-                ShapeKind::Group { children, .. } => rec(children, depth + 1, include_hidden, f),
+                // A hidden group hides its children, which need not carry the flag themselves.
+                ShapeKind::Group { children, .. } => rec(children, depth + 1, include_hidden, hidden, f),
                 _ => {}
             }
         }
     }
-    rec(&mut slide.shapes, 0, include_hidden, f);
+    rec(&mut slide.shapes, 0, include_hidden, false, f);
     f(Loc { shape: None, cell: None }, false, &mut slide.notes);
 }
 

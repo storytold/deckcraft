@@ -489,9 +489,22 @@ pub fn markdown_to_slides(p: &mut Presentation, text: &str) -> usize {
     add_outline_slides(p, slides)
 }
 
+/// The title an outline or RTF export prints: the first title placeholder that the show shows,
+/// so a title shape hidden in the Selection Pane does not leak its text (`include_hidden`
+/// keeps it, as `text.find` does).
+pub(crate) fn shown_title(s: &deckcraft_model::Slide, include_hidden: bool) -> String {
+    s.shapes
+        .iter()
+        .find(|sh| (include_hidden || !sh.hidden) && sh.ph_type().is_some_and(|k| k.is_title()))
+        .and_then(|sh| sh.text.as_ref())
+        .map(|t| t.text().replace('\u{b}', " "))
+        .unwrap_or_default()
+}
+
 /// The deck as outline text (titles unindented, body paragraphs tab-indented by level).
 /// Hidden slides are skipped unless `include_hidden`: the outline is what the show reads out,
-/// not the file's full content (a file save keeps hidden slides, as `pptx` does).
+/// not the file's full content (a file save keeps hidden slides, as `pptx` does). Hidden
+/// shapes are skipped too, so text the show never displays stays out of the export.
 pub fn slides_to_outline(p: &Presentation, include_hidden: bool) -> String {
     let mut out = String::new();
     for s in &p.slides {
@@ -499,9 +512,12 @@ pub fn slides_to_outline(p: &Presentation, include_hidden: bool) -> String {
             continue;
         }
         // One line per title: a newline would start another slide on re-import.
-        out.push_str(&s.title().replace('\n', " "));
+        out.push_str(&shown_title(s, include_hidden).replace('\n', " "));
         out.push('\n');
         for sh in &s.shapes {
+            if sh.hidden && !include_hidden {
+                continue;
+            }
             // The title is the slide's line; footer, date and slide-number placeholders are not
             // body text (PowerPoint's outline view shows title and body placeholders only).
             if sh.ph_type().is_some_and(|k| k.is_title() || k.is_footer_kind()) {
