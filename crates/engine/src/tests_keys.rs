@@ -581,3 +581,24 @@ fn format_painter_ignores_a_shift_press_that_leaves_the_selection() {
     assert!(s.painter.is_some(), "the painter stays armed");
     assert!(!bold_at(&mut s, (1, 0)));
 }
+
+/// Delete acts on what the selection names: text first, then shapes. A bare Delete on the slide
+/// leaves the slide list alone, since only the caller that knows the pane focus names the slides
+/// with `scope: slides` (#2370).
+#[test]
+fn delete_never_takes_a_slide_without_the_scope() {
+    let mut s = Session::new();
+    crate::sample::open_sample(&mut s).unwrap();
+    let before = s.doc().unwrap().doc.slides.len();
+    let r = s.key("Delete", NONE).unwrap();
+    assert_eq!(r["handled"], true);
+    assert_eq!(s.doc().unwrap().doc.slides.len(), before, "the slide list is untouched");
+    // With a shape selected, Delete still deletes the shape, in one undo step.
+    let shapes = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    let id = s.doc().unwrap().current_slide().unwrap().shapes[0].id;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    s.key("Delete", NONE).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), shapes - 1, "the shape is gone");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), shapes, "one Undo brings it back");
+}
