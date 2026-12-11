@@ -62,6 +62,7 @@ impl SlideApp {
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         self.clipboard_owned_picture = None;
+        self.clipboard_owned_revision = 0;
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
         let mut items = if self.session.clipboard.slides.is_empty()
@@ -95,6 +96,7 @@ impl SlideApp {
             let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: image.as_raw().to_vec() }.to_png();
             let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
             self.clipboard_owned_picture = Some(Arc::new(png));
+            self.clipboard_owned_revision = self.session.clipboard_revision;
             items.push(ClipItem::Image(Arc::new(color)));
             image_added = true;
         });
@@ -111,16 +113,28 @@ impl SlideApp {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
             let pasted = pasted.unwrap_or_default();
-            if let Some(owned) = self.clipboard_owned_picture.as_ref() {
-                let recognized_png = if let Some(image) = pasted.image.as_ref() {
-                    color_image_png(image).ok()
+            if let (Some(owned), revision) = (self.clipboard_owned_picture.as_ref(), self.clipboard_owned_revision)
+                && revision == self.session.clipboard_revision
+            {
+                let native_png = if let Some(image) = pasted.image.as_ref() {
+                    let size = image.size;
+                    let pixels = size[0].checked_mul(size[1]).unwrap_or(usize::MAX);
+                    (size[0] > 0 && size[1] > 0 && size[0] <= 16_000 && size[1] <= 16_000 && pixels <= 64_000_000).then(|| {
+                        deckcraft_render::Image {
+                            width: size[0] as u32,
+                            height: size[1] as u32,
+                            pixels: image.pixels.iter().flat_map(|color| color.to_array()).collect(),
+                        }
+                        .to_png()
+                    })
                 } else {
                     match clipboard.read_image() {
                         Ok(Some(image)) => {
-                            let size = [image.width as usize, image.height as usize];
-                            if paste_image_pixels(size).is_ok() {
-                                let color = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
-                                color_image_png(&color).ok()
+                            let width = image.width as usize;
+                            let height = image.height as usize;
+                            let pixels = width.saturating_mul(height);
+                            if width > 0 && height > 0 && width <= 16_000 && height <= 16_000 && pixels <= 64_000_000 {
+                                Some(deckcraft_render::Image { width: width as u32, height: height as u32, pixels: image.rgba }.to_png())
                             } else {
                                 None
                             }
@@ -128,7 +142,7 @@ impl SlideApp {
                         Ok(None) | Err(_) => None,
                     }
                 };
-                if recognized_png.as_deref() == Some(owned.as_slice()) {
+                if native_png.as_deref() == Some(owned.as_slice()) {
                     return self.run("edit.paste", json!({})).map(|_| ());
                 }
             }

@@ -11,6 +11,32 @@ fn session() -> Session {
 }
 
 #[test]
+fn picture_change_handles_zero_and_tiny_old_heights() {
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    for old_height in [0.0, 1e-10] {
+        let mut s = session();
+        let inserted = s.execute("insert.picture", &json!({
+            "name": "wide.png",
+            "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+            "rect": [40.0, 50.0, 200.0, old_height],
+        })).unwrap();
+        let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+        s.execute(
+            "picture.change",
+            &json!({
+                "ids": [id.0],
+                "name": "tall.png",
+                "data": crate::cmd::base64_encode(&tall),
+            }),
+        )
+        .unwrap();
+        let xfrm = s.doc().unwrap().shape(id).unwrap().xfrm.unwrap();
+        assert!((xfrm.w - 200.0).abs() < 1e-6);
+        assert!((xfrm.h - 400.0).abs() < 1e-6, "old height {old_height}: got {}", xfrm.h);
+    }
+}
+
+#[test]
 fn picture_change_keeps_width_and_takes_replacement_aspect() {
     let mut s = session();
     let wide = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
