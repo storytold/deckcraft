@@ -59,6 +59,8 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 struct App {
     app: SlideApp,
     panels: FilePanels,
+    /// The macOS menu bar (#2171); `None` elsewhere and where AppKit refused it.
+    mac_menu: Option<deckcraft_ui_egui::mac_menu::MacMenu>,
     _control: Option<Listening>,
 }
 
@@ -80,6 +82,9 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
+        if let Some(menu) = &mut self.mac_menu {
+            menu.pass(&mut self.app, ui.ctx());
+        }
         self.panels.pump(Some(frame));
     }
     fn on_exit(&mut self) {
@@ -509,7 +514,13 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            Ok(Box::new(App {
+                app,
+                panels,
+                // Installed here, in the creator closure, so winit's default menu doesn't stay up.
+                mac_menu: deckcraft_ui_egui::mac_menu::MacMenu::install(&cc.egui_ctx),
+                _control: listening,
+            }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -556,7 +567,7 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, mac_menu: None, _control: None };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);
