@@ -1730,6 +1730,39 @@ fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
 }
 
 #[test]
+fn rotating_glued_rectangles_reroutes_an_elbow_with_the_same_box_and_flips() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [90, 100, 20, 20]);
+    let b = rect(&mut s, [190, 40, 20, 20]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 0, "toSite": 2, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let before = s.doc().unwrap().shape(ShapeId(elbow as u32)).unwrap().xfrm.unwrap();
+    assert!((before.rot - 90.0).abs() < 1e-6);
+
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("arrange.rotateLeft", &json!({"ids": [group]})).unwrap();
+
+    let st = s.doc().unwrap();
+    let shape = st.shape(ShapeId(elbow as u32)).unwrap();
+    let after = shape.xfrm.unwrap();
+    for (was, now) in [(before.x, after.x), (before.y, after.y), (before.w, after.w), (before.h, after.h)] {
+        assert!((was - now).abs() < 1e-6);
+    }
+    assert_eq!((before.flip_h, before.flip_v), (after.flip_h, after.flip_v));
+    assert!(after.rot.abs() < 1e-6);
+
+    let site = |id: u64, index: usize| connect::sites_of(&st.doc, &st.selection, st.shapes(), ShapeId(id as u32)).unwrap()[index];
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - site(a, 0)).hypot() < 1e-6);
+    assert!((end - site(b, 2)).hypot() < 1e-6);
+    let deckcraft_model::ShapeKind::Connector { start, end } = &shape.kind else { panic!("expected a glued elbow") };
+    assert_eq!(*start, Some((ShapeId(a as u32), 0)));
+    assert_eq!(*end, Some((ShapeId(b as u32), 2)));
+}
+
+#[test]
 fn drawing_a_line_between_shapes_glues_it() {
     let mut s = session();
     let a = s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();

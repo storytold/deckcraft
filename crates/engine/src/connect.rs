@@ -116,13 +116,15 @@ fn rect_site_vertical(s: &Shape, x: &Xfrm, to_abs: Affine, index: u32) -> Option
         .then_some(dy)
 }
 
+const VERTICAL_BEND_ROTATION: f64 = 90.0;
+
 /// A bentConnector3 runs along its local x axis at both ends. Rotate its
 /// ordinary DrawingML frame, swapping extents and reflecting axes to keep its endpoints.
 fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
     let delta = p1 - p0;
     let centre = p0 + delta * 0.5;
     let (w, h) = (delta.y.abs(), delta.x.abs());
-    Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: 90.0, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
+    Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: VERTICAL_BEND_ROTATION, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
 }
 
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
@@ -154,31 +156,34 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             continue;
         }
         let x = xfrm_of(&view, sel, s);
-        let (mut p0, mut p1) = endpoints(&x);
+        let (old_start, old_end) = endpoints(&x);
         // An out-of-frame adjustment can reverse an end leg. Route only
         // elbows whose adjustment stays inside the frame.
         let bent = matches!(&s.geom, Geom::Preset { name, adj }
             if name == "bentConnector3" && adj.first().is_none_or(|v| (0.0..=100_000.0).contains(v)));
         let a = start.and_then(|(id, k)| site(id, k, bent));
         let b = end.and_then(|(id, k)| site(id, k, bent));
-        if let Some((q, _)) = a {
-            p0 = q;
-        }
-        if let Some((q, _)) = b {
-            p1 = q;
-        }
+        let p0 = a.map_or(old_start, |(point, _)| point);
+        let p1 = b.map_or(old_end, |(point, _)| point);
         // A three-leg elbow can respect both directions when the sites face
         // each other vertically. Leave aligned endpoints on the existing route.
         let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
             if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
         let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
+        // The ordinary frame can have the same box and flips as the vertical frame.
+        // Reset rotation only when a supported, fully glued elbow must move its ends.
+        let restore_horizontal = bent
+            && a.is_some()
+            && b.is_some()
+            && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6
+            && ((p0 - old_start).hypot() > 1e-6 || (p1 - old_end).hypot() > 1e-6);
         let changed = (nx.x - x.x).abs() > 1e-6
             || (nx.y - x.y).abs() > 1e-6
             || (nx.w - x.w).abs() > 1e-6
             || (nx.h - x.h).abs() > 1e-6
             || nx.flip_h != x.flip_h
             || nx.flip_v != x.flip_v
-            || (vertical && (nx.rot - x.rot).abs() > 1e-6);
+            || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
         let drop_a = start.is_some() && a.is_none();
         let drop_b = end.is_some() && b.is_none();
         if changed || drop_a || drop_b {
