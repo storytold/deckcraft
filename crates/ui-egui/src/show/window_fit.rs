@@ -53,11 +53,20 @@ pub(crate) fn shaped(inner: Vec2, before: Vec2, aspect: f64) -> Vec2 {
 }
 
 /// `size` scaled down, keeping its shape, so it fits in `room` (the monitor), but not below the
-/// smallest slide. Unknown room leaves it as it is.
+/// smallest slide unless the monitor is smaller still: the monitor wins. Unknown room leaves it as
+/// it is.
 pub(crate) fn within(size: Vec2, room: Option<Vec2>, aspect: f64) -> Vec2 {
     let Some(room) = room.filter(|r| r.x > 0.0 && r.y > 0.0) else { return size };
-    let scale = (room.x / size.x).min(room.y / size.y).min(1.0);
-    (size * scale).max(min_size(aspect)).round()
+    let fit = |size: Vec2| size * (room.x / size.x).min(room.y / size.y).min(1.0);
+    fit(size).max(fit(min_size(aspect))).round()
+}
+
+/// The window's size when the show starts or the slide's shape changes: the largest slide shape
+/// inside the window's size, not below the smallest slide, and inside the monitor.
+pub(crate) fn first_fit(inner: Vec2, room: Option<Vec2>, aspect: f64) -> Vec2 {
+    let a = aspect as f32;
+    let size = Vec2::new(inner.x, inner.x / a).min(Vec2::new(inner.y * a, inner.y)).max(min_size(aspect)).round();
+    within(size, room, aspect)
 }
 
 /// Run once per window pass, before the window's shell: fit a browsed show's window, or put the
@@ -89,7 +98,7 @@ pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
     if fit.aspect != Some(aspect) {
         // The show starts, or another browsed show with another slide shape replaced it: the window
         // takes the shape inside the size it has.
-        let size = (Vec2::new(inner.x, inner.x / aspect as f32).min(Vec2::new(inner.y * aspect as f32, inner.y))).max(min_size(aspect)).round();
+        let size = first_fit(inner, room, aspect);
         fit.aspect = Some(aspect);
         resize(ctx, fit, size, now, aspect);
         return;
@@ -159,5 +168,72 @@ mod tests {
         assert!(fitted.x <= room.x && fitted.y <= room.y);
         assert!((fitted.x / fitted.y - asked.x / asked.y).abs() < 0.01, "keeps the slide's shape");
         assert_eq!(within(asked, None, 9.0 / 16.0), asked);
+        // On a monitor smaller than the smallest slide, the monitor wins.
+        let tiny = within(Vec2::new(320.0, 180.0), Some(Vec2::new(200.0, 150.0)), 16.0 / 9.0);
+        assert!(tiny.x <= 200.0 && tiny.y <= 150.0, "{tiny:?}");
+    }
+
+    #[test]
+    fn the_first_fit_stays_inside_its_monitor() {
+        let room = Some(Vec2::new(1440.0, 900.0));
+        // An editor larger than the monitor.
+        let oversized = first_fit(Vec2::new(2000.0, 1200.0), room, 16.0 / 9.0);
+        assert!(oversized.x <= 1440.0 && oversized.y <= 900.0, "{oversized:?}");
+        assert!((oversized.x / oversized.y - 16.0 / 9.0).abs() < 0.01, "keeps the slide's shape");
+        // A window already in the slide's shape and inside the monitor keeps its size.
+        assert_eq!(first_fit(Vec2::new(1280.0, 720.0), room, 16.0 / 9.0), Vec2::new(1280.0, 720.0));
+        // A tall slide in an editor on a short monitor.
+        let tall = first_fit(Vec2::new(800.0, 600.0), Some(Vec2::new(800.0, 500.0)), 0.25);
+        assert!(tall.y <= 500.0 && (tall.x / tall.y - 0.25).abs() < 0.01, "{tall:?}");
+    }
+
+    /// A browsed show in a harness whose window does what the show asks only when the test says so.
+    fn browsed_show(size: Vec2) -> egui_kittest::Harness<'static, SlideApp> {
+        let mut session = deckcraft_engine::Session::with_new();
+        std::sync::Arc::make_mut(&mut session.active_mut().unwrap().doc).show.show_type = "browsed".into();
+        let builder = egui_kittest::Harness::builder().with_size(size).with_step_dt(0.1);
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), builder, |_| {});
+        h.run_steps(2);
+        h.state_mut().ui.presenter_view = false;
+        h.state_mut().start_show(0, false);
+        h.run_steps(2);
+        h
+    }
+
+    fn shaped_size(h: &egui_kittest::Harness<'static, SlideApp>) -> Vec2 {
+        h.state().show_window.as_ref().expect("the window is fitted").shaped
+    }
+
+    #[test]
+    fn a_second_resize_before_the_first_snap_lands_is_measured_from_that_snap() {
+        let mut h = browsed_show(Vec2::new(1000.0, 700.0));
+        assert_eq!(shaped_size(&h), Vec2::new(1000.0, 563.0), "the show starts in the slide's shape");
+        h.set_size(Vec2::new(1000.0, 563.0));
+        h.run_steps(5);
+        // A width drag snaps to 1200x675 once it settles; the window has not applied that yet.
+        h.set_size(Vec2::new(1200.0, 563.0));
+        h.run_steps(5);
+        assert_eq!(shaped_size(&h), Vec2::new(1200.0, 675.0));
+        // Another width drag from there: against the asked 1200x675 it changed the width only, so
+        // the width stays. Measured from the last size seen (1200x563) it would keep the height.
+        h.set_size(Vec2::new(1300.0, 675.0));
+        h.run_steps(5);
+        assert_eq!(shaped_size(&h), Vec2::new(1300.0, 731.0));
+    }
+
+    #[test]
+    fn a_new_slide_shape_refits_and_reading_view_gives_the_editor_back() {
+        let mut h = browsed_show(Vec2::new(1000.0, 700.0));
+        h.set_size(Vec2::new(1000.0, 563.0));
+        h.run_steps(5);
+        h.state_mut().session.execute("design.slideSize", &serde_json::json!({"preset": "standard", "scale": "none"})).unwrap();
+        h.run_steps(2);
+        let fit = h.state().show_window.as_ref().expect("still fitted");
+        assert!(fit.aspect.is_some_and(|a| (a - 4.0 / 3.0).abs() < 0.01), "refits to the new shape");
+        assert_eq!(fit.shaped, Vec2::new(751.0, 563.0));
+        assert_eq!(fit.editor_inner, Vec2::new(1000.0, 700.0), "the editor's size is kept for the show's end");
+        h.state_mut().show.as_mut().unwrap().reading = true;
+        h.run_steps(2);
+        assert!(h.state().show_window.is_none(), "an ineligible show gives the editor its window back");
     }
 }
