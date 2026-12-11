@@ -24,7 +24,7 @@ pub use appearance::quick_style_for;
 use appearance::{adjust, change, effects, fill, line, picture_props, quick_style, smooth_corners};
 pub use freeform::freeform_path;
 use freeform::{connect, freeform, ink_to_shape, sites};
-use picture::{crop, media_options, picture_adjust, picture_change, picture_reset};
+use picture::{crop, media_options, picture_adjust, picture_change, picture_reset, picture_save_as};
 use size::{clamp_pos, clamp_side, flip, rotate, size_position};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -191,6 +191,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             picture_change
         ),
+        cmd!("picture.saveAs", "Save as Picture", ["Picture"], None, "{ids?} → {name, data, width, height}", has_selection, picture_save_as),
         cmd!(
             "media.options",
             "Playback",
