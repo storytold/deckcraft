@@ -193,6 +193,10 @@ impl SlideApp {
                 let pane = p.get("pane").and_then(Value::as_str).map(String::from);
                 self.ui.pane =
                     if pane.is_some() && pane == self.ui.pane && p.get("toggle").and_then(Value::as_bool).unwrap_or(false) { None } else { pane };
+                // Slide Sorter and Notes Page show no task panes: the assistant opens in Normal view.
+                if self.ui.pane.as_deref() == Some(crate::assistant::PANE) && matches!(self.ui.view, ViewMode::Sorter | ViewMode::NotesPage) {
+                    self.ui.view = ViewMode::Normal;
+                }
                 if let Some(tab) = p.get("tab").and_then(Value::as_str) {
                     self.ui.format_tab = tab.to_string();
                 }

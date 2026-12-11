@@ -77,6 +77,10 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})),
         CommandState::new().enabled(has_doc).checked(app.ui.pane.as_deref() == Some("comments")),
     );
+    states.set(
+        CommandRef::with_params("view.pane", json!({"pane": crate::assistant::PANE, "toggle": true})),
+        CommandState::new().checked(app.ui.pane.as_deref() == Some(crate::assistant::PANE)),
+    );
 }
 
 fn checked(states: &mut CommandStates, command: CommandRef, on: bool) {

@@ -3,7 +3,7 @@
 use craft::keymap::CommandRef;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::contract::{BodyCx, Props as _, Show as _};
+use craft::ui::contract::{BodyCx, Props as _, Show as _, TooltipSpec};
 use craft::ui::shell::{Title, TitleBar, UnsavedMark};
 use serde_json::json;
 
@@ -31,6 +31,14 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .icon(Icon::CommentsBubble.id())
                 .icon_only()
                 .show(ui);
+            // The AI Assistant pane, always in reach whatever the ribbon shows (`assistant`).
+            let assistant = ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": crate::assistant::PANE, "toggle": true})))
+                .label(tl!("AI Assistant"))
+                .icon(Icon::Assistant.id())
+                .tooltip(TooltipSpec::new(tl!("AI Assistant: ask for changes to this presentation in a chat")));
+            // A narrow window keeps only the mark, so the title bar's buttons never overlap.
+            let assistant = if ui.ctx().content_rect().width() < 1000.0 { assistant.icon_only() } else { assistant };
+            assistant.show(ui);
             Button::command(CommandRef::new("show.fromCurrent")).label(tl!("  Present  ").trim()).variant(Variant::PRIMARY).show(ui);
             IconButton::command(Icon::Search.id(), "app.palette").label(tl!("Search commands")).show(ui);
         },
