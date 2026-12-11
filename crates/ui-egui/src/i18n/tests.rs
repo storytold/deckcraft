@@ -239,3 +239,20 @@ fn a_long_field_label_is_not_clipped() {
     let field = h.get_by_role_and_label(Role::TextInput, text).rect();
     assert!(field.width() > 150.0, "the field keeps its width: {field:?}");
 }
+
+/// Switching the UI language reinstalls the `UiFonts` stack for the new language.
+#[test]
+fn language_change_updates_installed_ui_fonts_language() {
+    use_fixture("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("en"));
+
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("de"));
+
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().fonts_lang.map(Lang::code), Some("en"));
+}

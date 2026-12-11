@@ -83,6 +83,7 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     let mut emoji = craft::ui::fonts::Emoji::default();
     emoji.monochrome = craft::ui::fonts::noto_emoji();
     craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
+        .languages(&crate::i18n::LANGUAGES)
         .craft_faces(&faces)
         .emoji(emoji)
         .egui_face("Hack", &[craft::ui::fonts::FontRef::proportional()])
@@ -94,6 +95,7 @@ impl SlideApp {
         crate::icons::register();
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
+        let fonts_lang = crate::i18n::first_supported([host.language_code()]);
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
         host.clone().install(ctx);
@@ -192,6 +194,7 @@ impl SlideApp {
             standing_status: None,
             opening: None,
             fonts_noted: Default::default(),
+            fonts_lang,
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
             eyedropper: None,
@@ -445,6 +448,10 @@ impl SlideApp {
         if self.host.i18n().is_some() && self.host.lang() != host_lang {
             self.host = self.host.with_lang(host_lang);
             self.host.clone().install(&ctx);
+        }
+        if self.fonts_lang != Some(lang) {
+            self.fonts_lang = Some(lang);
+            ui_fonts().ui_language(lang.code()).install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
         self.media.sync_video_textures(&ctx);

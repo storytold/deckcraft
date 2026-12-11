@@ -237,6 +237,7 @@ pub struct SlideApp {
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
+    pub(crate) fonts_lang: Option<crate::i18n::Lang>,
     /// Frame and picture rendering measurements.
     pub perf: Perf,
     show_instance: u64,
