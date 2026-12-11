@@ -29,7 +29,7 @@ use caret::{delete, delete_surrounding, get, insert, move_caret, select, select_
 pub(crate) use editing::{insert_field, insert_text, paste_body};
 pub use formatting::format_range;
 use formatting::{fonts_used, replace_font};
-pub(crate) use formatting::{format_body, format_para, format_run, format_run_levels, link_text};
+pub(crate) use formatting::{format_body, format_para, format_run, format_run_inherited, format_run_levels, link_text};
 pub use ime::{cell_range_underlines, range_underlines};
 use ime::{commit, compose};
 pub(crate) use layout::ctx_for;

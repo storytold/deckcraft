@@ -15,6 +15,7 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         ("format.bold", "bold"),
         ("format.italic", "italic"),
         ("format.underline", "underline"),
+        ("format.textShadow", "shadow"),
         ("format.strikethrough", "strike"),
         ("format.superscript", "superscript"),
         ("format.subscript", "subscript"),

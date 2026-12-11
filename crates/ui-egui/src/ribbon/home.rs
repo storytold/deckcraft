@@ -185,6 +185,7 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 ("format.bold", "Bold", Icon::Bold),
                 ("format.italic", "Italic", Icon::Italic),
                 ("format.underline", "Underline", Icon::Underline),
+                ("format.textShadow", "Text Shadow", Icon::TextShadow),
                 ("format.strikethrough", "Strikethrough", Icon::Strikethrough),
                 ("format.superscript", "Superscript", Icon::Superscript),
                 ("format.subscript", "Subscript", Icon::Subscript),
