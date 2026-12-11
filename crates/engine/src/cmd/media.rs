@@ -357,6 +357,71 @@ mod tests {
         assert!(!names.iter().any(|n| n.ends_with(".ogv")), "{names:?}");
     }
 
+    /// The audio-only Matroska fixture lives with the media crate's fixtures because that crate
+    /// owns the media test inputs; the engine tests already embed them by relative path. One
+    /// helper keeps that cross-crate path in one place.
+    fn audio_only_mkv() -> &'static [u8] {
+        include_bytes!("../../../media/tests/fixtures/tone-audio.mkv")
+    }
+
+    #[test]
+    fn audio_only_mkv_saves_as_sound() {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.audio", &json!({"name": "tone.mkv", "data": base64_encode(audio_only_mkv())})).expect("insert");
+        assert!(r["probe"]["video"].is_null(), "the fixture is audio-only: {r}");
+        assert_eq!(r["probe"]["audio"]["codec"], "Opus", "{r}");
+        assert!(r["probe"]["durationMs"].as_u64().is_some_and(|ms| ms > 0), "{r}");
+        assert_eq!(r["playable"], true, "{r}");
+        assert_eq!(r["contentType"], "audio/webm", "{r}");
+
+        let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");
+        let zip = base64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        assert!(names.iter().any(|n| n == "ppt/media/media1.mkv"), "{names:?}");
+        let types = std::io::read_to_string(z.by_name("[Content_Types].xml").expect("content types")).expect("read");
+        assert!(types.contains(r#"Extension="mkv" ContentType="audio/webm""#), "{types}");
+        assert!(!types.contains("video/x-matroska"), "{types}");
+
+        s.execute("file.openBytes", &json!({"name": "deck.pptx", "data": saved["data"]})).expect("open");
+        let info = s.execute("media.info", &json!({})).expect("info");
+        assert_eq!(info["video"], false, "{info}");
+        assert_eq!(info["contentType"], "audio/webm", "{info}");
+        assert!(info["durationMs"].as_u64().is_some_and(|ms| ms > 0), "{info}");
+    }
+
+    #[test]
+    fn a_video_mkv_inserted_as_video_stays_a_movie() {
+        let mut s = Session::with_new();
+        let clip = include_bytes!("../../../media/tests/fixtures/clip-av1.mkv");
+        let r = s.execute("insert.video", &json!({"name": "clip.mkv", "data": base64_encode(clip)})).expect("insert");
+        assert_eq!(r["contentType"], "video/x-matroska", "{r}");
+        assert_eq!(r["probe"]["video"]["codec"], "AV1", "{r}");
+
+        let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");
+        s.execute("file.openBytes", &json!({"name": "deck.pptx", "data": saved["data"]})).expect("open");
+        let info = s.execute("media.info", &json!({})).expect("info");
+        assert_eq!(info["video"], true, "{info}");
+        assert_eq!(info["contentType"], "video/x-matroska", "{info}");
+    }
+
+    #[test]
+    fn a_video_audio_container_inserted_as_audio_keeps_its_movie_type() {
+        let mut s = Session::with_new();
+        let clip = include_bytes!("../../../media/tests/fixtures/clip-vp9.webm");
+        let r = s.execute("insert.audio", &json!({"name": "clip.webm", "data": base64_encode(clip)})).expect("insert");
+        assert_eq!(r["contentType"], "video/webm", "{r}");
+        assert_eq!(r["probe"]["video"]["codec"], "VP9", "{r}");
+        assert_eq!(r["probe"]["audio"]["codec"], "Opus", "{r}");
+    }
+
+    #[test]
+    fn insert_video_still_rejects_an_audio_only_mkv() {
+        let mut s = Session::with_new();
+        let err = s.execute("insert.video", &json!({"name": "tone.mkv", "data": base64_encode(audio_only_mkv())})).unwrap_err();
+        assert!(err.to_string().contains("has no video"), "{err}");
+    }
+
     #[test]
     fn a_vp8_webm_is_playable_and_warns_that_only_the_audio_plays() {
         let mut s = Session::with_new();
