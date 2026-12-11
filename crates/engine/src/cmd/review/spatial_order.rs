@@ -31,6 +31,10 @@ pub(super) fn first_out_of_order<'a>(ctx: &Ctx, shapes: &'a [Shape]) -> Option<&
         if ![rect.x0, rect.y0, rect.x1, rect.y1].into_iter().all(f64::is_finite) || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return None;
         }
+        // A drawn camera turn can move the box outside these planar bounds.
+        if deckcraft_render::camera_turn(ctx, shape, transform.w, transform.h).is_some() {
+            return None;
+        }
         cohort.push(shape);
         bounds.push(rect);
     }
@@ -96,6 +100,8 @@ fn strip_order(bounds: &[Rect], horizontal: bool) -> Option<Vec<usize>> {
 mod tests {
     use std::sync::Arc;
 
+    use deckcraft_geom::Rect;
+    use deckcraft_model::resolve::{self, Ctx};
     use serde_json::{Value, json};
 
     use super::ISSUE;
@@ -191,6 +197,46 @@ mod tests {
                 assert!(findings(&mut s).is_empty(), "reopened authored RTL text");
             }
         }
+    }
+
+    #[test]
+    fn spatial_order_abstains_when_camera_turns_make_boxes_overlap() {
+        let mut s = titled_slide();
+        let right = insert_box(&mut s, "Right", "Right", 180.0, 160.0);
+        let left = insert_box(&mut s, "Left", "Left", 60.0, 160.0);
+        let ids = [right, left];
+        s.execute("shape.resize", &json!({"ids": ids, "w": 90, "h": 200})).unwrap();
+        let expected = [json!({"slide": 1, "shape": right, "name": "Right", "issue": ISSUE})];
+        assert_eq!(findings(&mut s), expected);
+
+        // A nonzero z keeps the neutral camera in the shape's 3-D effects.
+        s.execute("shape.effects", &json!({"ids": ids, "threeD": {"camera": "orthographicFront", "z": 1}})).unwrap();
+        let slide = &s.doc().unwrap().doc.slides[1];
+        for id in ids {
+            let shape = slide.shapes.iter().find(|shape| u64::from(shape.id.0) == id).unwrap();
+            let raw = shape.effects.as_ref().and_then(|effects| effects.raw3d.as_deref()).unwrap();
+            assert!(raw.contains("orthographicFront"));
+        }
+        assert_eq!(findings(&mut s), expected);
+
+        s.execute("shape.effects", &json!({"ids": ids, "threeD": {"rotZ": 90}})).unwrap();
+        let assert_projected_overlap = |s: &mut Session| {
+            let doc = &s.doc().unwrap().doc;
+            let slide = &doc.slides[1];
+            let ctx = Ctx::for_slide(doc, slide).unwrap();
+            let [right, left] = ids.map(|id| {
+                let shape = slide.shapes.iter().find(|shape| u64::from(shape.id.0) == id).unwrap();
+                let x = resolve::xfrm(&ctx, shape);
+                assert_eq!((x.w, x.h, x.rot), (90.0, 200.0, 0.0));
+                let camera = deckcraft_render::camera_turn(&ctx, shape, x.w, x.h).unwrap();
+                (x.affine() * camera).transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h))
+            });
+            assert!(left.x0 < right.x1 && right.x0 < left.x1 && left.y0 < right.y1 && right.y0 < left.y1);
+            assert!(findings(s).is_empty());
+        };
+        assert_projected_overlap(&mut s);
+        reopen_as_pptx(&mut s);
+        assert_projected_overlap(&mut s);
     }
 
     #[test]
