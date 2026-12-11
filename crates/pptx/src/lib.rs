@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod cfb;
+mod chart_scatter;
 mod convert;
 mod xml;
 
@@ -971,11 +972,64 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
     xml.into_bytes()
 }
 
+/// The scatter charts whose settings the shared chart writer does not write (#2829), by the
+/// `cNvPr` id their graphic frame gets.
+fn collect_scatter_charts(shapes: &[Shape]) -> Vec<(u32, &deckcraft_model::chart::Chart)> {
+    let mut out = Vec::new();
+    assign_spids(shapes, |spid, s| {
+        if let ShapeKind::Chart(c) = &s.kind
+            && chart_scatter::needs_patch(c)
+        {
+            out.push((spid, c.as_ref()));
+        }
+    });
+    out
+}
+
+/// The chart part each graphic frame in `slide` (by `cNvPr` id) points at, for the charts in
+/// `charts`: (part name, index into `charts`).
+fn chart_parts_of(slide: &craft_xml::El, rels: &craft_opc::Rels, charts: &[(u32, &deckcraft_model::chart::Chart)]) -> Vec<(String, usize)> {
+    fn frames<'a>(e: &'a craft_xml::El, depth: usize, out: &mut Vec<(u32, &'a str)>) {
+        if depth > 64 {
+            return;
+        }
+        for c in e.elements() {
+            if c.is(craft_xml::Local("graphicFrame")) {
+                let id = c
+                    .path(&[craft_xml::Local("nvGraphicFramePr"), craft_xml::Local("cNvPr")])
+                    .and_then(|p| p.attr_local("id"))
+                    .and_then(|v| v.parse().ok());
+                let rid = c
+                    .path(&[craft_xml::Local("graphic"), craft_xml::Local("graphicData"), craft_xml::Local("chart")])
+                    .and_then(|ch| ch.attr_local("id"));
+                if let (Some(id), Some(rid)) = (id, rid) {
+                    out.push((id, rid));
+                }
+            } else {
+                frames(c, depth + 1, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    frames(slide, 0, &mut found);
+    found
+        .into_iter()
+        .filter_map(|(id, rid)| {
+            let i = charts.iter().position(|(spid, _)| *spid == id)?;
+            Some((rels.target(rid)?.to_string(), i))
+        })
+        .collect()
+}
+
 fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
+    let slide_charts: Vec<Vec<(u32, &deckcraft_model::chart::Chart)>> = p.slides.iter().map(|s| collect_scatter_charts(&s.shapes)).collect();
+    if slide_media.iter().all(Vec::is_empty)
+        && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
+        && slide_adjs.iter().all(Vec::is_empty)
+        && slide_charts.iter().all(Vec::is_empty)
     {
         return Ok(bytes);
     }
@@ -992,13 +1046,29 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             let media = slide_media.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let charts = slide_charts.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
-            if media.is_empty() && !need_grp && adjs.is_empty() {
+            if media.is_empty() && !need_grp && adjs.is_empty() && charts.is_empty() {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
                 && let Some(sb) = pkg.get(target)
             {
+                if !charts.is_empty()
+                    && let Ok(slide_el) = craft_drawingml::xmlx::parse(sb)
+                {
+                    for (part, ci) in chart_parts_of(&slide_el, &pkg.rels(target), charts) {
+                        if let Some((_, chart)) = charts.get(ci)
+                            && let Some(xml) = pkg.get(&part)
+                            && let Some(patched) = chart_scatter::patch_chart_part(xml, chart)
+                        {
+                            patches.insert(part, patched);
+                        }
+                    }
+                }
+                if media.is_empty() && !need_grp && adjs.is_empty() {
+                    continue;
+                }
                 let mut patched = if media.is_empty() { sb.to_vec() } else { patch_slide_media_timing(sb, media) };
                 if let Some(g) = grp_pics
                     && !g.is_empty()

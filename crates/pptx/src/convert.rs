@@ -1209,6 +1209,7 @@ fn series_from(s: cd_chart::Series) -> dm_chart::Series {
         data_labels: s.data_labels,
         smooth: s.smooth,
         marker: s.marker,
+        marker_size: None,
         kind: s.kind.map(chart_type_from),
         secondary_axis: s.secondary_axis,
         number_format: s.number_format,
@@ -1411,6 +1412,11 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         y2_major: c.y2_major,
         y2_format: c.y2_format,
         y2_hidden: c.y2_hidden,
+        scatter_style: Default::default(),
+        x_min: None,
+        x_max: None,
+        x_major: None,
+        x_format: None,
         lang: c.lang,
         subtotals: c.subtotals,
         category_levels: c.category_levels,
@@ -1422,8 +1428,9 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         verbatim: c.verbatim,
         kept: chart_kept_from(c.kept),
     };
-    if let Some(raw) = &out.raw {
-        apply_series_dlbls_delete(raw, &mut out.series);
+    if let Some(raw) = out.raw.clone() {
+        apply_series_dlbls_delete(&raw, &mut out.series);
+        crate::chart_scatter::apply_scatter(&raw, &mut out);
     }
     out
 }
