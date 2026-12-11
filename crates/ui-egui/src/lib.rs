@@ -215,6 +215,8 @@ pub struct SlideApp {
     pub table_pen: Value,
     /// The open presentations and their engine state.
     pub session: Session,
+    /// Identity of this window's current textless object copy.
+    objects_marker: Option<String>,
     /// The browser presenter connection.
     pub services: Services,
     /// Persisted window preferences.

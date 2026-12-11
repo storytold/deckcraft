@@ -180,6 +180,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
+            objects_marker: None,
             services: Services::default(),
             ui: saved.ui,
             squiggles,

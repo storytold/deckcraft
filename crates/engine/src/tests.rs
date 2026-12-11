@@ -241,6 +241,68 @@ fn clipboard_copy_paste_shapes_and_slides() {
     assert!(s.doc().unwrap().doc.validate().is_empty());
 }
 
+/// An explicitly empty host text is not a request to insert an empty text box (#1858).
+#[test]
+fn empty_external_text_pastes_the_copied_shape() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let original = s.clipboard.shapes[0].clone();
+    let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    s.execute("edit.paste", &json!({"text": ""})).unwrap();
+    let shapes = &s.doc().unwrap().current_slide().unwrap().shapes;
+    assert_eq!(shapes.len(), before + 1);
+    let pasted = shapes.last().unwrap();
+    assert_ne!(pasted.id, original.id);
+    assert_eq!(pasted.kind, original.kind);
+    assert_eq!(pasted.text, original.text, "the copied words survive, not an empty text box");
+}
+
+#[test]
+fn html_only_external_paste_does_not_reuse_the_local_shape() {
+    for text in [None, Some("")] {
+        let mut s = session();
+        s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+        let mut params = json!({"html": "<p><b>External HTML</b></p>"});
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        s.execute("edit.paste", &params).unwrap();
+        let shapes = &s.doc().unwrap().current_slide().unwrap().shapes;
+        assert_eq!(shapes.len(), before + 1);
+        let body = shapes.last().unwrap().text.as_ref().unwrap();
+        assert_eq!(body.text(), "External HTML");
+        assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold == Some(true)));
+    }
+}
+
+#[test]
+fn empty_copy_and_cut_preserve_the_previous_internal_clipboard() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let copied = s.clipboard.shapes.clone();
+    s.select(|_, sel| {
+        sel.shapes.clear();
+        sel.slides.clear();
+        sel.text = None;
+    })
+    .unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    for command in ["edit.copy", "edit.cut"] {
+        let reply = s.execute(command, &json!({})).unwrap();
+        assert_eq!(reply["copied"], false);
+        assert_eq!(reply["text"], "");
+        assert_eq!(reply["html"], "");
+        assert_eq!(s.clipboard.shapes, copied);
+        assert_eq!(s.doc().unwrap().doc, before);
+    }
+    s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), before.slides[0].shapes.len() + 1);
+}
+
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
 /// same place, on its own slide offset as any paste there is. Its box is mapped out through each
 /// group around it, however the groups were moved, stretched, turned or flipped. Before, the
