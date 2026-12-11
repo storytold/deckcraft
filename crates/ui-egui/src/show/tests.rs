@@ -1860,6 +1860,30 @@ fn paused_video_with_hide_stays_targetable() {
     assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
 }
 
+/// #2578: on a visible show a transition that has finished is cleared, so the slide's After timing
+/// moves the show on and the next slide is prefetched, instead of waiting for a key press.
+#[test]
+fn a_visible_show_moves_on_after_a_transition_with_an_after_timing() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 250})).unwrap();
+    session.execute("transition.timing", &json!({"index": 1, "after": 500})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the key brings in slide 2 with its fade");
+    harness.run_steps(12);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.trans.is_none(), "the finished fade is cleared");
+    assert_eq!(show.state.slide, 2, "the After timing moved the show on without a key press");
+}
+
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
 fn show_with_slow_fade(after_ms: Option<u32>) -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
