@@ -2363,6 +2363,22 @@ fn ellipsis_follows_the_last_word_not_the_spaces_after_it() {
 }
 
 #[test]
+fn ellipsis_after_a_line_too_narrow_for_it_stays_inside_the_box() {
+    // Right-aligned "i" is narrower than the marker: no cut leaves room, so none of it is drawn
+    // and the marker ends at the box's right edge instead of past it.
+    let (p, sh) = ellipsis_box("i\nnext", Align::Right);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let l = lay(&p, &sh, 300.0, (tall.lines[0].bottom - tall.lines[0].top) * 1.5);
+    let face = &tall.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let size = tall.runs[0].size;
+    let ell_w = measure_str(face, size, "\u{2026}").0;
+    assert!(tall.lines[0].extent.1 - tall.lines[0].extent.0 < ell_w, "the line is wider than the ellipsis");
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    let marker_end = marker.glyphs[0].1 + ell_w;
+    assert!(marker_end <= 300.0 + 0.01, "the ellipsis ends at {marker_end}, the box at 300");
+}
+
+#[test]
 fn ellipsis_stands_upright_in_stacked_text() {
     for vert in [deckcraft_model::text::TextDir::Stacked, deckcraft_model::text::TextDir::StackedRtl] {
         let (l, _, ellipsis) = overflow_box_with(Some(deckcraft_model::text::TextOverflow::Ellipsis), |tb| tb.body.vert = Some(vert));

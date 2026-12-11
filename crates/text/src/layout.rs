@@ -705,6 +705,8 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, g: 
     let place = LinePlace { order: pl.place.order.iter().copied().filter(|&k| k < cut).collect(), kashida: pl.place.kashida.clone() };
     emit_line_runs(out, p, line, &place);
     let x = marker_x.get(cut).or(marker_x.last()).copied().unwrap_or(0.0);
+    // When no cut fits, nothing of the line is drawn: the marker moves in from the far edge.
+    let x = if line.rtl { x.max(col_x + mr) } else { x.min(col_x + col_w - mr - ell_w) };
     out.runs.push(GlyphRun {
         face,
         size,
