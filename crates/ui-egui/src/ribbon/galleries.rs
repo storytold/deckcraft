@@ -182,9 +182,9 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
                 tiles.push((*name, *label, IconSpec::glyph(glyph)));
             }
         }
-        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
+        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, tl!(cat.label())));
     }
-    let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| (*label).into());
+    let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| tl!(*label).into());
     let out = TileGrid::new(tl!("Shapes"))
         .card_columns(12)
         .content_cells()
@@ -195,7 +195,7 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
         .slow_click_rename(false)
         .max_rows(16)
         .show_items(ui, &source, &mut |name, _| match tiles.iter().find(|(key, _, _)| key == name) {
-            Some((_, label, icon)) => Tile::new(*label).icon(icon.clone()),
+            Some((_, label, icon)) => Tile::new(tl!(*label)).icon(icon.clone()),
             None => Tile::new(*name),
         });
     let picked = activated(&out.response.events);
@@ -510,11 +510,11 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     let layouts = &master.layouts;
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
-    let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| layout.name.as_str().into());
+    let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| crate::i18n::layout_name(layout).into());
     // #2398: a template with many layouts scrolls the gallery itself, within the room the menu has
     // left once the items below it are placed, so those items stay on screen and the wheel over the
     // gallery reaches every layout. Where the menu has room for hardly a row, it is the only scroll owner.
-    let grid = TileGrid::new("Slide layouts").id_salt(cmd);
+    let grid = TileGrid::new(tl!("Slide layouts")).id_salt(cmd);
     let grid = match layout_gallery_rows(cx.rect.height() - below) {
         Some(rows) => grid.max_rows(rows),
         None => grid.natural_height(true),
@@ -527,10 +527,10 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
         .activate(ActivateOn::Click)
         .slow_click_rename(false)
         .show_items(ui, &source, &mut |_, item| {
-            let name = &layouts[item.at].name;
+            let name = crate::i18n::layout_name(&layouts[item.at]).to_string();
             Tile::new(name.clone()).picture(
                 ThumbAspect::new(96, 54),
-                thumb_source::picture(name.clone(), ThumbKey::Layout { master: 0, layout: Some(item.at) }, &thumbs, &pictures),
+                thumb_source::picture(name, ThumbKey::Layout { master: 0, layout: Some(item.at) }, &thumbs, &pictures),
             )
         });
     if let Some(layout) = activated(&out.response.events) {

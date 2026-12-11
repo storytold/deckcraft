@@ -78,7 +78,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .tooltip(TooltipSpec::new(tl!("Screenshot")).disabled_text(tl!("Screenshot (not available yet)")))
             .show(ui);
     });
-    row.group(RibbonGroup::new("illustrations", "Illustrations", Icon::Shapes.id().into()), |ui| {
+    row.group(RibbonGroup::new("illustrations", tl!("Illustrations"), Icon::Shapes.id().into()), |ui| {
         let shapes = Button::new(tl!("Shapes"))
             .icon(Icon::Shapes.id())
             .arrangement(Arrangement::Stacked)
@@ -115,7 +115,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let entries: Vec<_> = chart_menu_types()
             .into_iter()
             .map(|kind| match kind {
-                Some(kind) => Entry::new(format!("{kind:?}"), kind.label()),
+                Some(kind) => Entry::new(format!("{kind:?}"), tl!(kind.label())),
                 None => Entry::separator(),
             })
             .collect();
