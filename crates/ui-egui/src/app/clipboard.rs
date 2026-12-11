@@ -171,6 +171,11 @@ impl SlideApp {
                     return self.run("edit.paste", json!({})).map(|_| ());
                 }
             }
+            if let Some(image) = pasted.image.as_ref()
+                && pasted.text.as_deref().filter(|text| !text.is_empty()).is_none()
+            {
+                return self.paste_picture(image);
+            }
             let html = clipboard
                 .read(&[HTML])
                 .map_err(|e| e.to_string())?

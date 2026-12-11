@@ -129,30 +129,6 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             fill.artistic = None;
             if !sh.locked
                 && let Some((pw, ph)) = replacement
-                && let Some((effective, grouped)) = effective.get(&sh.id)
-                && pw.is_finite()
-                && ph.is_finite()
-                && pw > 0.0
-                && ph > 0.0
-                && effective.w.is_finite()
-                && effective.w > 0.0
-            {
-                let effective_height = effective.w * ph / pw;
-                if effective_height.is_finite()
-                    && effective_height > 0.0
-                    && effective_height <= 15_840.0
-                    && let Some(xfrm) = sh.xfrm.as_mut()
-                {
-                    let scale_y = if *grouped && xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { 1.0 };
-                    let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
-                    let height = effective_height / scale_y;
-                    if height.is_finite() && height > 0.0 && height <= 15_840.0 {
-                        xfrm.h = height.copysign(xfrm.h);
-                    }
-                }
-            }
-            if !sh.locked
-                && let Some((pw, ph)) = replacement
             {
                 if pw.is_finite()
                     && ph.is_finite()
