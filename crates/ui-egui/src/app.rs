@@ -359,7 +359,7 @@ impl SlideApp {
         if self.intake.is_some() {
             // Files dropped on the open AI Assistant are attached to its next message; the rest open.
             let dropped = std::mem::take(&mut raw.dropped_files);
-            let dropped = crate::assistant::take_drops(self, ctx, dropped, |file| Some(file.path().to_owned()));
+            let dropped = crate::assistant::take_drops(self, ctx, raw, dropped, |file| Some(file.path().to_owned()));
             let dropped = dropped
                 .into_iter()
                 .map(|file| craft::platform::open::DroppedFile {

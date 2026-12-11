@@ -28,6 +28,7 @@ use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Politeness, Props as _, Show as _, announce};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::style::StyleCx;
 use egui::Ui;
 use serde_json::{Value as Json, json};
@@ -57,8 +58,13 @@ const DEFAULT_EFFORT: &str = "medium";
 const METHODS: &[&str] = &["engine.execute", "engine.commands", "document.inspect"];
 
 /// Commands the assistant may not run: they open the settings that decide what agents may do,
-/// close the presentation, open another OS window or change the interface the person reads.
-const REFUSED_COMMANDS: &[&str] = &["app.preferences", "app.closePresentation", "app.checkUpdates", "app.language", "view.newWindow"];
+/// close the presentation (`file.close` closes it even with unsaved changes), open another OS
+/// window or change the interface the person reads.
+const REFUSED_COMMANDS: &[&str] = &["app.preferences", "app.closePresentation", "file.close", "app.checkUpdates", "app.language", "view.newWindow"];
+
+/// Largest request the assistant sends, in bytes of JSON: the conversation with its attachments.
+/// Above it the message isn't sent, and its files stay attached so some can be taken off.
+const MAX_REQUEST: usize = 30 * 1024 * 1024;
 
 /// One line of the visible conversation.
 #[derive(Clone, Debug)]
@@ -86,6 +92,8 @@ enum Event {
     Finished {
         history: Vec<Json>,
         error: Option<String>,
+        /// The browser sign-in no longer works: the pane offers to sign in again.
+        signed_out: bool,
     },
 }
 
@@ -94,6 +102,10 @@ struct Job {
     requests: Receiver<ControlRequest>,
     events: Receiver<Event>,
     stop: Arc<AtomicBool>,
+    /// Which presentation was active for the turn ([`deckcraft_engine::Session::active_generation`]):
+    /// the one at its start, or one the assistant itself switched to. When the person brings
+    /// another one to the front, the turn's requests are refused rather than run on it.
+    origin: Option<u64>,
 }
 
 #[derive(Default)]
@@ -177,12 +189,20 @@ impl Assistant {
         Ok(())
     }
 
-    fn forget_key(&mut self) {
+    /// Removes the saved key; when the file can't be removed the key stays, so the next launch
+    /// doesn't bring back a key the pane said was gone.
+    fn forget_key(&mut self) -> Result<(), String> {
         if let Some(dir) = &self.settings_dir {
-            let _ = std::fs::remove_file(dir.join(KEY_FILE));
+            match std::fs::remove_file(dir.join(KEY_FILE)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(crate::i18n::fmt(tl!("Couldn't remove the saved key: {error}"), &[("error", &e.to_string())]));
+                }
+                _ => {}
+            }
         }
         self.saved_key = None;
         self.checked = false;
+        Ok(())
     }
 
     /// Looks for the CLI's sign-in off the UI thread, once until something changes.
@@ -195,23 +215,37 @@ impl Assistant {
 
     /// Takes in the sign-in check and the browser sign-in's progress.
     fn poll_auth(&mut self) {
-        if let Some(rx) = &self.check
-            && let Ok(found) = rx.try_recv()
-        {
-            self.profile = found;
-            self.check = None;
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.check {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.profile = found;
+                    self.check = None;
+                }
+                // The check's thread didn't start or stopped without an answer: no sign-in found.
+                Err(TryRecvError::Disconnected) => self.check = None,
+                Err(TryRecvError::Empty) => {}
+            }
         }
         let mut done = None;
         if let Some(rx) = &self.login {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    Login::Url(url) => {
+            loop {
+                match rx.try_recv() {
+                    Ok(Login::Url(url)) => {
                         if self.login_url.is_none() {
                             self.auth_error = auth::open_in_browser(&url).err();
                         }
                         self.login_url = Some(url);
                     }
-                    Login::Done(r) => done = Some(r),
+                    Ok(Login::Done(r)) => done = Some(r),
+                    // The sign-in's thread didn't start or stopped without saying how it ended.
+                    Err(TryRecvError::Disconnected) => {
+                        if done.is_none() {
+                            done = Some(Err(tl!("The browser sign-in stopped before it finished; try again.").to_string()));
+                        }
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
                 }
             }
         }
@@ -282,32 +316,60 @@ impl Assistant {
         self.stick_to_bottom = true;
     }
 
-    /// Starts a turn with the person's message and the files attached to it.
-    pub fn send(&mut self, ctx: &egui::Context, text: String) {
+    /// Starts a turn with the person's message and the files attached in the pane. When it can't
+    /// start, the files stay attached and the reason is shown; the error says why.
+    pub fn send(&mut self, ctx: &egui::Context, text: String) -> Result<(), String> {
         let text = text.trim().to_string();
         if (text.is_empty() && self.pending.is_empty()) || self.busy() {
-            return;
+            return Err("Nothing to send.".into());
         }
-        let Some(credential) = self.credential() else {
-            self.transcript.push(Entry::Notice(tl!("Sign in first.").to_string()));
-            return;
-        };
         let files = std::mem::take(&mut self.pending);
-        let attachments: Vec<Json> = files.iter().map(attach::Attachment::block).collect();
-        let names: Vec<String> = files.into_iter().map(|f| f.name).collect();
+        let started = self.start_turn(ctx, &text, &files);
+        if let Err(e) = &started {
+            self.pending = files;
+            self.transcript.push(Entry::Notice(e.clone()));
+            self.stick_to_bottom = true;
+        }
+        started
+    }
+
+    /// Starts a turn with `text` and `files`. The message joins the conversation only once its
+    /// thread runs; otherwise nothing changes and the error says why.
+    fn start_turn(&mut self, ctx: &egui::Context, text: &str, files: &[attach::Attachment]) -> Result<(), String> {
+        if self.busy() {
+            return Err(tl!("The assistant is still answering the last message.").to_string());
+        }
+        let credential = self.credential().ok_or_else(|| tl!("Sign in first.").to_string())?;
+        let mut history = self.history.clone();
+        push_user_content(&mut history, text, files.iter().map(attach::Attachment::block).collect());
+        let size = serde_json::to_string(&history).map_or(0, |s| s.len());
+        if size > MAX_REQUEST {
+            let mb = |n: usize| (n / (1024 * 1024)).to_string();
+            return Err(crate::i18n::fmt(
+                tl!(
+                    "This message is too large to send ({size} MB with the conversation; the limit is {limit} MB). Take some files off, or start a new chat."
+                ),
+                &[("size", &mb(size)), ("limit", &mb(MAX_REQUEST))],
+            ));
+        }
         let (req_tx, req_rx) = std::sync::mpsc::channel();
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let window = Window { requests: req_tx, events: ev_tx, ctx: ctx.clone() };
-        self.push_message(&text, names);
-        push_user_content(&mut self.history, &text, attachments);
-        let started =
-            spawn(Worker { credential, model: self.model(), effort: self.effort(), history: self.history.clone(), window, stop: stop.clone() });
+        spawn(Worker {
+            credential,
+            model: self.model(),
+            effort: self.effort(),
+            history: history.clone(),
+            window,
+            stop: stop.clone(),
+            signed_out: false,
+        })?;
+        self.history = history;
+        self.push_message(text, files.iter().map(|f| f.name.clone()).collect());
+        self.job = Some(Job { requests: req_rx, events: ev_rx, stop, origin: None });
         self.stick_to_bottom = true;
-        match started {
-            Ok(()) => self.job = Some(Job { requests: req_rx, events: ev_rx, stop }),
-            Err(e) => self.transcript.push(Entry::Notice(e)),
-        }
+        Ok(())
     }
 
     pub fn stop(&mut self) {
@@ -323,6 +385,8 @@ impl Assistant {
         self.transcript.clear();
         self.history.clear();
         self.announced = 0;
+        // The files belong to the chat that ends; the draft stays, it may be the next question.
+        self.pending.clear();
     }
 }
 
@@ -331,24 +395,65 @@ impl Assistant {
 pub fn poll(app: &mut SlideApp, ctx: &egui::Context) {
     app.assistant.poll_auth();
     take_picked(app);
-    let Some(job) = app.assistant.job.take() else { return };
-    while let Ok(req) = job.requests.try_recv() {
+    let Some(mut job) = app.assistant.job.take() else { return };
+    if job.origin.is_none() {
+        job.origin = Some(app.session.active_generation());
+    }
+    // As for the control channel: requests wait while queued input is still to be handled, so a
+    // queued step never lands on a presentation a request brought to the front.
+    let host = WindowHost::of(ctx);
+    while host.injected_idle() {
+        let Ok(req) = job.requests.try_recv() else { break };
         // The thread gave up waiting for this one: it is not run.
         if !req.dispatch.start() {
             continue;
         }
-        let reply = run_request(app, ctx, &req);
+        // Stop was pressed after the thread asked: the request is answered, not run.
+        if job.stop.load(Ordering::SeqCst) {
+            let _ = req.reply.send(json!({"ok": false, "error": "Not run: the person stopped the assistant."}));
+            continue;
+        }
+        let before = app.session.active_generation();
+        let reply = if job.origin == Some(before) {
+            run_request(app, ctx, &req)
+        } else {
+            json!({"ok": false, "error": "Not run: the person brought another presentation to the front. Tell them, and ask whether to go on with this one."})
+        };
+        // A presentation the request itself brought to the front (a new or opened one) is where
+        // the turn goes on.
+        let after = app.session.active_generation();
+        if after != before {
+            job.origin = Some(after);
+        }
         let _ = req.reply.send(reply);
     }
     let mut finished = false;
-    while let Ok(ev) = job.events.try_recv() {
+    loop {
+        let ev = match job.events.try_recv() {
+            Ok(ev) => ev,
+            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            // The thread ended without reporting (it panicked): the turn is over, the conversation
+            // stays as it was before it.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if !finished {
+                    app.assistant.transcript.push(Entry::Notice(tl!("The assistant stopped unexpectedly; ask again.").to_string()));
+                    finished = true;
+                }
+                break;
+            }
+        };
         match ev {
             Event::Text(t) => app.assistant.transcript.push(Entry::Assistant(t)),
             Event::Action { label, ok } => app.assistant.transcript.push(Entry::Action { label, ok }),
-            Event::Finished { history, error } => {
+            Event::Finished { history, error, signed_out } => {
                 app.assistant.history = history;
                 if let Some(e) = error {
                     app.assistant.transcript.push(Entry::Notice(e));
+                }
+                if signed_out {
+                    // The pane shows the sign-in form again; the conversation stays.
+                    app.assistant.profile = None;
+                    app.assistant.checked = false;
                 }
                 finished = true;
             }
@@ -475,8 +580,9 @@ pub fn pane(app: &mut SlideApp, ui: &mut Ui) {
             if app.assistant.transcript.is_empty() {
                 suggestion = welcome(ui, &ink);
             }
-            for e in &app.assistant.transcript {
-                entry(ui, &ink, e);
+            for (i, e) in app.assistant.transcript.iter().enumerate() {
+                // Each entry its own id scope, so the tables of two replies keep their own state.
+                ui.push_id(i, |ui| entry(ui, &ink, e));
                 ui.add_space(6.0);
             }
             if app.assistant.busy() {
@@ -491,7 +597,8 @@ pub fn pane(app: &mut SlideApp, ui: &mut Ui) {
             }
         });
     if let Some(text) = suggestion {
-        app.assistant.send(&ctx, text);
+        // Why it didn't start is shown in the conversation.
+        let _ = app.assistant.send(&ctx, text);
     }
     ui.add_space(6.0);
     composer(app, ui, &ink, &ctx);
@@ -546,7 +653,19 @@ fn welcome(ui: &mut Ui, ink: &Ink) -> Option<String> {
 /// The rounded message box: the text field, and a round send (or stop) button in its corner.
 fn composer(app: &mut SlideApp, ui: &mut Ui, ink: &Ink, ctx: &egui::Context) {
     let busy = app.assistant.busy();
-    let (mut send, mut attach) = (false, false);
+    let field_id = ui.make_persistent_id("assistant-draft-field");
+    // Enter sends: taken before the field sees it, so it never adds a line where the caret is.
+    // Shift+Enter still reaches the field and adds one.
+    let mut send = !busy
+        && ui.memory(|m| m.has_focus(field_id))
+        && ui.input_mut(|i| {
+            let hit = i.modifiers.is_none() && i.key_pressed(egui::Key::Enter);
+            if hit {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            }
+            hit
+        });
+    let mut attach = false;
     let top = ui.cursor().top();
     let frame = egui::Frame::NONE
         .fill(ink.input_bg)
@@ -586,6 +705,7 @@ fn composer(app: &mut SlideApp, ui: &mut Ui, ink: &Ink, ctx: &egui::Context) {
                             ui.add_enabled(
                                 !busy,
                                 egui::TextEdit::multiline(&mut app.assistant.draft)
+                                    .id(field_id)
                                     .hint_text(tl!("Ask anything about this presentation"))
                                     .font(ink.font(ui, BODY_SIZE, false))
                                     .frame(egui::Frame::NONE)
@@ -596,7 +716,6 @@ fn composer(app: &mut SlideApp, ui: &mut Ui, ink: &Ink, ctx: &egui::Context) {
                         .inner
                 })
                 .inner;
-            let enter = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
             ui.horizontal_wrapped(|ui| {
                 let menu = ui.menu_button(egui::RichText::new("+").size(16.0), |ui| {
                     if ui.button(format!("📎  {}", tl!("Attach files…"))).on_hover_text(tl!("Pictures, PDFs, presentations or text files")).clicked()
@@ -616,9 +735,6 @@ fn composer(app: &mut SlideApp, ui: &mut Ui, ink: &Ink, ctx: &egui::Context) {
                 egui::Popup::menu(&settings).show(|ui| settings_menu(app, ui));
                 pickers(&mut app.assistant, ui, busy);
             });
-            if enter && !busy {
-                send = true;
-            }
             field
         });
     let height = ui.cursor().top() - top;
@@ -627,8 +743,10 @@ fn composer(app: &mut SlideApp, ui: &mut Ui, ink: &Ink, ctx: &egui::Context) {
         ctx.request_repaint();
     }
     if send {
-        let text = std::mem::take(&mut app.assistant.draft);
-        app.assistant.send(ctx, text);
+        // The draft is cleared only once the message is on its way; otherwise it stays to retry.
+        if app.assistant.send(ctx, app.assistant.draft.clone()).is_ok() {
+            app.assistant.draft.clear();
+        }
         frame.inner.request_focus();
     }
     if attach && app.assistant.pick.is_none() {
@@ -688,18 +806,23 @@ pub fn ask(app: &mut SlideApp, ctx: &egui::Context, p: &Json) -> Result<Json, St
         return Err("The assistant is still answering the last message.".into());
     }
     if !a.ready() {
-        return Err("The assistant isn't ready: open its pane and sign in first.".into());
+        // The browser sign-in is looked for when the pane first shows; an ask before that starts
+        // the look, and the next ask finds it.
+        a.poll_auth();
+        a.check_sign_in();
+        if a.check.is_some() {
+            return Err("The assistant is looking for the browser sign-in; ask again in a moment.".into());
+        }
+        if !a.ready() {
+            return Err("The assistant isn't ready: open its pane and sign in first.".into());
+        }
     }
     for f in &files {
         deckcraft_engine::file_access::check_read(f)?;
     }
-    let before = a.transcript.len();
-    let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-    a.attach_paths(&paths);
-    if a.transcript.len() > before {
-        return Err("A file couldn't be attached; see the pane.".into());
-    }
-    a.send(ctx, text);
+    // This request's files only: none of the pane's attachments, and nothing kept if one fails.
+    let attached = files.iter().map(|f| attach::load(std::path::Path::new(f))).collect::<Result<Vec<_>, _>>()?;
+    a.start_turn(ctx, &text, &attached)?;
     Ok(json!({"sent": true}))
 }
 
@@ -723,11 +846,27 @@ pub fn inspect(app: &SlideApp) -> Json {
 /// Files dropped on the window: those dropped on the open, ready assistant pane are attached to the
 /// next message; the others are given back, to open as presentations.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn take_drops<T>(app: &mut SlideApp, ctx: &egui::Context, files: Vec<T>, path: impl Fn(&T) -> Option<std::path::PathBuf>) -> Vec<T> {
+pub(crate) fn take_drops<T>(
+    app: &mut SlideApp,
+    ctx: &egui::Context,
+    raw: &egui::RawInput,
+    files: Vec<T>,
+    path: impl Fn(&T) -> Option<std::path::PathBuf>,
+) -> Vec<T> {
     if files.is_empty() || app.ui.pane.as_deref() != Some(PANE) || !app.assistant.ready() {
         return files;
     }
-    let over_pane = match (app.assistant.drop_rect, ctx.input(|i| i.pointer.latest_pos())) {
+    // This runs before the frame takes in its input: a move that came with the drop is in `raw`,
+    // not yet in the context's pointer.
+    let mut pointer = ctx.input(|i| i.pointer.latest_pos());
+    for event in &raw.events {
+        match event {
+            egui::Event::PointerMoved(pos) => pointer = Some(*pos),
+            egui::Event::PointerGone => pointer = None,
+            _ => {}
+        }
+    }
+    let over_pane = match (app.assistant.drop_rect, pointer) {
         (Some(rect), Some(pos)) => rect.contains(pos),
         // The pane isn't showing the conversation (a setup screen): the files open as usual.
         (None, _) => false,
@@ -999,7 +1138,10 @@ fn settings_menu(app: &mut SlideApp, ui: &mut Ui) {
     }
     ui.label(egui::RichText::new(tl!("API use is billed to the Console organization.")).small());
     if a.saved_key.is_some() && ui.button(tl!("Forget the saved API key")).clicked() {
-        a.forget_key();
+        if let Err(e) = a.forget_key() {
+            a.transcript.push(Entry::Notice(e));
+            a.stick_to_bottom = true;
+        }
         ui.close();
     }
 }
@@ -1015,6 +1157,8 @@ struct Worker {
     history: Vec<Json>,
     window: Window,
     stop: Arc<AtomicBool>,
+    /// The browser sign-in gave no token, or the API refused it.
+    signed_out: bool,
 }
 
 /// The way back to the window from a thread: tool calls to run there, and what to show.
@@ -1201,12 +1345,12 @@ impl Worker {
     fn run(mut self) {
         let error = self.converse().err();
         let history = std::mem::take(&mut self.history);
-        self.emit(Event::Finished { history, error });
+        self.emit(Event::Finished { history, error, signed_out: self.signed_out });
     }
 
     fn converse(&mut self) -> Result<(), String> {
         let base = std::env::var("ANTHROPIC_BASE_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
-        let url = format!("{}/v1/messages", base.trim_end_matches('/'));
+        let url = endpoint(&base)?;
         for _ in 0..MAX_STEPS {
             if self.stop.load(Ordering::SeqCst) {
                 return Err("Stopped.".into());
@@ -1228,8 +1372,11 @@ impl Worker {
                 body["fallbacks"] = json!("default");
             }
             let beta = fallbacks.then_some("server-side-fallback-2026-07-01");
-            let auth = self.credential.header()?;
+            let profile = matches!(self.credential, Credential::Profile(_));
+            let auth = self.credential.header().inspect_err(|_| self.signed_out = profile)?;
             let (status, text) = post(&url, auth, beta, body.to_string())?;
+            // A sign-in the API refuses has run out or been revoked: the pane offers to sign in again.
+            self.signed_out = profile && status == 401;
             let msg: Json = serde_json::from_str(&text).map_err(|_| format!("The Claude API answered with HTTP {status}."))?;
             if status != 200 {
                 let detail = msg["error"]["message"].as_str().unwrap_or("");
@@ -1256,7 +1403,14 @@ impl Worker {
                 }
                 "pause_turn" => {}
                 "refusal" => return Err("The model declined this request.".into()),
-                "max_tokens" => return Err("The answer was cut off at the length limit.".into()),
+                "max_tokens" => {
+                    // A tool call cut off has no result to go with it, which the API refuses in the
+                    // next request: that answer is left out of the conversation.
+                    if content.iter().any(|b| b["type"] == "tool_use") {
+                        self.history.pop();
+                    }
+                    return Err("The answer was cut off at the length limit.".into());
+                }
                 _ => return Ok(()),
             }
         }
@@ -1302,6 +1456,21 @@ fn cap(mut s: String) -> String {
     s
 }
 
+/// The Messages API's address under `base` (`ANTHROPIC_BASE_URL`). The key or token goes only over
+/// HTTPS, or in plain HTTP to a proxy on this computer.
+fn endpoint(base: &str) -> Result<String, String> {
+    let base = base.trim().trim_end_matches('/');
+    let lower = base.to_ascii_lowercase();
+    let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+        .iter()
+        .any(|p| lower.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
+    if lower.starts_with("https://") || local {
+        Ok(format!("{base}/v1/messages"))
+    } else {
+        Err(tl!("ANTHROPIC_BASE_URL must start with https:// (plain http only to this computer); nothing was sent.").to_string())
+    }
+}
+
 /// One Messages API request: the HTTP status and the body.
 #[cfg(not(target_arch = "wasm32"))]
 fn post(url: &str, auth: (&str, String), beta: Option<&str>, body: String) -> Result<(u16, String), String> {
@@ -1334,21 +1503,38 @@ fn post(_url: &str, _auth: (&str, String), _beta: Option<&str>, _body: String) -
     Err("The AI Assistant is available in the desktop app.".into())
 }
 
-/// Writes `text` to a file only its owner can read.
+/// Writes `text` to a file only its owner can read. It is written to a new file beside it, which
+/// then replaces it: an older file's wider permissions don't carry over, and a failed write leaves
+/// the old file as it was.
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let temp = path.with_file_name(name);
+    // A leftover from an interrupted write would keep its own permissions: start afresh.
+    match std::fs::remove_file(&temp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o.open(path)?;
-    f.write_all(text.as_bytes())
+    let written = o.open(&temp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    let replaced = written.and_then(|()| std::fs::rename(&temp, path));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    replaced
 }
 
 #[cfg(test)]
@@ -1378,8 +1564,134 @@ mod tests {
         app.session = deckcraft_engine::Session::with_new();
         let (req_tx, req_rx) = std::sync::mpsc::channel();
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
-        app.assistant.job = Some(Job { requests: req_rx, events: ev_rx, stop: Arc::default() });
+        app.assistant.job = Some(Job { requests: req_rx, events: ev_rx, stop: Arc::default(), origin: None });
         (app, ctx, req_tx, ev_tx)
+    }
+
+    /// Sends a tool call as the worker thread does and runs the window's next pass: the reply.
+    fn call(app: &mut SlideApp, ctx: &egui::Context, requests: &Sender<ControlRequest>, tool: &str, input: Json) -> Json {
+        let (method, params, _) = request_for(tool, &input).expect("a known tool");
+        let (req, reply) = ControlRequest::new(method, params);
+        requests.send(req).expect("the job is listening");
+        poll(app, ctx);
+        reply.try_recv().expect("answered in the same pass")
+    }
+
+    fn insert_shape() -> Json {
+        json!({"command": "shape.insert", "params": {"preset": "rect", "rect": [80.0, 80.0, 100.0, 60.0], "text": "Hello"}})
+    }
+
+    /// Stop pressed after the thread asked for a change: the change is answered as not run.
+    #[test]
+    fn a_request_queued_before_stop_is_not_run() {
+        let (mut app, ctx, requests, _events) = app_with_job();
+        let before = shapes_on_current_slide(&app);
+        app.assistant.stop();
+        let reply = call(&mut app, &ctx, &requests, "run_command", insert_shape());
+        assert_eq!(reply["ok"], json!(false));
+        assert_eq!(shapes_on_current_slide(&app), before);
+    }
+
+    /// The person brings another presentation to the front while the assistant works: its next
+    /// change is refused instead of landing there; one the assistant opened itself is its own.
+    #[test]
+    fn a_turn_does_not_change_another_presentation() {
+        let (mut app, ctx, requests, _events) = app_with_job();
+        poll(&mut app, &ctx);
+        app.session.execute("file.new", &json!({})).expect("a second presentation");
+        let before = shapes_on_current_slide(&app);
+        let reply = call(&mut app, &ctx, &requests, "run_command", insert_shape());
+        assert_eq!(reply["ok"], json!(false), "{reply}");
+        assert_eq!(shapes_on_current_slide(&app), before);
+        // The assistant's own new presentation is where it goes on.
+        assert_eq!(call(&mut app, &ctx, &requests, "inspect_presentation", json!({}))["ok"], json!(false));
+        app.assistant.job.as_mut().expect("the turn runs").origin = Some(app.session.active_generation());
+        assert_eq!(call(&mut app, &ctx, &requests, "run_command", json!({"command": "file.new", "params": {}}))["ok"], json!(true));
+        assert_eq!(call(&mut app, &ctx, &requests, "run_command", insert_shape())["ok"], json!(true));
+    }
+
+    /// A browser sign-in the API refused: the pane offers the sign-in again, and keeps the chat.
+    #[test]
+    fn a_sign_in_that_ran_out_brings_back_the_sign_in_form() {
+        let (mut app, ctx, _requests, events) = app_with_job();
+        app.assistant.profile = Some(PathBuf::from("ant"));
+        app.assistant.checked = true;
+        app.assistant.transcript.push(Entry::User("hi".into()));
+        events.send(Event::Finished { history: Vec::new(), error: Some("refused".into()), signed_out: true }).expect("listening");
+        poll(&mut app, &ctx);
+        assert!(app.assistant.profile.is_none());
+        assert!(!app.assistant.checked, "the sign-in is looked for again");
+        assert!(matches!(app.assistant.transcript.first(), Some(Entry::User(_))));
+    }
+
+    /// A thread that ends without its last report doesn't leave the pane busy.
+    #[test]
+    fn a_thread_that_dies_ends_the_turn() {
+        let (mut app, ctx, requests, events) = app_with_job();
+        drop((requests, events));
+        poll(&mut app, &ctx);
+        assert!(!app.assistant.busy());
+        assert!(matches!(app.assistant.transcript.last(), Some(Entry::Notice(_))));
+    }
+
+    /// `assistant.ask` with a file that can't be attached sends nothing, attaches none of its
+    /// files, and leaves the files the person attached in the pane alone.
+    #[test]
+    fn a_failed_ask_keeps_no_files() {
+        let (mut app, ctx, _requests, _events) = app_with_job();
+        app.assistant.job = None;
+        app.assistant.saved_key = Some("test-key".into());
+        app.assistant.pending.push(attach::from_bytes("mine.txt", b"notes").expect("a text file"));
+        let dir = std::env::temp_dir().join(format!("deckcraft-assistant-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let good = dir.join("good.txt");
+        std::fs::write(&good, "outline").expect("written");
+        let missing = dir.join("missing.txt");
+        let files = json!([good.to_string_lossy(), missing.to_string_lossy()]);
+        let r = ask(&mut app, &ctx, &json!({"text": "Use these", "files": files}));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.is_err());
+        assert!(!app.assistant.busy());
+        assert_eq!(app.assistant.pending.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["mine.txt"]);
+        assert!(app.assistant.history.is_empty());
+    }
+
+    /// Replacing a saved key leaves a file only its owner can read, whatever the old one allowed.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_key_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("deckcraft-assistant-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let path = dir.join(KEY_FILE);
+        std::fs::write(&path, "old").expect("written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("permissions set");
+        write_private(&path, "new").expect("replaced");
+        let mode = std::fs::metadata(&path).expect("there").permissions().mode() & 0o777;
+        let text = std::fs::read_to_string(&path).expect("readable");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        assert_eq!(text, "new");
+    }
+
+    /// The key goes over HTTPS, or in plain HTTP only to this computer.
+    #[test]
+    fn requests_need_https_except_to_this_computer() {
+        assert!(endpoint("https://api.anthropic.com/").is_ok());
+        assert!(endpoint("http://localhost:8080").is_ok());
+        assert!(endpoint("http://127.0.0.1").is_ok());
+        assert!(endpoint("http://example.com").is_err());
+        assert!(endpoint("http://localhost.example.com").is_err());
+    }
+
+    /// Opening the assistant from Slide Sorter shows it: the pane needs Normal view.
+    #[test]
+    fn opening_the_assistant_from_the_sorter_shows_it() {
+        let (mut app, _ctx, _requests, _events) = app_with_job();
+        app.run("view.sorter", json!({})).expect("sorter");
+        app.run("view.pane", json!({"pane": PANE})).expect("the pane opens");
+        assert_eq!(app.ui.view, crate::ViewMode::Normal);
+        assert_eq!(app.ui.pane.as_deref(), Some(PANE));
     }
 
     fn shapes_on_current_slide(app: &SlideApp) -> usize {
@@ -1419,6 +1731,7 @@ mod tests {
         let documents = app.session.documents().len();
         for (method, params) in [
             ("engine.execute", json!({"command": "app.closePresentation", "params": {}})),
+            ("engine.execute", json!({"command": "file.close", "params": {}})),
             ("app.agents", json!({"readRoot": "/"})),
             ("ui.text", json!({"text": "x"})),
             ("app.save", json!({"path": "/tmp/x.deckcraft"})),
@@ -1438,7 +1751,7 @@ mod tests {
         let (mut app, ctx, _requests, events) = app_with_job();
         let history = vec![json!({"role": "user", "content": [{"type": "text", "text": "hi"}]})];
         events.send(Event::Text("Hello".into())).expect("listening");
-        events.send(Event::Finished { history: history.clone(), error: None }).expect("listening");
+        events.send(Event::Finished { history: history.clone(), error: None, signed_out: false }).expect("listening");
         poll(&mut app, &ctx);
         assert!(!app.assistant.busy());
         assert_eq!(app.assistant.history, history);

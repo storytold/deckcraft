@@ -19,7 +19,8 @@ pub struct Look {
 /// Draws `text` as Markdown.
 pub fn show(ui: &mut Ui, text: &str, look: &Look) {
     let mut para: Vec<&str> = Vec::new();
-    let mut code: Option<Vec<&str>> = None;
+    // A code block open: its fence's length in backticks, and its lines.
+    let mut code: Option<(usize, Vec<&str>)> = None;
     let mut table: Vec<&str> = Vec::new();
     let mut tables = 0;
     for line in text.lines() {
@@ -36,8 +37,8 @@ pub fn show(ui: &mut Ui, text: &str, look: &Look) {
                 table.clear();
             }
         }
-        if let Some(block) = code.as_mut() {
-            if trimmed.starts_with("```") {
+        if let Some((fence, block)) = code.as_mut() {
+            if closes(trimmed, *fence) {
                 code_block(ui, &block.join("\n"), look);
                 code = None;
             } else {
@@ -47,7 +48,7 @@ pub fn show(ui: &mut Ui, text: &str, look: &Look) {
         }
         if trimmed.starts_with("```") {
             paragraph(ui, &mut para, look);
-            code = Some(Vec::new());
+            code = Some((backticks(trimmed), Vec::new()));
         } else if trimmed.is_empty() {
             paragraph(ui, &mut para, look);
         } else if let Some((level, title)) = heading(trimmed) {
@@ -83,7 +84,7 @@ pub fn show(ui: &mut Ui, text: &str, look: &Look) {
             para.push(line.trim_end());
         }
     }
-    if let Some(block) = code {
+    if let Some((_, block)) = code {
         code_block(ui, &block.join("\n"), look);
     }
     if !table.is_empty() {
@@ -92,10 +93,26 @@ pub fn show(ui: &mut Ui, text: &str, look: &Look) {
     paragraph(ui, &mut para, look);
 }
 
+/// The backticks a line starts with.
+fn backticks(line: &str) -> usize {
+    line.chars().take_while(|c| *c == '`').count()
+}
+
+/// Whether `line` closes a code block opened with `fence` backticks: at least as many, and nothing
+/// after them. A shorter fence inside is part of the code.
+fn closes(line: &str, fence: usize) -> bool {
+    let n = backticks(line);
+    n >= fence && line[n..].trim().is_empty()
+}
+
 /// A table too wide for the pane, one row per card: the first cell in bold, then each other cell
-/// under its column's name.
+/// under its column's name. A table of only a header is one card of its headings.
 fn cards(ui: &mut Ui, rows: &[Vec<&str>], has_header: bool, look: &Look) {
-    let (header, body) = if has_header { (rows.first().cloned().unwrap_or_default(), rows.get(1..).unwrap_or_default()) } else { (Vec::new(), rows) };
+    let (header, body) = if has_header && rows.len() > 1 {
+        (rows.first().cloned().unwrap_or_default(), rows.get(1..).unwrap_or_default())
+    } else {
+        (Vec::new(), rows)
+    };
     let bold = FontId::new(look.body.size, look.bold.family.clone());
     for row in body {
         egui::Frame::NONE.fill(look.code_bg).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
@@ -117,22 +134,35 @@ fn cards(ui: &mut Ui, rows: &[Vec<&str>], has_header: bool, look: &Look) {
     }
 }
 
-/// The cells of a table row: `| a | b |` → `["a", "b"]`; `None` for the `|---|:--:|` rule under the
-/// header.
-fn table_row(line: &str) -> Option<Vec<&str>> {
-    let inner = line.trim().trim_start_matches('|');
+/// The cells of a table row: `| a | b |` → `["a", "b"]`; `|| b |` keeps its empty first cell.
+fn table_row(line: &str) -> Vec<&str> {
+    let inner = line.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
-    let rule = cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')));
-    (!rule).then_some(cells)
+    inner.split('|').map(str::trim).collect()
+}
+
+/// Whether `cells` are the `|---|:--:|` rule under a table's header.
+fn is_rule(cells: &[&str]) -> bool {
+    cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')))
+}
+
+/// A table's rows, and whether its first row is a header: only the rule right under the header is
+/// left out, so a body row of dashes stays.
+fn table_rows<'a>(lines: &[&'a str]) -> (bool, Vec<Vec<&'a str>>) {
+    let mut rows: Vec<Vec<&str>> = lines.iter().map(|l| table_row(l)).collect();
+    let has_header = rows.get(1).is_some_and(|r| is_rule(r));
+    if has_header {
+        rows.remove(1);
+    }
+    (has_header, rows)
 }
 
 /// A Markdown table: the header in bold, rows striped. Columns get their natural width when the
 /// table fits; otherwise each keeps at least its longest word, so text wraps between words and a
 /// number is never split; a table that can't fit even so is shown as one card per row.
 fn grid(ui: &mut Ui, lines: &[&str], look: &Look, n: usize) {
-    let has_header = lines.get(1).is_some_and(|l| table_row(l).is_none());
-    let rows: Vec<Vec<&str>> = lines.iter().filter_map(|l| table_row(l)).collect();
+    let (has_header, rows) = table_rows(lines);
     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let bold = FontId::new(look.body.size, look.bold.family.clone());
     let font_of = |r: usize| if r == 0 && has_header { &bold } else { &look.body };
@@ -158,7 +188,9 @@ fn grid(ui: &mut Ui, lines: &[&str], look: &Look, n: usize) {
         }
     }
     let gap = 12.0;
-    let room = ui.available_width() - gap * (columns - 1) as f32;
+    // Each column is drawn up to 2 points wider than its width (rounded up, plus one): kept out of
+    // the room, so the columns and gaps fit in the pane.
+    let room = ui.available_width() - gap * (columns - 1) as f32 - 2.0 * columns as f32;
     let total: f32 = natural.iter().sum();
     let floor: f32 = least.iter().sum();
     let widths: Vec<f32> = if total <= room || floor >= room {
@@ -249,29 +281,40 @@ fn inline_into(job: &mut LayoutJob, src: &str, look: &Look, font: &FontId, color
     let code = TextFormat { font_id: FontId::new(font.size * 0.92, look.mono.family.clone()), color, background: look.code_bg, ..Default::default() };
     let link = TextFormat { font_id: font.clone(), color: look.link, ..Default::default() };
     let mut rest = src;
+    // A mark with no closing one after it has none after a later mark either: the rest of the
+    // text isn't searched again for each (a paragraph of `[` would take quadratic time).
+    let (mut no_bold, mut no_code, mut no_link) = (false, false, false);
     while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("**")
-            && let Some(end) = r.find("**")
-            && end > 0
-        {
-            job.append(&r[..end], 0.0, bold.clone());
-            rest = &r[end + 2..];
-            continue;
+        if !no_bold && let Some(r) = rest.strip_prefix("**") {
+            match r.find("**") {
+                Some(end) if end > 0 => {
+                    job.append(&r[..end], 0.0, bold.clone());
+                    rest = &r[end + 2..];
+                    continue;
+                }
+                Some(_) => {}
+                None => no_bold = true,
+            }
         }
-        if let Some(r) = rest.strip_prefix('`')
-            && let Some(end) = r.find('`')
-        {
-            job.append(&r[..end], 0.0, code.clone());
-            rest = &r[end + 1..];
-            continue;
+        if !no_code && let Some(r) = rest.strip_prefix('`') {
+            match r.find('`') {
+                Some(end) => {
+                    job.append(&r[..end], 0.0, code.clone());
+                    rest = &r[end + 1..];
+                    continue;
+                }
+                None => no_code = true,
+            }
         }
-        if let Some(r) = rest.strip_prefix('[')
-            && let Some(close) = r.find("](")
-            && let Some(end) = r[close + 2..].find(')')
-        {
-            job.append(&r[..close], 0.0, link.clone());
-            rest = &r[close + 2 + end + 1..];
-            continue;
+        if !no_link && let Some(r) = rest.strip_prefix('[') {
+            match r.find("](").and_then(|close| r[close + 2..].find(')').map(|end| (close, end))) {
+                Some((close, end)) => {
+                    job.append(&r[..close], 0.0, link.clone());
+                    rest = &r[close + 2 + end + 1..];
+                    continue;
+                }
+                None => no_link = true,
+            }
         }
         let next = rest.char_indices().skip(1).find(|(_, c)| matches!(c, '*' | '`' | '[')).map_or(rest.len(), |(i, _)| i);
         job.append(&rest[..next], 0.0, plain.clone());
@@ -305,9 +348,35 @@ mod tests {
 
     #[test]
     fn table_rows_are_split_and_the_rule_is_skipped() {
-        assert_eq!(table_row("| North | 217.420 | **NO** |"), Some(vec!["North", "217.420", "**NO**"]));
-        assert_eq!(table_row("|---|:---:|--|"), None);
-        assert_eq!(table_row("a | b"), Some(vec!["a", "b"]));
+        assert_eq!(table_row("| North | 217.420 | **NO** |"), vec!["North", "217.420", "**NO**"]);
+        assert!(is_rule(&table_row("|---|:---:|--|")));
+        assert_eq!(table_row("a | b"), vec!["a", "b"]);
+    }
+
+    /// An empty first cell keeps its column, and a body row of dashes is not taken for the rule.
+    #[test]
+    fn empty_cells_and_dash_rows_keep_their_place() {
+        assert_eq!(table_row("|| 42 |"), vec!["", "42"]);
+        let (header, rows) = table_rows(&["| Status | Count |", "|---|---|", "| - | - |", "|| 7 |"]);
+        assert!(header);
+        assert_eq!(rows, vec![vec!["Status", "Count"], vec!["-", "-"], vec!["", "7"]]);
+    }
+
+    /// A code block opened with four backticks holds a three-backtick line.
+    #[test]
+    fn a_longer_fence_holds_a_shorter_one() {
+        assert!(!closes("```", 4));
+        assert!(closes("````", 4));
+        assert!(closes("```", 3));
+        assert!(!closes("```rust", 3));
+    }
+
+    /// Unclosed marks are kept as text, in time that grows with the text, not its square.
+    #[test]
+    fn unclosed_marks_stay_text() {
+        let src = "[".repeat(20_000) + &"`".repeat(3) + "**";
+        let job = inline(&src, &look(), &FontId::proportional(14.0), Color32::BLACK);
+        assert_eq!(job.text.len(), src.len() - 2);
     }
 
     #[test]
