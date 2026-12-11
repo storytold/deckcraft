@@ -363,6 +363,40 @@ fn media_controls_hide_when_pointer_is_idle() {
     assert!(at < 5.0, "the click did not seek along the timeline, position {at}");
 }
 
+/// A click on the slide gives the show's canvas keyboard focus, where Space is the canvas's
+/// momentary Hand. Space still advances afterwards, whether the click was on a clip or elsewhere.
+#[test]
+fn space_advances_after_a_click_on_the_slide() {
+    let (mut harness, id, _) = show_with_clip();
+    for _ in 0..3 {
+        harness.state_mut().session.execute("slide.new", &json!({})).unwrap();
+    }
+    harness.run_steps(2);
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let view = harness.state().show.as_ref().unwrap().view;
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let clip = slide_media_bars(view, &doc, 0, height, &[])[0].2;
+    let slide = |harness: &egui_kittest::Harness<'static, SlideApp>| harness.state().show.as_ref().unwrap().state.slide;
+
+    // A click on the clip plays it and leaves the slide where it is.
+    click_at(&mut harness, clip.center());
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "the click reached the clip");
+    assert!(harness.ctx.memory(|m| m.focused()).is_some(), "premise: the click focused the show's canvas");
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(slide(&harness), 1, "Space after a click on a clip goes to the next slide");
+
+    // A click on the slide itself advances, and Space goes on advancing.
+    let corner = pos2(view.rect.min.x + 20.0, view.rect.min.y + 20.0);
+    click_at(&mut harness, corner);
+    harness.run_steps(2);
+    assert_eq!(slide(&harness), 2);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(slide(&harness), 3, "Space after a click on the slide goes to the next slide");
+}
+
 /// Two 1×1 frames (black, then white), 100 ms each.
 fn two_frame_gif() -> Vec<u8> {
     let mut b = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
