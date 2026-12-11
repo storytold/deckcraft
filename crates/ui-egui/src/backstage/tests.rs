@@ -187,6 +187,29 @@ fn open_lists_recent_files_and_opens_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #2661: choosing the already-active presentation from Recent on the rendered Home page
+/// brings it forward: the File view closes (it is not restored by the page's close handling)
+/// even though neither the document count nor the active document changed.
+#[test]
+fn recent_row_for_the_active_presentation_closes_the_file_view() {
+    let dir = temp_dir("recent-active");
+    let path = dir.join("Quarterly review.pptx").to_string_lossy().to_string();
+    let mut session = Session::with_new();
+    session.execute("file.saveAs", &json!({"path": path})).unwrap();
+    let files = Arc::new(ScriptedFiles::new().with_file(&path, std::fs::read(&path).unwrap()));
+    let mut h = harness(session, files);
+    h.state_mut().ui.recent = vec![path.clone()];
+    h.state_mut().run("app.backstage", json!({"page": "home"})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().backstage_open());
+    page_choice(&h, "Quarterly review.pptx").click();
+    h.run_steps(3);
+    assert!(!h.state().backstage_open(), "the active presentation comes forward out of the File view");
+    assert_eq!(h.state().session.documents().len(), 1, "no second copy");
+    assert!(h.state().fresh_status().is_some_and(|m| m.ends_with("is already open")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recent row's remove button and the automation command drop only that file, and the command refuses a path that
 /// is not in the list instead of reporting success.
 #[test]
@@ -297,6 +320,67 @@ fn save_as_to_an_unwritable_extension_is_refused() {
     let doc = h.state().session.active().unwrap();
     assert!(doc.is_dirty());
     assert_eq!(doc.path, before);
+}
+
+#[test]
+fn presentation_save_as_refuses_export_suffixes_but_can_export_a_copy() {
+    let answers = ["existing.pdf", "existing.txt", "copy.pdf", "saved.potx"].map(|path| Picked::Saved { path: path.into(), file_type: None });
+    let original_pdf = b"old PDF".to_vec();
+    let original_txt = b"old outline".to_vec();
+    let files =
+        Arc::new(ScriptedFiles::answering(answers).with_file("existing.pdf", original_pdf.clone()).with_file("existing.txt", original_txt.clone()));
+    let mut session = Session::with_new();
+    session.doc_mut().unwrap().path = Some("original.deckcraft".into());
+    let mut h = harness(session, files.clone());
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    for (name, original) in [("existing.pdf", original_pdf), ("existing.txt", original_txt)] {
+        h.state_mut().save_as_dialog("deckcraft");
+        assert_eq!(files.file(Path::new(name)), Some(original));
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.path.as_deref(), Some("original.deckcraft"));
+        assert!(doc.is_dirty());
+    }
+    assert!(files.written().is_empty());
+
+    assert!(h.state_mut().export_as("pdf", json!({"dpi": 36})));
+    assert!(files.file(Path::new("copy.pdf")).unwrap().starts_with(b"%PDF"));
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("original.deckcraft"));
+    assert!(doc.is_dirty());
+
+    h.state_mut().save_as_dialog("pptx");
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("saved.potx"));
+    assert!(!doc.is_dirty());
+    let bytes = files.file(Path::new("saved.potx")).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.openBytes", &json!({"name": "saved.potx", "data": deckcraft_engine::cmd::base64_encode(&bytes)})).unwrap();
+    assert_eq!(reopened.doc().unwrap().doc.slides.len(), doc.doc.slides.len());
+}
+
+#[test]
+fn saving_on_close_to_an_outline_keeps_the_dirty_presentation_open() {
+    let old_outline = b"old outline".to_vec();
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Saved { path: "discarded.txt".into(), file_type: None }]).with_file("previous.txt", old_outline.clone()),
+    );
+    let mut session = Session::with_new();
+    session.doc_mut().unwrap().path = Some("previous.txt".into());
+    let mut h = harness(session, files.clone());
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.run_steps(3);
+    assert!(close_prompt_open(&h));
+    h.get_by_role(Role::AlertDialog).get_by_role_and_label(Role::Button, "Save").click();
+    h.run_steps(4);
+    assert!(close_prompt_open(&h));
+    assert_eq!(files.file(Path::new("previous.txt")), Some(old_outline));
+    assert!(files.file(Path::new("discarded.txt")).is_none());
+    assert!(files.written().is_empty());
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some("previous.txt"));
+    assert!(doc.is_dirty());
 }
 
 #[test]
@@ -472,6 +556,23 @@ fn info_shows_and_edits_the_properties() {
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.props.author, "Ada");
     assert!(h.state().backstage_open());
+}
+
+/// File › Info shows the file's location as it is, even when it matches a catalog entry; the
+/// interface text around it is still translated (#2236 review).
+#[test]
+fn info_shows_a_path_literally_and_translates_the_text_around_it() {
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tNotes\tNotizen\n\tNot saved yet\tNoch nicht gespeichert\n");
+    let mut h = new_app();
+    h.state_mut().session.active_mut().unwrap().path = Some("Notes".into());
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Notizen").next().is_none(), "the path went through the catalog");
+    assert!(h.query_all_by_label("Notes").next().is_some(), "the path is shown as it is");
+    h.state_mut().session.active_mut().unwrap().path = None;
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Noch nicht gespeichert").next().is_some(), "interface text is still looked up");
 }
 
 #[test]

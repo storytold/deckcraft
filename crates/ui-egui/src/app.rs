@@ -16,7 +16,7 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod files;
@@ -194,6 +194,7 @@ impl SlideApp {
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             status: None,
+            standing_status: None,
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -274,6 +275,17 @@ impl SlideApp {
     /// the queue stays empty because [`Self::capture_local_edits`] is off.
     pub fn take_local_edits(&mut self) -> Vec<crate::local_edit::LocalEdit> {
         std::mem::take(&mut self.local_edits)
+    }
+
+    /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
+    pub fn set_standing_status(&mut self, msg: impl Into<String>) {
+        self.standing_status = Some(msg.into());
+    }
+
+    /// What the status bar and the start screen show: the fresh status message, or else the
+    /// standing notice.
+    pub fn shown_status(&mut self) -> Option<String> {
+        self.fresh_status().map(str::to_owned).or_else(|| self.standing_status.clone())
     }
 
     /// Enables the desktop's automatic release check.
