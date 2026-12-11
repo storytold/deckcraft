@@ -305,6 +305,9 @@ impl SlideApp {
                 }
                 return Ok(self.language_state());
             }
+            "app.downloadTranslationTemplate" => return self.download_translation_template(p),
+            "app.importTranslation" => return self.import_translation(p),
+            "app.removeLanguage" => return self.remove_language(p),
             "app.openDialog" => self.pick_and_open(),
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;

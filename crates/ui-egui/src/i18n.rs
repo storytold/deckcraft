@@ -16,6 +16,11 @@
 //! the web) when there is a catalog for it, and English otherwise. Preferences › Interface language and the
 //! `app.language` command pick one by hand.
 //!
+//! Languages that DeckCraft doesn't ship can be installed from a translation file (Preferences ›
+//! Interface language › Download translation template / Import translation): [`user`] writes the
+//! template, checks a filled-in file and installs it as one more language that looks up like the
+//! built-in ones. Format and limits: `docs/translation-format.md`.
+//!
 //! # Adding or changing a translation
 //! In craft-i18n: add rows to `locales/<locale>/deckcraft.tsv` (its `docs/integration.md`); they
 //! show here once `craft-i18n.rev` moves to a commit that has them. A feature PR here adds the
@@ -41,6 +46,8 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use craft_i18n::I18n;
 
 pub use craft_i18n::{fmt, fmt_plain};
+
+pub mod user;
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
@@ -110,9 +117,12 @@ impl Lang {
         self.i18n().name(self.lang)
     }
 
-    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
+    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded,
+    /// or one the person installed from a translation file ([`user`]).
     pub fn from_code(code: &str) -> Option<Lang> {
-        let code = LANGUAGES.iter().find(|l| l.eq_ignore_ascii_case(code.trim()))?;
+        let Some(code) = LANGUAGES.iter().find(|l| l.eq_ignore_ascii_case(code.trim())) else {
+            return user::lang(code);
+        };
         #[cfg(test)]
         if let Some(l) = FIXTURE.get().filter(|l| l.code() == *code) {
             return Some(l);
@@ -127,9 +137,9 @@ impl Lang {
     }
 
     /// Every language the interface can be shown in: [`LANGUAGES`] in order, those with embedded
-    /// catalogs (English only in a build without craft-i18n).
+    /// catalogs (English only in a build without craft-i18n), then the installed ones.
     pub fn all() -> impl Iterator<Item = Lang> {
-        LANGUAGES.iter().filter_map(|l| Lang::from_code(l))
+        LANGUAGES.iter().filter_map(|l| Lang::from_code(l)).chain(user::all())
     }
 }
 
@@ -145,7 +155,7 @@ pub fn normalize_pref(pref: &str) -> Option<&'static str> {
 /// The offered language for a locale tag such as `de_DE.UTF-8` or `de-AT`; `None` when there is
 /// no catalog for it. `C`/`POSIX` mean English.
 pub fn lang_from_tag(tag: &str) -> Option<Lang> {
-    I18N.match_tag(tag).and_then(|lang| Lang::from_code(I18N.code(lang)))
+    I18N.match_tag(tag).and_then(|lang| Lang::from_code(I18N.code(lang))).or_else(|| user::match_tag(tag))
 }
 
 /// The first of the system's preferred languages DeckCraft has, in the user's order: someone
@@ -214,6 +224,39 @@ pub fn tc<'a>(context: &str, s: &'a str) -> &'a str {
 pub fn tn(n: u64, one: &str, other: &str) -> String {
     let lang = current();
     lang.i18n().trn(lang.lang, n, one, other)
+}
+
+/// A UI message kept as its English template and values: the English text is what the control
+/// channel and scripts read, and [`Message::shown`] fills the template in the interface language
+/// when the message is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    /// A template with `{placeholders}` and their values.
+    Fmt(&'static str, Vec<(&'static str, String)>),
+    /// A count in its plural form: the English `one` and `other` forms, with `{n}`.
+    Count(u64, &'static str, &'static str),
+}
+
+impl Message {
+    /// The message in English, without isolate marks.
+    pub fn english(&self) -> String {
+        match self {
+            Message::Fmt(template, args) => fmt_plain(template, &pairs(args)),
+            Message::Count(n, one, other) => fmt_plain(if *n == 1 { one } else { other }, &[("n", &n.to_string())]),
+        }
+    }
+
+    /// The message in the current language.
+    pub fn shown(&self) -> String {
+        match self {
+            Message::Fmt(template, args) => fmt(t(template), &pairs(args)),
+            Message::Count(n, one, other) => tn(*n, one, other),
+        }
+    }
+}
+
+fn pairs<'a>(args: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    args.iter().map(|(k, v)| (*k, v.as_str())).collect()
 }
 
 /// A ribbon caption whose line break was saved as a space (a Quick Access Toolbar label such as

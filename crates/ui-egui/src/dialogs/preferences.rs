@@ -260,7 +260,43 @@ struct PreferencesOk {
     agents: Option<craft::automation::agents::AgentSettings>,
 }
 
+/// What Preferences › Interface language shows about translations, refreshed by [`pump`]: the
+/// installed language in use and how much of it is translated, and what the last export, import
+/// or removal did.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TranslationView {
+    /// The interface language when it was installed from a file (and so can be removed).
+    removable: Option<String>,
+    /// `{translated} of {total}` line for that language.
+    coverage: Option<String>,
+    /// The last try's headline and details, in the interface language.
+    report: Option<(String, Vec<String>)>,
+}
+
+impl TranslationView {
+    fn of(app: &SlideApp) -> Self {
+        use crate::i18n::{Lang, Message, user};
+        let current = Lang::from_pref(&app.ui.language).code();
+        let installed = user::is_installed(current);
+        let coverage = user::coverage(current).filter(|_| installed).map(|(translated, total)| {
+            Message::Fmt(
+                "{translated} of {total} strings are translated; the rest show in English.",
+                vec![("translated", translated.to_string()), ("total", total.to_string())],
+            )
+            .shown()
+        });
+        Self {
+            removable: installed.then(|| current.to_string()),
+            coverage,
+            report: app.translation_report.as_ref().map(|r| (r.headline.shown(), r.details.iter().map(Message::shown).collect())),
+        }
+    }
+}
+
 struct PreferencesDialog {
+    /// Translation commands the buttons asked for, run by [`pump`].
+    translation_commands: Vec<(&'static str, Value)>,
+    translation: TranslationView,
     state: PreferencesState,
     draft: PrefDraft,
     saved: PrefDraft,
@@ -287,6 +323,7 @@ impl PreferencesModel for PreferencesDialog {
                 RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
                 RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
                 RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
+                RowSpec::new("translation", tl!("Translations"), RowKind::CustomRows).keywords("translation template import language"),
                 RowSpec::new(
                     "units",
                     tl!("Measurement units"),
@@ -362,6 +399,31 @@ impl PreferencesModel for PreferencesDialog {
                     }
                 });
                 before != self.draft.autocorrect
+            }
+            "translation" => {
+                Row::new().show(ui, |ui, _| {
+                    if Button::new(tl!("Download translation template")).show(ui).clicks > 0 {
+                        self.translation_commands.push(("app.downloadTranslationTemplate", json!({})));
+                    }
+                    if Button::new(tl!("Import translation")).show(ui).clicks > 0 {
+                        self.translation_commands.push(("app.importTranslation", json!({})));
+                    }
+                    if let Some(code) = &self.translation.removable
+                        && Button::new(tl!("Remove this language")).show(ui).clicks > 0
+                    {
+                        self.translation_commands.push(("app.removeLanguage", json!({ "code": code })));
+                    }
+                });
+                if let Some(line) = &self.translation.coverage {
+                    craft::ui::display::Text::new(line.clone()).shade(craft::ui::display::Shade::Muted).show(ui);
+                }
+                if let Some((headline, details)) = &self.translation.report {
+                    craft::ui::display::Text::new(headline.clone()).show(ui);
+                    for detail in details {
+                        craft::ui::display::Text::new(detail.clone()).shade(craft::ui::display::Shade::Muted).show(ui);
+                    }
+                }
+                false
             }
             _ => false,
         }
@@ -533,6 +595,8 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
             draft,
             autocorrect: None,
             actions: Vec::new(),
+            translation_commands: Vec::new(),
+            translation: TranslationView::of(app),
             #[cfg(not(target_arch = "wasm32"))]
             agents: crate::agents::page_state(app).map(|(settings, status, mcp_flag)| AgentsPart::new(settings, status, mcp_flag)),
         });
@@ -563,6 +627,18 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
             }
             Err(error) => app.set_status(error),
         }
+    }
+    let commands = host.get_mut::<PreferencesDialog>().map(|dialog| std::mem::take(&mut dialog.translation_commands)).unwrap_or_default();
+    for (command, params) in commands {
+        if let Err(error) = app.run(command, params) {
+            app.set_status(error);
+        }
+    }
+    let view = TranslationView::of(app);
+    if let Some(dialog) = host.get_mut::<PreferencesDialog>()
+        && dialog.translation != view
+    {
+        dialog.translation = view;
     }
     let applied = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.applied.take());
     if let Some(draft) = applied {

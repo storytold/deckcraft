@@ -259,6 +259,8 @@ pub struct SlideApp {
     pub sorter: sorter::State,
     recent_checked: HashMap<String, bool>,
     pending_files: Vec<PendingFile>,
+    /// What the last translation template export, import or removal did, for Preferences.
+    translation_report: Option<app::translation::TranslationReport>,
     host_start: Option<u64>,
     store: craft::settings::SettingsStore<settings::DeckSettings>,
     intake: Option<craft::platform::open::FileIntake>,

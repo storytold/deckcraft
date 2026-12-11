@@ -10,6 +10,8 @@ pub(crate) enum FilePurpose {
     Video,
     /// Change Picture: the picture replaces the selected one (`picture.change`).
     ChangePicture,
+    /// A translation file for Preferences › Import translation.
+    Translation,
     /// A drop, or any other purpose: decide from the name and bytes.
     Infer,
 }
