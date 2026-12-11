@@ -204,7 +204,7 @@ pub(crate) mod equation {
 
 /// The diagram insertion form.
 pub(crate) mod smartart {
-    use super::*;
+    use super::{Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
     /// Opens a layout gallery alongside the item editor. Picking a tile changes only the form.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
