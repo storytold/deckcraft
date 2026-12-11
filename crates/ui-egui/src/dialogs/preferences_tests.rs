@@ -41,6 +41,23 @@ fn set(h: &mut Harness<'_, SlideApp>, field: &str, value: Value) {
     h.run_steps(1);
 }
 
+/// #1655: Options › "Automatically preview transitions when selecting them" goes back to what it
+/// was when the dialog is cancelled, like the other Options settings.
+#[test]
+fn options_cancel_undoes_auto_preview_transitions() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let was = h.state().ui.auto_preview_transitions;
+    open_options(&mut h);
+
+    h.query_by_label("Automatically preview transitions when selecting them").expect("checkbox exists").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.auto_preview_transitions, !was);
+
+    h.query_by_label("Cancel").expect("the Cancel button is there").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.auto_preview_transitions, was);
+}
+
 /// Omitting any editing setting from the live writer or the opening snapshot loses either its preview or its rollback.
 #[test]
 fn options_cancel_undoes_every_editing_setting() {

@@ -530,7 +530,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             }
             app.set_status("Slide timings recorded.");
         }
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        if !show.preview_only {
+            let last = show.state.slide;
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

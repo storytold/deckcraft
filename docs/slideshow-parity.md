@@ -1,6 +1,6 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-30 · **Change:** minor (hidden audio and grouped media share show visibility and hit testing; paused videos remain targetable, #1659, #1668; previous: minor, a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-07 · **Change:** minor (integrated transition previews and their completion-repaint regression with shared-canvas rendering, hidden audio and grouped video visibility, #1655, #1659, #1668) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
@@ -38,6 +38,13 @@ ready** (estimated), **10–16 h** to parity.
 | Custom shows | yes | yes: Show plays that list in order and does not change Set Up; Set Up Slide Show can keep one for Play from Start | Hidden slides in the list are skipped; deleting a slide removes its ID from every custom show |
 | Set Up Show: loop until Esc, kiosk (browsed at a kiosk), show without animation/narration, pen colour, slides range | yes | yes, most options | Keep mouse cursor visible (DeckCraft's own, #1445) stops the show hiding a still pointer after 2.5 s, for decks with clickable choices; it is a user preference (`ui.json`, `showKeepCursor`), since PPTX has no place for it |
 | Use rehearsed timings | yes | yes | |
+
+Transition previews close when the transition finishes, even if the slide has pending On Click
+animations or a longer automatic animation. They neither advance to another slide nor change the
+editor's slide selection; normal shows retain their animation click sequence.
+Reading mode requests a new frame when drawing clears the completed transition, so the next
+clock check closes the preview without waiting for mouse movement or other input. Transition-only
+previews have no extra idle deadline; autoplay animation previews retain their separate timing.
 
 ## Presenter view
 
@@ -81,8 +88,11 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-07 | minor | Integrated automatic transition previews with the shared-canvas show renderer; retained autonomous completion repaint, transition-only media isolation, selection preservation and main's hidden/grouped-media regressions (#1655, #1659, #1668) |
 | 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
 | 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
+| 2026-11-30 | trivial | Preserved the existing repaint on transition completion and added a reading-mode frame/output regression for autonomous exit; no behavior change |
+| 2026-11-09 | minor | Transition previews close after the transition without waiting for pending or playing slide animations; automatic previews preserve multi-slide selection (#1655) |
 | 2026-11-02 | minor | On Linux and the BSDs, Presenter View stays off when winit lists exactly one display; if it lists none, the setting is kept (#1156) |
 | 2026-10-27 | minor | Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows keep a still pointer, so clickable choices stay targetable; Reading View unchanged (#1445) |
 | 2026-10-22 | minor | See All Slides from presenter view opens in presenter view, not on the audience screen (#1130) |
