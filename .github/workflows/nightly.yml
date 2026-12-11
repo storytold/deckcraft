@@ -36,3 +36,4 @@ jobs:
       platforms: '["windows-x86_64","linux-x86_64","macos-aarch64"]'
       freebsd-packages: true
       linux-package-formats: '["deb","rpm","appimage","flatpak","oci","arch"]'
+      web-packages: true
