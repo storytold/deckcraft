@@ -1092,6 +1092,37 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
     check(&s.active().unwrap().doc.slides[0].notes);
 }
 
+/// With Fit on, the status bar's zoom follows the fitted slide when the window is resized.
+#[test]
+fn fit_zoom_readout_follows_a_resized_window() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run();
+    let read = |h: &mut egui_kittest::Harness<'static, SlideApp>| {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom level");
+        let value = node.value();
+        (value, h.state().canvas_scale(), h.state().ui.zoom)
+    };
+    let before = read(&mut h);
+    h.set_size(egui::vec2(1000.0, 700.0));
+    h.run();
+    let after = read(&mut h);
+    assert!(before.2.is_none() && after.2.is_none(), "Fit stays on");
+    assert_ne!(before.1, after.1, "the fitted zoom follows the window");
+    // The readout writes the zoom in the host's number format (the system region's decimal mark and digits) with
+    // the fewest of up to two decimals, so the expected text is written the same way.
+    let format = h.state().host.i18n().map_or_else(
+        || std::sync::Arc::new(craft::i18n::Format::new(&craft::i18n::Region::system(), craft::i18n::Digits::Locale)),
+        craft::i18n::I18n::format,
+    );
+    let percent = |zoom: f32| {
+        let n = (f64::from(zoom) * 10_000.0).round() / 100.0;
+        let shows = |d: i32| ((n * 10f64.powi(d)).round() / 10f64.powi(d) * 100.0).round() == (n * 100.0).round();
+        let decimals = (0..2).find(|d| shows(*d)).unwrap_or(2);
+        Some(format!("{}%", format.number_ungrouped(n, decimals as usize)))
+    };
+    assert_eq!((before.0, after.0), (percent(before.1), percent(after.1)), "the readout follows the fitted zoom");
+}
+
 fn step_app(services: Services) -> egui_kittest::Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness(Session::with_new(), services);
     h.run_steps(2);

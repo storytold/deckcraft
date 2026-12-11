@@ -51,6 +51,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let scheme = env.get::<ZoomScheme>();
     let ppp = ui.ctx().pixels_per_point();
     let mut view = app.canvas_view;
+    // The status bar showed this zoom earlier in the pass; a zoom changed below (Fit on a resized window, a zoom
+    // command) needs one more pass for the readout to catch up, which nothing else asks for.
+    let shown_zoom = view.zoom;
     let mut jumped = false;
     if let Some(zoom) = app.ui.zoom {
         let device = f64::from(zoom) * scheme.hundred;
@@ -140,6 +143,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     }
     if shown.output.zoomed {
         app.ui.zoom = Some((zoom::device(&app.canvas_view, ppp) / scheme.hundred) as f32);
+    }
+    if app.canvas_view.zoom != shown_zoom {
+        ui.ctx().request_repaint();
     }
 }
 
