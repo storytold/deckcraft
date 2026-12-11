@@ -46,9 +46,8 @@ pub(super) fn ranges(paragraph: &Paragraph, lang: &str) -> Vec<(usize, usize)> {
         return vec![];
     }
     let text = paragraph.text();
-    // English regional variants use the same grammar rules. Keep DeckCraft's existing repeated
-    // word spelling mark when the grammar checker reports exactly the same occurrence.
-    let repeated: HashSet<_> = deckcraft_engine::spell::repeated(paragraph, lang).into_iter().map(|w| (w.start, w.end)).collect();
+    // Craft's grammar issue covers both words, while DeckCraft's spelling mark covers the second.
+    let repeated = repeated_pair_ranges(paragraph, lang);
     let offsets: Vec<_> = text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).collect();
     craft::proof::check_grammar_in(&text, ProofLang::En)
         .into_iter()
@@ -57,8 +56,44 @@ pub(super) fn ranges(paragraph: &Paragraph, lang: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn repeated_pair_ranges(paragraph: &Paragraph, lang: &str) -> HashSet<(usize, usize)> {
+    use deckcraft_engine::spell::{paragraph_words, repeated};
+    let second_words: HashSet<_> = repeated(paragraph, lang).into_iter().filter_map(|w| Some((w.repeated?, w.start, w.end))).collect();
+    if second_words.is_empty() {
+        return HashSet::new();
+    }
+    paragraph_words(paragraph, lang)
+        .windows(2)
+        .filter_map(|pair| {
+            let [first, second] = pair else { return None };
+            second_words.contains(&(first.end, second.start, second.end)).then_some((first.start, second.end))
+        })
+        .collect()
+}
+
 fn character_range(offsets: &[usize], issue: &Issue) -> Option<(usize, usize)> {
     let start = offsets.binary_search(&issue.start).ok()?;
     let end = offsets.binary_search(&issue.end).ok()?;
     (start < end).then_some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{character_range, ranges};
+    use craft::proof::ProofLang;
+    use deckcraft_model::text::Paragraph;
+
+    #[test]
+    fn duplicate_repeat_marks_leave_other_grammar_and_spelling_ranges() {
+        let p = Paragraph::new("Résumé slide slide , a apple.");
+        let text = p.text();
+        let offsets: Vec<_> = text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).collect();
+        let provider = craft::proof::check_grammar_in(&text, ProofLang::En);
+        assert!(provider.iter().any(|issue| character_range(&offsets, issue) == Some((7, 18))));
+        let spelling = deckcraft_engine::spell::repeated(&p, "en-US");
+        assert_eq!(spelling.iter().map(|w| (w.start, w.end)).collect::<Vec<_>>(), [(13, 18)]);
+        let mut marks = ranges(&p, "en-US");
+        marks.sort_unstable();
+        assert_eq!(marks, [(18, 20), (21, 22)], "the punctuation and article marks survive");
+    }
 }

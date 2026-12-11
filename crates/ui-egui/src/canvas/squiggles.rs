@@ -46,6 +46,21 @@ fn now_ms() -> f64 {
     craft::platform::clock::monotonic_ms()
 }
 
+struct InlineBudget {
+    deadline: f64,
+    ran_job: bool,
+}
+
+impl InlineBudget {
+    fn new(deadline: f64) -> Self {
+        Self { deadline, ran_job: false }
+    }
+
+    fn frame() -> Self {
+        Self::new(now_ms() + FRAME_BUDGET_MS)
+    }
+}
+
 fn hash_of(v: &impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
@@ -195,7 +210,7 @@ impl Squiggles {
         user
     }
 
-    fn check(&mut self, paras: Vec<(Tag, Paragraph)>, lang: &str, kind: Check, deadline: f64) -> Option<Vec<Mark>> {
+    fn check(&mut self, paras: Vec<(Tag, Paragraph)>, lang: &str, kind: Check, budget: &mut InlineBudget) -> Option<Vec<Mark>> {
         let queue = self.queue.as_ref()?;
         while let Some(finished) = queue.try_recv() {
             self.cache.insert(finished.key, finished.result);
@@ -213,7 +228,11 @@ impl Squiggles {
             }
         }
         if self.options.lanes == 0 {
-            while now_ms() < deadline && queue.run_inline(1) != 0 {}
+            // Discovery can spend the whole frame budget. Still let a pending check run so
+            // the queue makes progress, sharing that first job across spelling and grammar.
+            while (!budget.ran_job || now_ms() < budget.deadline) && queue.run_inline(1) != 0 {
+                budget.ran_job = true;
+            }
         }
         while let Some(finished) = queue.try_recv() {
             self.cache.insert(finished.key, finished.result);
@@ -235,7 +254,7 @@ impl Squiggles {
 
     /// Ask for a check of the current slide if it changed, take in finished checks, and return the
     /// underlines to draw (slide coordinates).
-    fn update(&mut self, st: &DocState, deadline: f64) -> Vec<(Point, Point)> {
+    fn update(&mut self, st: &DocState, budget: &mut InlineBudget) -> Vec<(Point, Point)> {
         if self.disabled {
             return vec![];
         }
@@ -266,7 +285,7 @@ impl Squiggles {
                     }
                 });
             }
-            let Some(ranges) = self.check(paras, &default_lang(st), Check::Spelling, deadline) else { return vec![] };
+            let Some(ranges) = self.check(paras, &default_lang(st), Check::Spelling, budget) else { return vec![] };
             for (tag, a, b) in ranges {
                 let under = match tag {
                     Tag::Shape { id, para } => deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]),
@@ -285,7 +304,7 @@ impl Squiggles {
             .collect()
     }
 
-    fn grammar_marks(&mut self, st: &DocState, enabled: bool, deadline: f64) -> Vec<(Point, Point)> {
+    fn grammar_marks(&mut self, st: &DocState, enabled: bool, budget: &mut InlineBudget) -> Vec<(Point, Point)> {
         if self.disabled || !enabled || st.selection.target != deckcraft_engine::Target::Slides {
             return vec![];
         }
@@ -296,7 +315,7 @@ impl Squiggles {
             self.grammar_lines_for = None;
             let lang = default_lang(st);
             let paras = grammar::paragraphs(st, &lang);
-            let Some(ranges) = self.check(paras, &lang, Check::Grammar, deadline) else { return vec![] };
+            let Some(ranges) = self.check(paras, &lang, Check::Grammar, budget) else { return vec![] };
             for (tag, a, b) in ranges {
                 let Tag::Shape { id, para } = tag else { continue };
                 let lines = deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]);
@@ -324,7 +343,7 @@ impl Squiggles {
             paras.push((Tag::Notes { start }, Paragraph::new(line)));
             start += line.chars().count() + 1;
         }
-        let ranges = self.check(paras, lang, Check::Spelling, now_ms() + FRAME_BUDGET_MS)?;
+        let ranges = self.check(paras, lang, Check::Spelling, &mut InlineBudget::frame())?;
         let chars: Vec<char> = text.chars().collect();
         Some(
             ranges
@@ -360,7 +379,7 @@ impl Squiggles {
     /// Wait (tests) until the slide's check for `st` is in.
     pub fn settle(&mut self, st: &DocState) -> Vec<(Point, Point)> {
         for _ in 0..2000 {
-            let v = self.update(st, now_ms() + FRAME_BUDGET_MS);
+            let v = self.update(st, &mut InlineBudget::frame());
             if self.disabled || self.lines_for.is_some() {
                 return v;
             }
@@ -417,10 +436,10 @@ pub(crate) fn show_marks(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &c
         return;
     }
     let Some(st) = app.session.active() else { return };
-    let deadline = now_ms() + FRAME_BUDGET_MS;
-    let lines = app.squiggles.update(st, deadline);
+    let mut budget = InlineBudget::frame();
+    let lines = app.squiggles.update(st, &mut budget);
     let _ = SpellingMarks::new(&lines).show_at(ui, space.view.rect);
-    let grammar = app.squiggles.grammar_marks(st, app.session.prefs.check_english_grammar, deadline);
+    let grammar = app.squiggles.grammar_marks(st, app.session.prefs.check_english_grammar, &mut budget);
     if !grammar.is_empty() {
         let _ = with_env(
             ui,
@@ -457,13 +476,37 @@ impl Squiggles {
 
 #[cfg(test)]
 mod grammar_tests {
-    use super::Tag;
+    use super::{Check, InlineBudget, Squiggles, Tag};
     use crate::Services;
-    use crate::test_harness::harness;
+    use crate::test_harness::harness_framed;
+    use craft::host::{AppInfo, Host, Wake};
     use deckcraft_engine::{Session, spell};
-    use deckcraft_model::text::{RunProps, TextBody};
+    use deckcraft_model::text::{Paragraph, RunProps, TextBody};
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn an_expired_frame_still_checks_one_pending_paragraph() {
+        let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: "test" }).build();
+        let mut squiggles = Squiggles::new(host.jobs_shared().clone(), Wake::new(|| {}));
+        squiggles.force_inline = true;
+        squiggles.prepare();
+
+        let paragraphs = || {
+            vec![
+                (Tag::Shape { id: deckcraft_model::ShapeId(1), para: 0 }, Paragraph::new("One , two.")),
+                (Tag::Shape { id: deckcraft_model::ShapeId(1), para: 1 }, Paragraph::new("Three , four.")),
+            ]
+        };
+        let mut budget = InlineBudget::new(f64::NEG_INFINITY);
+        assert!(squiggles.check(paragraphs(), "en-US", Check::Grammar, &mut budget).is_none());
+        assert_eq!(squiggles.cache.len(), 1);
+        assert!(squiggles.check(paragraphs(), "en-US", Check::Grammar, &mut budget).is_none(), "a second check shares the same frame budget");
+        assert_eq!(squiggles.cache.len(), 1);
+        let mut next = InlineBudget::new(f64::NEG_INFINITY);
+        let marks = squiggles.check(paragraphs(), "en-US", Check::Grammar, &mut next).expect("both jobs finished over two passes");
+        assert_eq!(marks.len(), 2);
+    }
 
     #[test]
     fn english_grammar_marks_toggle_without_touching_spelling_or_the_deck() {
@@ -482,11 +525,24 @@ mod grammar_tests {
         text.paragraphs[2].runs[0].props.no_proof = Some(true);
         text.paragraphs[3].runs[0].props.lang = Some("fr-FR".into());
         shape.text = Some(text);
-        let mut h = harness(session, Services::default());
+        let mut h = harness_framed(
+            session,
+            Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |app, ui| {
+                app.squiggles.force_inline = true;
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+        );
         let snapshot = h.state().session.active().unwrap().clone();
         let app = h.state_mut();
-        app.squiggles.disabled = false;
-        app.squiggles.force_inline = true;
+        assert_eq!(app.squiggles.options.lanes, 0, "the first canvas frame uses the inline queue");
+        let eligible = super::grammar::paragraphs(&snapshot, locale);
+        assert_eq!(eligible.iter().map(|(tag, _)| *tag).collect::<Vec<_>>(), [Tag::Shape { id, para: 0 }, Tag::Shape { id, para: 1 }]);
+        assert_eq!(super::grammar::ranges(&eligible[0].1, locale), [(6, 8)]);
+        assert!(super::grammar::ranges(&eligible[1].1, locale).is_empty());
+        let inline = || InlineBudget::new(f64::INFINITY);
 
         let typing_marks = app.squiggles.settle(&snapshot);
         let spelling = deckcraft_engine::cmd::text::range_underlines(&snapshot, id, &[(0, 9, 14)]);
@@ -496,22 +552,22 @@ mod grammar_tests {
             app.squiggles.lines.iter().filter_map(|((tag, _, _), a, b)| (*tag == Tag::Shape { id, para: 0 }).then_some((*a, *b))).collect();
         assert_eq!(first_spelling, spelling);
         assert!(!app.session.prefs.check_english_grammar);
-        assert!(app.squiggles.grammar_marks(&snapshot, false, f64::INFINITY).is_empty());
+        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).is_empty());
         assert!(app.squiggles.grammar_lines_for.is_none());
 
         app.session.prefs.check_english_grammar = true;
-        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, f64::INFINITY), grammar);
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()), grammar);
         app.session.prefs.check_english_grammar = false;
-        assert!(app.squiggles.grammar_marks(&snapshot, false, f64::INFINITY).is_empty());
+        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).is_empty());
         assert_eq!(app.squiggles.settle(&snapshot), typing_marks);
-        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, f64::INFINITY), grammar);
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()), grammar);
 
         // A newer document cannot reuse the previous grammar range.
         let mut edited = snapshot.clone();
         let shape = Arc::make_mut(&mut Arc::make_mut(&mut edited.doc).slides[0]).shapes.last_mut().unwrap();
         shape.text.as_mut().unwrap().paragraphs[0].runs[0].text = "Résumé, sldie.".into();
         edited.revision += 1;
-        assert!(app.squiggles.grammar_marks(&edited, true, f64::INFINITY).is_empty());
+        assert!(app.squiggles.grammar_marks(&edited, true, &mut inline()).is_empty());
 
         let after = app.session.active().unwrap();
         assert!(Arc::ptr_eq(&after.doc, &snapshot.doc));
