@@ -23,6 +23,8 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 /// Agents in the open window through the ArtCraft Launcher's switch (desktop).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+/// The AI Assistant pane: a chat that edits the open presentation through the control methods.
+pub mod assistant;
 pub mod backstage;
 pub mod canvas;
 pub mod confined_files;
@@ -155,6 +157,8 @@ pub struct SlideApp {
     /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<Box<agents::Agents>>,
+    /// The AI Assistant pane's conversation and the turn it is running ([`assistant`]).
+    pub assistant: assistant::Assistant,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
     palette_open: bool,

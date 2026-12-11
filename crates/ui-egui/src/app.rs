@@ -145,6 +145,7 @@ impl SlideApp {
             agent_input: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
+            assistant: Default::default(),
             autosave: None,
             notices,
             palette_open: false,
@@ -352,9 +353,14 @@ impl SlideApp {
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
+        // The AI Assistant's tool calls, run between frames while the person keeps working.
+        crate::assistant::poll(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(intake) = &self.intake {
-            let dropped = std::mem::take(&mut raw.dropped_files)
+        if self.intake.is_some() {
+            // Files dropped on the open AI Assistant are attached to its next message; the rest open.
+            let dropped = std::mem::take(&mut raw.dropped_files);
+            let dropped = crate::assistant::take_drops(self, ctx, dropped, |file| Some(file.path().to_owned()));
+            let dropped = dropped
                 .into_iter()
                 .map(|file| craft::platform::open::DroppedFile {
                     path: Some(file.path().to_owned()),
@@ -362,7 +368,9 @@ impl SlideApp {
                     bytes: None,
                 })
                 .collect();
-            intake.sender().dropped(dropped);
+            if let Some(intake) = &self.intake {
+                intake.sender().dropped(dropped);
+            }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = raw;

@@ -141,6 +141,13 @@ pub(crate) fn sync(app: &mut SlideApp, ctx: &egui::Context) {
     });
 }
 
+/// The agent folders as the person set them, whether or not the agents link is running: the AI
+/// Assistant's requests run inside them ([`crate::assistant`]). None in a window that keeps no
+/// preferences, or when a folder can't be used.
+pub(crate) fn folders(app: &SlideApp) -> Arc<AutomationRoots> {
+    app.agents.as_ref().and_then(|agents| roots_for(&agents.settings, agents.default_folder.as_deref()).ok()).unwrap_or_else(AutomationRoots::none)
+}
+
 /// The keys `app.agents` takes.
 const KEYS: [&str; 4] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed"];
 

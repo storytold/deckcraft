@@ -474,6 +474,11 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = SlideApp::new(ctx, platform)?;
+            // The AI Assistant keeps its API key and model choice beside the other settings.
+            app.assistant.set_settings_dir(match &settings_location {
+                Location::Dir(dir) => Some(dir.clone()),
+                _ => None,
+            });
             // A nightly and a run without preferences let no agents into the window.
             if !nightly && let Location::Dir(dir) = &settings_location {
                 app.with_agents(agents_link(ctx, dir.clone(), control.port.is_some(), listening.as_ref()));
