@@ -457,9 +457,10 @@ fn crop_uv(crop: [f64; 4]) -> Rect {
     Rect::from_min_max(pos2(l, t), pos2((1.0 - r).max(l + 0.01), (1.0 - b).max(t + 0.01)))
 }
 
-/// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
-/// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+/// Draw the playing video frame of `id` into `rect`, stretched over the whole box as PowerPoint shows
+/// a clip and as its poster frame is drawn (the cropped part, when the video is cropped). A clip
+/// playing full screen (`letterbox`) fills the screen as far as the frame's own aspect allows.
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4], letterbox: bool) -> bool {
     let Some(tex) = host.texture(id) else { return false };
     shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, Color32::BLACK));
     if crop.iter().any(|v| *v > 0.0) {
@@ -469,12 +470,20 @@ pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId,
         shapes.push(egui::Shape::image(tex.id, rect, uv, Color32::WHITE));
         return true;
     }
-    let (w, h) = (tex.size.width, tex.size.height);
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let k = (rect.width() / w).min(rect.height() / h);
-    let r = Rect::from_center_size(rect.center(), vec2(w * k, h * k));
+    let r = frame_rect(rect, (tex.size.width as f32, tex.size.height as f32), letterbox);
     shapes.push(egui::Shape::image(tex.id, r, tex.uv(), Color32::WHITE));
     true
+}
+
+/// Where an uncropped `tex` (pixels) frame goes in `rect`: the whole box, or with `letterbox` the
+/// largest centred part of it with the frame's aspect.
+fn frame_rect(rect: Rect, tex: (f32, f32), letterbox: bool) -> Rect {
+    if !letterbox {
+        return rect;
+    }
+    let (w, h) = (tex.0.max(1.0), tex.1.max(1.0));
+    let k = (rect.width() / w).min(rect.height() / h);
+    Rect::from_center_size(rect.center(), vec2(w * k, h * k))
 }
 
 /// Changes whenever a GIF shows another frame (part of the slide texture's cache key).
@@ -505,6 +514,19 @@ mod tests {
     use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 
     use super::*;
+
+    #[test]
+    fn a_video_fills_its_box_and_letterboxes_only_full_screen() {
+        // A tall 128 × 1008 clip in a box a little wider than the clip (slide 1 of the report).
+        let tall = (128.0, 1008.0);
+        let slim = Rect::from_min_size(pos2(10.0, 20.0), vec2(14.0, 100.0));
+        assert_eq!(frame_rect(slim, tall, false), slim, "a clip on the slide is stretched over its box, with no bands");
+        // Full screen, the same clip keeps its aspect: bands on both sides, none above or below.
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
+        let r = frame_rect(screen, tall, true);
+        assert!(r.left() > screen.left() && r.right() < screen.right() && r.top() == screen.top() && r.bottom() == screen.bottom(), "{r:?}");
+        assert!((r.width() / r.height() - tall.0 / tall.1).abs() < 1e-3, "{r:?}");
+    }
 
     /// 16-bit mono WAV of a constant level, `secs` long at 8 kHz.
     fn wav_level(secs: f64, amp: f32) -> Vec<u8> {
