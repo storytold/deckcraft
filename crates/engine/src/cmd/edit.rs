@@ -76,6 +76,7 @@ fn slides_scope(s: &Session, p: &Value) -> bool {
 }
 
 fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
+    s.clipboard_revision = s.clipboard_revision.wrapping_add(1);
     let st = s.doc()?;
     // Text selection.
     if let Some(t) = &st.selection.text {
@@ -193,6 +194,9 @@ fn copying_caret(s: &Session) -> bool {
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     // A caret copies nothing; the previous clipboard must not leak into this answer.
     let caret = copying_caret(s);
+    if caret {
+        s.clipboard = crate::Clipboard::default();
+    }
     let t = copy_inner(s, p)?;
     let html = if caret { String::new() } else { copied_html(s) };
     Ok(json!({"text": t, "html": html}))
@@ -217,6 +221,9 @@ fn copied_html(s: &Session) -> String {
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
+    if caret {
+        s.clipboard = crate::Clipboard::default();
+    }
     let t = copy_inner(s, p)?;
     if caret {
         // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.

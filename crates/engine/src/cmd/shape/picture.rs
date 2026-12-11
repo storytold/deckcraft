@@ -1,4 +1,8 @@
-use super::{NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json, require_any};
+use std::collections::HashMap;
+
+use super::{
+    NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json, require_any, targets, xfrm_of,
+};
 
 pub(super) fn crop(s: &mut Session, p: &Value) -> Result<Value> {
     let c = [f64_param(p, "left"), f64_param(p, "top"), f64_param(p, "right"), f64_param(p, "bottom")];
@@ -58,8 +62,64 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+fn in_group(doc: &deckcraft_model::Presentation, sel: &crate::Selection, id: deckcraft_model::ShapeId) -> bool {
+    fn rec(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId, grouped: bool) -> bool {
+        for shape in shapes {
+            if shape.id == id {
+                return grouped;
+            }
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind
+                && rec(children, id, true)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    crate::cmd::current_shapes(doc, sel).is_some_and(|shapes| rec(shapes, id, false))
+}
+
 pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = crate::cmd::insert::media_bytes(p, "picture.change")?;
+    let replacement = if craft_metafile::is_metafile(&bytes)
+        && let Ok(pic) = craft_metafile::parse(&bytes)
+        && pic.has_size()
+        && pic.width > 0.0
+        && pic.height > 0.0
+    {
+        Some((f64::from(pic.width), f64::from(pic.height)))
+    } else {
+        image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| (w as f64, h as f64))
+    };
+    let effective: HashMap<deckcraft_model::ShapeId, (deckcraft_geom::Xfrm, bool)> = {
+        let ids = targets(s, p)?;
+        let st = s.doc()?;
+        ids.into_iter()
+            .filter_map(|id| {
+                st.shape(id).and_then(|shape| match &shape.kind {
+                    deckcraft_model::ShapeKind::Picture { .. } if !shape.locked => {
+                        Some((id, (xfrm_of(&st.doc, &st.selection, shape), in_group(&st.doc, &st.selection, id))))
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    };
+    if let Some((pw, ph)) = replacement {
+        for (shape, _) in effective.values() {
+            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && shape.w.is_finite() && shape.w > 0.0 {
+                let effective_height = shape.w * ph / pw;
+                if effective_height.is_finite() && effective_height > 15_840.0 {
+                    return Err(bad("picture.change", "replacement height exceeds the maximum shape size"));
+                }
+            }
+        }
+    }
     let ct = crate::cmd::insert::content_type(&name, &bytes);
     let media = s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad("picture.change", NO_ID_SPACE)))?;
     edit_shapes(s, p, "picture.change", |sh| {
@@ -67,6 +127,34 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             fill.media = media;
             fill.crop = [0.0; 4];
             fill.artistic = None;
+            if !sh.locked
+                && let Some((pw, ph)) = replacement
+            {
+                if pw.is_finite()
+                    && ph.is_finite()
+                    && pw > 0.0
+                    && ph > 0.0
+                    && let Some((effective, grouped)) = effective.get(&sh.id)
+                    && effective.w.is_finite()
+                    && effective.w > 0.0
+                {
+                    let effective_height = effective.w * ph / pw;
+                    if effective_height.is_finite() && effective_height > 15_840.0 {
+                        return Err(bad("picture.change", "replacement height exceeds the maximum shape size"));
+                    }
+                    if effective_height.is_finite()
+                        && effective_height > 0.0
+                        && let Some(xfrm) = sh.xfrm.as_mut()
+                    {
+                        let scale_y = if *grouped && xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { 1.0 };
+                        let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
+                        let height = effective_height / scale_y;
+                        if height.is_finite() && height > 0.0 && height <= 15_840.0 {
+                            xfrm.h = height.copysign(xfrm.h);
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     })

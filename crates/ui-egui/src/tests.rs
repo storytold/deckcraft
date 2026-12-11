@@ -840,6 +840,28 @@ fn the_canvas_renders_only_the_slide_when_nothing_is_off_it() {
 /// channel all run the commands; they put the text on the system clipboard, as Ctrl+C and
 /// Ctrl+X do.
 #[test]
+fn copied_picture_reaches_the_system_clipboard() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    let png = deckcraft_render::Image { width: 2, height: 2, pixels: vec![255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255] }.to_png();
+    let id = harness
+        .state_mut()
+        .session
+        .execute("insert.picture", &json!({"name": "red.png", "data": deckcraft_engine::cmd::base64_encode(&png)}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    harness.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    harness.run_steps(1);
+    let reply = harness.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().offer_clipboard(&ctx, &reply);
+    let image = ClipboardHandle::of(&harness.ctx).read_image().unwrap().expect("copied picture is available as an OS clipboard image");
+    assert_eq!([image.width, image.height], [2, 2]);
+    assert_eq!(&image.rgba[..4], &[255, 0, 0, 255]);
+}
+
+#[test]
 fn copy_and_cut_commands_reach_the_system_clipboard() {
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);

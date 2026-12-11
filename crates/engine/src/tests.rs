@@ -11,6 +11,126 @@ fn session() -> Session {
 }
 
 #[test]
+fn picture_change_handles_zero_and_tiny_old_heights() {
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    for old_height in [0.0, 1e-10] {
+        let mut s = session();
+        let inserted = s.execute("insert.picture", &json!({
+            "name": "wide.png",
+            "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+            "rect": [40.0, 50.0, 200.0, old_height],
+        })).unwrap();
+        let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+        s.execute(
+            "picture.change",
+            &json!({
+                "ids": [id.0],
+                "name": "tall.png",
+                "data": crate::cmd::base64_encode(&tall),
+            }),
+        )
+        .unwrap();
+        let xfrm = s.doc().unwrap().shape(id).unwrap().xfrm.unwrap();
+        assert!((xfrm.w - 200.0).abs() < 1e-6);
+        assert!((xfrm.h - 400.0).abs() < 1e-6, "old height {old_height}: got {}", xfrm.h);
+    }
+}
+
+#[test]
+fn picture_change_resizes_only_selected_pictures_not_mixed_targets() {
+    let mut s = session();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let picture = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap()["id"].as_u64().unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300.0, 50.0, 200.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [picture, rect]})).unwrap();
+    s.execute(
+        "picture.change",
+        &json!({
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let st = s.doc().unwrap();
+    let picture = st.shape(ShapeId(picture as u32)).unwrap();
+    let rect = st.shape(ShapeId(rect as u32)).unwrap();
+    let px = crate::cmd::xfrm_of(&st.doc, &st.selection, picture);
+    assert!(
+        (picture.xfrm.unwrap().h - 400.0).abs() < 1e-6,
+        "picture h={:?}, stored={:?}, effective={:?}",
+        picture.xfrm.unwrap().h,
+        picture.xfrm.unwrap(),
+        px
+    );
+    assert!((rect.xfrm.unwrap().h - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn picture_change_keeps_locked_picture_geometry() {
+    let mut s = session();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap();
+    let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    s.execute("shape.lock", &json!({"ids": [id.0], "locked": true})).unwrap();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [id.0],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let shape = s.doc().unwrap().shape(id).unwrap();
+    assert_eq!(shape.locked, true);
+    assert!((shape.xfrm.unwrap().h - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn picture_change_keeps_width_and_takes_replacement_aspect() {
+    let mut s = session();
+    let wide = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "wide.png",
+                "data": crate::cmd::base64_encode(&wide),
+                "rect": [40.0, 50.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
+    let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [id.0],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.doc.slides[0].shapes.iter().find(|shape| shape.id == id).unwrap();
+    let xfrm = shape.xfrm.unwrap();
+    assert!((xfrm.w - 200.0).abs() < 1e-6);
+    assert!((xfrm.h - 400.0).abs() < 1e-6);
+    let deckcraft_model::ShapeKind::Picture { fill } = &shape.kind else {
+        panic!("changed shape is not a picture");
+    };
+    assert_eq!(fill.crop, [0.0; 4]);
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);

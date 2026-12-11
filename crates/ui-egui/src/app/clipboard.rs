@@ -2,6 +2,25 @@ use super::keys::{color_image_png, paste_image_pixels};
 use super::{SlideApp, Value, json};
 use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
+use std::sync::Arc;
+
+fn premultiply_rgba(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4)
+        .flat_map(|pixel| {
+            let alpha = pixel[3] as u16;
+            [
+                ((pixel[0] as u16 * alpha + 127) / 255) as u8,
+                ((pixel[1] as u16 * alpha + 127) / 255) as u8,
+                ((pixel[2] as u16 * alpha + 127) / 255) as u8,
+                pixel[3],
+            ]
+        })
+        .collect()
+}
+
+fn clipboard_text_matches_offer(event_text: Option<&str>, offered_text: Option<&str>) -> bool {
+    event_text.is_none_or(|text| offered_text.is_some_and(|offered| text == offered))
+}
 
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
@@ -60,17 +79,51 @@ impl SlideApp {
 
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
+        self.clipboard_owned_picture = None;
+        self.clipboard_owned_revision = 0;
+        self.clipboard_owned_text = None;
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
+        let mut items = if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
             vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
         } else if !text.is_empty() {
             vec![ClipItem::Text(text.into())]
         } else {
-            return;
+            vec![]
         };
+        let mut image_added = false;
+        deckcraft_model::walk(&self.session.clipboard.shapes, &mut |shape, _| {
+            if image_added {
+                return;
+            }
+            let deckcraft_model::ShapeKind::Picture { fill } = &shape.kind else {
+                return;
+            };
+            let Some(media) = self.session.clipboard.media.iter().find(|media| media.id == fill.media) else {
+                return;
+            };
+            let Some(image) = deckcraft_render::decode_image(&media.data) else {
+                return;
+            };
+            let width = image.width() as usize;
+            let height = image.height() as usize;
+            if width == 0 || height == 0 || width > 16_000 || height > 16_000 || width.saturating_mul(height) > 64_000_000 {
+                return;
+            }
+            let premultiplied = premultiply_rgba(image.as_raw());
+            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: premultiplied }.to_png();
+            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
+            self.clipboard_owned_picture = Some(Arc::new(png));
+            self.clipboard_owned_revision = self.session.clipboard_revision;
+            self.clipboard_owned_text = (!text.is_empty()).then(|| text.to_string());
+            items.push(ClipItem::Image(Arc::new(color)));
+            image_added = true;
+        });
+        if items.is_empty() {
+            return;
+        }
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
@@ -81,12 +134,69 @@ impl SlideApp {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
             let pasted = pasted.unwrap_or_default();
-            if let Some(image) = pasted.image {
-                return self.paste_picture(&image);
+            let event_text = pasted.text.as_deref().filter(|text| !text.is_empty());
+            let text_matches_offer = clipboard_text_matches_offer(event_text, self.clipboard_owned_text.as_deref());
+            if let (Some(owned), revision) = (self.clipboard_owned_picture.as_ref(), self.clipboard_owned_revision)
+                && revision == self.session.clipboard_revision
+                && text_matches_offer
+            {
+                let native_png = if let Some(image) = pasted.image.as_ref() {
+                    let size = image.size;
+                    let pixels = size[0].checked_mul(size[1]).unwrap_or(usize::MAX);
+                    (size[0] > 0 && size[1] > 0 && size[0] <= 16_000 && size[1] <= 16_000 && pixels <= 64_000_000).then(|| {
+                        deckcraft_render::Image {
+                            width: size[0] as u32,
+                            height: size[1] as u32,
+                            pixels: image.pixels.iter().flat_map(|color| color.to_array()).collect(),
+                        }
+                        .to_png()
+                    })
+                } else {
+                    match clipboard.read_image() {
+                        Ok(Some(image)) => {
+                            let width = image.width as usize;
+                            let height = image.height as usize;
+                            let pixels = width.saturating_mul(height);
+                            if width > 0 && height > 0 && width <= 16_000 && height <= 16_000 && pixels <= 64_000_000 {
+                                let premultiplied = premultiply_rgba(&image.rgba);
+                                Some(deckcraft_render::Image { width: width as u32, height: height as u32, pixels: premultiplied }.to_png())
+                            } else {
+                                None
+                            }
+                        }
+                        Ok(None) | Err(_) => None,
+                    }
+                };
+                if native_png.as_deref() == Some(owned.as_slice()) {
+                    return self.run("edit.paste", json!({})).map(|_| ());
+                }
             }
-            let event_text = pasted.text.filter(|text| !text.is_empty());
+            if let Some(image) = pasted.image.as_ref()
+                && pasted.text.as_deref().filter(|text| !text.is_empty()).is_none()
+            {
+                return self.paste_picture(image);
+            }
+            let html = clipboard
+                .read(&[HTML])
+                .map_err(|e| e.to_string())?
+                .map(|flavor| String::from_utf8(flavor.data).map_err(|e| format!("invalid clipboard HTML: {e}")))
+                .transpose()?
+                .filter(|html| !html.is_empty());
+            if let Some(image) = pasted.image {
+                if event_text.as_deref().is_none_or(|text| names_a_picture(text, html.as_deref())) {
+                    return self.paste_picture(&image);
+                }
+                let mut params = json!({});
+                if let Some(text) = event_text.as_deref() {
+                    params["text"] = json!(text);
+                }
+                if let Some(html) = html.as_deref() {
+                    params["html"] = json!(html);
+                }
+                return self.run("edit.paste", params).map(|_| ());
+            }
             let read_image = || -> Result<Option<egui::ColorImage>, String> {
-                let Some(image) = clipboard.read_image().map_err(|e| e.to_string())? else { return Ok(None) };
+                let Some(image) = clipboard.read_image().ok().flatten() else { return Ok(None) };
                 let size = [image.width as usize, image.height as usize];
                 paste_image_pixels(size)?;
                 Ok(Some(egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)))
@@ -151,5 +261,22 @@ impl SlideApp {
     pub(super) fn paste_picture(&mut self, image: &egui::ColorImage) -> Result<(), String> {
         let png = color_image_png(image)?;
         self.run("insert.picture", json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clipboard_text_matches_offer, premultiply_rgba};
+
+    #[test]
+    fn premultiplication_matches_semitransparent_native_pixels() {
+        assert_eq!(premultiply_rgba(&[255, 0, 0, 128]), vec![128, 0, 0, 128]);
+    }
+
+    #[test]
+    fn owned_image_requires_matching_external_text() {
+        assert!(clipboard_text_matches_offer(None, None));
+        assert!(clipboard_text_matches_offer(Some("Old"), Some("Old")));
+        assert!(!clipboard_text_matches_offer(Some("See this photo"), Some("Old")));
     }
 }
