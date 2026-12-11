@@ -1763,6 +1763,40 @@ fn rotating_glued_rectangles_reroutes_an_elbow_with_the_same_box_and_flips() {
 }
 
 #[test]
+fn deleting_one_glued_target_keeps_a_stationary_elbow_until_the_other_moves() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let id = ShapeId(elbow as u32);
+    let before = s.doc().unwrap().shape(id).unwrap().clone();
+    let (start, end) = line_ends(&s, elbow);
+    assert!((before.xfrm.unwrap().rot - 90.0).abs() < 1e-6);
+
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    s.execute("edit.delete", &json!({})).unwrap();
+    let check_stationary = |s: &Session| {
+        let shape = s.doc().unwrap().shape(id).unwrap();
+        assert_eq!(shape.xfrm, before.xfrm);
+        assert_eq!(shape.geom, before.geom);
+        let deckcraft_model::ShapeKind::Connector { start, end } = &shape.kind else { panic!("expected a glued elbow") };
+        assert_eq!(*start, None);
+        assert_eq!(*end, Some((ShapeId(b as u32), 0)));
+    };
+    check_stationary(&s);
+    rect(&mut s, [40, 400, 100, 80]);
+    check_stationary(&s);
+
+    s.execute("shape.move", &json!({"ids": [b], "dx": 30, "dy": 20})).unwrap();
+    let (now_start, now_end) = line_ends(&s, elbow);
+    assert!((now_start - start).hypot() < 1e-6);
+    assert!(((now_end - end) - deckcraft_geom::Vec2::new(30.0, 20.0)).hypot() < 1e-6);
+}
+
+#[test]
 fn drawing_a_line_between_shapes_glues_it() {
     let mut s = session();
     let a = s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();

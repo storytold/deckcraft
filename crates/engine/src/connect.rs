@@ -149,7 +149,7 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), to_abs, idx) } else { None };
         Some((point, vertical))
     };
-    let mut updates: Vec<(usize, Xfrm, bool, bool)> = vec![];
+    let mut updates: Vec<(usize, Option<Xfrm>, bool, bool)> = vec![];
     for (i, s) in snapshot.iter().enumerate() {
         let ShapeKind::Connector { start, end } = &s.kind else { continue };
         if start.is_none() && end.is_none() {
@@ -170,13 +170,13 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
             if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
         let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
+        let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
+        let moved = (p0 - old_start).hypot() > 1e-6 || (p1 - old_end).hypot() > 1e-6;
+        let both_glued = a.is_some() && b.is_some();
+        // A stationary elbow keeps its bends when one or both targets disappear.
+        let keep_frame = vertical_frame && !both_glued && !moved;
         // The ordinary frame can have the same box and flips as the vertical frame.
-        // Reset rotation only when a supported, fully glued elbow must move its ends.
-        let restore_horizontal = bent
-            && a.is_some()
-            && b.is_some()
-            && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6
-            && ((p0 - old_start).hypot() > 1e-6 || (p1 - old_end).hypot() > 1e-6);
+        let restore_horizontal = vertical_frame && both_glued && moved;
         let changed = (nx.x - x.x).abs() > 1e-6
             || (nx.y - x.y).abs() > 1e-6
             || (nx.w - x.w).abs() > 1e-6
@@ -186,14 +186,16 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
         let drop_a = start.is_some() && a.is_none();
         let drop_b = end.is_some() && b.is_none();
-        if changed || drop_a || drop_b {
-            updates.push((i, nx, drop_a, drop_b));
+        if (changed && !keep_frame) || drop_a || drop_b {
+            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b));
         }
     }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
     for (i, nx, drop_a, drop_b) in updates {
         if let Some(s) = list.get_mut(i) {
-            s.xfrm = Some(nx);
+            if let Some(nx) = nx {
+                s.xfrm = Some(nx);
+            }
             if let ShapeKind::Connector { start, end } = &mut s.kind {
                 if drop_a {
                     *start = None;
