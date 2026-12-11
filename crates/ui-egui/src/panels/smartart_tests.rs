@@ -193,7 +193,7 @@ fn diagram_chooser_selects_a_layout_by_key_and_inserts_only_on_confirmation() {
         h.run_steps(2);
         assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "choosing a tile edits only the dialog");
 
-        h.get_by_role_and_label(Role::TextInput, "Diagram items").click();
+        h.get_by_role_and_label(Role::MultilineTextInput, "Diagram items").click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(items.into()));
