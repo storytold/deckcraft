@@ -234,6 +234,10 @@ pub struct MorphFrame {
     /// Shapes with fresh ids, each flagged `true` when it comes from the old slide (it resolves
     /// its placeholder, theme and style against that slide).
     pub shapes: Vec<(Shape, bool)>,
+    /// Where each frame shape came from, aligned with [`MorphFrame::shapes`]. A caller gives every
+    /// shape the displayed state of the slide it came from — animation state and paragraph
+    /// reveals included — instead of drawing it fully built.
+    pub sources: Vec<MorphSource>,
     /// Opacity of the frame's shapes by id; shapes not listed are opaque.
     pub opacity: Vec<(ShapeId, f64)>,
     pub mix: f64,
@@ -243,6 +247,21 @@ pub struct MorphFrame {
     /// Frame shapes whose outline turns from another geometry into their own (the renderer's
     /// `PathMorph`).
     pub paths: Vec<MorphPath>,
+}
+
+/// One frame shape's origin on the slide it was taken from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphSource {
+    /// The shape's id in the morph frame.
+    pub id: ShapeId,
+    /// The shape's id on the slide it came from.
+    pub original: ShapeId,
+    /// True when the shape came from the old (departing) slide.
+    pub old: bool,
+    /// A merged pair stands for both of its shapes and the departing one is not in the frame:
+    /// this is the departing shape's id on its slide, so a caller can blend the two slides'
+    /// displayed states instead of showing the arriving one alone.
+    pub merged: Option<ShapeId>,
 }
 
 /// A frame shape whose outline morphs from `from` (the old shape's geometry) into its own.
@@ -271,6 +290,11 @@ impl MorphFrame {
     /// Opacity of shape `id` of the frame.
     pub fn opacity_of(&self, id: ShapeId) -> f64 {
         self.opacity.iter().find(|(s, _)| *s == id).map(|(_, o)| *o).unwrap_or(1.0)
+    }
+
+    /// The origin of frame shape `id`: the shape it was taken from and the slide it came from.
+    pub fn source_of(&self, id: ShapeId) -> Option<&MorphSource> {
+        self.sources.iter().find(|s| s.id == id)
     }
 }
 
@@ -345,6 +369,26 @@ fn remap_refs(s: &mut Shape, ids: &HashMap<ShapeId, ShapeId>, depth: u32) {
             }
         }
         _ => {}
+    }
+}
+
+/// Gives the shapes inside a group fresh frame ids and records each one's origin, as [`morph_frame`]'s
+/// push does for a top-level shape. The renderer queries the state of every child by its own id, and
+/// slides loaded from different documents can repeat the same child ids, so children keeping their
+/// slide ids would share one state between the children of two unmatched groups.
+fn reid_children(shapes: &mut [Shape], next: &mut u32, sources: &mut Vec<MorphSource>, old: bool, depth: u32) {
+    if depth > 64 {
+        return;
+    }
+    for s in shapes.iter_mut() {
+        let original = s.id;
+        let id = ShapeId(*next);
+        *next = next.saturating_add(1);
+        s.id = id;
+        sources.push(MorphSource { id, original, old, merged: None });
+        if let ShapeKind::Group { children, .. } = &mut s.kind {
+            reid_children(children, next, sources, old, depth + 1);
+        }
     }
 }
 
@@ -432,12 +476,17 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     let has_text = |x: &Shape| x.text.as_ref().is_some_and(|t| !t.is_empty()) && !matches!(x.kind, ShapeKind::Group { .. } | ShapeKind::Table(_));
     let mut text = Vec::new();
     let mut paths = Vec::new();
-    let mut push = |mut sh: Shape, old: bool, op: f64| {
+    let mut push = |mut sh: Shape, old: bool, op: f64, merged: Option<ShapeId>| {
+        let original = sh.id;
         let id = ShapeId(next);
         sh.id = id;
         next = next.saturating_add(1);
         if op < 1.0 {
             f.opacity.push((id, op));
+        }
+        f.sources.push(MorphSource { id, original, old, merged });
+        if let ShapeKind::Group { children, .. } = &mut sh.kind {
+            reid_children(children, &mut next, &mut f.sources, old, 1);
         }
         f.shapes.push((sh, old));
         id
@@ -454,14 +503,14 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     }
     for sa in &a.shapes {
         if !paired_a.contains(&sa.id) {
-            push(sa.clone(), true, 1.0 - s);
+            push(sa.clone(), true, 1.0 - s, None);
         }
     }
     for sb in &b.shapes {
         let pair = partner.get(&sb.id).and_then(|ia| a_by_id.get(ia).copied());
         let Some(sa) = pair else {
             if !hidden_b(sb.id) {
-                push(sb.clone(), false, s);
+                push(sb.clone(), false, s, None);
             }
             continue;
         };
@@ -488,13 +537,13 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             {
                 m.fill = Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s))));
             }
-            let id = push(m, false, 1.0);
+            let id = push(m, false, 1.0, Some(sa.id));
             if reshape && let (Some(from_box), Some(to_box)) = (xa, xb) {
                 paths.push(MorphPath { id, from: sa.geom.clone(), from_box, to_box });
             }
         } else {
-            let new = push(Shape { xfrm: x, ..sb.clone() }, false, s);
-            let old = push(Shape { xfrm: x, ..sa.clone() }, true, 1.0 - s);
+            let new = push(Shape { xfrm: x, ..sb.clone() }, false, s, None);
+            let old = push(Shape { xfrm: x, ..sa.clone() }, true, 1.0 - s, None);
             // The same text in shapes that differ otherwise (a title slide's centred title and a
             // content slide's title: other placeholder, size, alignment) moves and resizes word
             // by word even with the Objects option, as PowerPoint does, instead of cross-fading.

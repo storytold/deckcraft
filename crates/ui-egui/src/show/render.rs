@@ -1,4 +1,6 @@
-use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
+use super::{
+    BackKey, Color32, Key, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for,
+};
 
 pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
@@ -199,22 +201,68 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     m
 }
 
-/// Renders the backgrounds and contents of a transition's two slides once.
-pub(super) fn part_textures(doc: &Presentation, from: Option<usize>, to: usize, size: (u32, u32)) -> [Option<egui::ColorImage>; 4] {
+/// Renders the backgrounds and contents of a transition's two slides once. The departing slide
+/// leaves in the state its captured frame describes — fully built when no picture was captured for
+/// it — and the arriving slide shows the state `new` describes, so a click exit the arriving slide
+/// has not reached yet still draws. The two endpoints are selected by side, not by slide index:
+/// same-slide navigation leaves with the captured state and arrives with the new one. Media a
+/// slide hides stays hidden, nested groups included, and whatever the timeline leaves invisible
+/// in that state joins it.
+pub(super) fn part_textures(
+    doc: &Presentation,
+    from: Option<usize>,
+    to: usize,
+    size: (u32, u32),
+    old: Option<&Key>,
+    new: &Key,
+) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    let tex = |i: usize, part: SlidePart| {
-        let hidden = hidden_on_entry(doc, i);
-        let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+    // The endpoint a side renders in: (step, elapsed seconds into the playing step, trigger
+    // plays, trigger stamps, media hidden).
+    let endpoint = |departing: bool, i: usize| -> (usize, f64, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>) {
+        if departing {
+            match old {
+                Some(k) => (k.step, k.elapsed_secs(), k.shown_plays(), k.shown_stamps(), k.hidden.clone()),
+                None => (ShowState::timeline(doc, i).steps(), 0.0, vec![], vec![], hidden_on_entry(doc, i)),
+            }
+        } else {
+            (new.step, new.elapsed_secs(), new.shown_plays(), new.shown_stamps(), new.hidden.clone())
+        }
+    };
+    let tex = |i: usize, part: SlidePart, (step, t, plays, stamps, mut hidden): (usize, f64, Vec<TriggerPlay>, Vec<StepStamp>, Vec<ShapeId>)| {
+        let tl = ShowState::timeline(doc, i);
+        let mut ids = Vec::new();
+        if let Some(s) = doc.slides.get(i) {
+            deckcraft_model::walk(&s.shapes, &mut |sh, _| ids.push(sh.id));
+        }
+        // Retain each shape's full animation state, at the time this side's captured frame had
+        // reached: the part renderer draws paragraphs and emphasis end states by it, so a slide
+        // the timeline hides paragraph by paragraph must not show all of it here.
+        let mut states = std::collections::HashMap::new();
+        for id in ids {
+            if hidden.contains(&id) {
+                continue;
+            }
+            let state = state_for(&tl, id, step, t, &plays, &stamps);
+            if !state.visible || state.opacity <= 0.0 {
+                hidden.push(id);
+            } else {
+                states.insert(id, state);
+            }
+        }
+        let state = move |id: ShapeId| {
+            states.get(&id).cloned().unwrap_or_else(|| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() })
+        };
         let opts =
             RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), state: Some(&state), threads, ..Default::default() };
         let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
         crate::textures::to_color_image(&img, false)
     };
     [
-        from.map(|i| tex(i, SlidePart::Backdrop)),
-        from.map(|i| tex(i, SlidePart::Content)),
-        Some(tex(to, SlidePart::Backdrop)),
-        Some(tex(to, SlidePart::Content)),
+        from.map(|i| tex(i, SlidePart::Backdrop, endpoint(true, i))),
+        from.map(|i| tex(i, SlidePart::Content, endpoint(true, i))),
+        Some(tex(to, SlidePart::Backdrop, endpoint(false, to))),
+        Some(tex(to, SlidePart::Content, endpoint(false, to))),
     ]
 }
