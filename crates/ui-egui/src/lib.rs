@@ -223,6 +223,8 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
+    /// Whether the embedding host has disabled Presenter View for this app instance.
+    pub(crate) presenter_disabled: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
     anim_preview: Option<AnimPreview>,

@@ -1512,6 +1512,40 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
             bridge.gone = true;
         }
     }
+    {
+        use egui_kittest::kittest::Queryable as _;
+
+        let bridge = Rc::new(RefCell::new(Bridge::default()));
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({})).unwrap();
+        let mut embedded = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        embedded.state_mut().services.presenter = Some(Box::new(Mock(bridge.clone())));
+        embedded.state_mut().ui.presenter_view = true;
+        embedded.state_mut().disable_presenter_view();
+        embedded.state_mut().ui.tab = "Slide Show".into();
+        embedded.run_steps(3);
+        assert!(embedded.query_by_label("Play from Start").is_some());
+        assert!(embedded.query_by_label("Presenter View").is_none());
+        let result = embedded.state_mut().run("show.presenter", json!({"on": true})).unwrap();
+        assert_eq!(result, json!({"on": false, "window": false}));
+
+        for forced in [false, true] {
+            if forced {
+                embedded.state_mut().start_show_with(0, false, super::PresenterStart::Forced);
+            } else {
+                embedded.state_mut().start_show(0, false);
+            }
+            embedded.run_steps(2);
+            let show = embedded.state().show.as_ref().unwrap();
+            assert!(!show.presenter && show.presenter_viewport.is_none());
+            assert_eq!(bridge.borrow().opens, 0);
+            assert!(embedded.query_by_label("Open presenter window").is_none());
+            embedded.key_press(egui::Key::ArrowRight);
+            embedded.run_steps(2);
+            assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
+        }
+    }
+
     let bridge = Rc::new(RefCell::new(Bridge::default()));
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();

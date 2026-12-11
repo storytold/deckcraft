@@ -16,6 +16,11 @@ pub(crate) fn second_display(ctx: &egui::Context) -> bool {
 }
 
 impl SlideApp {
+    /// Disable Presenter View for an embedded app. Set before starting the first slide show.
+    pub fn disable_presenter_view(&mut self) {
+        self.presenter_disabled = true;
+    }
+
     /// First slide Play from Start should open: the custom show or range, skipping hidden slides.
     pub fn show_start_index(&self) -> usize {
         self.session.active().and_then(|d| deckcraft_anim::show_order(&d.doc).first().copied()).unwrap_or(0)
@@ -207,7 +212,11 @@ impl crate::SlideApp {
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
             let mut show = show::Show::new(&d.doc, from, reading, false);
-            show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+            show.presenter_start = if self.presenter_disabled || (presenter == show::PresenterStart::Setting && reading) {
+                show::PresenterStart::Off
+            } else {
+                presenter
+            };
             show.instance = self.show_instance;
             show.keep_cursor = self.ui.show_keep_cursor;
             self.show = Some(show);
