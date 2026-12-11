@@ -596,3 +596,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   collab` with `--tests`. Queue item `deckcraft-fork-actions-disabled`; the 8/8 gate re-runs on
   `gate/collab-mainmerge` once the fork's Actions are re-enabled.
 - **Next:** the relay/`wss` link, then shared `craft-libs#3235`; `adapters.md` records the base.
+
+## 2026-12-11 — the main-merge head gated locally (8/8)
+
+- **Head.** `gate/collab-mainmerge` = `518f5e41`: the merge `fe8f74a7` of `origin/main`
+  `e6817ee1` into `collab/integration`, plus the gate-only `default = ["collab"]` (CI builds
+  default features, so the collab code must be on to be compiled). Truth `collab/integration`
+  carries the same merge as `76cdd421` (merge + the inc-14 docs); the two differ only by the
+  docs files and that toggle.
+- **Why local.** Fork Actions stay disabled by the platform (`workflow_dispatch` 422) and the
+  `agents` host target is a stale Nov-9 build (6.9 GB free), so the gate is the local channel
+  from `.craft/orchestration/gate-env.md`: clang-18 wrappers under `/tmp/opencode/ccwrap`,
+  `ar`/`pkg-config` from `/tmp/ccroot/usr/bin`, `CARGO_TARGET_DIR=/tmp/dctarget`.
+- **What the merge added to the env.** The new base brings audio (`cpal`/`alsa-sys`), so the
+  channel also needs `libasound2-dev` extracted to `/tmp/alsa` (`PKG_CONFIG_PATH`,
+  `PKG_CONFIG_SYSROOT_DIR`, a `libasound.so` → system `libasound.so.2` symlink). The `ui-egui`
+  kittest/render tests need a GPU adapter and the pinned fonts, so a software Vulkan ICD
+  (lavapipe from `mesa-vulkan-drivers`, `VK_ICD_FILENAMES`) and a `craft-fonts` checkout at
+  `37827adc` are staged; with them the 7 environment-only failures vanish. Test threads are
+  bounded (`RUST_TEST_THREADS=2`) so a concurrent local build on the 7 GB box cannot OOM-kill a
+  suite.
+- **Result — 8/8 on `518f5e41`.** fmt, pdf-deps, clippy (`--workspace --all-targets -D
+  warnings`), test (**2423 passed, 0 failed, 2 ignored**), doctest, assets (55 files), layers
+  (20 crates, no violations), wasm (14 crates). No source change was needed — only the
+  environment.
+- **Truth.** `collab/integration` = this merge plus this docs commit; pushed to the fork.
+  `.github` unchanged in the diff. **Next:** relay/`wss` (shared envelope, `app:"deckcraft"`)
+  and the shared contracts (`craft-libs#3235`, `craft-crdt`); the 15 CodeRabbit Major threads on
+  #2791 stay queued.

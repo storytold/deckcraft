@@ -584,3 +584,11 @@ head: `cargo metadata --locked`, `cargo fmt --all -- --check`, and `cargo check`
 `deckcraft-collab-adapter`, `deckcraft-ui-egui` and `deckcraft --features collab`, each including
 `--tests` where they exist, pass with a local `rust-lld` and an extracted clang. The 8/8 gate
 re-runs on `gate/collab-mainmerge` once the fork's Actions are re-enabled.
+
+**Verification (2026-12-11).** The 8/8 gate ran locally on `gate/collab-mainmerge` (`518f5e41`)
+through the cc channel in `.craft/orchestration/gate-env.md`: fmt, pdf-deps, clippy
+(`--workspace --all-targets -D warnings`), test (2423 passed, 0 failed, 2 ignored), doctest,
+assets, layers and wasm all pass. The channel additionally stages `libasound2-dev` (the merge
+brought `cpal`/`alsa-sys`), a lavapipe Vulkan ICD for the `egui_kittest` render tests, and the
+`craft-fonts` checkout at `37827adc` that the `ui-egui` font tests require. This supersedes the
+earlier "re-runs once Actions return": the merge content is gated, and the truth branch carries it.
