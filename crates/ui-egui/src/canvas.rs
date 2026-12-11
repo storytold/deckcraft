@@ -17,6 +17,7 @@ use egui::{Rect, Ui};
 use crate::SlideApp;
 
 pub(crate) mod context_menu;
+mod grammar;
 pub(crate) mod guides;
 pub(crate) mod handles;
 mod media;

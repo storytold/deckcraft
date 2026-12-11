@@ -9,11 +9,16 @@ use std::sync::Arc;
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::host::{Jobs, Wake};
+use craft::theme::variant::Tone;
 use craft::ui::canvas_controls::SpellingMarks;
 use craft::ui::contract::Show;
+use craft::ui::primitives::FlagMark;
+use craft::ui::runtime::env::with_env;
 use deckcraft_engine::DocState;
 use deckcraft_geom::Point;
 use deckcraft_model::{Paragraph, ShapeId};
+
+use super::grammar;
 
 /// Milliseconds of checking per pass on the UI thread (the web build).
 pub const FRAME_BUDGET_MS: f64 = 4.0;
@@ -66,6 +71,14 @@ fn default_lang(st: &DocState) -> String {
 
 /// A word under a squiggle: `(tag, start, end)`.
 type Mark = (Tag, usize, usize);
+type SlideKey = (usize, u64, usize, u64);
+type Underline = (Mark, Point, Point);
+
+#[derive(Clone, Copy, Hash)]
+enum Check {
+    Spelling,
+    Grammar,
+}
 
 /// Checks paragraphs through the host and retains document-space spelling marks.
 pub struct Squiggles {
@@ -78,9 +91,11 @@ pub struct Squiggles {
     /// Check on the UI thread even where threads exist; set before the first update or notes check.
     pub force_inline: bool,
     /// Document-space underlines, independent of framework layout passes.
-    lines: Vec<(Mark, Point, Point)>,
+    lines: Vec<Underline>,
     // PLAN: plan error: removing Key must retain the document/revision/slide/dictionary identity of lines_for.
-    lines_for: Option<(usize, u64, usize, u64)>,
+    lines_for: Option<SlideKey>,
+    grammar_lines: Vec<Underline>,
+    grammar_lines_for: Option<SlideKey>,
     /// Off (tests or the setting).
     pub disabled: bool,
     /// The misspelt word a context menu is open on.
@@ -173,30 +188,32 @@ impl Squiggles {
             self.cache.clear();
             self.lines.clear();
             self.lines_for = None;
+            self.grammar_lines.clear();
+            self.grammar_lines_for = None;
             self.user = Some(user);
         }
         user
     }
 
-    fn check(&mut self, paras: Vec<(Tag, Paragraph)>, lang: &str) -> Option<Vec<Mark>> {
+    fn check(&mut self, paras: Vec<(Tag, Paragraph)>, lang: &str, kind: Check, deadline: f64) -> Option<Vec<Mark>> {
         let queue = self.queue.as_ref()?;
         while let Some(finished) = queue.try_recv() {
             self.cache.insert(finished.key, finished.result);
         }
         let mut keys = Vec::with_capacity(paras.len());
         for (tag, p) in paras {
-            let key = hash_of(&(serde_json::to_string(&p.runs).unwrap_or_default(), lang));
+            let key = hash_of(&(kind, serde_json::to_string(&p.runs).unwrap_or_default(), lang));
             keys.push((tag, key));
             if !self.cache.contains_key(&key) && !queue.contains(&key) {
                 let lang = lang.to_owned();
-                queue.submit(key, Priority::VISIBLE, move |_| {
-                    deckcraft_engine::spell::misspelt(&p, &lang, &[]).into_iter().map(|w| (w.start, w.end)).collect()
+                queue.submit(key, Priority::VISIBLE, move |_| match kind {
+                    Check::Spelling => deckcraft_engine::spell::misspelt(&p, &lang, &[]).into_iter().map(|w| (w.start, w.end)).collect(),
+                    Check::Grammar => grammar::ranges(&p, &lang),
                 });
             }
         }
         if self.options.lanes == 0 {
-            let started = now_ms();
-            while now_ms() - started < FRAME_BUDGET_MS && queue.run_inline(1) != 0 {}
+            while now_ms() < deadline && queue.run_inline(1) != 0 {}
         }
         while let Some(finished) = queue.try_recv() {
             self.cache.insert(finished.key, finished.result);
@@ -218,7 +235,7 @@ impl Squiggles {
 
     /// Ask for a check of the current slide if it changed, take in finished checks, and return the
     /// underlines to draw (slide coordinates).
-    pub fn update(&mut self, st: &DocState) -> Vec<(Point, Point)> {
+    fn update(&mut self, st: &DocState, deadline: f64) -> Vec<(Point, Point)> {
         if self.disabled {
             return vec![];
         }
@@ -249,7 +266,7 @@ impl Squiggles {
                     }
                 });
             }
-            let Some(ranges) = self.check(paras, &default_lang(st)) else { return vec![] };
+            let Some(ranges) = self.check(paras, &default_lang(st), Check::Spelling, deadline) else { return vec![] };
             for (tag, a, b) in ranges {
                 let under = match tag {
                     Tag::Shape { id, para } => deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]),
@@ -260,24 +277,34 @@ impl Squiggles {
             }
             self.lines_for = Some(key);
         }
-        // Not under the word the caret is in.
-        let typing = st.selection.text.as_ref().filter(|t| !t.notes).map(|t| (t.shape, t.cell, t.caret));
-        let under_caret = |tag: &Tag, a: usize, b: usize| {
-            typing.is_some_and(|(s, cell, (cp, cc))| {
-                let here = match *tag {
-                    Tag::Shape { id, para } => cell.is_none() && id == s && para == cp,
-                    Tag::Cell { id, row, col, para } => cell == Some((row, col)) && id == s && para == cp,
-                    Tag::Notes { .. } => false,
-                };
-                here && cc >= a && cc <= b
-            })
-        };
         self.lines
             .iter()
-            .filter(|((tag, a, b), _, _)| !under_caret(tag, *a, *b))
+            .filter(|((tag, a, b), _, _)| !under_caret(st, *tag, *a, *b))
             .filter(|((tag, a, b), _, _)| self.ignored.is_empty() || !word_of(st, *tag, *a, *b).is_some_and(|w| self.is_ignored(&w)))
             .map(|(_, a, b)| (*a, *b))
             .collect()
+    }
+
+    fn grammar_marks(&mut self, st: &DocState, enabled: bool, deadline: f64) -> Vec<(Point, Point)> {
+        if self.disabled || !enabled || st.selection.target != deckcraft_engine::Target::Slides {
+            return vec![];
+        }
+        let user = self.prepare();
+        let key = (Arc::as_ptr(&st.doc) as usize, st.revision, st.selection.slide, user);
+        if self.grammar_lines_for != Some(key) {
+            self.grammar_lines.clear();
+            self.grammar_lines_for = None;
+            let lang = default_lang(st);
+            let paras = grammar::paragraphs(st, &lang);
+            let Some(ranges) = self.check(paras, &lang, Check::Grammar, deadline) else { return vec![] };
+            for (tag, a, b) in ranges {
+                let Tag::Shape { id, para } = tag else { continue };
+                let lines = deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]);
+                self.grammar_lines.extend(lines.into_iter().map(|(p, q)| ((tag, a, b), p, q)));
+            }
+            self.grammar_lines_for = Some(key);
+        }
+        self.grammar_lines.iter().filter(|((tag, a, b), _, _)| !under_caret(st, *tag, *a, *b)).map(|(_, a, b)| (*a, *b)).collect()
     }
 
     /// The misspelt character ranges of the notes text being shown (`caret` is the cursor's
@@ -297,7 +324,7 @@ impl Squiggles {
             paras.push((Tag::Notes { start }, Paragraph::new(line)));
             start += line.chars().count() + 1;
         }
-        let ranges = self.check(paras, lang)?;
+        let ranges = self.check(paras, lang, Check::Spelling, now_ms() + FRAME_BUDGET_MS)?;
         let chars: Vec<char> = text.chars().collect();
         Some(
             ranges
@@ -333,7 +360,7 @@ impl Squiggles {
     /// Wait (tests) until the slide's check for `st` is in.
     pub fn settle(&mut self, st: &DocState) -> Vec<(Point, Point)> {
         for _ in 0..2000 {
-            let v = self.update(st);
+            let v = self.update(st, now_ms() + FRAME_BUDGET_MS);
             if self.disabled || self.lines_for.is_some() {
                 return v;
             }
@@ -351,6 +378,20 @@ impl Squiggles {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         vec![]
+    }
+}
+
+// Do not flag the range the user is currently typing in.
+fn under_caret(st: &DocState, tag: Tag, start: usize, end: usize) -> bool {
+    let Some(t) = st.selection.text.as_ref().filter(|t| !t.notes) else { return false };
+    let (para, ch) = t.caret;
+    if !(start..=end).contains(&ch) {
+        return false;
+    }
+    match tag {
+        Tag::Shape { id, para: p } => t.cell.is_none() && id == t.shape && p == para,
+        Tag::Cell { id, row, col, para: p } => t.cell == Some((row, col)) && id == t.shape && p == para,
+        Tag::Notes { .. } => false,
     }
 }
 
@@ -376,8 +417,19 @@ pub(crate) fn show_marks(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &c
         return;
     }
     let Some(st) = app.session.active() else { return };
-    let lines = app.squiggles.update(st);
+    let deadline = now_ms() + FRAME_BUDGET_MS;
+    let lines = app.squiggles.update(st, deadline);
     let _ = SpellingMarks::new(&lines).show_at(ui, space.view.rect);
+    let grammar = app.squiggles.grammar_marks(st, app.session.prefs.check_english_grammar, deadline);
+    if !grammar.is_empty() {
+        let _ = with_env(
+            ui,
+            |env| {
+                env.values.set(FlagMark::Straight);
+            },
+            |ui| SpellingMarks::new(&grammar).tone(Tone::Accent).show_at(ui, space.view.rect),
+        );
+    }
 }
 
 impl Squiggles {
@@ -393,10 +445,78 @@ impl Squiggles {
             force_inline: false,
             lines: vec![],
             lines_for: None,
+            grammar_lines: vec![],
+            grammar_lines_for: None,
             disabled: false,
             menu_word: None,
             notes_menu: None,
             ignored: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    use super::Tag;
+    use crate::Services;
+    use crate::test_harness::harness;
+    use deckcraft_engine::{Session, spell};
+    use deckcraft_model::text::{RunProps, TextBody};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn english_grammar_marks_toggle_without_touching_spelling_or_the_deck() {
+        let locale = "en-x-deck2939";
+        spell::install(locale, spell::Dictionary::parse(b"SET UTF-8\n", "2\nRésumé\nslide\n".as_bytes()));
+        let mut session = Session::with_new();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("insert.textBox", &json!({"text": "Résumé , sldie.", "rect": [100, 100, 400, 120]})).unwrap();
+        let st = session.active_mut().unwrap();
+        let shape = Arc::make_mut(&mut Arc::make_mut(&mut st.doc).slides[0]).shapes.last_mut().unwrap();
+        let id = shape.id;
+        let mut text = TextBody::from_text("Résumé , sldie.\nRésumé, slide.\nRésumé , slide.\nRésumé , slide.");
+        for p in &mut text.paragraphs {
+            p.runs[0].props = RunProps { lang: Some(locale.into()), ..Default::default() };
+        }
+        text.paragraphs[2].runs[0].props.no_proof = Some(true);
+        text.paragraphs[3].runs[0].props.lang = Some("fr-FR".into());
+        shape.text = Some(text);
+        let mut h = harness(session, Services::default());
+        let snapshot = h.state().session.active().unwrap().clone();
+        let app = h.state_mut();
+        app.squiggles.disabled = false;
+        app.squiggles.force_inline = true;
+
+        let typing_marks = app.squiggles.settle(&snapshot);
+        let spelling = deckcraft_engine::cmd::text::range_underlines(&snapshot, id, &[(0, 9, 14)]);
+        let grammar = deckcraft_engine::cmd::text::range_underlines(&snapshot, id, &[(0, 6, 8)]);
+        assert!(!spelling.is_empty() && !grammar.is_empty());
+        let first_spelling: Vec<_> =
+            app.squiggles.lines.iter().filter_map(|((tag, _, _), a, b)| (*tag == Tag::Shape { id, para: 0 }).then_some((*a, *b))).collect();
+        assert_eq!(first_spelling, spelling);
+        assert!(!app.session.prefs.check_english_grammar);
+        assert!(app.squiggles.grammar_marks(&snapshot, false, f64::INFINITY).is_empty());
+        assert!(app.squiggles.grammar_lines_for.is_none());
+
+        app.session.prefs.check_english_grammar = true;
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, f64::INFINITY), grammar);
+        app.session.prefs.check_english_grammar = false;
+        assert!(app.squiggles.grammar_marks(&snapshot, false, f64::INFINITY).is_empty());
+        assert_eq!(app.squiggles.settle(&snapshot), typing_marks);
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, f64::INFINITY), grammar);
+
+        // A newer document cannot reuse the previous grammar range.
+        let mut edited = snapshot.clone();
+        let shape = Arc::make_mut(&mut Arc::make_mut(&mut edited.doc).slides[0]).shapes.last_mut().unwrap();
+        shape.text.as_mut().unwrap().paragraphs[0].runs[0].text = "Résumé, sldie.".into();
+        edited.revision += 1;
+        assert!(app.squiggles.grammar_marks(&edited, true, f64::INFINITY).is_empty());
+
+        let after = app.session.active().unwrap();
+        assert!(Arc::ptr_eq(&after.doc, &snapshot.doc));
+        assert_eq!(after.selection, snapshot.selection);
+        assert_eq!(after.revision, snapshot.revision);
+        assert_eq!((after.history.undo.len(), after.history.redo.len()), (snapshot.history.undo.len(), snapshot.history.redo.len()));
     }
 }

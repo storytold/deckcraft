@@ -350,6 +350,8 @@ pub struct Prefs {
     /// Ctrl+D / Paste offset.
     pub duplicate_offset: f64,
     pub autocorrect: bool,
+    /// Show optional English grammar marks on the slide canvas.
+    pub check_english_grammar: bool,
     pub smart_quotes: bool,
     /// AutoCorrect options (Tools ▸ AutoCorrect): fix TWo INitial CApitals, capitalize the first
     /// letter of sentences and the names of days, fix accidental cAPS lOCK, and replace 1/2, 1/4
@@ -383,6 +385,7 @@ impl Default for Prefs {
             smart_guides: true,
             duplicate_offset: 12.0,
             autocorrect: true,
+            check_english_grammar: false,
             smart_quotes: true,
             ac_two_initials: true,
             ac_sentence_caps: true,
