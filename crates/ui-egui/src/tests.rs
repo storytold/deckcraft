@@ -2108,3 +2108,71 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     assert!(!started, "a drag on the zoom slider does not move the window");
     assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
 }
+
+/// Ctrl+C then Ctrl+V pastes what was just copied even when the system clipboard still holds
+/// older text from another program: an untitled slide, a picture and a video have no text of
+/// their own to put there, and the stale text must not be pasted in their place.
+#[test]
+fn copy_then_paste_shortcut_ignores_older_text_on_the_system_clipboard() {
+    const OLD: &str = "older words from another program";
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    let clipboard = ClipboardHandle::of(&harness.ctx);
+    let copy_paste = |h: &mut egui_kittest::Harness<'_, SlideApp>| {
+        assert_eq!(clipboard.offer(&[ClipItem::Text(OLD.into())]).unwrap(), Written::Written);
+        h.event(egui::Event::Copy);
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+        h.run_steps(2);
+    };
+    let shapes = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.doc().unwrap().current_slide().unwrap().shapes.clone();
+    let has_old_text = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state()
+            .session
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|s| s.shapes.iter())
+            .any(|s| s.text.as_ref().is_some_and(|t| t.text().contains(OLD)))
+    };
+
+    // An untitled slide, selected in the slide list.
+    let slides = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.doc().unwrap().doc.slides.len();
+    let before = slides(&harness);
+    harness.state_mut().session.execute("edit.selectAll", &json!({"scope": "slides"})).unwrap();
+    copy_paste(&mut harness);
+    assert!(slides(&harness) > before, "the slide is pasted");
+    assert!(!has_old_text(&harness), "the older text is not pasted instead of the slide");
+
+    // A picture and a video: each pastes as a copy of itself.
+    let png = deckcraft_render::Image { width: 2, height: 2, pixels: vec![255; 16] }.to_png();
+    let clip = include_bytes!("../../media/tests/fixtures/clip-h264.mp4");
+    for (command, name, data) in [("insert.picture", "a.png", png), ("insert.video", "clip.mp4", clip.to_vec())] {
+        let id =
+            harness.state_mut().session.execute(command, &json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&data)})).unwrap()["id"]
+                .clone();
+        harness.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let before = shapes(&harness);
+        let kind = before.last().unwrap().kind_name();
+        copy_paste(&mut harness);
+        let after = shapes(&harness);
+        assert!(after.len() > before.len(), "the {kind} is pasted");
+        assert_eq!(after.last().unwrap().kind_name(), kind, "as a {kind}, not as a text box");
+        assert!(!has_old_text(&harness), "the older text is not pasted instead of the {kind}");
+    }
+
+    // A text box pastes with its own words.
+    let id = harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 50]})).unwrap()["id"].clone();
+    harness.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    harness.state_mut().session.type_text("Aurora").unwrap();
+    harness.state_mut().session.key("Escape", Mods::default()).unwrap();
+    harness.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let before = shapes(&harness).len();
+    copy_paste(&mut harness);
+    let after = shapes(&harness);
+    assert!(after.len() > before, "the text box is pasted");
+    assert!(after.last().unwrap().text.as_ref().is_some_and(|t| t.text() == "Aurora"), "with its own words");
+    assert!(!has_old_text(&harness), "and not the older text");
+}
