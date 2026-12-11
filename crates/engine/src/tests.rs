@@ -46,6 +46,74 @@ fn picture_save_as_exports_only_the_visible_cropped_picture() {
 }
 
 #[test]
+fn picture_save_as_preserves_transparency_without_brightening() {
+    let mut s = session();
+    let mut png = vec![];
+    let img = image::RgbaImage::from_pixel(2, 1, image::Rgba([100, 40, 20, 128]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "translucent.png",
+        "data": crate::cmd::base64_encode(&png),
+        "rect": [100.0, 100.0, 200.0, 100.0],
+    })).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.adjust", &json!({"ids": [id], "transparency": 0.5})).unwrap();
+    let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
+    let bytes = crate::cmd::base64_decode(reply["data"].as_str().unwrap()).unwrap();
+    let exported = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    let pixel = exported.get_pixel(0, 0).0;
+    assert_eq!(pixel[3], 64, "alpha: {pixel:?}");
+    assert!((pixel[0] as i16 - 100).abs() <= 1, "red channel: {pixel:?}");
+    assert!((pixel[1] as i16 - 40).abs() <= 1, "green channel: {pixel:?}");
+    assert!((pixel[2] as i16 - 20).abs() <= 1, "blue channel: {pixel:?}");
+}
+
+#[test]
+fn picture_save_as_preserves_negative_crop_padding() {
+    let mut s = session();
+    let png = deckcraft_render::Image {
+        width: 40,
+        height: 20,
+        pixels: [255, 0, 0, 255].repeat(40 * 20),
+    }.to_png();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "padded.png",
+        "data": crate::cmd::base64_encode(&png),
+        "rect": [100.0, 100.0, 200.0, 100.0],
+    })).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.crop", &json!({"left": -0.5, "right": -0.5})).unwrap();
+    let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
+    assert_eq!(reply["width"].as_u64(), Some(80));
+    assert_eq!(reply["height"].as_u64(), Some(20));
+    let bytes = crate::cmd::base64_decode(reply["data"].as_str().unwrap()).unwrap();
+    let exported = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(exported.get_pixel(0, 0).0[3], 0);
+    assert_eq!(exported.get_pixel(79, 0).0[3], 0);
+}
+
+#[test]
+fn picture_save_as_rejects_empty_visible_crop() {
+    let mut s = session();
+    let png = deckcraft_render::Image {
+        width: 40,
+        height: 20,
+        pixels: [255, 0, 0, 255].repeat(40 * 20),
+    }.to_png();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "empty-crop.png",
+        "data": crate::cmd::base64_encode(&png),
+        "rect": [100.0, 100.0, 200.0, 100.0],
+    })).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.crop", &json!({"left": 0.5, "right": 0.5})).unwrap();
+    let error = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap_err();
+    assert!(error.to_string().contains("visible crop is empty"), "{error}");
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);

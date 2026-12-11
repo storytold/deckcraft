@@ -8,7 +8,7 @@ pub(super) fn crop(s: &mut Session, p: &Value) -> Result<Value> {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             for (i, v) in c.iter().enumerate() {
                 if let (Some(v), Some(slot)) = (v, fill.crop.get_mut(i)) {
-                    *slot = v.clamp(-10.0, 0.95);
+                    *slot = v.min(0.95);
                 }
             }
         }
@@ -96,11 +96,19 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("picture.saveAs", "the picture is empty"));
     }
 
-    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.clamp(-10.0, 0.95) } else { 0.0 });
-    let left_pad = if left < 0.0 { ((-left) * sw as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
-    let right_pad = if right < 0.0 { ((-right) * sw as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
-    let top_pad = if top < 0.0 { ((-top) * sh as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
-    let bottom_pad = if bottom < 0.0 { ((-bottom) * sh as f64).round().clamp(0.0, deckcraft_render::MAX_SIDE as f64) as usize } else { 0 };
+    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.min(0.95) } else { 0.0 });
+    let pad = |crop: f64, source: usize| -> Result<usize> {
+        if crop >= 0.0 { return Ok(0); }
+        let amount = (-crop * source as f64).round();
+        if !amount.is_finite() || amount > deckcraft_render::MAX_SIDE as f64 {
+            return Err(bad("picture.saveAs", "the exported picture is too large"));
+        }
+        Ok(amount.max(0.0) as usize)
+    };
+    let left_pad = pad(left, sw)?;
+    let right_pad = pad(right, sw)?;
+    let top_pad = pad(top, sh)?;
+    let bottom_pad = pad(bottom, sh)?;
     let left_px = if left > 0.0 { (left * sw as f64).floor().clamp(0.0, sw as f64) as usize } else { 0 };
     let right_px = if right > 0.0 { ((1.0 - right) * sw as f64).ceil().clamp(left_px as f64, sw as f64) as usize } else { sw };
     let top_px = if top > 0.0 { (top * sh as f64).floor().clamp(0.0, sh as f64) as usize } else { 0 };
@@ -131,11 +139,19 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
             let dy = top_pad + sy - top_px;
             let px = pm.data()[sy * sw + sx];
             let a = (px.a as f64 * alpha_scale).round().clamp(0.0, 255.0) as u16;
-            let straight = |v: u8| if a == 0 { 0u8 } else { ((v as u16 * 255 + a / 2) / a).min(255) as u8 };
             let at = (dy * ow + dx) * 4;
-            pixels[at] = straight(px.r);
-            pixels[at + 1] = straight(px.g);
-            pixels[at + 2] = straight(px.b);
+            let source_a = px.a as f64;
+            let premul = |v: u8| {
+                if source_a <= 0.0 {
+                    0
+                } else {
+                    let straight = (v as f64 * 255.0 / source_a).clamp(0.0, 255.0);
+                    (straight * a as f64 / 255.0).round().clamp(0.0, 255.0) as u8
+                }
+            };
+            pixels[at] = premul(px.r);
+            pixels[at + 1] = premul(px.g);
+            pixels[at + 2] = premul(px.b);
             pixels[at + 3] = a as u8;
         }
     }
