@@ -2333,6 +2333,35 @@ fn ellipsis_after_mixed_direction_text_stays_inside_the_box() {
     assert!(marker_end <= w + 0.01, "the ellipsis ends at {marker_end}, the box at {w}");
 }
 
+/// A box with `text`, no bullets, margins or insets, `align`ed, that hides what overflows behind
+/// an ellipsis.
+fn ellipsis_box(text: &str, align: Align) -> (Presentation, Shape) {
+    let (p, mut sh) = setup(text, 300.0, 1000.0);
+    let tb = sh.text.as_mut().unwrap();
+    for para in &mut tb.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+        (para.props.margin_left, para.props.indent, para.props.align) = (Some(0.0), Some(0.0), Some(align));
+    }
+    let b = &mut tb.body;
+    (b.inset_l, b.inset_t, b.inset_r, b.inset_b) = (Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    (b.anchor, b.wrap, b.autofit, b.vert_overflow) =
+        (Some(Anchor::Top), Some(true), Some(AutoFit::None), Some(deckcraft_model::text::TextOverflow::Ellipsis));
+    (p, sh)
+}
+
+#[test]
+fn ellipsis_follows_the_last_word_not_the_spaces_after_it() {
+    let (p, sh) = ellipsis_box("hello   \nnext", Align::Left);
+    let tall = lay(&p, &sh, 300.0, 1000.0);
+    let l = lay(&p, &sh, 300.0, (tall.lines[0].bottom - tall.lines[0].top) * 1.5);
+    let drawn_end = l.runs.iter().flat_map(|r| &r.cells).map(|c| c.0 + 1).max().unwrap();
+    assert_eq!(drawn_end, 5, "the spaces are drawn");
+    let face = &l.runs.iter().find(|r| !r.cells.is_empty()).unwrap().face;
+    let marker = l.runs.iter().find(|r| r.cells.is_empty() && r.glyphs.first().is_some_and(|g| g.0 == face.glyph_for('\u{2026}'))).unwrap();
+    let word_end = l.lines[0].edges[4].1;
+    assert!((marker.glyphs[0].1 - word_end).abs() < 0.01, "the ellipsis starts at {}, the word ends at {word_end}", marker.glyphs[0].1);
+}
+
 #[test]
 fn ellipsis_stands_upright_in_stacked_text() {
     for vert in [deckcraft_model::text::TextDir::Stacked, deckcraft_model::text::TextDir::StackedRtl] {

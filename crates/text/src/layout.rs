@@ -691,7 +691,10 @@ fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, g: 
         if line.rtl { x >= col_x + mr - 0.01 } else { x + ell_w <= col_x + col_w - mr + 0.01 }
     };
     let is_space = |k: usize| cells.get(k).is_some_and(|c| c.ch.is_whitespace());
-    let is_word_end = |k: usize| k == cells.len() || (is_space(k) && !is_space(k - 1));
+    // The line's spaces at its end don't count: the marker follows the last word, not them (a
+    // line of only spaces keeps them).
+    let text_end = cells.iter().rposition(|c| !c.ch.is_whitespace()).map_or(cells.len(), |i| i + 1);
+    let is_word_end = |k: usize| k == text_end || (is_space(k) && !is_space(k - 1));
     let is_grapheme_start = |k: usize| cells.get(k).is_some_and(|c| c.breakable(line.start + k));
     let cut = (1..=cells.len())
         .rev()
