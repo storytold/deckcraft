@@ -149,6 +149,8 @@ struct Transition {
     /// Going back: the transition of the slide left behind plays from its end to its start, so
     /// the old slide takes the new slide's part (#1531).
     reverse: bool,
+    /// The Morph frame drawn last: the next one draws only what differs from it.
+    morph_cache: frames::MorphCache,
 }
 
 impl Transition {
@@ -264,7 +266,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false, morph_cache: Default::default() })
         } else {
             None
         };
@@ -491,7 +493,7 @@ impl Show {
                 // reversed Morph.
                 let reverse = back && kind != "morph";
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse, morph_cache: Default::default() })
                 } else {
                     None
                 };
