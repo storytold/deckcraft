@@ -648,3 +648,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Truth.** `collab/integration` = `74cbb4aa` plus this docs commit; `.github` unchanged in the
   diff vs `ed1f3580`. **Next:** relay/`wss` (shared envelope, `app:"deckcraft"`) and shared
   `craft-libs#3235`/`craft-crdt`; the 15 CodeRabbit Major threads on #2791 stay queued.
+
+## 2026-12-11 — #2790 fork-main divergence: the recipe measured, its last step needs workflow scope
+
+- **What was tried.** The queued `fork-main-divergence` recipe: rewind `copoka/deckcraft` main
+  from `dcc39cb3` to its first parent `48e22031` (removes only the two fork commits; `.github`
+  is byte-identical between them), then `POST merge-upstream` to fast-forward to
+  `storytold:main`, then rebuild the AGENTS.md head there and push one branch.
+- **Step 1 passed.** The force-push was accepted: fork `main` = `48e22031`; `dcc39cb3` stays
+  reachable through `gate/adapter-increment1` (`0d3b6763`) and local branches.
+- **Step 2 is refused.** `POST /repos/copoka/deckcraft/merge-upstream` answers **422**
+  "refusing to allow an OAuth App to create or update workflow
+  `.github/workflows/actions.lock` without `workflow` scope"; a direct force-push of
+  `origin/main` to the same ref gets the same refusal. Eleven workflow files differ between
+  `48e22031` and `origin/main`, so the check is content-based and the server-side merge does
+  not bypass it. Pushing the one-file head is refused identically.
+- **Ready head, unpushed.** `d3da7991` (parent `origin/main` `6a5abac8`, one commit past the
+  `bc784335` named in the queue item; `AGENTS.md` is identical between the two). Diff is
+  `AGENTS.md` only (+7/−7), blob `495ba8f6`; the `craft-agents` block equals `craft-contrib`
+  HEAD `667d5fb` (`source=bb36ef2 sha256=e2fbfb38`); `merge-tree` against `origin/main` rc 0.
+  Patch and the full table: `.craft/artifacts/20261211/deckcraft-2790-fork-main-reset.md`,
+  `deckcraft-2790-ready-on-6a5abac8.patch`.
+- **What the rewind buys.** Fork main is now the common ancestor, so the fork page's
+  **Sync fork** is a clean fast-forward (with `dcc39cb3` it was a merge that conflicts on the
+  files upstream deleted). After one sync, pushing `d3da7991` to `agents/sync-bb36ef2` and
+  pointing #2790's head at it makes the PR `MERGEABLE` with a one-file diff.
+- **State.** #2790 stays `c71f8b4d` (1 file, `AGENTS.md`) until that push; #2791 `dc3fa522`
+  untouched; truth `collab/integration` = this docs commit; `.github` unchanged. This is the
+  fifth measurement of the same platform class: it is queued once and not re-run.
