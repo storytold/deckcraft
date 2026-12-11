@@ -220,6 +220,9 @@ fn copied_html(s: &Session) -> String {
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
+    if caret {
+        s.clipboard = crate::Clipboard::default();
+    }
     let t = copy_inner(s, p)?;
     if caret {
         // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.
