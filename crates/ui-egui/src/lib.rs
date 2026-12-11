@@ -216,6 +216,8 @@ pub struct SlideApp {
     pub table_pen: Value,
     /// The open presentations and their engine state.
     pub session: Session,
+    pub(crate) clipboard_owned_picture: Option<Arc<Vec<u8>>>,
+    pub(crate) clipboard_owned_revision: u64,
     /// PNG bytes last published for an internal picture copy, used to preserve object paste
     /// before a native image flavor is interpreted.
     pub(crate) clipboard_owned_picture: Option<Arc<Vec<u8>>>,

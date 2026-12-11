@@ -76,6 +76,7 @@ fn slides_scope(s: &Session, p: &Value) -> bool {
 }
 
 fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
+    s.clipboard_revision = s.clipboard_revision.wrapping_add(1);
     let st = s.doc()?;
     // Text selection.
     if let Some(t) = &st.selection.text {

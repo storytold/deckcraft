@@ -84,6 +84,16 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
         let st = s.doc()?;
         ids.into_iter().filter_map(|id| st.shape(id).map(|shape| (id, xfrm_of(&st.doc, &st.selection, shape)))).collect()
     };
+    if let Some((pw, ph)) = replacement {
+        for shape in effective.values() {
+            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && shape.w.is_finite() && shape.w > 0.0 {
+                let effective_height = shape.w * ph / pw;
+                if effective_height.is_finite() && effective_height > 15_840.0 {
+                    return Err(bad("picture.change", "replacement height exceeds the maximum shape size"));
+                }
+            }
+        }
+    }
     let ct = crate::cmd::insert::content_type(&name, &bytes);
     let media = s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad("picture.change", NO_ID_SPACE)))?;
     edit_shapes(s, p, "picture.change", |sh| {
@@ -101,8 +111,6 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
                     && let Some(effective) = effective.get(&sh.id)
                     && effective.w.is_finite()
                     && effective.w > 0.0
-                    && effective.h.is_finite()
-                    && effective.h > 0.0
                 {
                     let effective_height = effective.w * ph / pw;
                     if effective_height.is_finite() && effective_height > 15_840.0 {
@@ -112,7 +120,9 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
                         && effective_height > 0.0
                         && let Some(xfrm) = sh.xfrm.as_mut()
                     {
-                        let scale_y = effective.h / xfrm.h.abs().max(1e-9);
+                        let scale_x = if xfrm.w.abs() > 1e-9 { effective.w / xfrm.w.abs() } else { 1.0 };
+                        let scale_y = if xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { scale_x };
+                        let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
                         let height = effective_height / scale_y;
                         if height.is_finite() && height > 0.0 && height <= 15_840.0 {
                             xfrm.h = height.copysign(xfrm.h);
