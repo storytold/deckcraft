@@ -59,6 +59,8 @@ use transitions::transitions;
 pub(crate) use view::ZoomPick;
 use view::view;
 
+const ELEMENT_CONTEXTUAL_TABS: [&str; 7] = ["Shape Format", "Picture Format", "Table Design", "Layout", "Chart Design", DIAGRAM_TAB_ID, "Playback"];
+
 /// Which contextual tabs apply to the selection.
 fn contextual(app: &SlideApp) -> Vec<&'static str> {
     let mut v = vec![];
@@ -91,6 +93,23 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     }
     if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Media(_))) {
         v.push("Playback");
+    }
+    // Keep the currently open element-specific contextual tab (e.g. Picture Format) open while
+    // switching slides with nothing selected yet, so editing pictures across many slides stays in
+    // Picture Format until another element type (like a shape) or another tab is selected.
+    if shapes.is_empty()
+        && st.selection.text.is_none()
+        && let Some(&sticky) = ELEMENT_CONTEXTUAL_TABS.iter().find(|&&t| t == app.ui.tab)
+    {
+        if sticky == "Table Design" || sticky == "Layout" {
+            for tab in ["Table Design", "Layout"] {
+                if !v.contains(&tab) {
+                    v.push(tab);
+                }
+            }
+        } else if !v.contains(&sticky) {
+            v.push(sticky);
+        }
     }
     v
 }
@@ -348,5 +367,39 @@ mod feature_name_tests {
         let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, "Diagram Design");
         assert!(tab.accesskit_node().is_selected().unwrap_or(false), "the saved key must select the renamed tab");
         assert_eq!(h.state().ui.tab, saved, "display words must not replace the saved key");
+    }
+}
+
+#[cfg(test)]
+mod sticky_tab_tests {
+    use deckcraft_engine::Session;
+    use serde_json::json;
+
+    use super::contextual;
+
+    #[test]
+    fn active_element_contextual_tab_stays_across_empty_selection_and_yields_on_new_shape() {
+        let session = Session::with_new();
+        let mut h = crate::test_harness::harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |_| {},
+        );
+        h.state_mut().ui.tab = "Picture Format".into();
+        assert!(contextual(h.state()).contains(&"Picture Format"));
+
+        // Table Design and Layout travel together as a pair.
+        h.state_mut().ui.tab = "Table Design".into();
+        let table_tabs = contextual(h.state());
+        assert!(table_tabs.contains(&"Table Design"));
+        assert!(table_tabs.contains(&"Layout"));
+
+        // Selecting a regular shape replaces the sticky tab with that shape's contextual tab.
+        h.state_mut().ui.tab = "Picture Format".into();
+        h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100]})).unwrap();
+        let shape_tabs = contextual(h.state());
+        assert!(shape_tabs.contains(&"Shape Format"));
+        assert!(!shape_tabs.contains(&"Picture Format"));
     }
 }
