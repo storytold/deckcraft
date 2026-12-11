@@ -301,7 +301,7 @@ mod tests {
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");
         let zip = base64_decode(saved["data"].as_str().unwrap()).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().expect("ZIP member name").to_string()).collect();
         assert!(names.iter().any(|n| n == "ppt/media/media1.wma"), "{names:?}");
         assert!(!names.iter().any(|n| n.ends_with(".wmv")), "{names:?}");
 
@@ -352,7 +352,7 @@ mod tests {
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");
         let zip = base64_decode(saved["data"].as_str().unwrap()).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().expect("ZIP member name").to_string()).collect();
         assert!(names.iter().any(|n| n == "ppt/media/media1.ogg"), "{names:?}");
         assert!(!names.iter().any(|n| n.ends_with(".ogv")), "{names:?}");
     }
