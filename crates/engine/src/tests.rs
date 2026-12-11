@@ -95,6 +95,46 @@ fn picture_save_as_preserves_negative_crop_padding() {
 }
 
 #[test]
+fn picture_save_as_preserves_large_negative_crop_padding() {
+    let mut s = session();
+    let png = deckcraft_render::Image {
+        width: 40,
+        height: 20,
+        pixels: [255, 0, 0, 255].repeat(40 * 20),
+    }.to_png();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "large-padded.png",
+        "data": crate::cmd::base64_encode(&png),
+        "rect": [100.0, 100.0, 200.0, 100.0],
+    })).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.crop", &json!({"left": -2.0})).unwrap();
+    let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
+    assert_eq!(reply["width"].as_u64(), Some(120));
+    assert_eq!(reply["height"].as_u64(), Some(20));
+}
+
+#[test]
+fn picture_save_as_preserves_positive_crop_above_ninety_five_percent() {
+    let mut s = session();
+    let png = deckcraft_render::Image {
+        width: 40,
+        height: 20,
+        pixels: (0..40).flat_map(|x| [x as u8, 0, 0, 255].repeat(20)).collect(),
+    }.to_png();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "crop-99.png",
+        "data": crate::cmd::base64_encode(&png),
+        "rect": [100.0, 100.0, 200.0, 100.0],
+    })).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    s.execute("picture.crop", &json!({"left": 0.99})).unwrap();
+    let reply = s.execute("picture.saveAs", &json!({"ids": [id]})).unwrap();
+    assert_eq!(reply["width"].as_u64(), Some(1));
+    assert_eq!(reply["height"].as_u64(), Some(20));
+}
+
+#[test]
 fn picture_save_as_rejects_empty_visible_crop() {
     let mut s = session();
     let png = deckcraft_render::Image {

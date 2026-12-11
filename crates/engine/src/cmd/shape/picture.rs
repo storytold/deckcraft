@@ -8,7 +8,7 @@ pub(super) fn crop(s: &mut Session, p: &Value) -> Result<Value> {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             for (i, v) in c.iter().enumerate() {
                 if let (Some(v), Some(slot)) = (v, fill.crop.get_mut(i)) {
-                    *slot = v.min(0.95);
+                    *slot = *v;
                 }
             }
         }
@@ -96,7 +96,7 @@ pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("picture.saveAs", "the picture is empty"));
     }
 
-    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.min(0.95) } else { 0.0 });
+    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v } else { 0.0 });
     let pad = |crop: f64, source: usize| -> Result<usize> {
         if crop >= 0.0 { return Ok(0); }
         let amount = (-crop * source as f64).round();
