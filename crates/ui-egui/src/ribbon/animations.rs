@@ -12,13 +12,24 @@ use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, IconSpec};
 use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
-use deckcraft_model::AnimClass;
+use deckcraft_model::{AnimClass, ShapeKind};
 use egui::{Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 /// Opens the animation controls for the selected shape.
 pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let has_sel = app.session.active().is_some_and(|d| !d.selection.shapes.is_empty());
+    // Play, Pause and Stop come first, in their own Media section, when only video or audio
+    // clips are selected, and are not offered for anything else.
+    let media_sel = app.session.active().is_some_and(|d| {
+        let shapes = d.selected_shapes();
+        !shapes.is_empty() && shapes.iter().all(|s| matches!(s.kind, ShapeKind::Media(_)))
+    });
+    let classes: Vec<_> = media_sel
+        .then_some((AnimClass::Media, "Media"))
+        .into_iter()
+        .chain([(AnimClass::Entrance, "Entrance"), (AnimClass::Emphasis, "Emphasis"), (AnimClass::Exit, "Exit"), (AnimClass::Path, "Motion Paths")])
+        .collect();
     let cur = app.session.active().and_then(|d| {
         let slide = d.current_slide()?;
         let id = d.selection.shapes.first()?;
@@ -34,9 +45,9 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("animations", tl!("Animation"), Icon::AnimEntrance.id().into()), |ui| {
         ui.horizontal(|ui| {
-            let quick: Vec<_> = deckcraft_model::anim::ANIMATIONS
-                .iter()
-                .filter(|a| {
+            let media = deckcraft_model::anim::ANIMATIONS.iter().filter(|a| media_sel && a.2 == AnimClass::Media);
+            let quick: Vec<_> = media
+                .chain(deckcraft_model::anim::ANIMATIONS.iter().filter(|a| {
                     matches!(
                         a.0,
                         "appear"
@@ -53,10 +64,8 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                             | "flyOut"
                             | "lines"
                     )
-                })
+                }))
                 .collect();
-            let classes =
-                [(AnimClass::Entrance, "Entrance"), (AnimClass::Emphasis, "Emphasis"), (AnimClass::Exit, "Exit"), (AnimClass::Path, "Motion Paths")];
             let all: Vec<_> = classes.iter().flat_map(|(class, _)| deckcraft_model::anim::ANIMATIONS.iter().filter(move |a| a.2 == *class)).collect();
             let sections: Vec<_> = classes.iter().map(|(class, label)| (tl!(*label), all.iter().filter(|a| a.2 == *class).count())).collect();
             let groups = tile_groups(&sections);
@@ -64,7 +73,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             let more_selected = cur.as_ref().and_then(|c| all.iter().position(|a| a.0 == c.effect && a.2 == c.class));
             let paints: Vec<Box<dyn Fn(&ContentPainterCx, Rect) + '_>> = quick
                 .iter()
-                .map(|a| Box::new(move |cx: &ContentPainterCx, r| paint_anim_tile(cx, r, a.2)) as Box<dyn Fn(&ContentPainterCx, Rect)>)
+                .map(|a| Box::new(move |cx: &ContentPainterCx, r| paint_anim_tile(cx, r, a.2, a.0)) as Box<dyn Fn(&ContentPainterCx, Rect)>)
                 .collect();
             let items: Vec<_> = quick
                 .iter()
@@ -85,7 +94,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     more_selected,
                     |i| {
                         let a = all[i];
-                        Tile::new(a.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_anim_tile(cx, r, a.2))
+                        Tile::new(a.1).thumb(ThumbAspect::new(1, 1), move |cx, r| paint_anim_tile(cx, r, a.2, a.0))
                     },
                 ) {
                     more_pick = Some(index);
@@ -136,12 +145,7 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .popup(PopupKind::Menu)
                 .show(ui);
             Menu::new(tl!("Add Animation")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
-                for (class, label) in [
-                    (AnimClass::Entrance, "Entrance"),
-                    (AnimClass::Emphasis, "Emphasis"),
-                    (AnimClass::Exit, "Exit"),
-                    (AnimClass::Path, "Motion Paths"),
-                ] {
+                for &(class, label) in &classes {
                     MenuItem::heading(tl!(label)).show(ui);
                     for a in deckcraft_model::anim::ANIMATIONS.iter().filter(|a| a.2 == class) {
                         // An effect's name shows as written: `&&` keeps its ampersand from marking a mnemonic.
@@ -240,11 +244,12 @@ fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animati
     }
 }
 
-fn paint_anim_tile(cx: &ContentPainterCx<'_>, r: Rect, class: AnimClass) {
+fn paint_anim_tile(cx: &ContentPainterCx<'_>, r: Rect, class: AnimClass, effect: &str) {
     let icon = match class {
         AnimClass::Entrance => Icon::AnimEntrance,
         AnimClass::Emphasis => Icon::AnimEmphasis,
         AnimClass::Exit => Icon::AnimExit,
+        AnimClass::Media => crate::panels::animation::media_effect_icon(effect),
         _ => Icon::AnimPath,
     };
     // PLAN: plan error: the icon-only tile signature delegates its removed label to the gallery caption.
