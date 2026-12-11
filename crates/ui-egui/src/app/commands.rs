@@ -333,7 +333,7 @@ impl SlideApp {
                 }
             }
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
-            "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
+            "app.saveAsDialog" => self.save_as_dialog("deckcraft", None),
             "app.exportDialog" => self.open_dialog("export", p.clone()),
             "app.pasteSpecial" => self.open_dialog("pasteSpecial", p.clone()),
             "app.browseThemeDialog" => {

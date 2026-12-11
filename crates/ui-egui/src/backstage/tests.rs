@@ -272,6 +272,70 @@ fn save_as_and_export_run_the_file_commands() {
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
 }
 
+#[test]
+fn save_as_opens_the_dialog_with_the_typed_file_name() {
+    let files = Arc::new(ScriptedFiles::new().saving_suggested());
+    let mut h = harness(Session::with_new(), files.clone());
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    let field = h.get_by_role_and_label(Role::TextInput, "File name");
+    assert_eq!(field.value().as_deref(), Some(title.as_str()));
+    field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role_and_label(Role::TextInput, "File name").type_text("Quarterly review");
+    h.run_steps(2);
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(files.requests()[0].file_name.as_deref(), Some("Quarterly review.pptx"));
+    assert!(files.file(Path::new("Quarterly review.pptx")).is_some());
+    assert!(h.state().backstage.is_none());
+
+    h.state_mut().save_as_dialog("pptx", Some("  Deck.PPTX "));
+    assert_eq!(files.requests().last().unwrap().file_name.as_deref(), Some("Deck.PPTX"));
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().save_as_dialog("pptx", Some(" "));
+    assert_eq!(files.requests().last().unwrap().file_name.as_deref(), Some(format!("{title}.pptx").as_str()));
+}
+
+#[test]
+fn save_as_file_name_can_be_cleared() {
+    let mut h = new_app();
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "File name").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "File name").value().as_deref(), Some(""));
+    assert_eq!(h.state().backstage.as_ref().unwrap().save_as_filename.as_deref(), Some(""));
+    h.get_by_role_and_label(Role::TextInput, "File name").type_text("Replacement");
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "File name").value().as_deref(), Some("Replacement"));
+}
+
+#[test]
+fn save_as_copies_use_the_typed_file_name() {
+    for (format, extension) in [("pdf", "pdf"), ("outline", "txt"), ("rtf", "rtf"), ("png", "png"), ("jpeg", "jpg")] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = harness(Session::with_new(), files.clone());
+        h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+        h.run_steps(3);
+        let bs = h.state_mut().backstage.as_mut().unwrap();
+        bs.file_type = format;
+        bs.save_as_filename = Some("Quarterly review".into());
+        h.run_steps(2);
+        page_button(&h, "Save").click();
+        h.run_steps(3);
+        let path = format!("Quarterly review.{extension}");
+        assert_eq!(files.requests()[0].file_name.as_deref(), Some(path.as_str()));
+        assert!(files.file(Path::new(&path)).is_some());
+        assert!(h.state().session.active().unwrap().path.is_none(), "exports are copies");
+    }
+}
+
 /// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
 /// native DeckCraft bytes over it in place.
 #[test]
@@ -311,7 +375,7 @@ fn save_as_to_an_unwritable_extension_is_refused() {
     h.state_mut().run("slide.new", json!({})).unwrap();
     let before = h.state().session.active().unwrap().path.clone();
 
-    h.state_mut().save_as_dialog("deckcraft");
+    h.state_mut().save_as_dialog("deckcraft", None);
 
     assert!(files.file(Path::new("other.pptm")).is_none(), "nothing is written under a type DeckCraft can't write");
     assert!(files.written().is_empty());

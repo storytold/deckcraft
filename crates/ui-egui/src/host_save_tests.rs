@@ -69,7 +69,7 @@ fn host_saves_go_back_to_the_opened_file() {
     app.save();
     assert!(!app.session.active().unwrap().is_dirty());
     edit(app);
-    app.save_as_dialog("deckcraft");
+    app.save_as_dialog("deckcraft", None);
     assert!(!app.session.active().unwrap().is_dirty());
     edit(app);
     app.save();
@@ -80,6 +80,23 @@ fn host_saves_go_back_to_the_opened_file() {
     assert!(first.windows(20).any(|w| w == b"ppt/presentation.xml"), "Save writes PowerPoint, not .deckcraft");
     let reopened = deckcraft_engine::cmd::file::loaded_file("Lecture 3.pptx", &first).unwrap();
     assert_eq!(reopened.doc.slides.len(), 3);
+}
+
+#[test]
+fn host_save_as_uses_the_edited_name_for_the_next_save_too() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("Lecture.pptx"), &pptx(1));
+    app.save_as_dialog("pptx", Some("Quarterly.PPTX"));
+    assert_eq!(path(app).as_deref(), Some("Quarterly.PPTX"));
+    edit(app);
+    app.save();
+    assert_eq!(calls(&got), [("Quarterly.PPTX".into(), true), ("Quarterly.PPTX".into(), false)]);
+    assert!(app.export_named("outline", json!({}), Some("Q1 notes.TXT")));
+    assert_eq!(calls(&got).last().unwrap().0, "Q1 notes.TXT");
+    assert!(app.export_named("png", json!({}), Some("Q1 cover.png")));
+    let names: Vec<_> = calls(&got).into_iter().map(|(name, _)| name).collect();
+    assert!(names.iter().any(|name| name == "Q1 cover.png"), "{names:?}");
 }
 
 /// A presentation the page never sent is a new file, as Save As: the page must not overwrite a
