@@ -125,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Text",
             [],
             None,
-            "{id?, text, cell?: [r, c]} — replaces the whole text, keeping the first run's formatting",
+            "{id?, text, cell?: [r, c], outline?: bool} — replaces the whole text, keeping the first run's formatting. In outline mode, each line keeps its formatting and leading tabs set its level",
             has_slide,
             set
         ),

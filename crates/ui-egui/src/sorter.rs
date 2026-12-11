@@ -414,7 +414,7 @@ fn outline_field(app: &mut SlideApp, ui: &mut Ui, line: OutlineLine, text: &str,
     if let Some(edited) = out.events.committed().filter(|edited| edited.as_str() != text) {
         match line.shape {
             Some(id) => {
-                let _ = app.run("text.set", json!({"id": id, "text": edited}));
+                let _ = app.run("text.set", json!({"id": id, "text": edited, "outline": !title}));
             }
             None => app.set_status(words.no_title.as_str().to_owned()),
         }
