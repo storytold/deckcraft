@@ -1,5 +1,7 @@
 # DeckCraft architecture
 
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (read-only template saving and resize-release text fitting follow the session policy; scores unchanged)
+
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-11 · **Change:** trivial (containers and the Opus decoder come from craft-libs; previous: minor, `ppt` crate for PowerPoint 97–2003 import; previous: minor, native chart payloads stored in bounded ZIP members; previous: minor, community PR wave 2026-10-14: 320 engine commands, 41 dialogs, the `metafile` crate, 1,641 tests; duplicated L2/L5/L6 rows and headers folded; previous: minor, transition frames) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 How DeckCraft is built today. The binding rules (layering, everything is a command, thin UI, never
@@ -45,6 +47,16 @@ channel (`deckcraft --control PORT`, [control-protocol.md](control-protocol.md))
 ([mcp.md](mcp.md)) all dispatch through `Session::execute`, so they behave identically.
 Programmatic calls never open dialogs. Pointer gestures go through `Session::pointer`, keys through
 `Session::key`.
+
+A host-controlled `Session::read_only` refuses undoable commands and non-undoable Undo, Redo,
+Save, Save As, Save as Template and Revert through the same policy used by command availability.
+`Session::edit` refuses direct tool edits too. Text refitting has its own guard because resize
+release may call it outside `edit`, including when a host enables read-only during a drag.
+Viewing, selection and navigation remain available; this flag is session-only.
+The installed file-service paths apply the same session policy before Save/Save As serialization
+and before a hosted export or print renders output. Pending save answers cannot write or record
+a saved baseline after the host switches the session to read-only. Unhosted browser exports
+remain user-side copies.
 
 ## Rendering and the show
 
@@ -107,6 +119,7 @@ macOS, Windows, Linux, FreeBSD and web artifacts.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-30 | trivial | Read-only blocks Save as Template through shared eligibility/execution policy, and text fitting before either shrink-scale or box mutation; resize release preserves the document when the host changes mode mid-drag |
 | 2026-11-30 | minor | PR #1671 merge: center/decimal tab clamping and visible-segment wrapping retain absolute-edge coordinates, binary-search stop selection and first-line hanging-indent behavior |
 | 2026-11-12 | trivial | The `metafile` crate is gone: `render` reads EMF/WMF with craft-metafile from craft-libs |
 | 2026-11-12 | trivial | The `bitstream`, `h264`, `hevc`, `vp9` and `av1` crates are gone: `media` decodes video with craft-video from craft-libs |

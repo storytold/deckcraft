@@ -8,6 +8,10 @@ use super::{
 /// computes (#724), then grow/shrink an auto-sizing text box (Resize shape to fit text) to its
 /// text.
 pub fn fit_text_box(s: &mut Session, id: ShapeId) -> Result<()> {
+    // Resize release calls this outside Session::edit; fitting must obey the same host policy.
+    if s.read_only {
+        return Err(crate::EngineError::Disabled("edit".into(), crate::READ_ONLY_REFUSED.into()));
+    }
     fit_shrink_scale(s, id)?;
     let st = s.doc()?;
     let Some(sh) = st.shape(id).cloned() else { return Ok(()) };

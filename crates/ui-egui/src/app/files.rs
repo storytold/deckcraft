@@ -238,6 +238,9 @@ impl SlideApp {
     }
 
     fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
+        if self.session.read_only && self.host.files().saves_to_page() {
+            return self.file_failure(deckcraft_engine::READ_ONLY_REFUSED.into());
+        }
         let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -280,6 +283,10 @@ impl SlideApp {
     /// layout, slides and options) is written to the temporary folder and opened in the system's
     /// PDF viewer, which has the printers; on the web it downloads.
     pub fn print_pdf(&mut self, params: Value) -> bool {
+        if self.session.read_only && self.host.files().saves_to_page() {
+            self.set_status(deckcraft_engine::READ_ONLY_REFUSED);
+            return false;
+        }
         if self.session.active().is_none() {
             return false;
         }
@@ -464,6 +471,9 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        if self.session.read_only {
+            return self.file_failure(deckcraft_engine::READ_ONLY_REFUSED.into());
+        }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -854,6 +864,9 @@ impl SlideApp {
 
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
+        if self.session.read_only {
+            return self.file_failure(deckcraft_engine::READ_ONLY_REFUSED.into());
+        }
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
@@ -937,6 +950,9 @@ impl SlideApp {
         save_as: bool,
         instance: Option<Arc<()>>,
     ) -> SaveOutcome {
+        if self.session.read_only && (snapshot.is_some() || self.host.files().saves_to_page()) {
+            return self.file_failure(deckcraft_engine::READ_ONLY_REFUSED.into());
+        }
         if files.is_empty() {
             return self.file_failure("There are no slides to export".into());
         }
@@ -993,6 +1009,11 @@ impl SlideApp {
     }
 
     fn finish_save(&mut self, transfer: SaveTransfer, picked: Picked) {
+        let picked = if self.session.read_only && (transfer.snapshot.is_some() || self.host.files().saves_to_page()) {
+            Picked::Failed(deckcraft_engine::READ_ONLY_REFUSED.into())
+        } else {
+            picked
+        };
         let uid = transfer.batch.borrow().uid;
         let name = transfer.files.first().map(|(name, _)| name.as_str()).unwrap_or("Presentation");
         let records = picked.records_file();

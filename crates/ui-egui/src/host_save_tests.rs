@@ -234,6 +234,71 @@ fn a_damaged_file_from_the_page_saves_as_a_new_repaired_file() {
     assert_eq!(calls(&got), [("talk (Repaired).deckcraft".to_string(), true)]);
 }
 
+/// #1898: a read-only hosted session hands the page nothing — not a save, not a Save As, and not
+/// the "copies" either (Export › PDF, Print go through the host's `download`, which is a
+/// `deckcraft:save` on the page's side). Viewing still works and the deck stays clean.
+#[test]
+fn a_read_only_host_session_sends_the_page_nothing() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("Lecture 3.pptx"), &pptx(2));
+    app.session.read_only = true;
+    app.save();
+    app.save_as_dialog("deckcraft");
+    assert!(app.run("file.saveTemplate", serde_json::json!({})).unwrap_err().contains("read-only"), "template save is refused before path handling");
+    assert!(!app.export_as("pdf", serde_json::json!({})), "Export refuses");
+    assert!(!app.export_as("pngAll", serde_json::json!({})), "Export All Images refuses");
+    assert!(!app.print_pdf(serde_json::json!({})), "Print refuses");
+    assert!(got.requests().is_empty(), "nothing was posted to the page: {:?}", calls(&got));
+    assert!(app.status.as_ref().is_some_and(|s| s.0.contains("read-only")), "{:?}", app.status);
+    assert!(!app.session.active().unwrap().is_dirty());
+    app.run("slide.next", serde_json::json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().selection.slide, 1, "navigation still works");
+}
+
+#[test]
+fn hosted_read_only_exports_refuse_before_selecting_an_output() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.session.read_only = true;
+    for format in ["pdf", "pngAll", "outline"] {
+        assert!(!app.export_as(format, serde_json::json!({})));
+        assert!(app.status.as_ref().is_some_and(|s| s.0 == deckcraft_engine::READ_ONLY_REFUSED));
+    }
+    assert!(!app.print_pdf(serde_json::json!({})));
+    assert!(got.requests().is_empty(), "refuse before requesting an output path");
+}
+
+#[test]
+fn read_only_ribbon_disables_mutations_but_keeps_navigation() {
+    let (mut h, _) = host_app(false);
+    let app = h.state_mut();
+    assert!(deckcraft_engine::find_command("slide.new").unwrap().info(&app.session).enabled);
+    app.session.read_only = true;
+    for id in ["slide.new", "edit.undo", "file.save", "file.saveAs"] {
+        assert!(!deckcraft_engine::find_command(id).unwrap().info(&app.session).enabled, "{id}");
+    }
+    for id in ["slide.next", "slide.inspect", "edit.selectAll"] {
+        assert!(deckcraft_engine::find_command(id).unwrap().info(&app.session).enabled, "{id}");
+    }
+}
+
+#[test]
+fn read_only_does_not_record_a_pending_save_acknowledgement() {
+    let (mut h, files) = host_app_with(ScriptedFiles::held().in_browser().hosted());
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    let baseline = app.session.active().unwrap().saved_doc.clone();
+    app.save();
+    let ticket = app.pending_files.last().unwrap().ticket;
+    app.session.read_only = true;
+    files.answer_to(ticket, Picked::Saved { path: "deck.pptx".into(), file_type: None });
+    app.take_file_answers();
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().saved_doc, &baseline));
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
 /// A late acknowledgement records the bytes sent, preserving edits made while it was pending.
 #[test]
 fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
