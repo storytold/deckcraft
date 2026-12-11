@@ -159,6 +159,18 @@ fn command_for(purpose: FilePurpose, name: &str, bytes: &[u8]) -> Result<&'stati
 }
 
 impl SlideApp {
+    /// Save the selected picture as a standalone PNG, preserving the visible crop and flips.
+    pub(crate) fn save_selected_picture(&mut self) -> Result<(), String> {
+        let reply = self.run("picture.saveAs", json!({}))?;
+        let name = reply.get("name").and_then(Value::as_str).unwrap_or("Picture.png");
+        let data = reply.get("data").and_then(Value::as_str).ok_or_else(|| "the exported picture has no image data".to_string())?;
+        let bytes = deckcraft_engine::cmd::base64_decode(data).ok_or_else(|| "the exported picture has invalid image data".to_string())?;
+        let request = PickRequest::save("picture").file_name(name).suggested_extension("png").filter("PNG", &["png"]).save_as(true);
+        let ticket = self.host.files().save(request, bytes);
+        let _ = ticket;
+        Ok(())
+    }
+
     /// Does this recent path exist on disk? Probed once per path per session and only on
     /// desktop (the web build has no file system to ask): a stat on a dead network share can
     /// block for seconds, so it must not repeat on every frame. A stale answer is harmless —

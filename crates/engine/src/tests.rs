@@ -11,6 +11,41 @@ fn session() -> Session {
 }
 
 #[test]
+fn picture_save_as_exports_only_the_visible_cropped_picture() {
+    let mut s = session();
+    let png = deckcraft_render::Image {
+        width: 40,
+        height: 20,
+        pixels: (0..40 * 20)
+            .flat_map(|i| {
+                let x = i % 40;
+                if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }
+            })
+            .collect(),
+    }
+    .to_png();
+    let inserted = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "cropped.png",
+                "data": crate::cmd::base64_encode(&png),
+                "rect": [40.0, 50.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap();
+    let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    s.execute("picture.crop", &json!({"left": 0.25, "right": 0.25})).unwrap();
+    let reply = s.execute("picture.saveAs", &json!({"ids": [id.0]})).unwrap();
+    assert_eq!(reply["width"].as_u64(), Some(20));
+    assert_eq!(reply["height"].as_u64(), Some(20));
+    assert!(reply["name"].as_str().is_some_and(|name| name.ends_with(".png")));
+    let bytes = crate::cmd::base64_decode(reply["data"].as_str().unwrap()).unwrap();
+    let image = deckcraft_render::decode_image(&bytes).unwrap();
+    assert_eq!(image.dimensions(), (20, 20));
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);

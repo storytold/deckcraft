@@ -1,4 +1,6 @@
-use super::{NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json, require_any};
+use std::path::Path;
+
+use super::{NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json, require_any, targets};
 
 pub(super) fn crop(s: &mut Session, p: &Value) -> Result<Value> {
     let c = [f64_param(p, "left"), f64_param(p, "top"), f64_param(p, "right"), f64_param(p, "bottom")];
@@ -70,6 +72,86 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })
+}
+
+/// Export the selected picture itself, not the slide or any comment/text drawn with it.
+/// Crop, picture adjustments and horizontal/vertical flips are baked into the PNG; shape
+/// rotation and slide comments remain outside the exported image.
+pub(super) fn picture_save_as(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = targets(s, p)?;
+    if ids.len() != 1 {
+        return Err(bad("picture.saveAs", "select exactly one picture"));
+    }
+    let st = s.doc()?;
+    let shape = st.shape(ids[0]).ok_or_else(|| bad("picture.saveAs", "no such picture"))?;
+    let deckcraft_model::ShapeKind::Picture { fill } = &shape.kind else {
+        return Err(bad("picture.saveAs", "select a picture"));
+    };
+    let media = st.doc.media(fill.media).ok_or_else(|| bad("picture.saveAs", "the picture media is missing"))?;
+    let want = 8192.0_f64;
+    let pm = deckcraft_render::decode_for(&media.data, want, &fill.adjust).ok_or_else(|| bad("picture.saveAs", "the picture can't be read"))?;
+    let sw = pm.width() as usize;
+    let sh = pm.height() as usize;
+    if sw == 0 || sh == 0 {
+        return Err(bad("picture.saveAs", "the picture is empty"));
+    }
+
+    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.95) } else { 0.0 });
+    let left_px = (left * sw as f64).floor().clamp(0.0, sw as f64) as usize;
+    let top_px = (top * sh as f64).floor().clamp(0.0, sh as f64) as usize;
+    let right_px = ((1.0 - right) * sw as f64).ceil().clamp(left_px as f64, sw as f64) as usize;
+    let bottom_px = ((1.0 - bottom) * sh as f64).ceil().clamp(top_px as f64, sh as f64) as usize;
+    let ow = right_px.saturating_sub(left_px).max(1);
+    let oh = bottom_px.saturating_sub(top_px).max(1);
+
+    let mut pixels = Vec::with_capacity(ow * oh * 4);
+    for y in top_px..bottom_px {
+        for x in left_px..right_px {
+            let px = pm.data()[y * sw + x];
+            let a = px.a as u16;
+            let straight = |v: u8| if a == 0 { 0u8 } else { ((v as u16 * 255 + a / 2) / a).min(255) as u8 };
+            pixels.push(straight(px.r));
+            pixels.push(straight(px.g));
+            pixels.push(straight(px.b));
+            pixels.push(px.a);
+        }
+    }
+
+    let flip_h = shape.xfrm.is_some_and(|x| x.flip_h);
+    let flip_v = shape.xfrm.is_some_and(|x| x.flip_v);
+    if flip_h {
+        for y in 0..oh {
+            let row = y * ow * 4;
+            for x in 0..ow / 2 {
+                let a = row + x * 4;
+                let b = row + (ow - 1 - x) * 4;
+                for channel in 0..4 {
+                    pixels.swap(a + channel, b + channel);
+                }
+            }
+        }
+    }
+    if flip_v {
+        for y in 0..oh / 2 {
+            for x in 0..ow {
+                let a = y * ow * 4 + x * 4;
+                let b = (oh - 1 - y) * ow * 4 + x * 4;
+                for channel in 0..4 {
+                    pixels.swap(a + channel, b + channel);
+                }
+            }
+        }
+    }
+
+    let png = deckcraft_render::Image { width: ow as u32, height: oh as u32, pixels }.to_png();
+    let stem = Path::new(&shape.name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("Picture");
+    let name = format!("{stem}.png");
+    Ok(json!({
+        "name": name,
+        "data": crate::cmd::base64_encode(&png),
+        "width": ow,
+        "height": oh,
+    }))
 }
 
 pub(super) fn media_options(s: &mut Session, p: &Value) -> Result<Value> {
