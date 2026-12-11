@@ -13,6 +13,8 @@ use crate::ribbon::cref_param;
 use crate::state::ViewMode;
 
 pub mod animation;
+pub(crate) mod assistant;
+pub(crate) mod assistant_modal;
 mod background;
 pub(crate) mod color_row;
 pub(crate) mod comments;
@@ -26,6 +28,7 @@ mod smartart;
 mod thesaurus;
 
 use animation::animation;
+use assistant::assistant;
 use background::background;
 use comments::comments;
 use designer::designer;
@@ -47,6 +50,7 @@ craft::ui::words! {
         smartart: plain = "Text Pane";
         thesaurus: plain = "Thesaurus";
         revisions: plain = "Revisions";
+        assistant: plain = "AI Assistant";
         pane: plain = "Pane";
         slides: plain = "Slides";
         outline: plain = "Outline";
@@ -90,6 +94,7 @@ impl Content<'_, '_> {
                 "smartart" => &words.smartart,
                 "thesaurus" => &words.thesaurus,
                 "revisions" => &words.revisions,
+                "assistant" => &words.assistant,
                 _ => &words.pane,
             },
         }
@@ -163,6 +168,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
                 "smartart" => smartart(&mut app, ui),
                 "thesaurus" => thesaurus(&mut app, ui),
                 "revisions" => revisions(&mut app, ui),
+                "assistant" => assistant(&mut app, ui),
                 _ => {}
             },
         }
