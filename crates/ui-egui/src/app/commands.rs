@@ -26,6 +26,13 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if matches!(id, "edit.select" | "edit.deselect" | "edit.selectAll" | "text.edit")
+            || id.starts_with("slide.select")
+            || id == "slide.go"
+            || (id == "view.pane" && params.get("pane").and_then(Value::as_str) != Some("animation"))
+        {
+            self.anim_pane.clear_selection();
+        }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
@@ -389,6 +396,17 @@ impl SlideApp {
         }
         // The File view covers the slide: its keys edit nothing behind it.
         if fired.source == FireSource::Key && self.backstage_open() && (id.starts_with("edit.") || id.starts_with("text.")) {
+            return;
+        }
+        if id == "edit.delete"
+            && fired.source == FireSource::Key
+            && self.delete_pane_effect(ctx.input(|input| {
+                fired.place.and_then(|place| match input.raw.events.get(place) {
+                    Some(egui::Event::Key { key, .. }) => Some(*key),
+                    _ => None,
+                })
+            }))
+        {
             return;
         }
         if fired.source == FireSource::Palette {

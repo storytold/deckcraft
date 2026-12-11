@@ -1,6 +1,8 @@
 # Transitions and animations: parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-30 · **Change:** trivial (animation Effect Options translate stored codes into readable labels; previous: minor, going back in the show reverses the left slide's transition, #1531; previous: minor, Animation Pane ▸ Play From plays from the selected effect; previous: community PR wave 2026-10-14: interactive-deck triggers, canvas preview, the Animation Pane timeline, repeat and bounce end round-trip; duplicated rows and headers folded; previous: major, transitions measured frame by frame against PowerPoint for Windows' video export) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** trivial (merge current main's bounded animation-gallery popup while retaining None and Animation Pane deletion ownership; scores unchanged)
+
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-09 · **Change:** minor (Animation Pane Delete/Backspace retains held-key ownership across stale picks and input-route changes, #1725; previous: trivial, animation Effect Options translate stored codes into readable labels) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Transitions and animations are what make a deck a presentation, and the part of PowerPoint people
 notice first when it's missing. Scores roll up into [target-app-parity.md](target-app-parity.md)
@@ -71,10 +73,10 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 | Triggers (on click of a shape) | yes | yes; played in the show: a step per click, the sequence starts over after its last step, a click completes a playing step. Separate click steps, mixed starts and paragraph builds survive PPTX save (`trigger_steps.rs`) |
 | Triggers on a media bookmark | yes | no |
 | Animation Painter | yes | yes (#54) |
-| Animation Pane: list, reorder, remove | yes | yes |
+| Animation Pane: list, reorder, remove | yes | yes; Delete/Backspace removes the picked effect, not its shape. Pane ownership survives removal of the last effect, including release followed by a fresh Delete or Backspace. Clicking the canvas (even the same shape), choosing another selection surface, changing slides/documents or entering text editing returns deletion to that surface; stale picks never swallow a fresh canvas press. Held pane-key repeats stay with the pane until release, including releases routed to a text field, modal, palette or File tab. Press/release taps batched into one input pass do not leave a held-key latch; simultaneous Delete/Backspace commands latch only their own firing key. The gallery's None item clears only the selected shapes' animations |
 | Animation Pane: advanced timeline (bars you drag) | yes | yes: bars from the show schedule, drag the body for delay, the right edge for duration, seconds ruler (`animpane_tests`) |
 | Preview on the editor canvas (the current slide) | yes | yes |
-| Preview from the selected effect | yes | yes: with an effect selected the pane's button reads Play From and starts at that effect, earlier effects already played (`animpane_tests`) |
+| Preview from the selected effect | yes | yes: Play From starts at the picked playable effect, or the selected shape's first playable effect; the accent outline marks that start target, not a stale or triggered pick (`animpane_tests`) |
 | Motion path editing (edit points, reverse, lock) | yes | partly (no edit points) |
 | Multiple animations on one object | yes | yes |
 | Round trip of the timing tree | yes | flattened to the pane list on read, rebuilt on write (`every_animation_effect_survives`) |
@@ -94,6 +96,10 @@ In, Wipe, Zoom, Float In, Grow/Shrink, Pulse, Spin, motion lines): weighted, ~85
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-08 | trivial | Merge current main's large-thumbnail animation-gallery popup and eight-row cap without losing the None tile or its distinct icon. Pane/canvas ownership, Play From outline, text-edit protection and independent held-key retirement remain unchanged |
+| 2026-12-07 | trivial | Retire held pane keys after their input pass's presses, including batched taps and releases routed away from the slide. App commands use the firing event rather than the frame's global Backspace state; rebinding deletion to another key does not latch either deletion key. Regression coverage in `animpane_tests`; scores unchanged |
+| 2026-11-30 | trivial | Canvas clicks clear Animation Pane deletion ownership even for the same shape; stale picks allow a fresh shape Delete. Held-key and text editing protections remain. Accent outline again identifies the Play From target; scores unchanged |
+| 2026-11-09 | minor | Animation Pane deletion arms its held-key latch even for a stale pick; Delete and Backspace release independently across input routes so fresh presses regain normal slide behavior (#1725). Scores unchanged |
 | 2026-10-30 | trivial | Animation Effect Options show readable, effect-aware labels for all gallery option codes; stored values and command parameters stay unchanged |
 | 2026-10-29 | minor | Going back in the show plays the transition of the slide being left, reversed, instead of the previous slide's entrance transition (#1531); new row in the transition features. Scores unchanged |
 | 2026-10-22 | minor | Animation Pane ▸ Play From: with an effect selected, the preview starts at that effect on the play-all clock; the row says yes and the estimate drops to ~14–26 h |
