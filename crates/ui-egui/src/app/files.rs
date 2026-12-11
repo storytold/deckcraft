@@ -38,11 +38,27 @@ pub(crate) enum FileOperation {
 /// Serialized files and the completion shared by every copy in an export.
 #[derive(Clone)]
 pub(crate) struct SaveTransfer {
-    snapshot: Option<Arc<Presentation>>,
+    source: SaveSource,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
+}
+
+#[derive(Clone)]
+enum SaveSource {
+    Document(Arc<Presentation>),
+    Outline(Arc<Presentation>),
+    Copy,
+}
+
+impl SaveSource {
+    fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
+        match self {
+            Self::Document(snapshot) => Some(snapshot),
+            Self::Outline(_) | Self::Copy => None,
+        }
+    }
 }
 
 struct SaveBatch {
@@ -232,7 +248,7 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
-            "outline" | "txt" => ("txt", "outline", false),
+            "outline" | "txt" => ("txt", "txt", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
             "gif" => ("gif", "gif", false),
@@ -256,7 +272,8 @@ impl SlideApp {
                 }
             }
         };
-        self.submit_save(uid, None, files, &suggested, false, instance)
+        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
+        self.submit_save(uid, source, files, &suggested, false, instance)
     }
 
     /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
@@ -459,13 +476,14 @@ impl SlideApp {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
         };
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
     }
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
-        let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
+        let mut complete =
+            !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some()));
         for uid in dirty {
             if !succeeded(&self.save_document(uid)) {
                 complete = false;
@@ -867,12 +885,17 @@ impl SlideApp {
             && let Some(path) = own.as_ref()
         {
             let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
-            let transfer =
-                SaveTransfer { snapshot: Some(snapshot), files: vec![(name, bytes)], write_on_answer: true, save_as: false, batch: batch.clone() };
+            let transfer = SaveTransfer {
+                source: SaveSource::Document(snapshot),
+                files: vec![(name, bytes)],
+                write_on_answer: true,
+                save_as: false,
+                batch: batch.clone(),
+            };
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
             return batch.borrow().outcome.clone();
         }
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
@@ -895,7 +918,9 @@ impl SlideApp {
     }
 
     fn document_save_pending(&self, uid: u64) -> bool {
-        self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
+        self.pending_files
+            .iter()
+            .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
     }
 
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
@@ -906,7 +931,7 @@ impl SlideApp {
     fn submit_save(
         &mut self,
         uid: u64,
-        snapshot: Option<Arc<Presentation>>,
+        source: SaveSource,
         files: Vec<(String, Vec<u8>)>,
         suggested: &str,
         save_as: bool,
@@ -936,7 +961,7 @@ impl SlideApp {
                     ticket,
                     target,
                     operation: FileOperation::Save(SaveTransfer {
-                        snapshot: snapshot.clone(),
+                        source: source.clone(),
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
                         save_as,
@@ -950,7 +975,7 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { snapshot, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { source, files, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -974,7 +999,7 @@ impl SlideApp {
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
-                    if records && let Some(snapshot) = transfer.snapshot.as_ref() {
+                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
                         mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
                             .map_err(|e| e.to_string())?;
                         let path = path.to_string_lossy().to_string();
@@ -1000,7 +1025,7 @@ impl SlideApp {
             Picked::Cancelled => SaveOutcome::Cancelled,
             _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
         };
-        if transfer.snapshot.is_some() {
+        if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
         }
         let mut batch = transfer.batch.borrow_mut();
@@ -1036,8 +1061,8 @@ impl SlideApp {
                 path.to_path_buf()
             };
             let encoded;
-            let bytes = match &transfer.snapshot {
-                Some(snapshot) => {
+            let bytes = match &transfer.source {
+                SaveSource::Document(snapshot) => {
                     // A document is never written under a name whose type DeckCraft can't write
                     // (a Save As typed back to .pptm): its bytes would not be that type.
                     let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
@@ -1051,7 +1076,12 @@ impl SlideApp {
                         &encoded
                     }
                 }
-                None => bytes,
+                // Only a .txt outline needs CRLF. Keep LF when the desktop picker gives it another name.
+                SaveSource::Outline(snapshot) if format_for_path(&out.to_string_lossy()) != "txt" => {
+                    encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
+                    &encoded
+                }
+                SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
         }
