@@ -171,6 +171,7 @@ impl SlideApp {
             host_answers: Vec::new(),
             icon_sheet: None,
             canvas_view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
+            momentary: Some(craft::ui::canvas::Momentary::new(crate::canvas::navigation())),
             picture: Default::default(),
             ruler_tab_kind: Default::default(),
             canvas_menu: None,
