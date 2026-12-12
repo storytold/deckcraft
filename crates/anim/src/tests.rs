@@ -727,6 +727,99 @@ fn a_moved_group_on_a_duplicated_slide_still_pairs() {
 }
 
 #[test]
+fn morph_uses_paired_shapes_for_connector_endpoints() {
+    use deckcraft_model::ShapeKind;
+
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let a = Slide {
+        shapes: vec![
+            shape(1, "A upper"),
+            shape(2, "A lower"),
+            shape(3, "B upper"),
+            shape(4, "B lower"),
+            morph_connector(5, 40.0, Some((1, 2)), Some((2, 0))),
+        ],
+        ..Default::default()
+    };
+    let mut b = Slide {
+        shapes: vec![
+            shape(13, "B upper"),
+            shape(14, "B lower"),
+            shape(11, "A upper"),
+            shape(12, "A lower"),
+            morph_connector(15, 360.0, Some((11, 2)), Some((12, 0))),
+        ],
+        ..Default::default()
+    };
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(5), ShapeId(15))), "duplicated endpoint ids still refer to corresponding shapes");
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(200.0, 1.0)]);
+
+    b.shapes[4].kind = ShapeKind::Connector { start: Some((ShapeId(13), 2)), end: Some((ShapeId(14), 0)) };
+    let pairs = morph_pairs(&a, &b);
+    assert_eq!(pairs.len(), 4, "changing the glue leaves only the four ordinary shape pairs");
+    assert!(pairs.contains(&(ShapeId(1), ShapeId(11))));
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(40.0, 0.5), (360.0, 0.5)], "both ends stay put and the midpoint has no traveling line");
+
+    // A same-named candidate on the wrong endpoint pair cannot hide a later compatible one.
+    b.shapes.push(morph_connector(16, 360.0, Some((11, 2)), Some((12, 0))));
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(5), ShapeId(16))));
+}
+
+fn morph_connector(id: u32, x: f64, start: Option<(u32, u32)>, end: Option<(u32, u32)>) -> Shape {
+    Shape {
+        kind: deckcraft_model::ShapeKind::Connector {
+            start: start.map(|(id, site)| (ShapeId(id), site)),
+            end: end.map(|(id, site)| (ShapeId(id), site)),
+        },
+        xfrm: Some(Xfrm::new(x, 100.0, 1.0, 200.0)),
+        geom: deckcraft_model::Geom::Preset { name: "line".into(), adj: Default::default() },
+        ..shape(id, "Connector")
+    }
+}
+
+fn morph_connector_frames(frame: &crate::MorphFrame) -> Vec<(f64, f64)> {
+    frame
+        .shapes
+        .iter()
+        .filter(|(s, _)| matches!(s.kind, deckcraft_model::ShapeKind::Connector { .. }))
+        .map(|(s, _)| (s.xfrm.unwrap().x, frame.opacity_of(s.id)))
+        .collect()
+}
+
+#[test]
+fn morph_connector_glue_preserves_order_and_matching_overrides() {
+    let mut a =
+        Slide { shapes: vec![shape(1, "Upper"), shape(2, "Lower"), morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))], ..Default::default() };
+    let mut b = Slide {
+        shapes: vec![shape(11, "Upper"), shape(12, "Lower"), morph_connector(13, 360.0, Some((12, 2)), Some((11, 0)))],
+        ..Default::default()
+    };
+    let connector_pair = (ShapeId(3), ShapeId(13));
+    assert!(!morph_pairs(&a, &b).contains(&connector_pair), "swapped ordered targets cannot morph as one");
+
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 1)), Some((12, 0)));
+    for slide in [&mut a, &mut b] {
+        slide.shapes[2].text = Some(TextBody::from_text("same connector text"));
+    }
+    assert!(!morph_pairs(&a, &b).contains(&connector_pair), "shared text cannot override a changed glue site");
+
+    a.shapes[2].name = "!!Connector".into();
+    b.shapes[2].name = "!!Connector".into();
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "explicit names still override glue");
+
+    a.shapes[2] = morph_connector(3, 40.0, None, None);
+    b.shapes[2] = morph_connector(13, 360.0, None, None);
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "free-standing connectors still pair by their content");
+
+    a.shapes[2] = morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)));
+    b.shapes[2] = morph_connector(13, 360.0, Some((101, 2)), Some((102, 0)));
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "unresolvable targets retain the previous behavior");
+}
+
+#[test]
 fn repeated_same_named_pictures_pair_in_slide_order() {
     let n = 1000u32;
     let pic = |id, x, crop| Shape {

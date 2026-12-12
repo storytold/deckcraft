@@ -48,6 +48,7 @@ fn picture(s: &Shape) -> bool {
 /// unless the name starts with `!!` (#2467). A text box with neither a name nor its text on the
 /// other slide stays unpaired and fades in place, as in PowerPoint (#119). Each shape is used
 /// once; top-level shapes only (groups move whole).
+/// Ordinary connectors compare their ordered attachments after the shapes they connect are paired.
 ///
 /// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
 /// pass. A strict pass also indexes the exact content and the two properties Morph can interpolate,
@@ -68,26 +69,29 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     };
     // Forced names pair anything; ordinary names and the geometry fallback pair only the same
     // object; the text pass keeps pairing shapes that share their text (#316).
-    let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 4] = [(&forced, false), (&named, true), (&same_text, false), (&same_geom, true)];
-    for (key, strict) in passes {
+    let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 3] = [(&named, true), (&same_text, false), (&same_geom, true)];
+    let mut run_pass = |key: &dyn Fn(&Shape, &str) -> Option<MorphKey>, strict, scope: MatchScope<'_>, pairs: &mut Vec<_>| {
         let mut index = MatchIndex::new(strict);
         for (j, sb) in b.shapes.iter().enumerate() {
             if used_b.get(j).copied().unwrap_or(true) {
                 continue;
             }
-            if let Some(k) = key(sb, text_b.get(j).map_or("", String::as_str)) {
-                index.insert(k, j, sb);
+            if let Some(attachment) = scope.attachment(sb, false)
+                && let Some(k) = key(sb, text_b.get(j).map_or("", String::as_str))
+            {
+                index.insert(k, attachment, j, sb);
             }
         }
         if index.is_empty() {
-            continue;
+            return;
         }
         for (i, sa) in a.shapes.iter().enumerate() {
             if used_a.get(i).copied().unwrap_or(true) {
                 continue;
             }
+            let Some(attachment) = scope.attachment(sa, true) else { continue };
             let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            let Some(j) = index.take(k, sa, b, &used_b) else { continue };
+            let Some(j) = index.take(k, attachment, sa, b, &used_b) else { continue };
             let Some(sb) = b.shapes.get(j) else { continue };
             if let Some(u) = used_a.get_mut(i) {
                 *u = true;
@@ -97,8 +101,83 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
             }
             pairs.push((sa.id, sb.id));
         }
+    };
+    run_pass(&forced, false, MatchScope::Forced, &mut pairs);
+    for (key, strict) in passes {
+        run_pass(key, strict, MatchScope::Shapes, &mut pairs);
+    }
+    if a.shapes.iter().any(connector) && b.shapes.iter().any(connector) {
+        let mut a_targets = connector_targets(a);
+        let mut b_targets = connector_targets(b);
+        for &(from, to) in &pairs {
+            if let (Some(a_target), Some(b_target)) = (a_targets.get_mut(&from), b_targets.get_mut(&to)) {
+                *a_target = Some(from);
+                *b_target = Some(from);
+            }
+        }
+        for (key, strict) in passes {
+            run_pass(key, strict, MatchScope::Connectors(&a_targets, &b_targets), &mut pairs);
+        }
     }
     pairs
+}
+
+fn connector(s: &Shape) -> bool {
+    matches!(s.kind, ShapeKind::Connector { .. })
+}
+
+/// A top-level nonconnector is present even if it has no partner on the other slide.
+type ConnectorTargets = HashMap<ShapeId, Option<ShapeId>>;
+
+fn connector_targets(slide: &Slide) -> ConnectorTargets {
+    slide.shapes.iter().filter(|s| !connector(s)).map(|s| (s.id, None)).collect()
+}
+
+enum MatchScope<'a> {
+    Forced,
+    Shapes,
+    Connectors(&'a ConnectorTargets, &'a ConnectorTargets),
+}
+
+impl MatchScope<'_> {
+    fn attachment(&self, shape: &Shape, from: bool) -> Option<Attachment> {
+        match self {
+            Self::Forced => Some(Attachment::Any),
+            Self::Shapes => (!connector(shape)).then_some(Attachment::Any),
+            Self::Connectors(a, b) => {
+                let ShapeKind::Connector { start, end } = &shape.kind else { return None };
+                Some(Attachment::for_ends([*start, *end], if from { a } else { b }))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Attachment {
+    /// The original matching rules, also indexed for fallback when an attachment is unsupported.
+    Any,
+    /// Free connectors, or endpoints outside the supported top-level shape correspondence.
+    Unsupported,
+    /// A top-level endpoint exists but did not pair with another shape.
+    Unpaired,
+    /// Ordered endpoints keyed by the originating slide's shape ids and each glue site.
+    Ends([Option<(ShapeId, u32)>; 2]),
+}
+
+impl Attachment {
+    fn for_ends(ends: [Option<(ShapeId, u32)>; 2], targets: &ConnectorTargets) -> Self {
+        if ends == [None, None] || ends.iter().flatten().any(|(id, _)| !targets.contains_key(id)) {
+            return Self::Unsupported;
+        }
+        let mut paired = [None; 2];
+        for (out, end) in paired.iter_mut().zip(ends) {
+            if let Some((id, site)) = end {
+                let Some(&Some(partner)) = targets.get(&id) else { return Self::Unpaired };
+                *out = Some((partner, site));
+            }
+        }
+        Self::Ends(paired)
+    }
 }
 
 /// What one [`morph_pairs`] pass matches shapes on.
@@ -109,15 +188,17 @@ enum MorphKey {
     Geom(&'static str, String),
 }
 
+type MatchKey = (MorphKey, Attachment);
+
 /// The indexed `b` shapes for one pass. A strict pass can pair exact content, a geometry-only
 /// change or a crop-only change, so it keeps three queues; any other difference is a different
 /// content hash and can never be scanned.
 enum MatchIndex {
-    Plain(HashMap<MorphKey, VecDeque<usize>>),
+    Plain(HashMap<MatchKey, VecDeque<usize>>),
     Strict {
-        exact: HashMap<(MorphKey, u64), VecDeque<usize>>,
-        geom: HashMap<(MorphKey, u64), VecDeque<usize>>,
-        crop: HashMap<(MorphKey, u64), VecDeque<usize>>,
+        exact: HashMap<(MatchKey, u64), VecDeque<usize>>,
+        geom: HashMap<(MatchKey, u64), VecDeque<usize>>,
+        crop: HashMap<(MatchKey, u64), VecDeque<usize>>,
     },
 }
 
@@ -133,7 +214,14 @@ impl MatchIndex {
         }
     }
 
-    fn insert(&mut self, k: MorphKey, j: usize, sb: &Shape) {
+    fn insert(&mut self, key: MorphKey, attachment: Attachment, j: usize, shape: &Shape) {
+        if matches!(attachment, Attachment::Unsupported | Attachment::Ends(_)) {
+            self.insert_key((key.clone(), attachment), j, shape);
+        }
+        self.insert_key((key, Attachment::Any), j, shape);
+    }
+
+    fn insert_key(&mut self, k: MatchKey, j: usize, sb: &Shape) {
         match self {
             Self::Plain(map) => map.entry(k).or_default().push_back(j),
             Self::Strict { exact, geom, crop } => {
@@ -148,7 +236,19 @@ impl MatchIndex {
         }
     }
 
-    fn take(&mut self, k: MorphKey, sa: &Shape, b: &Slide, used: &[bool]) -> Option<usize> {
+    fn take(&mut self, key: MorphKey, attachment: Attachment, shape: &Shape, slide: &Slide, used: &[bool]) -> Option<usize> {
+        match attachment {
+            Attachment::Any | Attachment::Unsupported => self.take_key((key, Attachment::Any), shape, slide, used),
+            Attachment::Unpaired => self.take_key((key, Attachment::Unsupported), shape, slide, used),
+            Attachment::Ends(_) => self
+                .take_key((key.clone(), attachment), shape, slide, used)
+                .into_iter()
+                .chain(self.take_key((key, Attachment::Unsupported), shape, slide, used))
+                .min(),
+        }
+    }
+
+    fn take_key(&mut self, k: MatchKey, sa: &Shape, b: &Slide, used: &[bool]) -> Option<usize> {
         match self {
             Self::Plain(map) => {
                 let q = map.get_mut(&k)?;
