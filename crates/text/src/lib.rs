@@ -35,6 +35,7 @@ use deckcraft_model::{Fill, Shape};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod breaking;
+mod cache;
 mod layout;
 mod run;
 mod shape;
@@ -43,6 +44,7 @@ mod symbol;
 
 #[cfg(test)]
 use breaking::{LINE_PITCH, break_opportunities, measure_str};
+pub use cache::{fit_height_cached, layout_cached};
 pub use craft::text::lists::autonum;
 #[cfg(test)]
 pub(crate) use layout::LAYOUT_PASSES;

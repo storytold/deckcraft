@@ -3529,3 +3529,75 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn clipped_tile_render_matches_full_slide_crop_and_reuses_context() {
+    let mut off_tile = Shape {
+        id: ShapeId(501),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 80.0, 80.0)),
+        style: Some(ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent2)),
+        ..Default::default()
+    };
+    off_tile.text = Some(TextBody::from_text("Off-tile"));
+    let mut in_tile = Shape {
+        id: ShapeId(502),
+        xfrm: Some(Xfrm::new(220.0, 140.0, 160.0, 100.0)),
+        style: Some(ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent1)),
+        ..Default::default()
+    };
+    in_tile.text = Some(TextBody::from_text("In tile"));
+    let p = deck_with(vec![off_tile, in_tile]);
+
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let tile_opts = RenderOpts { scale: 1.0, offset: (-200.0, -100.0), size: Some((220, 180)), ..Default::default() };
+    let tile_first = render_slide(&p, 0, &tile_opts);
+    // Render a second time on the same thread to exercise cached RenderContext reuse.
+    let tile_second = render_slide(&p, 0, &tile_opts);
+    assert_eq!((tile_first.width, tile_first.height), (220, 180));
+    assert_eq!(tile_first.pixels, tile_second.pixels);
+
+    for y in 0..180u32 {
+        for x in 0..220u32 {
+            assert_eq!(tile_first.pixel(x, y), full.pixel(x + 200, y + 100), "mismatch at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn striped_multicore_render_matches_single_threaded_output() {
+    let mut a = Shape {
+        id: ShapeId(601),
+        xfrm: Some(Xfrm::new(60.0, 60.0, 320.0, 200.0)),
+        style: Some(ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent1)),
+        ..Default::default()
+    };
+    a.text = Some(TextBody::from_text("Top stripe"));
+    let mut b = Shape {
+        id: ShapeId(602),
+        xfrm: Some(Xfrm::new(160.0, 240.0, 420.0, 220.0)),
+        style: Some(ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent2)),
+        ..Default::default()
+    };
+    b.text = Some(TextBody::from_text("Straddles strip seam"));
+    let p = deck_with(vec![a, b]);
+
+    // 960x540 exceeds 262_144 px and height >= 256, triggering parallel striped rendering when threads > 1.
+    let single = render_slide(&p, 0, &RenderOpts { scale: 1.0, threads: 0, ..Default::default() });
+    let striped = render_slide(&p, 0, &RenderOpts { scale: 1.0, threads: 4, ..Default::default() });
+    assert_eq!((striped.width, striped.height), (single.width, single.height));
+    let mut diffs = 0usize;
+    let mut max_diff = 0u8;
+    let mut first = None;
+    for (i, (&a, &b)) in striped.pixels.iter().zip(&single.pixels).enumerate() {
+        let d = a.abs_diff(b);
+        if d > 0 {
+            diffs += 1;
+            max_diff = max_diff.max(d);
+            if first.is_none() {
+                let px = i / 4;
+                first = Some((px % striped.width as usize, px / striped.width as usize, i % 4, a, b));
+            }
+        }
+    }
+    assert!(max_diff <= 1 && diffs <= 64, "diffs={diffs} max_diff={max_diff} first={first:?}");
+}

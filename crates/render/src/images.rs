@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use deckcraft_model::style::PictureAdjust;
 use vello_cpu::Pixmap;
 
-const BUDGET: usize = 512 << 20;
+const BUDGET: usize = 192 << 20;
 
 /// Largest straight-RGBA picture a decode may produce (bytes, 4 per pixel). Checked from the
 /// header before decoding and again before the conversion to RGBA, which the decoder's own
