@@ -200,4 +200,29 @@ impl<A: Authenticator> RoomServer<A> {
     pub fn has_peer(&self, client_id: &str) -> bool {
         self.peers.contains_key(client_id)
     }
+
+    /// The application and the document every socket of this room is bound to. A relay registers
+    /// the room under them and refuses a peer that claims another pair.
+    pub fn app(&self) -> &str {
+        &self.app
+    }
+
+    pub fn doc(&self) -> &str {
+        &self.doc
+    }
+
+    /// How many sockets are authenticated right now.
+    pub fn peer_count(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// Every socket is gone — a relay reconnect, not a leave. Presence is dropped as on a
+    /// disconnect; the locks stay keyed on the session, so a peer that reconnects under the same
+    /// identity takes its own back.
+    pub fn retire_all(&mut self) {
+        let gone: Vec<String> = self.peers.keys().cloned().collect();
+        for client_id in gone {
+            let _ = self.disconnect(&client_id);
+        }
+    }
 }

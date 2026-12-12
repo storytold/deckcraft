@@ -54,9 +54,12 @@ pub use ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, History
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind};
 pub use session::{Applied, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub use transport::NativeDial;
 #[cfg(feature = "ws")]
 pub use transport::WsLink;
 pub use transport::{
-    APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Endpoint, JwtAuthenticator, JwtClaims, Link,
-    LinkError, LinkEvent, MAX_TOKEN_LEN, RETRY_BASE_MS, RETRY_CAP_MS, RoomServer, ServerMsg, Status, Token, WireError, retry_delay,
+    APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Dial, Endpoint, HostMsg, JwtAuthenticator, JwtClaims,
+    Link, LinkError, LinkEvent, MAX_TOKEN_LEN, RETRY_BASE_MS, RETRY_CAP_MS, RelayEndpoint, RelayEvent, RelayHost, RelayMsg, RelayStatus, RelayUrl,
+    RoomServer, Route, ServerMsg, Status, Token, WireError, retry_delay,
 };

@@ -2,10 +2,10 @@
 //! machine is driven by bytes and logical milliseconds. A disconnect keeps the sets the room did
 //! not confirm and resends them after the next `Welcome`; the room's id dedup makes it safe.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
-use crate::contract::{Reject, Role};
+use crate::contract::{Reject, Role, Scope};
 use crate::host::HostFrame;
 use crate::ops::ChangeSet;
 use crate::presence::{Presence, PresenceFrame};
@@ -53,15 +53,61 @@ impl Status {
 /// replica, merges `Presence` and shows the rest in the status bar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientEvent {
-    Ready { actor: String, session_id: String, role: Role, version: u64, expires_at: u64 },
-    Welcome { version: u64, snapshot: crate::snapshot::Snapshot },
-    Applied { version: u64, replayed: bool },
-    Rejected { reject: Reject },
-    Apply { version: u64, set: ChangeSet },
-    Presence { frame: PresenceFrame },
-    Left { client_id: String },
-    Error { code: String, message: String, retryable: bool },
-    Closed { reason: String, retryable: bool },
+    Ready {
+        actor: String,
+        session_id: String,
+        role: Role,
+        version: u64,
+        expires_at: u64,
+    },
+    Welcome {
+        version: u64,
+        snapshot: crate::snapshot::Snapshot,
+    },
+    Applied {
+        version: u64,
+        replayed: bool,
+    },
+    Rejected {
+        reject: Reject,
+    },
+    Apply {
+        version: u64,
+        set: ChangeSet,
+    },
+    Presence {
+        frame: PresenceFrame,
+    },
+    /// A lock answer: `holder` is the live session that kept the scope, `None` means granted.
+    Locked {
+        scope: Scope,
+        holder: Option<String>,
+        expires_at: u64,
+    },
+    Unlocked {
+        released: bool,
+    },
+    Left {
+        client_id: String,
+    },
+    Error {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    Closed {
+        reason: String,
+        retryable: bool,
+    },
+}
+
+/// One request the room answers in the order it received it: a set it accepts or refuses, or a
+/// scope lock it grants or names a holder for. The queue survives a reconnect, so an unconfirmed
+/// set is resent and a lock the peer held is refreshed under the same session.
+#[derive(Clone, Debug, PartialEq)]
+enum Request {
+    Set(ChangeSet),
+    Lock(Scope),
 }
 
 /// The client transport. Bytes go in and out through the caller's [`Link`](super::Link).
@@ -71,8 +117,11 @@ pub struct Client {
     role: Option<Role>,
     version: u64,
     presence: Presence,
-    /// Sets the room has not confirmed, oldest first. The room answers submits in order.
-    pending: VecDeque<ChangeSet>,
+    /// Requests the room has not answered, oldest first. The room answers in order.
+    pending: VecDeque<Request>,
+    /// The scope locks this side believes it holds; a reconnect refreshes them and a refusal
+    /// drops the scope back out.
+    held: BTreeSet<Scope>,
     events: Vec<ClientEvent>,
     attempt: u32,
 }
@@ -98,6 +147,7 @@ impl Client {
             version: 0,
             presence: Presence::default(),
             pending: VecDeque::new(),
+            held: BTreeSet::new(),
             events: Vec::new(),
             attempt: 0,
         }
@@ -136,8 +186,13 @@ impl Client {
                 self.attempt = 0;
                 self.status = Status::Synced;
                 self.events.push(ClientEvent::Ready { actor, session_id, role, version: self.version, expires_at });
-                for set in &self.pending {
-                    replies.push(ClientMsg::Frame { frame: HostFrame::Submit { set: set.clone() } }.encode()?);
+                // A lock is keyed on the session, so the reconnect refreshes the scopes this side
+                // held before the socket dropped, then resends the unmet requests in order.
+                for scope in &self.held {
+                    replies.push(ClientMsg::Frame { frame: HostFrame::Lock { scope: scope.clone() } }.encode()?);
+                }
+                for request in &self.pending {
+                    replies.push(clientside(request)?);
                 }
             }
             ServerMsg::Frame { frame } => self.frame(frame)?,
@@ -184,15 +239,27 @@ impl Client {
                 self.events.push(ClientEvent::Apply { version, set });
             }
             HostFrame::Rejected { reject } => {
+                // The room answers in order, so the refusal belongs to the oldest request: a set
+                // (Stale/Invalid/…) or, for a viewer, the lock it was never allowed to take.
                 self.pending.pop_front();
                 self.status = Status::Synced;
                 self.events.push(ClientEvent::Rejected { reject });
             }
+            HostFrame::Locked { scope, holder, expires_at } => {
+                self.pending.retain(|request| !matches!(request, Request::Lock(held) if held == &scope));
+                if holder.is_none() {
+                    self.held.insert(scope.clone());
+                } else {
+                    self.held.remove(&scope);
+                }
+                self.events.push(ClientEvent::Locked { scope, holder, expires_at });
+            }
+            HostFrame::Unlocked { released } => self.events.push(ClientEvent::Unlocked { released }),
             HostFrame::Presence { frame } => {
                 self.presence.merge(frame.clone());
                 self.events.push(ClientEvent::Presence { frame });
             }
-            HostFrame::Join | HostFrame::Submit { .. } | HostFrame::Leave => {}
+            HostFrame::Join | HostFrame::Submit { .. } | HostFrame::Leave | HostFrame::Lock { .. } | HostFrame::Unlock { .. } => {}
         }
         Ok(())
     }
@@ -202,12 +269,38 @@ impl Client {
             return Err(WireError::State("the session is closed"));
         }
         let frame = ClientMsg::Frame { frame: HostFrame::Submit { set: set.clone() } }.encode()?;
-        self.pending.push_back(set);
+        self.pending.push_back(Request::Set(set));
+        Ok(self.queued(frame))
+    }
+
+    /// Ask the room for a scope lock, the structured-command path. A sync answer arrives as
+    /// [`ClientEvent::Locked`]; a viewer's request comes back [`ClientEvent::Rejected`]. While
+    /// offline the request is queued and travels with the reconnect.
+    pub fn lock(&mut self, scope: Scope) -> Result<Option<Vec<u8>>, WireError> {
+        if self.status == Status::Closed || matches!(self.status, Status::Error { retryable: false, .. }) {
+            return Err(WireError::State("the session is closed"));
+        }
+        let frame = ClientMsg::Frame { frame: HostFrame::Lock { scope: scope.clone() } }.encode()?;
+        if !self.pending.contains(&Request::Lock(scope.clone())) {
+            self.pending.push_back(Request::Lock(scope));
+        }
+        Ok(self.queued(frame))
+    }
+
+    /// Drop a lock this side holds. Unlike a request, this is sent immediately: an unlock for a
+    /// scope the room no longer holds releases nothing and is safe to lose with a socket.
+    pub fn unlock(&mut self, scope: Scope) -> Result<Vec<u8>, WireError> {
+        self.held.remove(&scope);
+        self.pending.retain(|request| !matches!(request, Request::Lock(held) if held == &scope));
+        Ok(ClientMsg::Frame { frame: HostFrame::Unlock { scope } }.encode()?)
+    }
+
+    fn queued(&mut self, frame: Vec<u8>) -> Option<Vec<u8>> {
         if self.status.is_live() {
             self.status = Status::Syncing;
-            Ok(Some(frame))
+            Some(frame)
         } else {
-            Ok(None)
+            None
         }
     }
 
@@ -220,6 +313,7 @@ impl Client {
 
     pub fn leave(&mut self) -> Result<Vec<u8>, WireError> {
         self.pending.clear();
+        self.held.clear();
         self.status = Status::Closed;
         Ok(ClientMsg::Leave.encode()?)
     }
@@ -262,8 +356,22 @@ impl Client {
     }
 
     pub fn pending_len(&self) -> usize {
-        self.pending.len()
+        self.pending.iter().filter(|request| matches!(request, Request::Set(_))).count()
     }
+
+    /// The scopes this side believes it holds; a reconnect refreshes them.
+    pub fn held(&self) -> &BTreeSet<Scope> {
+        &self.held
+    }
+}
+
+/// The bytes one queued request would send. A resent set keeps its id, so the room dedups it.
+fn clientside(request: &Request) -> Result<Vec<u8>, WireError> {
+    let frame = match request {
+        Request::Set(set) => HostFrame::Submit { set: set.clone() },
+        Request::Lock(scope) => HostFrame::Lock { scope: scope.clone() },
+    };
+    Ok(ClientMsg::Frame { frame }.encode()?)
 }
 
 /// The deterministic backoff: `500 ms, 1 s, 2 s, …` capped at 30 s. No jitter, so tests and the

@@ -6,6 +6,7 @@
 mod client;
 mod jwt;
 mod link;
+mod relay;
 mod server;
 mod wire;
 
@@ -17,9 +18,12 @@ mod ws;
 pub use client::{Client, ClientEvent, Endpoint, RETRY_BASE_MS, RETRY_CAP_MS, Status, retry_delay};
 pub use jwt::{JwtAuthenticator, JwtClaims, MAX_TOKEN_LEN};
 pub use link::{Link, LinkError, LinkEvent};
+pub use relay::{Dial, HostMsg, RelayEndpoint, RelayEvent, RelayHost, RelayMsg, RelayStatus, RelayUrl, Route};
 pub use server::{Audience, Delivery, RoomServer};
 pub use wire::{APP, AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
 
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub use relay::NativeDial;
 #[cfg(all(feature = "ws", target_arch = "wasm32"))]
 pub use web::WsLink;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]

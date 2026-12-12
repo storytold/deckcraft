@@ -59,6 +59,18 @@ pub enum HostFrame {
     Apply { version: u64, set: ChangeSet },
     /// The set was refused; nothing moved.
     Rejected { reject: Reject },
+    /// Take the room's scope lock, the structured-command path. Answered with [`HostFrame::Locked`],
+    /// or with a [`HostFrame::Rejected`] when the role forbids writing at all.
+    Lock { scope: Scope },
+    /// Drop a live lock this peer holds. Answered with [`HostFrame::Unlocked`]; a scope it does not
+    /// hold is not an error and releases nothing.
+    Unlock { scope: Scope },
+    /// The answer to a [`HostFrame::Lock`]. `holder` is the live session that kept the scope (the
+    /// peer asks again after `expires_at`); when `holder` is `None` the lock is granted until
+    /// `expires_at`. Locks are keyed on the session, so a reconnect re-takes its own.
+    Locked { scope: Scope, holder: Option<String>, expires_at: u64 },
+    /// Whether a live lock of this peer was released.
+    Unlocked { released: bool },
     /// A presence batch. Inbound it is merged; outbound it is the room's current state to fan out.
     Presence { frame: PresenceFrame },
     /// The peer's session ends: its locks are released and its presence removed.
@@ -145,6 +157,19 @@ impl Host {
                 self.session.presence_mut().merge(frame);
                 vec![HostFrame::Presence { frame: self.session.presence().handoff() }]
             }
+            // The scope lock over the wire: the structured path a remote peer needs before it can
+            // submit. A viewer is refused at the seam; a live foreign lock answers its holder so
+            // the peer can retry after the expiry instead of guessing.
+            HostFrame::Lock { scope } => {
+                if let Err(reject) = peer.gate().check_write() {
+                    return vec![HostFrame::Rejected { reject }];
+                }
+                match self.locks.acquire(scope.clone(), &peer.actor, now) {
+                    Ok(lock) => vec![HostFrame::Locked { scope, holder: None, expires_at: lock.expires_at }],
+                    Err(error) => vec![HostFrame::Locked { scope, holder: Some(error.holder), expires_at: error.expires_at }],
+                }
+            }
+            HostFrame::Unlock { scope } => vec![HostFrame::Unlocked { released: self.locks.release(&scope, &peer.actor) }],
             // A session end, not a socket close: `leave` drops every lock of the actor and its
             // presence. A reconnect under the same identity keeps nothing stale.
             HostFrame::Leave => {
@@ -152,7 +177,12 @@ impl Host {
                 Vec::new()
             }
             // Outbound-only frames are not inputs.
-            HostFrame::Welcome { .. } | HostFrame::Accepted { .. } | HostFrame::Apply { .. } | HostFrame::Rejected { .. } => Vec::new(),
+            HostFrame::Welcome { .. }
+            | HostFrame::Accepted { .. }
+            | HostFrame::Apply { .. }
+            | HostFrame::Rejected { .. }
+            | HostFrame::Locked { .. }
+            | HostFrame::Unlocked { .. } => Vec::new(),
         }
     }
 
