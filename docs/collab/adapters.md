@@ -814,3 +814,49 @@ local character list. The wire is unchanged: an offset is still a whole-body cha
 
 **Next:** the relay link's shared side (`craft-live-relay`) on the same pin, then a re-pin on the
 merged contracts once #8139/#8201/#345 land.
+
+## The relay's own half, on the shared `craft-live-relay` (2026-12-12)
+
+The room's outbound half existed; this is the relay it dials. `RelayService` is the deployment's
+side of the same envelope, backed by the shared backend the contracts name, so the relay a cabinet
+runs is not a second implementation of a journal.
+
+- **Pin.** `craft-live-relay` joins `craft-live` and `craft-crdt` at `copoka/craft-libs 269f4327`
+  (storytold/craft-libs#8201): `crates/live` is byte-identical to the contract pin `bd573ed6` and
+  the relay crate sits beside it, so its `craft_live` types are one crate with the adapter's. No
+  `.github` path is touched.
+- **The service (`transport/relay_service.rs`).** One application and one document: it verifies
+  the room's cabinet ticket (application, document, a writing role; a viewer's host ticket, another
+  document's ticket and an expired one are refused with their code), joins the room into the shared
+  relay and holds one virtual socket per client id. `receive_room`/`receive_peer` take bytes and
+  `take_room`/`take_peer` hand the answers back; the deployment owns the socket loop, this type owns
+  none.
+- **The commit.** An accepted change set is the state a replica rebuilds from, so the room marks
+  its `Apply` delivery durable and sends `HostMsg::Commit` beside the routed `Out` — even when no
+  peer is online. The relay appends the opaque bytes with `craft_live_relay::Relay::submit`, then
+  answers `RelayMsg::Committed { sequence }`; a failed append answers `CommitFailed` with the
+  position it still holds, and the sequence does not move. `RelayHost::committed()` is the durable
+  point the cabinet records; `RelayMsg::Registered` carries the relay's counter, so a re-registered
+  room learns where the journal stands.
+- **Presence.** Not journaled, and not parsed: a presence batch is a routed answer like any other,
+  so a joining peer gets the latest value from the room's welcome and later batches from the
+  fan-out. The shared `Presence` store is not used at the relay because using it would mean
+  decoding the payload, which the envelope forbids; presence stays the room's.
+- **Opacity.** The relay decodes its own envelope and the room's ticket and nothing else. A
+  client frame that is not a `ClientMsg` reaches the room and is refused there, which the suite
+  asserts; the relay does not classify a frame as command or CRDT, because the adapter's own
+  ordering (the room's `Session`) is the authority for this application.
+- **Sockets.** A socket the room asked to close keeps its queue: the close frame the room wrote
+  before the request is delivered, and nothing new is routed into it (`is_open` is false). A
+  socket close from the client is a disconnect (`PeerClosed`), not a session end.
+- **Tests.** Seven cases in `tests/relay_service.rs` over byte queues: a room and two clients
+  converge through the real service, presence fans out and is not journaled, exactly one journaled
+  set per accepted change with `Committed` reaching the room; the counter and the history survive
+  a restart from the same journal and the journaled frame is the accepted `Apply`; a journal that
+  cannot append refuses the commit and keeps the sequence; only a writing room with the right
+  ticket registers, and a re-registration reports the counter; a non-`ClientMsg` is refused by the
+  room, not the relay; an answer to an unknown socket is dropped and a closed socket stops
+  receiving; the new frames round-trip.
+
+**Next:** re-pin on merged #8139/#8201/#345 and drop the fork pin; the shared relay then needs no
+adapter copy of its journal.

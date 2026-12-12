@@ -1152,3 +1152,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** This pass adds no product code; the truth diff is the already-gated slice
   (14 files, +1025/−265). **Next.** The shared relay side (`craft-live-relay`) on the same pin,
   then a re-pin on merged #8139/#8201.
+
+## 2026-12-12 — the relay's own half, on the shared `craft-live-relay`
+
+- **Branch** `collab/adapter-relay-service` off the truth `f366ef79`; code head `eecd9274`, docs
+  head after this section. Pin `copoka/craft-libs 269f4327` (#8201) gains `craft-live-relay` beside
+  `craft-live`/`craft-crdt`; `crates/live` is byte-identical to `bd573ed6`, `.github` untouched.
+- **The service (`transport/relay_service.rs`).** `RelayService` is the relay a room registers at:
+  it verifies the room's cabinet ticket (application, document, a writing role), joins the room into
+  the shared `Relay` and holds one virtual socket per client id. `receive_room`/`receive_peer` take
+  bytes, `take_room`/`take_peer` return answers; the deployment owns the socket loop.
+- **Commit over the wire.** An `Apply` delivery is durable; the room sends `HostMsg::Commit` beside
+  the routed `Out`, even with no peer online. The relay appends the opaque bytes with
+  `Relay::submit` and answers `RelayMsg::Committed { sequence }`; a failed append answers
+  `CommitFailed` and the sequence does not move. `Registered` carries the relay's counter and
+  `RelayHost::committed()` is the durable point the cabinet records.
+- **Presence over the wire.** A routed answer like any other: the room merges and fans it out, the
+  relay passes the bytes, never journals them and never uses the shared `Presence` store (that
+  would mean decoding the payload).
+- **Opacity.** The relay decodes its own envelope and the room's ticket only; a client frame that is
+  not a `ClientMsg` reaches the room and is refused there. A socket the room asked to close keeps
+  its queue so the close frame is delivered, then stops receiving.
+- **Tests.** Seven in `tests/relay_service.rs`: two clients converge through the real service,
+  presence fans out unjournaled, one journaled set per accepted change; counter and history survive a
+  restart and the journaled frame is the `Apply`; a failing journal refuses the commit and keeps the
+  sequence; the ticket gate; a non-`ClientMsg` is refused by the room; unknown sockets dropped.
+- **Gate — 8/8.** `eecd9274`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n,
+  `CARGO_PROFILE_*_DEBUG=0`, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2567 passed, 0
+  failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261212/deckcraft-gate-relay-service-eecd9274.log`.
+- **Budget.** 872 lines across 10 files. #2791 untouched (`ff1e9ac5`, MERGEABLE/UNSTABLE);
+  `origin/main` = `720c81d9`. **Next.** Re-pin on merged #8139/#8201/#345, drop the fork pin.
