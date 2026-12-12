@@ -84,6 +84,11 @@ pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
         let v = i.viewport();
         (v.maximized == Some(true), v.fullscreen == Some(true), v.monitor_size)
     });
+    if whole {
+        // A full-screen window is the system's to size. Its size is not the editor's either, so
+        // the fit starts (and takes the editor's size) only once the window leaves full screen.
+        return;
+    }
     let inner = window_size(ctx);
     let now = ctx.input(|i| i.time);
     let fit = app.show_window.get_or_insert_with(|| {
@@ -92,9 +97,6 @@ pub(crate) fn pass(app: &mut SlideApp, ctx: &egui::Context) {
         }
         WindowFit { editor_inner: inner, maximized, aspect: None, shaped: inner, seen: inner, changed_at: now }
     });
-    if whole {
-        return;
-    }
     if fit.aspect != Some(aspect) {
         // The show starts, or another browsed show with another slide shape replaced it: the window
         // takes the shape inside the size it has.
@@ -189,11 +191,20 @@ mod tests {
 
     /// A browsed show in a harness whose window does what the show asks only when the test says so.
     fn browsed_show(size: Vec2) -> egui_kittest::Harness<'static, SlideApp> {
+        browsed_show_from(size, false)
+    }
+
+    fn set_fullscreen(h: &mut egui_kittest::Harness<'static, SlideApp>, on: bool) {
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(on);
+    }
+
+    fn browsed_show_from(size: Vec2, fullscreen: bool) -> egui_kittest::Harness<'static, SlideApp> {
         let mut session = deckcraft_engine::Session::with_new();
         std::sync::Arc::make_mut(&mut session.active_mut().unwrap().doc).show.show_type = "browsed".into();
         let builder = egui_kittest::Harness::builder().with_size(size).with_step_dt(0.1);
         let mut h = crate::test_harness::harness_with(session, crate::Services::default(), builder, |_| {});
         h.run_steps(2);
+        set_fullscreen(&mut h, fullscreen);
         h.state_mut().ui.presenter_view = false;
         h.state_mut().start_show(0, false);
         h.run_steps(2);
@@ -235,5 +246,16 @@ mod tests {
         h.state_mut().show.as_mut().unwrap().reading = true;
         h.run_steps(2);
         assert!(h.state().show_window.is_none(), "an ineligible show gives the editor its window back");
+    }
+
+    #[test]
+    fn a_show_started_in_full_screen_takes_the_editors_size_once_it_leaves_full_screen() {
+        let mut h = browsed_show_from(Vec2::new(1440.0, 900.0), true);
+        assert!(h.state().show_window.is_none(), "a full-screen window is left alone, its size is not the editor's");
+        set_fullscreen(&mut h, false);
+        h.set_size(Vec2::new(1000.0, 700.0));
+        h.run_steps(2);
+        let fit = h.state().show_window.as_ref().expect("fitted once out of full screen");
+        assert_eq!(fit.editor_inner, Vec2::new(1000.0, 700.0), "the windowed size is what the show's end gives back");
     }
 }
