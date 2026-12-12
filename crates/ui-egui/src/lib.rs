@@ -56,6 +56,7 @@ pub mod toast;
 pub mod uifonts;
 
 mod app;
+mod browser_recent;
 mod icon_sheet;
 mod services;
 mod state;
@@ -70,6 +71,7 @@ use serde_json::{Value, json};
 #[cfg(test)]
 use app::web_image_files;
 pub use app::{AppError, key_name};
+pub use browser_recent::{BrowserRecent, BrowserRecentOpen, BrowserRecents, MAX_BROWSER_RECENT_BYTES};
 use canvas::preview;
 pub use canvas::squiggles;
 #[cfg(not(target_arch = "wasm32"))]
@@ -261,6 +263,8 @@ pub struct SlideApp {
     /// Slide Sorter's folded sections and inline editing state.
     pub sorter: sorter::State,
     recent_checked: HashMap<String, bool>,
+    browser_recents: Option<Box<dyn BrowserRecents>>,
+    browser_recent_ids: HashMap<u64, String>,
     pending_files: Vec<PendingFile>,
     host_start: Option<u64>,
     store: craft::settings::SettingsStore<settings::DeckSettings>,

@@ -8,7 +8,7 @@ use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_sav
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
-use crate::PendingFile;
+use crate::{BrowserRecentOpen, MAX_BROWSER_RECENT_BYTES, PendingFile};
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -49,6 +49,7 @@ pub(crate) struct SaveTransfer {
 enum SaveSource {
     Document(Arc<Presentation>),
     Outline(Arc<Presentation>),
+    PresentationCopy,
     Copy,
 }
 
@@ -56,8 +57,12 @@ impl SaveSource {
     fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
         match self {
             Self::Document(snapshot) => Some(snapshot),
-            Self::Outline(_) | Self::Copy => None,
+            Self::Outline(_) | Self::PresentationCopy | Self::Copy => None,
         }
+    }
+
+    fn records_browser_copy(&self) -> bool {
+        matches!(self, Self::Document(_) | Self::PresentationCopy)
     }
 }
 
@@ -272,7 +277,11 @@ impl SlideApp {
                 }
             }
         };
-        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
+        let source = match format {
+            "txt" => SaveSource::Outline(doc),
+            "deckcraft" | "pptx" => SaveSource::PresentationCopy,
+            _ => SaveSource::Copy,
+        };
         self.submit_save(uid, source, files, &suggested, false, instance)
     }
 
@@ -807,6 +816,32 @@ pub(crate) fn web_image_files(
 }
 
 impl SlideApp {
+    /// A chooser presentation and a reopened browser copy use the same checked byte open.
+    fn open_browser_presentation(&mut self, name: &str, bytes: &[u8]) -> Option<u64> {
+        let previous = self.session.active().map(|doc| doc.uid);
+        let target = self.capture_file_target();
+        self.apply_external_file(FileOperation::Apply(FilePurpose::Open), target, name, bytes);
+        self.session.active().map(|doc| doc.uid).filter(|uid| Some(*uid) != previous)
+    }
+
+    pub(super) fn poll_browser_recent(&mut self) {
+        let Some(open) = self.browser_recents.as_ref().and_then(|recents| recents.take_open()) else { return };
+        match open {
+            BrowserRecentOpen::Found { id, name, bytes } => {
+                if let Some(uid) = self.open_browser_presentation(&name, &bytes) {
+                    if let Some(recents) = &self.browser_recents {
+                        recents.touch(&id);
+                    }
+                    self.bind_browser_recent(uid, id);
+                    self.close_backstage();
+                } else if let Some(recents) = &self.browser_recents {
+                    recents.remove(&id);
+                }
+            }
+            BrowserRecentOpen::Unavailable => self.notify(crate::tl!("The browser copy could not be opened.")),
+        }
+    }
+
     /// Takes only answered tickets; a second pass cannot replay an answer consumed by the first.
     pub(crate) fn take_file_answers(&mut self) {
         let tickets: Vec<PickId> = self.pending_files.iter().map(|p| p.ticket).collect();
@@ -843,7 +878,16 @@ impl SlideApp {
             }
             Picked::Contents(files) => {
                 for (name, bytes) in files {
-                    self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes);
+                    if self.browser_recents.is_some()
+                        && matches!(pending.operation, FileOperation::Apply(FilePurpose::Open))
+                        && open_command(&name) == Some("file.openBytes")
+                    {
+                        if let Some(uid) = self.open_browser_presentation(&name, &bytes) {
+                            self.remember_browser_recent(uid, &name, &bytes);
+                        }
+                    } else {
+                        self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes);
+                    }
                 }
             }
             Picked::Failed(e) | Picked::Unavailable(e) => self.set_status(e),
@@ -955,14 +999,22 @@ impl SlideApp {
         };
         let mut tickets = Vec::new();
         if browser {
+            let mut recent_budget = self.browser_save_budget(&source);
             for (name, bytes) in files {
+                // Keep the serialized revision until the browser confirms the save or download.
+                let recent_bytes = if bytes.len() <= recent_budget {
+                    recent_budget -= bytes.len();
+                    bytes.clone()
+                } else {
+                    Vec::new()
+                };
                 let ticket = self.host.files().save(request(&name), bytes);
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
                     operation: FileOperation::Save(SaveTransfer {
                         source: source.clone(),
-                        files: vec![(name, Vec::new())],
+                        files: vec![(name, recent_bytes)],
                         write_on_answer: false,
                         save_as,
                         batch: batch.clone(),
@@ -992,6 +1044,34 @@ impl SlideApp {
         }
     }
 
+    fn browser_save_budget(&self, source: &SaveSource) -> usize {
+        if self.browser_recents.is_none() || !source.records_browser_copy() {
+            return 0;
+        }
+        self.pending_files.iter().fold(MAX_BROWSER_RECENT_BYTES, |budget, pending| match &pending.operation {
+            FileOperation::Save(save) if !save.write_on_answer => {
+                save.files.iter().fold(budget, |remaining, (_, bytes)| remaining.saturating_sub(bytes.len()))
+            }
+            _ => budget,
+        })
+    }
+
+    fn remember_browser_save(&mut self, transfer: &SaveTransfer, name: &str) {
+        // Browser transfers retain the output bytes separately from document save bookkeeping.
+        let Some((_, bytes)) = transfer.files.first().filter(|(_, bytes)| !bytes.is_empty() && !transfer.write_on_answer) else {
+            return;
+        };
+        match &transfer.source {
+            SaveSource::Document(_) => self.remember_browser_recent(transfer.batch.borrow().uid, name, bytes),
+            SaveSource::PresentationCopy => {
+                if let Some(recents) = &self.browser_recents {
+                    recents.remember(None, name, bytes);
+                }
+            }
+            SaveSource::Outline(_) | SaveSource::Copy => {}
+        }
+    }
+
     fn finish_save(&mut self, transfer: SaveTransfer, picked: Picked) {
         let uid = transfer.batch.borrow().uid;
         let name = transfer.files.first().map(|(name, _)| name.as_str()).unwrap_or("Presentation");
@@ -1011,6 +1091,9 @@ impl SlideApp {
                 });
                 match result {
                     Ok(()) => {
+                        // The pinned browser service reports the request name; keep the serialized
+                        // format's name for reopening the copy, independent of the picker handle.
+                        self.remember_browser_save(&transfer, name);
                         self.set_status(format!("Saved {}", path.display()));
                         SaveOutcome::Saved
                     }
@@ -1018,6 +1101,7 @@ impl SlideApp {
                 }
             }
             Picked::Downloaded(name) => {
+                self.remember_browser_save(&transfer, &name);
                 self.set_status(format!("Downloaded {name}"));
                 SaveOutcome::Downloaded
             }
@@ -1084,7 +1168,7 @@ impl SlideApp {
                     encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
                     &encoded
                 }
-                SaveSource::Copy | SaveSource::Outline(_) => bytes,
+                SaveSource::PresentationCopy | SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
         }

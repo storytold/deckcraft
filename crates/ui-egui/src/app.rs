@@ -208,6 +208,8 @@ impl SlideApp {
             doc_window: None,
             sorter: Default::default(),
             recent_checked: HashMap::new(),
+            browser_recents: None,
+            browser_recent_ids: HashMap::new(),
             pending_files: Vec::new(),
             host_start: None,
             store,
@@ -411,6 +413,7 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
             self.take_file_answers();
+            self.poll_browser_recent();
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
