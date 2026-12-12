@@ -17,6 +17,7 @@ mod locks;
 mod malformed;
 mod master_text_styles;
 mod math_ns;
+mod media_export_audio;
 mod media_timing;
 mod notes;
 mod ole;
