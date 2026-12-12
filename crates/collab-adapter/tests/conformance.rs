@@ -2046,6 +2046,65 @@ fn a_redo_keeps_its_entry_when_the_discarded_step_only_moved_the_enclosing_slide
     assert_eq!(document.slides.iter().map(|slide| slide.id.0).collect::<Vec<_>>(), vec![first.0, second.0], "the pruned move stays undone");
 }
 
+/// A one-slide deck with three independent one-line bodies: `X`, `Y` and `Z`.
+fn seed_three_bodies() -> (Presentation, [ShapeKey; 3]) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    for text in ["x", "y", "z"] {
+        engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": text})).expect("body");
+    }
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slide = &document.slides[0];
+    let keys: Vec<ShapeKey> = slide.shapes.iter().map(|shape| ShapeKey::new(slide.id, shape.id)).collect();
+    (document, [keys[0], keys[1], keys[2]])
+}
+
+#[test]
+fn a_redo_is_judged_against_the_output_of_the_retained_redos_above_it() {
+    let (document, [x, y, z]) = seed_three_bodies();
+    let mut server = session_from(&document);
+    let set =
+        |id: &str, version: u64, shape: ShapeKey, text: &str| ChangeSet::new(id, version, "alice", vec![Op::TextSet { shape, text: text.into() }]);
+    // S1: X = "B". S2: X = "A" and a Y change. S3: X = "C". S4: the independent Z change.
+    server.submit(Role::Editor.into(), set("alice:160", 0, x, "B")).expect("S1");
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:161",
+                1,
+                "alice",
+                vec![Op::TextSet { shape: x, text: "A".into() }, Op::TextSet { shape: y, text: "changed".into() }],
+            ),
+        )
+        .expect("S2 edits X and Y together");
+    server.submit(Role::Editor.into(), set("alice:162", 2, x, "C")).expect("S3");
+    server.submit(Role::Editor.into(), set("alice:163", 3, z, "independent")).expect("S4");
+    for _ in 0..4 {
+        server.undo(Role::Editor.into(), "alice").expect("undo one step");
+    }
+
+    // Bob edits Y: S2 goes. S1 and S3 both still expect the current X = "x", so a document-only
+    // check keeps both; the first replay writes X = "B", and S3 can never meet its "A" again.
+    let version = server.version();
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("bob:160", version, "bob", vec![Op::TextSet { shape: y, text: "bob's".into() }]))
+        .expect("bob edits Y");
+
+    server.redo(Role::Editor.into(), "alice").expect("S1 replays");
+    assert_eq!(text_of(server.document().expect("document"), x), "B", "the first redo is preserved");
+    let after_first = server.version();
+    server.redo(Role::Editor.into(), "alice").expect("the independent redo stays reachable past the dropped S3");
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, z), "independent", "S4 replays");
+    assert_eq!(text_of(document, x), "B", "the dropped S3 never ran");
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("the unsatisfied S3 is gone");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), after_first + 1, "only S4 moved the room");
+}
+
 #[test]
 fn a_redo_does_not_treat_a_shifted_neighbour_as_a_change_to_the_restored_shape() {
     let (document, keys) = seed_four_shapes();
