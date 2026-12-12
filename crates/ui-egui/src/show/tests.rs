@@ -816,6 +816,41 @@ fn media_in_the_click_sequence_plays_with_its_step() {
     assert!(show.media_cues.is_empty());
 }
 
+#[test]
+fn a_step_that_only_plays_media_keeps_the_rendered_slide() {
+    // Two videos set to play one after the other are After Previous Play effects as long as their clips,
+    // so the step runs while the first clip plays. Media commands change no pixel of the slide: the show
+    // must not treat it as animating and render it again on every pass, which took the video's frames.
+    let mut s = deckcraft_engine::Session::with_new();
+    for x in [100, 400] {
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 100, 200, 120]})).unwrap();
+    }
+    let mut doc = s.active().unwrap().doc.clone();
+    let play = |shape| deckcraft_model::Animation {
+        shape,
+        class: deckcraft_model::AnimClass::Media,
+        effect: "play".into(),
+        start: deckcraft_model::anim::AnimStart::AfterPrevious,
+        duration_ms: 30_000,
+        ..Default::default()
+    };
+    let shapes = &doc.slides[0].shapes;
+    let (first, second) = (shapes[shapes.len() - 2].id, shapes[shapes.len() - 1].id);
+    std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut doc).slides[0]).animations = vec![play(first), play(second)];
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    assert!(show.apply(ShowAction::Slide(0), &doc, 0.0));
+    assert!(show.state.playing, "the Play step runs while the first clip plays");
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    assert_eq!(prepare(&mut show, &doc, &media, ctx, 0.5, &[], room), None, "nothing on the slide moves");
+    let shown = *show.frames.current_texture().expect("the slide is shown");
+    assert_eq!(prepare(&mut show, &doc, &media, ctx, 1.0, &[], room), None, "a later pass asks for no frame either");
+    assert_eq!(show.frames.current_texture(), Some(&shown), "the rendered slide stays on screen");
+}
+
 fn deck_with_first_animation(start: deckcraft_model::anim::AnimStart) -> Presentation {
     let mut s = deckcraft_engine::Session::with_new();
     s.execute("slide.new", &json!({})).unwrap();
