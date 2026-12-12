@@ -53,7 +53,9 @@ pub(crate) fn convert_embedded_flac(presentation: &mut craft_pptx::Presentation)
 }
 
 fn is_embedded_flac(item: &craft_pptx::MediaItem) -> bool {
-    !item.data.is_empty()
+    // The writer uses a link only when there are no bytes. An empty item without a link is
+    // still an embedded asset, so a reference to it must fail rather than disappear.
+    (!item.data.is_empty() || item.link.is_none())
         && (item.data.starts_with(b"fLaC")
             || item.content_type.eq_ignore_ascii_case("audio/flac")
             || item.content_type.eq_ignore_ascii_case("audio/x-flac"))
@@ -61,6 +63,9 @@ fn is_embedded_flac(item: &craft_pptx::MediaItem) -> bool {
 
 fn flac_as_wav(data: &[u8], byte_budget: usize) -> Result<Vec<u8>, String> {
     let too_large = || "converted audio exceeds the PPTX FLAC conversion size limit".to_string();
+    if data.is_empty() {
+        return Err("FLAC has no audio data".into());
+    }
     if data.len() as u64 > craft_pptx::MAX_PART {
         return Err("FLAC exceeds the PPTX part size limit".into());
     }

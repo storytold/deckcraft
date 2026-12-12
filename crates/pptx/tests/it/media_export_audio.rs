@@ -7,7 +7,7 @@ use craft_opc::Package;
 use craft_xml::Local;
 use deckcraft_geom::Xfrm;
 use deckcraft_model::anim::Transition;
-use deckcraft_model::{MediaClip, MediaId, Presentation, Shape, ShapeId, ShapeKind, defaults};
+use deckcraft_model::{MediaClip, MediaId, MediaItem, Presentation, Shape, ShapeId, ShapeKind, defaults};
 
 fn add_audio(p: &mut Presentation, media: MediaId) {
     let id = ShapeId(p.alloc_id().expect("shape ID"));
@@ -54,13 +54,17 @@ fn embedded_audio_targets(pkg: &Package) -> Vec<String> {
         .collect()
 }
 
-fn transition_audio_target(pkg: &Package) -> String {
-    let path = "ppt/slides/slide1.xml";
-    let slide = craft_drawingml::xmlx::parse(pkg.get(path).expect("slide XML")).expect("parse slide");
+fn transition_sound_id(slide: &craft_xml::El) -> &str {
     let transition = slide.find(Local("transition")).expect("slide transition");
     let start = transition.path(&[Local("sndAc"), Local("stSnd")]).expect("start transition sound");
     assert_eq!(start.attr_local("loop"), Some("1"));
-    let id = start.child(Local("snd")).expect("transition sound").attr_local("r:embed").expect("sound relationship ID");
+    start.child(Local("snd")).expect("transition sound").attr_local("r:embed").expect("sound relationship ID")
+}
+
+fn transition_audio_target(pkg: &Package) -> String {
+    let path = "ppt/slides/slide1.xml";
+    let slide = craft_drawingml::xmlx::parse(pkg.get(path).expect("slide XML")).expect("parse slide");
+    let id = transition_sound_id(&slide);
     let relationships = pkg.rels(path);
     let rel = relationships.list.iter().find(|r| r.id == id).expect("transition sound relationship");
     assert_eq!(rel.kind(), "audio");
@@ -153,23 +157,46 @@ fn transition_only_flac_exports_as_lossless_wav() {
 
 #[test]
 fn unreadable_embedded_flac_aborts_pptx_export() {
-    let mut p = defaults::new_presentation(None);
-    let id = p.add_media("broken.flac", "audio/flac", b"fLaC".to_vec()).expect("FLAC media");
-    add_audio(&mut p, id);
-
-    let error = deckcraft_pptx::export(&p).expect_err("referenced malformed FLAC");
-    assert!(matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken.flac") && reason.contains("truncated")), "{error}");
+    assert_unreadable_flac_is_rejected(add_audio);
 }
 
 #[test]
 fn unreadable_transition_only_flac_aborts_pptx_export() {
+    assert_unreadable_flac_is_rejected(set_transition_sound);
+}
+
+fn assert_unreadable_flac_is_rejected(attach: fn(&mut Presentation, MediaId)) {
+    for (bytes, message) in [(b"fLaC".as_slice(), "truncated"), (b"".as_slice(), "has no audio data")] {
+        let mut p = defaults::new_presentation(None);
+        let id = p.add_media("broken.flac", "audio/flac", bytes.to_vec()).expect("FLAC asset");
+        attach(&mut p, id);
+        let error = deckcraft_pptx::export(&p).expect_err("referenced unreadable FLAC");
+        assert!(matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken.flac") && reason.contains(message)), "{error}");
+    }
+}
+
+#[test]
+fn empty_linked_flac_stays_external_and_unreferenced_flac_is_omitted() {
     let mut p = defaults::new_presentation(None);
-    let id = p.add_media("broken-transition.flac", "audio/flac", b"fLaC".to_vec()).expect("transition FLAC");
+    p.add_media("unused.flac", "audio/flac", vec![]).expect("unused asset");
+    let id = MediaId(p.alloc_id().expect("linked asset ID"));
+    let url = "https://example.invalid/linked.flac";
+    p.media.push(MediaItem { id, name: "linked.flac".into(), content_type: "audio/flac".into(), link: Some(url.into()), ..Default::default() });
+    add_audio(&mut p, id);
     set_transition_sound(&mut p, id);
 
-    let error = deckcraft_pptx::export(&p).expect_err("referenced malformed transition sound");
-    assert!(
-        matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken-transition.flac") && reason.contains("truncated")),
-        "{error}"
-    );
+    let bytes = deckcraft_pptx::export(&p).expect("export with linked sound");
+    let pkg = Package::open(&bytes, &craft_pptx::LIMITS).expect("package");
+    let path = "ppt/slides/slide1.xml";
+    let slide = craft_drawingml::xmlx::parse(pkg.get(path).expect("slide XML")).expect("parse slide");
+    let clip_id = slide.find(Local("audioFile")).expect("audio shape").attr_local("r:link").expect("audio relationship ID");
+    let sound_id = transition_sound_id(&slide);
+    let relationships = pkg.rels(path);
+    for id in [clip_id, sound_id] {
+        let rel = relationships.list.iter().find(|r| r.id == id).expect("external audio relationship");
+        assert_eq!(rel.kind(), "audio");
+        assert!(rel.external);
+        assert_eq!(rel.target_raw, url);
+    }
+    assert!(!pkg.names().any(|part| part.ends_with(".flac") || part.ends_with(".wav")), "neither asset is embedded");
 }
