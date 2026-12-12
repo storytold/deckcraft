@@ -499,7 +499,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
             out.keep = false;
         }
     }
-    if !show.queue_clock_actions(doc, now, &mut out.actions) {
+    if !show.queue_clock_actions(doc, &app.media, now, &mut out.actions) {
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {

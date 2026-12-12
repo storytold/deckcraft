@@ -199,6 +199,25 @@ impl MediaHost {
         self.status(id).is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading))
     }
 
+    /// A finite audio voice on the current slide can hold automatic departure until it ends.
+    pub(crate) fn playing_slide_audio(&self, doc: &Presentation, index: usize) -> bool {
+        self.owners.iter().any(|(&id, voice)| {
+            voice.owner == Owner::Show
+                && !voice.clip.video
+                && !voice.clip.loop_play
+                && !voice.clip.play_across_slides
+                && clip_on(doc, index, id).is_some_and(|clip| clip.media == voice.clip.media)
+                && self.status(id).is_some_and(|status| {
+                    status.state == PlayState::Playing && status.error.is_none() && status.duration.is_finite() && status.duration > 0.0
+                })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_audio(&self, id: ShapeId) -> bool {
+        self.player.wait_loaded(key(id), std::time::Duration::from_secs(5))
+    }
+
     pub fn owner(&self, id: ShapeId) -> Option<Owner> {
         self.owners.get(&id).map(|o| o.owner)
     }

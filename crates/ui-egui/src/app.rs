@@ -404,7 +404,6 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
-        self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
@@ -415,6 +414,7 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
+        self.tick_hidden_show(ctx, web_time::Instant::now());
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
