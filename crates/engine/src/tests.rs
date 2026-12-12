@@ -7561,6 +7561,45 @@ fn connector_default_sites_follow_the_dominant_direction() {
     assert_eq!((r["fromSite"].as_u64(), r["toSite"].as_u64()), (Some(2), Some(3)), "both given: {r}");
 }
 
+/// A wide header over a narrow child near its right end: the facing sites are the header's right
+/// side and the child's left side, and that segment enters the child through its top edge and
+/// runs inside the box. The default sites must instead join sites whose segment crosses the
+/// interior of neither box.
+#[test]
+fn connector_default_sites_do_not_cross_either_box() {
+    fn crosses(p0: [f64; 2], p1: [f64; 2], b: [f64; 4]) -> bool {
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for axis in 0..2 {
+            let (p, d, (min, max)) = (p0[axis], p1[axis] - p0[axis], (b[axis], b[axis + 2]));
+            if d.abs() <= 1e-12 {
+                if !(p > min && p < max) {
+                    return false;
+                }
+            } else {
+                let (t1, t2) = ((min - p) / d, (max - p) / d);
+                lo = lo.max(t1.min(t2));
+                hi = hi.min(t1.max(t2));
+            }
+        }
+        hi - lo > 1e-9
+    }
+    let mut s = session();
+    let header = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 400, 50]})).unwrap()["id"].as_u64().unwrap();
+    let child = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+    for (from, to) in [(header, child), (child, header)] {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        let mut sites = |id: u64| s.execute("shape.sites", &json!({"id": id})).unwrap();
+        let pick = |v: &Value, i: u64| {
+            let q = &v[i as usize];
+            [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]
+        };
+        let p0 = pick(&sites(from), r["fromSite"].as_u64().unwrap());
+        let p1 = pick(&sites(to), r["toSite"].as_u64().unwrap());
+        assert!(!crosses(p0, p1, [0.0, 0.0, 400.0, 50.0]), "segment {p0:?}->{p1:?} runs through the header box: {r}");
+        assert!(!crosses(p0, p1, [300.0, 100.0, 400.0, 150.0]), "segment {p0:?}->{p1:?} runs through the child box: {r}");
+    }
+}
+
 #[test]
 fn style_commands_given_nothing_to_set_are_refused() {
     let mut s = session();
@@ -8596,4 +8635,43 @@ fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
         let kids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
         assert_eq!(a["ids"], json!(kids), "{cmd}: {a}");
     }
+}
+
+/// Preset sites sit on the outline, not on the box: a triangle's edge midpoints and an ellipse's
+/// diagonal points are inside its bounding rectangle. Judging the segment against the box alone
+/// counted those as crossing, so the default left the facing pair for a worse one even with
+/// nothing in the way; the outline test keeps it, as before the crossing check.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_inset_sites() {
+    let mut s = session();
+    let add = |s: &mut Session, preset: &str, r: [f64; 4]| {
+        s.execute("shape.insert", &json!({"preset": preset, "rect": r})).unwrap()["id"].as_u64().unwrap()
+    };
+    let tri = add(&mut s, "triangle", [0.0, 0.0, 100.0, 100.0]);
+    let rect = add(&mut s, "rect", [300.0, 25.0, 100.0, 50.0]);
+    let ell = add(&mut s, "ellipse", [0.0, 0.0, 100.0, 100.0]);
+    let ell2 = add(&mut s, "ellipse", [150.0, 150.0, 100.0, 100.0]);
+    let pick = |s: &mut Session, a: u64, b: u64| {
+        let r = s.execute("shape.connect", &json!({"from": a, "to": b})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, tri, rect), (5, 1), "the triangle's slanted right side faces the rect");
+    assert_eq!(pick(&mut s, rect, tri), (1, 5), "and back");
+    assert_eq!(pick(&mut s, ell, ell2), (5, 1), "the ellipse's right site faces the other ellipse");
+    assert_eq!(pick(&mut s, ell2, ell), (1, 5), "and back");
+}
+
+/// Two touching boxes: the facing sites are the same point on the shared edge, so the segment
+/// between them is empty and must not be counted as crossing either box.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_touching_boxes() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let pick = |s: &mut Session, from: u64, to: u64| {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, a, b), (3, 1), "right side to left side, the same point");
+    assert_eq!(pick(&mut s, b, a), (1, 3), "and back");
 }
