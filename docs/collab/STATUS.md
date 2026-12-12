@@ -847,3 +847,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `.craft/artifacts/20261212/deckcraft-gate-round5-0ac1837d.log`.
 - **Threads.** The 04:24Z thread is answered with the commit and resolved; `#2791` back to 0
   unresolved. Next: relay on the shared side (`craft-libs#3235`) and shared `craft-crdt`.
+
+## 2026-12-12 — the shared `craft-live` contract adopted over the room
+
+- **Branch.** `collab/adapter-contract` = `collab/adapter-increment1` fast-forward: truth
+  `collab/integration 13221a3d` merged with the five #2791 review rounds (`dedd1efa`), then the
+  contract (`aaae2e4f`) and a merge fix (`6602ec29`, code head). #2791 is untouched and stays
+  `MERGEABLE`, **0 unresolved**; `.github` is byte-identical to `fork/main 48e22031`.
+- **Pin.** `craft-live` from `copoka/craft-libs`, rev `bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da`
+  (storytold/craft-libs#8139, head `bd573ed6`): the ADR-0016 §3 fork rule, one workspace pin and
+  one manifest line.
+- **What landed.** `src/live.rs`: `ContractSession` implements `craft_live::Session` and
+  `craft_live::Presence` over the room. `Body::Command` requires the named scope and goes through
+  `submit_locked`; `Body::Crdt` is the lock-free path and refuses a structural op; the body is the
+  change set's JSON, so a relay passes it through unread. Roles: `Edit`↔`Editor`, `View`↔`Viewer`,
+  `Comment`→`Viewer`, `Owner`→`Edit`. Presence keeps the contract's `(kind, bytes)` and the
+  publisher's role in the latest-wins value, so a round-trip is exact. The seam stays internal.
+- **Tests.** Five conformance cases (role mapping both ways; a locked structural set reaching a
+  replica with equal documents; a lock-free text set as `Body::Crdt`; a viewer `ReadOnly` after it
+  may hold a scope; presence bytes/kind/role round-trip without moving the version). Crate: 13
+  unit + 108 conformance + 11 identity + 8 relay + 6 transport.
+- **Gate — 8/8.** `6602ec29`, local `cargo xtask ci` with `CARGO_PROFILE_*_DEBUG=0`: fmt,
+  pdf-deps, clippy, test (**2513 passed, 0 failed, 2 ignored**), doctest, assets, layers, wasm.
+  Log `.craft/artifacts/20261212/deckcraft-gate-contract-6602ec29.log`.
+- **Budget.** The contract commit is 533 changed lines; the review-round merge is its own commit.
+  Next: the shared `craft-crdt` behind `Texts` and the relay on the shared side (`craft-libs#3235`).
