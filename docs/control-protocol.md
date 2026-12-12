@@ -69,7 +69,7 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.iconSheet` | `{filter?: string, open?: bool}` | Open and filter the icon sheet, returning `{open, icons}`. `open` defaults to true; false closes it |
 | `ui.contextMenu` | `{part, key}` | Queue a context menu for a slide, section, animation, Selection object or flagged notes word |
 | `ui.paneState` | `{part: selection\|sorter, fold?, rename?}` | Replace folded groups or sections, or request a rename. `rename: null` cancels a rename, including a pending start. Selection keys are shape IDs; sorter keys are section indices |
-| `app.save` / `app.export` / `app.quit` | `{path?, …}` / `{path, …}` / `{save?: bool}` | Save, export using `file.export` parameters, or quit. Quit discards without prompting unless `save: true` asks to save every presentation first |
+| `app.save` / `app.export` / `app.quit` | `{path?, …}` / `{path, …}` / `{save?: bool}` | Save, export using `file.export` parameters, or quit. Quit discards without prompting unless `save: true` asks to save every presentation first. End a running slide show before saving dirty presentations to an optional web provider. A provider-qualified Save All returns `{"pending": true}` while confirmations are outstanding. A cancelled or failed provider save leaves the editor open. |
 
 `docWindow` targets the document window after its first displayed pass. `presenter` targets the
 Presenter View's recorded local viewport while that window is open. A remote browser presenter

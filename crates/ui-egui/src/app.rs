@@ -24,6 +24,7 @@ mod frame;
 mod input;
 mod keys;
 mod playback;
+mod provider_files;
 
 pub(crate) use commands::GRID_SPACING_RANGE;
 pub(crate) use control::AgentInput;
@@ -33,6 +34,7 @@ pub(crate) use files::web_image_files;
 pub(crate) use keys::QAT_CLAIMS;
 pub use keys::key_name;
 pub(crate) use playback::second_display;
+pub(crate) use provider_files::{ProviderClose, ProviderSaveView, SaveAllOutcome};
 
 /// How long a transient status message stays visible.
 const STATUS_LINGER_MS: f64 = 6000.0;
@@ -159,6 +161,8 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
             dialogs: Default::default(),
+            provider_close: None,
+            provider_save_view: None,
             format_pane: Default::default(),
             anim_pane: Default::default(),
             fill_editor: Default::default(),
@@ -229,6 +233,9 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        if self.provider_close.is_some() {
+            return embed::CloseDecision::Hold;
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
@@ -294,7 +301,7 @@ impl SlideApp {
     }
 
     /// Returns a status message only while its six-second linger is active.
-    pub(crate) fn fresh_status(&self) -> Option<&str> {
+    pub fn fresh_status(&self) -> Option<&str> {
         let (msg, at) = self.status.as_ref()?;
         (self.clock.now() * 1000.0 - at < STATUS_LINGER_MS).then_some(msg.as_str())
     }
@@ -406,6 +413,7 @@ impl SlideApp {
         }
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
+            self.provider_tick();
             self.drain_intake(ctx);
             self.poll_opening();
             #[cfg(not(target_arch = "wasm32"))]
@@ -528,6 +536,7 @@ impl SlideApp {
             self.icon_sheet = None;
         }
         self.drain_requests();
+        self.finish_provider_close(&ctx);
         dialogs::pump(self, &ctx);
         self.sync_settings();
         let now = web_time::Instant::now();
