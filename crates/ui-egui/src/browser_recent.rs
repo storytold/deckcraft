@@ -21,6 +21,7 @@ pub trait BrowserRecents {
     fn entries(&self) -> Vec<BrowserRecent>;
     fn remember(&self, id: Option<&str>, name: &str, bytes: &[u8]) -> Option<String>;
     fn open(&self, id: &str);
+    fn touch(&self, id: &str);
     fn take_open(&self) -> Option<BrowserRecentOpen>;
     fn remove(&self, id: &str);
     fn clear(&self);
@@ -35,6 +36,9 @@ impl SlideApp {
     pub(crate) fn open_browser_recent(&mut self, id: &str) -> bool {
         if let Some(index) = self.session.documents().iter().position(|doc| self.browser_recent_ids.get(&doc.uid).is_some_and(|key| key == id)) {
             self.session.set_active(index);
+            if let Some(recents) = &self.browser_recents {
+                recents.touch(id);
+            }
             return true;
         }
         if let Some(recents) = &self.browser_recents {
@@ -119,6 +123,13 @@ mod tests {
             });
         }
 
+        fn touch(&self, id: &str) {
+            let mut state = self.0.borrow_mut();
+            if let Some(index) = state.rows.iter().position(|(row, _)| row.id == id) {
+                state.rows[..=index].rotate_right(1);
+            }
+        }
+
         fn take_open(&self) -> Option<BrowserRecentOpen> {
             self.0.borrow_mut().opened.take()
         }
@@ -194,6 +205,104 @@ mod tests {
         assert_eq!(active.doc.slides.len(), slides + 1);
         assert!(active.path.is_none());
         assert!(!reloaded.state().backstage_open());
+    }
+
+    #[test]
+    fn browser_recent_keeps_the_picker_saved_revision_and_its_identity() {
+        let recents = MemoryRecents::default();
+        let (mut h, files) = setup(&recents);
+        let app = h.state_mut();
+        let original = app.session.active().unwrap().doc.clone();
+        let bytes = save_bytes(&original, "deckcraft").unwrap();
+        app.pick_and_open();
+        answer(app, &files, Picked::Contents(vec![("Talk.deckcraft".into(), bytes)]));
+        let id = recents.entries()[0].id.clone();
+
+        app.session.execute("slide.new", &json!({})).unwrap();
+        app.save_as_dialog("pptx");
+        let saved = app.session.active().unwrap().doc.clone();
+        let request_name = files.requests().last().unwrap().file_name.clone().unwrap();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        answer(app, &files, Picked::Saved { path: request_name.clone().into(), file_type: None });
+
+        let active = app.session.active().unwrap();
+        assert!(active.is_dirty(), "the edit made during the save stays dirty");
+        assert_eq!(active.path.as_deref(), Some(request_name.as_str()));
+        let stored = recents.0.borrow();
+        assert_eq!(stored.rows.len(), 1);
+        let (entry, bytes) = &stored.rows[0];
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.name, request_name);
+        assert_eq!(files.file(std::path::Path::new(&request_name)).as_ref(), Some(bytes));
+        assert_eq!(loaded_file(&entry.name, bytes).unwrap().doc.slides.len(), saved.slides.len());
+    }
+
+    #[test]
+    fn browser_recent_stores_reopenable_exports_as_separate_copies() {
+        let recents = MemoryRecents::default();
+        let (mut h, files) = setup(&recents);
+        let app = h.state_mut();
+        let original = app.session.active().unwrap().doc.clone();
+        let bytes = save_bytes(&original, "deckcraft").unwrap();
+        app.pick_and_open();
+        answer(app, &files, Picked::Contents(vec![("Talk.deckcraft".into(), bytes.clone())]));
+        let original_id = recents.entries()[0].id.clone();
+
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let slides = app.session.active().unwrap().doc.slides.len();
+        for format in ["deckcraft", "pptx"] {
+            app.export_as(format, json!({}));
+            let request_name = files.requests().last().unwrap().file_name.clone().unwrap();
+            let picked =
+                if format == "deckcraft" { Picked::Saved { path: request_name.into(), file_type: None } } else { Picked::Downloaded(request_name) };
+            answer(app, &files, picked);
+        }
+        for format in ["outline", "pdf", "png"] {
+            app.export_as(format, json!({}));
+            let request_name = files.requests().last().unwrap().file_name.clone().unwrap();
+            answer(app, &files, Picked::Downloaded(request_name));
+        }
+
+        let active = app.session.active().unwrap();
+        assert!(active.is_dirty());
+        assert!(active.path.is_none());
+        let stored = recents.0.borrow();
+        assert_eq!(stored.rows.len(), 3);
+        let (entry, original_bytes) = &stored.rows[2];
+        assert_eq!(entry.id, original_id);
+        assert_eq!(*original_bytes, bytes);
+        for (entry, exported) in &stored.rows[..2] {
+            assert_ne!(entry.id, original_id);
+            assert_eq!(loaded_file(&entry.name, exported).unwrap().doc.slides.len(), slides);
+        }
+    }
+
+    #[test]
+    fn browser_recent_promotes_reopened_copies_without_saving_edits() {
+        let recents = MemoryRecents::default();
+        let (mut h, _) = setup(&recents);
+        let app = h.state_mut();
+        let original = app.session.active().unwrap().doc.clone();
+        let bytes = save_bytes(&original, "deckcraft").unwrap();
+        let first = recents.remember(None, "First.deckcraft", &bytes).unwrap();
+        let second = recents.remember(None, "Second.deckcraft", &bytes).unwrap();
+
+        assert!(!app.open_browser_recent(&first));
+        h.run_steps(3);
+        assert_eq!(recents.entries()[0].id, first);
+
+        let app = h.state_mut();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let count = app.session.documents().len();
+        recents.touch(&second);
+        assert!(app.open_browser_recent(&first));
+        assert_eq!(app.session.active().unwrap().uid, uid);
+        assert!(app.session.active().unwrap().is_dirty());
+        assert_eq!(app.session.documents().len(), count);
+        let stored = recents.0.borrow();
+        assert_eq!(stored.rows[0].0.id, first);
+        assert_eq!(stored.rows[0].1, bytes, "promoting the row never saves the active document");
     }
 
     #[test]

@@ -324,6 +324,12 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
         });
         let _ = Divider::vertical().show(ui);
         Stack::new().fill_width().show(ui, |ui, _| {
+            if let Some(recents) = &app.browser_recents
+                && !recents.entries().is_empty()
+                && clicked(&Button::new(tl!("Clear Browser Recent")).show(ui))
+            {
+                recents.clear();
+            }
             // A search box keeps one width while its query changes, as production's does, not its text's.
             Row::new().show(ui, |ui, _| {
                 Stack::new().least_width(LeastWidth::Palette).show(ui, |ui, _| {
@@ -332,12 +338,6 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                         .sizing(Sizing::FillWidth)
                         .show(ui);
                 });
-                if let Some(recents) = &app.browser_recents
-                    && !recents.entries().is_empty()
-                    && clicked(&Button::new(tl!("Clear Browser Recent")).show(ui))
-                {
-                    recents.clear();
-                }
             });
             let files = recent_files(app, &bs.query);
             let shown = RecentList::new(&files)

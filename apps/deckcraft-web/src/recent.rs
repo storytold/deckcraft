@@ -61,6 +61,7 @@ enum Action {
     List,
     Remember(Snapshot),
     Open(String),
+    Touch(String),
     Remove(String),
     Clear,
 }
@@ -74,7 +75,7 @@ impl Action {
     }
 
     fn writes(&self) -> bool {
-        matches!(self, Self::Remember(_) | Self::Remove(_) | Self::Clear)
+        matches!(self, Self::Remember(_) | Self::Touch(_) | Self::Remove(_) | Self::Clear)
     }
 
     fn apply(self, rows: &mut Vec<Snapshot>) -> Option<BrowserRecentOpen> {
@@ -91,6 +92,11 @@ impl Action {
                     name: row.name.clone(),
                     bytes: row.bytes.to_vec(),
                 }));
+            }
+            Self::Touch(id) => {
+                if let Some(index) = rows.iter().position(|row| row.id == id) {
+                    rows[..=index].rotate_right(1);
+                }
             }
             Self::Remove(id) => rows.retain(|row| row.id != id),
             Self::Clear => rows.clear(),
@@ -297,6 +303,10 @@ impl BrowserRecents for Recents {
         }
     }
 
+    fn touch(&self, id: &str) {
+        self.enqueue(Action::Touch(id.into()));
+    }
+
     fn take_open(&self) -> Option<BrowserRecentOpen> {
         let mut state = self.state.borrow_mut();
         let result = state.open.take()?;
@@ -317,10 +327,30 @@ impl BrowserRecents for Recents {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::*;
+    use super::{Action, BrowserRecentOpen, DATABASE, RECENT_MAX, Snapshot, Uint8Array, perform, random_id};
 
     fn remember(id: &str, bytes: &[u8]) -> Action {
         Action::Remember(Snapshot { id: id.into(), name: "Talk.deckcraft".into(), bytes: Uint8Array::from(bytes) })
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn browser_recent_access_order_keeps_the_reopened_copy_without_changing_its_bytes() {
+        let db_name = format!("{DATABASE}-test-{}", random_id().expect("browser randomness"));
+        let first = format!("{:032x}", 0);
+        let second = format!("{:032x}", 1);
+        for index in 0..RECENT_MAX {
+            let id = format!("{index:032x}");
+            perform(&db_name, remember(&id, b"original")).await.unwrap();
+        }
+        perform(&db_name, Action::Touch(first.clone())).await.unwrap();
+        perform(&db_name, remember(&format!("{RECENT_MAX:032x}"), b"new")).await.unwrap();
+
+        let read = perform(&db_name, Action::Open(first)).await.unwrap();
+        assert_eq!(read.entries.len(), RECENT_MAX);
+        assert!(matches!(read.open, Some(BrowserRecentOpen::Found { bytes, .. }) if bytes == b"original"));
+        let touched_after_eviction = perform(&db_name, Action::Touch(second.clone())).await.unwrap();
+        assert!(!touched_after_eviction.entries.iter().any(|entry| entry.id == second));
+        web_sys::window().unwrap().indexed_db().unwrap().unwrap().delete_database(&db_name).unwrap();
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
