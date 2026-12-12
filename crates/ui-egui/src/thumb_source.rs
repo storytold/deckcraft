@@ -42,6 +42,11 @@ impl DeckThumbs {
         Self { doc, grayscale }
     }
 
+    /// The slides' width as a multiple of their height.
+    pub(crate) fn aspect(&self) -> ThumbAspect {
+        ThumbAspect::from_ratio((self.doc.slide_size.width / self.doc.slide_size.height) as f32)
+    }
+
     fn inputs(&self, key: &ThumbKey) -> Option<Inputs<'_>> {
         match *key {
             ThumbKey::Slide(id) => {
@@ -121,17 +126,18 @@ pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
     Thumbnails::in_context(ctx, "deckcraft.slides", ThumbnailOptions::new())
 }
 
-/// Returns the Reuse Slides picker's store: the picked file's slides are kept apart from the open
+/// The Reuse Slides picker's store: the picked file's slides are kept apart from the open
 /// presentations', whose slide ids they may share.
+pub(crate) const REUSE_STORE: &str = "deckcraft.reuse";
+
+/// Returns the Reuse Slides picker's store ([`REUSE_STORE`]).
 pub(crate) fn reuse_thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
-    Thumbnails::in_context(ctx, "deckcraft.reuse", ThumbnailOptions::new())
+    Thumbnails::in_context(ctx, REUSE_STORE, ThumbnailOptions::new())
 }
 
 /// Shows a deck thumbnail picture.
 pub(crate) fn picture<'a>(label: impl Into<Label>, key: ThumbKey, thumbs: &'a Thumbnails<ThumbKey>, source: &'a DeckThumbs) -> Picture<'a> {
-    Picture::rendered(label, key, thumbs, source)
-        .aspect(ThumbAspect::from_ratio((source.doc.slide_size.width / source.doc.slide_size.height) as f32))
-        .checker(false)
+    Picture::rendered(label, key, thumbs, source).aspect(source.aspect()).checker(false)
 }
 
 /// Paints a deck thumbnail in a content picture.

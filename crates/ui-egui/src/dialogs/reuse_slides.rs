@@ -13,7 +13,7 @@ use craft::ui::contract::{
 };
 use craft::ui::dialog::DialogHost;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize, ToggleCell, ToggleState};
+use craft::ui::list::{List, ListRow, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::primitives::Thumbnails;
 use craft::ui::runtime::env::{Env, Label};
@@ -60,7 +60,6 @@ struct Preview {
     pictures: DeckThumbs,
     /// Each slide's id, by its place in the file (the list's `index`).
     ids: Vec<SlideId>,
-    aspect: ThumbAspect,
     store: Thumbnails<ThumbKey>,
     ctx: egui::Context,
 }
@@ -71,15 +70,16 @@ impl Preview {
         let bytes = deckcraft_engine::cmd::base64_decode(source.get("data")?.as_str()?)?;
         let name = source.get("name").and_then(Value::as_str).unwrap_or_default();
         let doc = deckcraft_engine::cmd::file::open_presentation(name, &bytes).ok()?;
-        let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
         let ids = doc.slides.iter().map(|slide| slide.id).collect();
         // In Grayscale view, as the slide pane's thumbnails are.
         let pictures = DeckThumbs::new(Arc::new(doc), app.ui.grayscale);
-        Some(Arc::new(Self { pictures, ids, aspect, store: thumb_source::reuse_thumbnails(ctx), ctx: ctx.clone() }))
+        Some(Arc::new(Self { pictures, ids, store: thumb_source::reuse_thumbnails(ctx), ctx: ctx.clone() }))
     }
 }
 
 impl Drop for Preview {
+    // Renders still queued finish anyway; a picker opened in the very next frame may show their
+    // pictures until its own land.
     fn drop(&mut self) {
         self.store.cache().clear(&self.ctx);
     }
@@ -169,13 +169,14 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &Value) -
                             ToggleState::of(picked.contains(key)),
                             "{row}",
                         ));
-                        match preview.map(|p| (p, p.ids.get(*key).copied())) {
-                            Some((p, Some(id))) => row.thumb_aspect(ThumbSize::Large, p.aspect, move |cx, rect| {
+                        let Some(p) = preview else { return row };
+                        match p.ids.get(*key).copied() {
+                            Some(id) => row.thumb_aspect(ThumbSize::Large, p.pictures.aspect(), move |cx, rect| {
                                 thumb_source::paint(cx, rect, ThumbKey::Slide(id), &p.store, &p.pictures);
                             }),
-                            // A listed slide the file doesn't have keeps its row as tall as the others.
-                            Some((_, None)) => row.thumb_height(ThumbSize::Large),
-                            None => row,
+                            // A listed slide the file doesn't have keeps an empty place, so the titles
+                            // stay in line.
+                            None => row.thumb_aspect(ThumbSize::Large, p.pictures.aspect(), |_, _| {}),
                         }
                     });
                 for event in out.events {
