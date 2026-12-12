@@ -351,3 +351,30 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `.craft/artifacts/20261212/deckcraft-gate-round3-63224d13.log`.
 - **Threads.** All 8 of the 02:06Z round answered with the commit and resolved; `#2791` is back to
   0 unresolved. Next: the relay on the shared side (`craft-libs#3235`) and the shared `craft-crdt`.
+
+## 2026-12-12 — the fourth CodeRabbit round on #2791: restore order, redo pruning, replay identity
+
+- **Branch.** `feat/collab-adapter-projection` (also `collab/adapter-increment1`), code head
+  **`ac47b2e3`** on `c087b276`; `#2791` stays `MERGEABLE`; `.github` untouched; no `main` drift.
+- **Redo pruning.** `depends_on_discarded` now checks `before.matches(document)` first: a redo whose
+  prerequisite object/value is still present is kept even when a discarded branch (a slide move)
+  also supplied it. `Image::matches` for a shape compares the value only — the captured neighbours
+  are placement hints, not part of the value — so a peer deleting the shape's other neighbour no
+  longer turns a valid redo into `UndoConflict`.
+- **Grouped restores.** `restore_shape_group` inserts present values in ascending index order, so a
+  hint that names another returning shape is already in place and an omitted hint falls back to a
+  saved index that the ascending pass keeps meaningful. The A,B,C,D cases (a hinted B with an
+  unhinted C; both hints omitted; A and B returning into `[D]`) converge to the original order.
+- **Replay identity.** `request_digest` includes the authoring base (`authored.unwrap_or(version)`):
+  the same id, actor and offset at another base is a different write, not a resend. For a
+  restore-only set the ops are digested in a canonical order, so a true resend still matches after
+  `run` journals the group in its own order; the digest survives snapshot restore unchanged.
+- **Tests.** Six new conformance cases, one per thread: discarded-slide redo survival, shifted
+  neighbour redo, omitted-hint restore order (three combinations), returning group before `[D]`,
+  base in the replay identity, and restore resend after op reordering. Crate conformance 91 passed.
+- **Gate — 8/8.** `gate/collab-adapter-projection-4` (`f6d4aaa4` = `ac47b2e3` plus the old-base
+  `needless_bool` fix `31a349bf`): fmt, pdf-deps, clippy, test (**2547 passed, 0 failed, 6
+  ignored**), doctest, assets, layers, wasm. Log:
+  `.craft/artifacts/20261212/deckcraft-gate-round4-ac47b2e3.log`.
+- **Threads.** All 6 of the fourth round answered with the commit and resolved; `#2791` back to
+  0 unresolved. Next: relay on the shared side (`craft-libs#3235`) and shared `craft-crdt`.
