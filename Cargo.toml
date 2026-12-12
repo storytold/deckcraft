@@ -45,6 +45,12 @@ deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }
 
+# RFC-0020 live-session contracts. Not merged into storytold/craft-libs yet
+# (storytold/craft-libs#8139, head `bd573ed6`), so this is the ADR-0016 §3 fork pin
+# (`copoka/craft-libs` `feat/live-session-contracts`). Re-pin to the merge commit in
+# its own change once #8139 lands; see `docs/collab/adapters.md`.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da", version = "0.1.0" }
+
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
 thiserror = "2"

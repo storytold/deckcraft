@@ -30,6 +30,12 @@
 //! transport seam that turns frames into session calls. [`transport`] adds the shared envelope, the
 //! [`Client`] state machine with its reconnect and pending queue, the [`RoomServer`] dispatch and
 //! the native and browser [`WsLink`]s; the token's signing keys stay with the host.
+//!
+//! The shared `craft-live` contract now exists, so [`ContractSession`] presents the room through
+//! `craft_live::Session` and `craft_live::Presence`: a change set crosses the contract as the
+//! opaque body and reaches the same room, while the internal seam stays the compatibility layer
+//! for the calls the contract does not express yet. The pin is the ADR-0016 §3 fork rule
+//! (`copoka/craft-libs`, head `bd573ed6`) until storytold/craft-libs#8139 lands.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -38,6 +44,7 @@ mod contract;
 mod history;
 mod host;
 mod keys;
+mod live;
 mod locks;
 mod ops;
 mod presence;
@@ -49,6 +56,7 @@ mod transport;
 pub use contract::{Class, Commit, CommitError, Committed, RecoveredText, Reject, RejectCode, Role, RoleGate, Scope};
 pub use host::{Host, HostFrame, Peer};
 pub use keys::{ShapeKey, SlideKey};
+pub use live::{ContractSession, adapter_role, live_role, presence_kind};
 pub use locks::{HeldLock, LockError, LockTable};
 pub use ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat};
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};

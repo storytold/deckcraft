@@ -32,6 +32,12 @@ impl Class {
 pub struct Scope(String);
 
 impl Scope {
+    /// A scope named by the shared contract. The string is opaque to the relay; the adapter maps
+    /// it back to a [`Scope`] so a contract submission and an internal step gate on one key.
+    pub fn named(value: impl Into<String>) -> Self {
+        Scope(value.into())
+    }
+
     /// A step on the slide list itself (insert at an index, reorder).
     pub fn presentation() -> Self {
         Scope("presentation".into())

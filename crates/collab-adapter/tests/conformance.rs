@@ -8,10 +8,14 @@
 
 use std::sync::Arc;
 
+use craft_live::{
+    Body as LiveBody, DocumentId, Join, JoinRequest, Presence as _, Role as ContractRole, Scope as ContractScope, Sequence, Session as _,
+    SessionError,
+};
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, CommitSink, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op,
+    CellKey, ChangeSet, Class, CommitError, CommitSink, ContractSession, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op,
     Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey,
-    SlideKey, Snapshot, load_session, save_session,
+    SlideKey, Snapshot, adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::style::{Dash, Glow, Gradient, GradientShape, GradientStop, Line, LineCap, Shadow};
@@ -2490,3 +2494,90 @@ fn a_restore_resend_stays_a_resend_after_the_room_reorders_the_ops() {
     assert_eq!(server.version(), 1, "the resend does not write a second time");
 }
 
+// --- The shared `craft-live` session contract (ADR-0016 §3 fork pin) --------------------------
+
+#[test]
+fn the_contract_roles_map_in_both_directions() {
+    assert_eq!(adapter_role(ContractRole::View), Role::Viewer);
+    assert_eq!(adapter_role(ContractRole::Comment), Role::Viewer, "DeckCraft has no comment permission");
+    assert_eq!(adapter_role(ContractRole::Edit), Role::Editor);
+    assert_eq!(live_role(Role::Viewer), ContractRole::View);
+    assert_eq!(live_role(Role::Editor), ContractRole::Edit);
+    assert_eq!(live_role(Role::Owner), ContractRole::Edit, "owner policy stays in the adapter");
+}
+
+#[test]
+fn a_structural_change_set_crosses_the_contract_and_a_replica_converges() {
+    let document = seed();
+    let room = ContractSession::new(session_from(&document), LockTable::new(30_000), Peer::new("alice", Role::Editor), "deck");
+    let id = DocumentId::new("deck");
+    let joined = room
+        .join(&id, &JoinRequest { display: "alice".into(), role: ContractRole::Edit, resume: Join::New })
+        .expect("the room reports the replica it wraps");
+    assert_eq!(joined.session, room.session_id());
+    assert_eq!(joined.sequence, Sequence(0));
+    assert_eq!(joined.peer.role, ContractRole::Edit);
+    assert!(!joined.resumed, "a new join asks for no tail");
+    assert!(joined.tail.is_empty(), "the room already applied the document");
+
+    let scope = ContractScope::new(Scope::presentation().as_str());
+    let set = ChangeSet::new("alice:contract-1", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+
+    // The contract's rule first: an ordered command needs its scope locked.
+    let body = LiveBody::Command { scope: scope.clone(), payload: serde_json::to_vec(&set).expect("encode") };
+    assert_eq!(room.submit(&id, &joined.session, body.clone()), Err(SessionError::LockRequired(scope.clone())));
+    room.acquire(&id, &joined.session, &scope, 30_000).expect("alice takes the presentation lock");
+    assert_eq!(room.submit(&id, &joined.session, body).expect("the room sequences the set"), Sequence(1));
+
+    let mut replica = session_from(&document);
+    replica.apply_remote(set).expect("the replica applies the accepted set");
+    assert_eq!(room.with_session(|session| json_of(session.document())), json_of(replica.document()), "both replicas hold one deck");
+}
+
+#[test]
+fn a_lock_free_text_set_crosses_the_contract_as_a_crdt_body() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let room = ContractSession::new(session_from(&document), LockTable::new(30_000), Peer::new("alice", Role::Editor), "deck");
+    let id = DocumentId::new("deck");
+    let session = room.join(&id, &JoinRequest { display: "alice".into(), role: ContractRole::Edit, resume: Join::New }).expect("join").session;
+
+    let set = ChangeSet::new("alice:contract-2", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    // The offset path is lock-free: a `Body::Crdt` reaches the same document without a scope lock.
+    let body = LiveBody::Crdt { kind: "deckcraft:text".into(), payload: serde_json::to_vec(&set).expect("encode") };
+    assert_eq!(room.submit(&id, &session, body).expect("the room sequences the text"), Sequence(1));
+    assert_eq!(room.with_session(|inner| text_of(inner.document().expect("document"), shape)), "AHello");
+}
+
+#[test]
+fn a_viewer_is_read_only_through_the_contract() {
+    let document = seed();
+    let room = ContractSession::new(session_from(&document), LockTable::new(30_000), Peer::new("vic", Role::Viewer), "deck");
+    let id = DocumentId::new("deck");
+    let session = room.join(&id, &JoinRequest { display: "vic".into(), role: ContractRole::View, resume: Join::New }).expect("join").session;
+    let scope = ContractScope::new(Scope::presentation().as_str());
+    room.acquire(&id, &session, &scope, 1_000).expect("a viewer may hold a scope");
+    let set = ChangeSet::new("vic:contract-3", 0, "vic", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let body = LiveBody::Command { scope, payload: serde_json::to_vec(&set).expect("encode") };
+    assert_eq!(room.submit(&id, &session, body), Err(SessionError::ReadOnly));
+    assert_eq!(room.with_session(|inner| inner.version()), 0, "a refused viewer moves nothing");
+}
+
+#[test]
+fn presence_round_trips_through_the_contract_and_a_viewer_may_publish() {
+    let document = seed();
+    let room = ContractSession::new(session_from(&document), LockTable::new(30_000), Peer::new("vic", Role::Viewer), "deck");
+    let id = DocumentId::new("deck");
+    let session = room.join(&id, &JoinRequest { display: "vic".into(), role: ContractRole::View, resume: Join::New }).expect("join").session;
+    let payload = serde_json::to_vec(&json!({"at": [0, 1]})).expect("encode");
+    room.publish(&id, &session, "cursor", payload.clone()).expect("a viewer publishes presence");
+    room.publish(&id, &session, "deckcraft:focus", b"slide-2".to_vec()).expect("an app kind keeps its name");
+    let snapshot = room.snapshot(&id).expect("the room keeps the latest value");
+    assert_eq!(snapshot.len(), 2);
+    let cursor = snapshot.iter().find(|entry| entry.kind == "cursor").expect("the cursor survives");
+    assert_eq!(cursor.payload, payload, "the opaque bytes round-trip unchanged");
+    assert_eq!(cursor.peer.role, ContractRole::View, "presence carries the role that published it");
+    let focus = snapshot.iter().find(|entry| entry.kind == "deckcraft:focus").expect("the app kind survives");
+    assert_eq!(focus.payload, b"slide-2".to_vec());
+    assert_eq!(room.with_session(|inner| inner.version()), 0, "presence never moves the document version");
+}

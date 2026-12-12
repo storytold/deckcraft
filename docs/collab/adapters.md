@@ -244,7 +244,9 @@ On top of the sixth, still one crate and no wire byte the host owns:
 1. **Session.** Ordered sets, `opId` dedup, join version and the structural base check are in;
    per-actor undo and redo are journal moves whose `UndoConflict` refusal is in. The scope-lock
    table is in as the room's structured-command gate (`LockTable` + `Session::submit_locked`); the
-   lock-free `crdt.*` passthrough is the remaining session item and waits for the shared contract.
+   shared `craft-live` contract is adopted as `ContractSession` (2026-12-12), so a submission
+   crosses it as the opaque body and the lock-free path arrives as `Body::Crdt`. The shared
+   `craft-crdt` backend behind `Texts` remains.
 2. **Presence.** Latest-wins state is in and moves no version; the transport frame (`PresenceFrame`,
    `handoff`, `merge`) is in as the data half. The socket and relay stay outside. The participant
    panel and remote carets are in `crates/ui-egui/src/presence.rs` over a host-built projection of
@@ -646,3 +648,33 @@ byte-identical to `ed1f3580`), and `app.rs`/`tests.rs` keep both sides at two sa
 `gate/collab-mainmerge-bc784335` (`00f15a82`) is 8/8 locally: 2480 tests, assets 55, layers 20,
 wasm 14. The lavapipe ICD now needs `/tmp/vk/root/usr/lib/x86_64-linux-gnu` on `LD_LIBRARY_PATH`
 for the five `egui_kittest` render tests.
+
+## The shared `craft-live` contract (2026-12-12)
+
+RFC-0020's landing order item 2 landed as `storytold/craft-libs#8139` (head `bd573ed6`), still
+unmerged. `crates/collab-adapter` now pins it by the ADR-0016 §3 fork rule
+(`copoka/craft-libs`, rev `bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da`), so the app depends on the
+contract types and never on a relay implementation. `src/live.rs` is the adoption: a thin
+`craft_live::Session` and `craft_live::Presence` over the room, with the internal seam left as the
+compatibility layer below it.
+
+- **Session.** `ContractSession` wraps an opened `Session`, its `LockTable` and the authenticated
+  `Peer`. The contract's `SessionId` is the actor string; `join` reports the version the room
+  already has and an empty tail. A `Body::Command` must hold the named scope (and `submit_locked`
+  still checks every structural operation against its own scope); `Body::Crdt` is DeckCraft's
+  lock-free path and refuses a structural operation. The change set is the body's payload as its
+  JSON form, so no side queue exists and a relay that passes the body through can hand it to a
+  replica unchanged. `acquire`/`refresh` carry the contract's per-call TTL into the lock table.
+- **Roles.** `Edit` maps to `Editor`, `View` to `Viewer`, and the contract's `Comment` to `Viewer`
+  because DeckCraft has no comment write primitive. `Owner` and `Editor` share `Edit`; the
+  owner-only cabinet commit stays in the adapter.
+- **Presence.** The contract's opaque `(kind, payload)` pair is stored in the adapter's latest-wins
+  table; the bytes, the original kind and the publisher's role are kept in the value, so a
+  round-trip is exact and an application-published JSON value is reported as its own bytes.
+  Presence still moves no version and a viewer may publish.
+- **Tests.** Five conformance cases: role mapping both ways, a structural set under its scope lock
+  reaching a replica with both documents equal, a lock-free text set through `Body::Crdt`, a
+  viewer refused as `ReadOnly` after it may hold a scope, and presence bytes/kind/role round-trip.
+
+The `craft-crdt` backend behind the `Texts` address remains the next shared step; the contract
+adoption does not change the document half, the journal or any inverse.

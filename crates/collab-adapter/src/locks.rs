@@ -63,11 +63,17 @@ impl LockTable {
     /// Take the lock, or extend it when this session already holds it. An expired lock is free.
     /// A live lock held by another session answers [`LockError`] and is left untouched.
     pub fn acquire(&mut self, scope: Scope, actor: &str, now: u64) -> Result<HeldLock, LockError> {
+        self.acquire_with_ttl(scope, actor, now, self.ttl)
+    }
+
+    /// Take a lock with a caller-chosen TTL, for the shared `craft-live` contract whose `acquire`
+    /// carries one per call. The room's own path keeps the table TTL through [`acquire`](Self::acquire).
+    pub fn acquire_with_ttl(&mut self, scope: Scope, actor: &str, now: u64, ttl: u64) -> Result<HeldLock, LockError> {
         let conflict = self.live(&scope, now).filter(|held| held.actor != actor).map(|held| (held.actor.clone(), held.expires_at));
         if let Some((holder, expires_at)) = conflict {
             return Err(LockError { scope, holder, expires_at });
         }
-        let lock = HeldLock { scope: scope.clone(), actor: actor.to_string(), expires_at: now.saturating_add(self.ttl) };
+        let lock = HeldLock { scope: scope.clone(), actor: actor.to_string(), expires_at: now.saturating_add(ttl) };
         self.locks.insert(scope, lock.clone());
         Ok(lock)
     }
@@ -75,6 +81,11 @@ impl LockTable {
     /// Extend a lock this session already holds. A free or foreign scope is an error: a refresh is
     /// not an acquire, so a peer that lost its lock learns it instead of silently taking over.
     pub fn refresh(&mut self, scope: &Scope, actor: &str, now: u64) -> Result<HeldLock, LockError> {
+        self.refresh_with_ttl(scope, actor, now, self.ttl)
+    }
+
+    /// Extend a held lock to a caller-chosen TTL, the shared contract's `refresh` form.
+    pub fn refresh_with_ttl(&mut self, scope: &Scope, actor: &str, now: u64, ttl: u64) -> Result<HeldLock, LockError> {
         let (holder, expires_at) = match self.live(scope, now) {
             Some(held) => (held.actor.clone(), held.expires_at),
             None => return Err(LockError::free(scope.clone())),
@@ -82,7 +93,7 @@ impl LockTable {
         if holder != actor {
             return Err(LockError { scope: scope.clone(), holder, expires_at });
         }
-        let lock = HeldLock { scope: scope.clone(), actor: holder, expires_at: now.saturating_add(self.ttl) };
+        let lock = HeldLock { scope: scope.clone(), actor: holder, expires_at: now.saturating_add(ttl) };
         self.locks.insert(scope.clone(), lock.clone());
         Ok(lock)
     }

@@ -16,6 +16,7 @@ default = ["ws"]
 ws = []
 
 [dependencies]
+craft-live = { workspace = true }
 deckcraft-engine = { path = "../engine" }
 deckcraft-model = { path = "../model" }
 deckcraft-pptx = { path = "../pptx" }
