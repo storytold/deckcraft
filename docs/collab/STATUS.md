@@ -1236,3 +1236,26 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** One test file plus docs; no product code. #2791 untouched (`ff1e9ac5` on `720c81d9`,
   MERGEABLE); pin `copoka/craft-libs 269f4327` unchanged; `origin/main` = `720c81d9`.
 - **Next.** Re-pin on merged #8139/#8201/#345 and drop the fork pin; TASK §8 has no open item.
+
+## 2026-12-12 — #2790: the rebase is ready, the push is a workflow wall
+
+- **Ready head.** `e6de4cac` on `720c81d9`: `AGENTS.md` only, `.github` untouched; the block
+  between the markers is byte-identical to `standards/app-agents.md` at `4c019fab`
+  (`sha256=20a1813e…`, craft-contrib `main` = `1c5e5530`), header digest recomputed, tree
+  `fad12bb3`. Patch and measurement in `../.craft/artifacts/20261212/`.
+- **The premise, tested.** "No `.github` in the diff, so no workflow scope" does not hold: the
+  push carries upstream commits because fork `main` is `48e22031`, 1 136 commits behind. The
+  platform compares the tip's `.github` with the fork's default branch, so every route is
+  refused — token push (`refusing … actions.lock`), deploy key `craft-envoy-push-20261208`
+  (same), `merge-upstream` on fork `main` (422, same), Git Data API refs (404). Blob/tree/
+  commit are accepted, so `e6de4cac` now exists in the fork's object store.
+- **Pinpoint.** A new ref at `collab/integration` (`.github` equals fork `main`'s) pushes fine;
+  a new ref at `720c81d9` alone is refused.
+- **State.** #2790 stays CONFLICTING/DIRTY; its body now names the staged head and the remedy —
+  one **Sync fork** on `copoka/deckcraft` (or a `workflow`-scoped credential), then
+  `--force-with-lease` of `e6de4cac` onto `chore/app-agents-bb36ef2`. Queue item
+  `deckcraft-2790-platform-hold-20261212` stands (blocked-platform until 2026-12-19).
+  #2791 untouched (`ff1e9ac5` on `720c81d9`, MERGEABLE/UNSTABLE; its `.github` delta has the
+  same cause).
+- **Plan.** `craft-libs` #8139/#8201/#345 are still open, so the re-pin step is not runnable;
+  TASK §8 has no open item. Docs only: no product code, no gate.
