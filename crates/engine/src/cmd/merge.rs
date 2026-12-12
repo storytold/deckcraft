@@ -181,6 +181,10 @@ pub fn merge_areas(op: &str, areas: &[Area]) -> Vec<Area> {
             let others = rest.iter().fold(Area::new(), |acc, b| overlay(&acc, b, OverlayRule::Union));
             vec![overlay(first, &others, OverlayRule::Difference)]
         }
+        _ if rest.iter().all(Vec::is_empty) => {
+            // Open paths leave the subject uncut, but Fragment still separates its components.
+            if first.is_empty() { vec![] } else { FloatOverlay::with_subj(first).overlay(OverlayRule::Subject, FillRule::NonZero) }
+        }
         _ => {
             // Keep each region together for the next cut, then emit its connected components
             // as separate shapes with their holes intact.
@@ -336,6 +340,11 @@ mod tests {
         assert!((frags.iter().map(area_size).sum::<f64>() - 175.0).abs() < 1e-6);
         // Disjoint intersect is empty.
         assert!(merge_areas("intersect", &[square(0.0, 0.0, 1.0), square(5.0, 5.0, 1.0)]).is_empty());
+        // An open operand contributes no area, including when it is the first operand.
+        assert!(merge_areas("fragment", &[vec![], vec![]]).is_empty());
+        let frags = merge_areas("fragment", &[vec![], square(0.0, 0.0, 10.0)]);
+        assert_eq!(frags.len(), 1);
+        assert!((area_size(&frags[0]) - 100.0).abs() < 1e-6);
     }
 
     fn filled_shape(s: &mut Session, preset: &str, rect: [i32; 4]) -> ShapeId {
@@ -344,6 +353,41 @@ mod tests {
         s.execute("shape.fill", &json!({"ids": [id.0], "color": "#E9DE64"})).expect("fill");
         s.execute("shape.line", &json!({"ids": [id.0], "none": true})).expect("no outline");
         id
+    }
+
+    #[test]
+    fn fragment_separates_a_disjoint_union_with_an_open_freeform() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("blank slide");
+        let left = filled_shape(&mut s, "rect", [100, 100, 40, 40]);
+        let right = filled_shape(&mut s, "rect", [220, 100, 40, 40]);
+        let union = s.execute("shape.merge", &json!({"op": "union", "ids": [left.0, right.0]})).expect("union");
+        let [union_id] = union["ids"].as_array().expect("union IDs").as_slice() else { panic!("one union shape") };
+        let open = s.execute("shape.freeform", &json!({"points": [[110, 85], [180, 165], [250, 85]], "closed": false})).expect("open freeform");
+        let operands = json!([union_id, open["id"]]);
+        s.execute("edit.select", &json!({"ids": operands})).expect("select operands");
+        let doc = s.doc().expect("doc");
+        let before = doc.shapes().to_vec();
+        let before_selection = doc.selection.shapes.clone();
+
+        let result = s.execute("shape.merge", &json!({"op": "fragment"})).expect("fragment");
+        let selected = s.doc().expect("doc").selection.shapes.clone();
+        assert_eq!(selected.len(), 2, "each component of the union becomes a fragment");
+        assert_eq!(result["ids"], json!(selected.iter().map(|id| id.0).collect::<Vec<_>>()));
+        s.execute("edit.select", &json!({"ids": []})).expect("clear selection");
+        let mut clicked = HashSet::new();
+        for x in [120.0, 240.0] {
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                s.pointer(PointerEvent { kind, x, y: 120.0, tol: 1.0, ..Default::default() }).expect("click fragment");
+            }
+            let [id] = s.doc().expect("doc").selection.shapes.as_slice() else { panic!("one selected fragment") };
+            assert!(selected.contains(id) && clicked.insert(*id), "the two clicks select distinct result IDs");
+        }
+
+        s.execute("edit.undo", &json!({})).expect("undo fragment");
+        let doc = s.doc().expect("doc");
+        assert_eq!(doc.shapes(), before.as_slice());
+        assert_eq!(doc.selection.shapes, before_selection);
     }
 
     #[test]
