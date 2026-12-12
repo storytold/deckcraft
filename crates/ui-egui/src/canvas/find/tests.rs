@@ -67,8 +67,18 @@ fn find_moves_the_canvas_highlight_and_close_removes_it() {
     assert!(second.left() > first.right(), "the marker moves to the second word in the same shape");
     find_next(&mut h, second_slide, 0);
 
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    {
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Find and Replace");
+        let next = dialog.get_by_role_and_label(Role::Button, "Find Next").rect();
+        // The dialog's action buttons start at Find Next, below the title-bar Close.
+        let mut close_actions =
+            dialog.query_all_by_role_and_label(Role::Button, "Close").filter(|button| button.rect().center().y >= next.center().y);
+        let close = close_actions.next().expect("Find has a Close action");
+        assert!(close_actions.next().is_none(), "Find has one Close action in its button area");
+        close.click();
+    }
     h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Find and Replace").is_none());
     assert!(painted_matches(&h).is_empty());
     let state = h.state().session.active().unwrap();
     assert_eq!(state.selection.slide, second_slide);
