@@ -139,6 +139,38 @@ fn text_layer_links_and_bookmarks_survive_serialization() {
     }
 }
 
+/// Fills, strokes and images are tagged ICCBased sRGB, not DeviceRGB, so colour-managed viewers
+/// show slide colours as authored.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn colours_and_images_are_tagged_srgb() {
+    use hayro_syntax::object::{Array, Dict, Name, Number, Stream};
+
+    fn assert_srgb(space: Array<'_>) {
+        let mut parts = space.flex_iter();
+        assert_eq!(parts.next::<Name<'_>>().expect("family").as_str(), "ICCBased");
+        let profile = parts.next::<Stream<'_>>().expect("profile stream");
+        assert_eq!(profile.dict().get::<Number>(b"N").expect("/N").as_f64(), 3.0);
+        let bytes = profile.decoded().expect("decoded");
+        assert_eq!(bytes.get(36..40), Some(&b"acsp"[..]), "ICC header signature");
+        assert_eq!(bytes.get(16..20), Some(&b"RGB "[..]), "RGB data colour space");
+    }
+
+    let bytes = export(&deck(1), &opts(PageLayout::Notes)).expect("export");
+    let pdf = hayro_syntax::Pdf::new(bytes).expect("pdf");
+    let resources = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").expect("resources");
+    let spaces = resources.get::<Dict<'_>>(b"ColorSpace").expect("notes text paints through a named colour space");
+    assert!(!spaces.is_empty());
+    for key in spaces.keys() {
+        assert_srgb(spaces.get::<Array<'_>>(key).expect("colour space array"));
+    }
+    let xobjects = resources.get::<Dict<'_>>(b"XObject").expect("slide raster");
+    for key in xobjects.keys() {
+        let image = xobjects.get::<Stream<'_>>(key).expect("image");
+        assert_srgb(image.dict().get::<Array<'_>>(b"ColorSpace").expect("image colour space is not a device name"));
+    }
+}
+
 /// Links from an untrusted deck: only web and mail links become PDF links. Scripts, `data:`,
 /// local and relative files, OS protocol handlers and network shares (a UNC path leaks the user's
 /// NTLM credentials on Windows) do not.
