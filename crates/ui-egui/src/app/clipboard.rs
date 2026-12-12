@@ -60,11 +60,13 @@ impl SlideApp {
 
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
+        if reply.get("copied").and_then(Value::as_bool) == Some(false) {
+            return;
+        }
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
-            && let Some(html) = html
-        {
+        let text = if text.is_empty() { "\u{2060}" } else { text };
+        let items = if let Some(html) = html {
             vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
         } else if !text.is_empty() {
             vec![ClipItem::Text(text.into())]

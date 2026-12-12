@@ -865,6 +865,78 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
     assert!(harness.state().session.active().unwrap().doc.slides[0].shapes.iter().all(|s| s.id.0 != title), "and removes the shape");
 }
 
+/// The clipboard is the only shared state between these independent application sessions.
+/// Exercise real ribbon buttons and keyboard events, not a copy of their engine wiring.
+#[test]
+fn slide_clipboard_crosses_apps_from_ribbon_and_shortcuts() {
+    for keyboard in [false, true] {
+        for cut in [false, true] {
+            for title in ["Shared slide", ""] {
+                let mut source = crate::test_harness::harness(Session::with_new(), Services::default());
+                source.state_mut().session.execute("slide.new", &json!({"title": title})).unwrap();
+                {
+                    let state = source.state_mut().session.doc_mut().unwrap();
+                    let doc = Arc::make_mut(&mut state.doc);
+                    let slide = Arc::make_mut(doc.slides.last_mut().unwrap());
+                    slide.notes = deckcraft_model::text::TextBody::from_text("Copied slide notes");
+                    state.selection.slides = vec![slide.id];
+                    state.selection.shapes.clear();
+                    state.selection.text = None;
+                }
+                source.run_steps(2);
+                let before = source.state().session.doc().unwrap().doc.slides.len();
+                if keyboard {
+                    source.event(if cut { egui::Event::Cut } else { egui::Event::Copy });
+                } else {
+                    source.get_by_label(if cut { "Cut" } else { "Copy" }).click();
+                }
+                source.run_steps(2);
+                let clipboard = ClipboardHandle::of(&source.ctx);
+                let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().expect("rich clipboard offered").data).unwrap();
+                let text = clipboard.read_text().unwrap().unwrap();
+                assert!(html.contains("<!--deckcraft-slides:"), "slide payload, keyboard={keyboard}, cut={cut}");
+                assert_eq!(source.state().session.doc().unwrap().doc.slides.len(), before - usize::from(cut));
+                let mut destination = crate::test_harness::harness(Session::with_new(), Services::default());
+                assert_eq!(
+                    ClipboardHandle::of(&destination.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(text.into())]).unwrap(),
+                    Written::Written
+                );
+                destination.run_steps(2);
+                destination.get_by_label("Paste").click();
+                destination.run_steps(2);
+                let doc = &destination.state().session.doc().unwrap().doc;
+                assert_eq!(doc.slides.len(), 2);
+                assert_eq!(doc.slides[1].title(), title);
+                assert_eq!(doc.slides[1].notes_text(), "Copied slide notes");
+            }
+        }
+    }
+}
+
+#[test]
+fn copy_publishes_without_a_painted_frame_and_pastes_on_platform_delivery() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(craft::ui::runtime::commands::fire(
+        &ctx,
+        craft::keymap::CommandRef::with_params("edit.copy", json!({"scope": "slides"})),
+        craft::ui::runtime::commands::FireSource::Menu,
+    ));
+    let mut raw = egui::RawInput::default();
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| h.state_mut().logic(ctx));
+    let clipboard = ClipboardHandle::of(&ctx);
+    let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().unwrap().data).unwrap();
+    assert!(html.contains("<!--deckcraft-slides:"), "copy publishes even when the window is not drawn");
+    let before = h.state().session.doc().unwrap().doc.slides.len();
+    assert!(craft::ui::runtime::commands::fire(&ctx, "edit.paste", craft::ui::runtime::commands::FireSource::Menu));
+    // Menu Paste requests platform input; it runs only when that input is delivered.
+    h.event(egui::Event::Paste(clipboard.read_text().unwrap().unwrap()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), before + 1);
+}
+
 /// #182: Ctrl+C then Ctrl+V did nothing for objects without text (a rectangle), because
 /// egui-winit drops Ctrl+V when the system clipboard is empty; the context menu worked.
 #[test]
