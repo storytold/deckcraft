@@ -860,3 +860,16 @@ runs is not a second implementation of a journal.
 
 **Next:** re-pin on merged #8139/#8201/#345 and drop the fork pin; the shared relay then needs no
 adapter copy of its journal.
+
+## The large deck (2026-12-12)
+
+`tests/big_deck.rs` runs the room at TASK §8's scale: 126 slides that carry groups, stacking order,
+pictures and link-only media, built once per test binary. A newcomer joins from the host's welcome
+frame after fourteen accepted sets (424 KB over the wire, 22 ms; ten pictures share one deduplicated
+payload and the links survive); fourteen undos on that long history return the original deck, and a
+room restored from a mid-history snapshot undoes the same step; two clients insert, move and delete
+slides while typing in a body and in a grouped shape's body, a delete/type race answers `Dead` with
+the typed copy returned, and two same-caret inserts converge on both replicas. Grouping and z-order
+travel as **document content**: the case asserts an untouched grouped/restacked slide is
+byte-identical after join and convergence. Editing them remains in "Deliberately not here" until the
+contract surface names the step.

@@ -1183,3 +1183,32 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `../.craft/artifacts/20261212/deckcraft-gate-relay-service-eecd9274.log`.
 - **Budget.** 872 lines across 10 files. #2791 untouched (`ff1e9ac5`, MERGEABLE/UNSTABLE);
   `origin/main` = `720c81d9`. **Next.** Re-pin on merged #8139/#8201/#345, drop the fork pin.
+
+## 2026-12-12 — the large deck (TASK §8): join, history, structure
+
+- **Branch** `collab/adapter-big-deck` off the truth `762752f5`; code head `94a66300`, this
+  section above it. No product-code diff; the slice is the case the room was missing.
+- **The case (`tests/big_deck.rs`, 3 tests, 400 lines).** One 126-slide deck — a body on every
+  slide, a group of two plus a third shape reordered to the back on every tenth slide, a picture on
+  every tenth-offset slide, twelve link-only media items — is built once per test binary and reused.
+- **Join by snapshot.** After fourteen accepted sets the host's welcome frame (head, presence
+  handoff, replayable snapshot) is encoded and replayed into a newcomer: 424 753 bytes / 22 ms,
+  room image 424 696 bytes, RSS flat (306 248 kB). The image carries the journal, the accepted set
+  ids and the media bytes; the ten pictures share one deduplicated payload and every link survives.
+- **History.** Twelve typed characters, notes and a resize (14 sets); fourteen undos return the
+  original deck byte-for-byte in 7 ms, and a room restored from a mid-history snapshot undoes the
+  same step (0 ms), so the rebuilt per-actor stack matches the live one.
+- **Two clients.** Alice inserts and moves slides while Bob types in a body and in a grouped
+  shape's body; a delete/type race answers `Dead` with the typed copy returned and moves no
+  version; two inserts at one caret converge on both replicas. Six sets in 66 ms.
+- **Groups and z-order are content, not operations** (`adapters.md`, "Deliberately not here"): the
+  untouched grouped and restacked slides are byte-identical after convergence and after the join.
+  Editing them stays out of this increment; the case pins that boundary.
+- **Gate — 8/8.** `94a66300`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n,
+  `CARGO_PROFILE_*_DEBUG=0`, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2570 passed, 0
+  failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261212/deckcraft-gate-big-deck-94a66300.log`.
+- **Budget.** 400 test lines. #2791 untouched (`ff1e9ac5`, MERGEABLE/UNSTABLE); pin
+  `copoka/craft-libs 269f4327` unchanged; `origin/main` = `720c81d9`. **Next.** Re-pin on merged
+  #8139/#8201/#345, drop the fork pin; then the last TASK §8 item — commit → `.pptx` opens in a
+  reader.
