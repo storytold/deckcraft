@@ -111,7 +111,7 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
+                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops, page_title: String::new() }))
                 }),
             )
             .await;
@@ -163,6 +163,8 @@ struct WebShell {
     app: SlideApp,
     /// The parent page that keeps the files (`?host=parent`).
     bridge: Option<crate::host::Bridge>,
+    /// The page title last set (`document.title`), so it is written only when it changes.
+    page_title: String,
     /// Feeds the files dropped on the canvas into the app's intake once the browser has read them.
     drops: IntakeSender,
 }
@@ -183,6 +185,7 @@ impl eframe::App for WebShell {
         {
             host.close();
         }
+        self.sync_page_title();
     }
 
     /// Delegate only this pass's input to the app's framework hooks. Browsers read dropped files
@@ -213,6 +216,23 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+        self.sync_page_title();
+    }
+}
+
+impl WebShell {
+    /// eframe's web runner ignores `ViewportCommand::Title`: put the same window title on the
+    /// page, which a host embedding it reads to tell which presentation a drop opened (#1058).
+    /// After `logic` and after each UI pass, as the window title is, so an edit made in the pass
+    /// marks the page title in that same pass.
+    fn sync_page_title(&mut self) {
+        let title = self.app.window_title();
+        if title != self.page_title
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+        {
+            doc.set_title(&title);
+            self.page_title = title;
+        }
     }
 }
 
