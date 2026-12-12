@@ -387,7 +387,9 @@ fn vml_index(pkg: &mut craft_opc::LazyPackage, vml: &str) -> std::collections::H
     let Ok(Some(raw)) = pkg.read_limited(vml, craft_pptx::MAX_XML_PART as u64) else {
         return out;
     };
-    let cleaned = strip_vml_conditionals(&raw);
+    // The conditional markers are ASCII only after the XML encoding has been normalized.
+    let utf8 = craft_xml::to_utf8(&raw);
+    let cleaned = strip_vml_conditionals(&utf8);
     let Ok(root) = craft_drawingml::xmlx::parse(&cleaned) else {
         return out;
     };
