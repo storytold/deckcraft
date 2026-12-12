@@ -149,8 +149,12 @@ impl Host {
                         reject: Reject::forbidden("a presence frame must carry only the authenticated peer's entries"),
                     }];
                 }
+                // The accepted delta is what other replicas need; a room-wide handoff would clone
+                // every historical tombstone on each routine update. A joining peer still gets
+                // the full handoff in `welcome`.
+                let accepted = frame.clone();
                 self.session.presence_mut().merge(frame);
-                vec![HostFrame::Presence { frame: self.session.presence().handoff() }]
+                vec![HostFrame::Presence { frame: accepted }]
             }
             // A session end, not a socket close: `leave` drops every lock of the actor and its
             // presence, and answers with the removal existing replicas apply. A reconnect under

@@ -239,6 +239,13 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Box<Shape>>,
+        /// The top-level neighbours the shape had on each side when it was captured. A peer may
+        /// delete or reorder other shapes before the restore lands, so the slot is resolved from
+        /// a surviving neighbour instead of the saved index alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
     },
     /// Undo/redo only: put a whole text body back. `None` restores a shape whose text body did
     /// not exist yet; a table cell always has one.

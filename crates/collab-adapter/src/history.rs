@@ -71,43 +71,85 @@ fn same_value(left: &Image, right: &Image) -> bool {
     }
 }
 
+/// The object an image names, without its value: dependencies and the pruning index key on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ImageKey {
+    Slide(u32),
+    Shape { slide: u32, shape: u32 },
+    Body { shape: ShapeKey, cell: Option<CellKey> },
+}
+
+impl Image {
+    fn key(&self) -> ImageKey {
+        match self {
+            Image::Slide { id, .. } => ImageKey::Slide(*id),
+            Image::Shape { slide, shape, .. } => ImageKey::Shape { slide: slide.0, shape: *shape },
+            Image::Body { shape, cell, .. } => ImageKey::Body { shape: *shape, cell: *cell },
+        }
+    }
+}
+
+/// Whether a redo entry's `before` image needs an object that a discarded branch supplied.
+///
+/// The value comparison catches the same object; the containment arms catch a body whose
+/// enclosing shape, or a shape or body whose enclosing slide, only exists because of a discarded
+/// restore. A `Shape` after-image therefore invalidates a later `Body` redo on the same shape,
+/// which an exact-value comparison misses.
+fn depends_on_discarded(before: &Image, discarded: &HashMap<ImageKey, Vec<Image>>) -> bool {
+    if discarded.get(&before.key()).is_some_and(|gone| gone.iter().any(|gone| same_value(before, gone))) {
+        return true;
+    }
+    match before {
+        Image::Slide { .. } => false,
+        Image::Shape { slide, .. } => discarded.contains_key(&ImageKey::Slide(slide.0)),
+        Image::Body { shape, .. } => {
+            discarded.contains_key(&ImageKey::Shape { slide: shape.slide, shape: shape.shape })
+                || discarded.contains_key(&ImageKey::Slide(shape.slide))
+        }
+    }
+}
+
 /// Discard every redo entry whose change overlaps `changed`, then every entry that expects the
 /// output of a discarded one. If Alice edited X and Y together and then X alone, a peer deleting
-/// Y's shape removes the first branch; the second expects the first branch's X and would answer
-/// `UndoConflict` on every attempt, so it goes too. Independent entries stay available.
+/// Y's shape removes the first branch; the second expects X to exist only because of the first, so
+/// it goes too. Independent entries stay available.
+///
+/// The redo stack is walked in the order it replays (from its top), so a discarded entry is added
+/// to the unavailable index before the entry that depends on it is tested: one pass, one lookup
+/// per image, instead of rescanning the remaining entries against a growing list each round.
 fn invalidate_redo(redo: &mut Vec<Step>, changed: &[ObjectKey]) {
-    let mut discarded: Vec<Image> = Vec::new();
+    let mut discarded: HashMap<ImageKey, Vec<Image>> = HashMap::new();
     redo.retain(|entry| {
         if overlaps_any(&entry.keys, changed) {
             if let Some(after) = &entry.after {
-                discarded.extend(after.iter().cloned());
+                for image in after {
+                    discarded.entry(image.key()).or_default().push(image.clone());
+                }
             }
             false
         } else {
             true
         }
     });
-    loop {
-        let mut removed = false;
-        let mut next: Vec<Image> = Vec::new();
-        redo.retain(|entry| {
-            let dependent =
-                entry.before.as_ref().is_some_and(|before| before.iter().any(|image| discarded.iter().any(|gone| same_value(image, gone))));
-            if dependent {
-                removed = true;
-                if let Some(after) = &entry.after {
-                    next.extend(after.iter().cloned());
+    // `redo` pops from its end, so replay order is the reverse of the vector. An entry depends on
+    // entries recorded before it, which sit at a higher index and are visited first.
+    let mut keep = vec![true; redo.len()];
+    for index in (0..redo.len()).rev() {
+        if redo[index].before.as_ref().is_some_and(|before| before.iter().any(|image| depends_on_discarded(image, &discarded))) {
+            keep[index] = false;
+            if let Some(after) = &redo[index].after {
+                for image in after {
+                    discarded.entry(image.key()).or_default().push(image.clone());
                 }
-                false
-            } else {
-                true
             }
-        });
-        if !removed {
-            break;
         }
-        discarded.extend(next);
     }
+    let mut index = 0;
+    redo.retain(|_| {
+        let kept = keep[index];
+        index += 1;
+        kept
+    });
 }
 
 /// The exact value of one object at one side of a step. `None` is a real state: a slide or shape
@@ -130,6 +172,10 @@ pub(crate) enum Image {
         slide: SlideKey,
         shape: u32,
         index: usize,
+        /// The top-level neighbours on each side at capture time, so a restore can find its slot
+        /// after a peer shifted the list instead of trusting the saved index blindly.
+        before: Option<u32>,
+        after: Option<u32>,
         value: Option<Box<Shape>>,
     },
     Body {
@@ -179,7 +225,18 @@ impl Image {
         if index.is_none() && find_shape(&page.shapes, ShapeId(shape)).is_some() {
             return None;
         }
-        Some(Image::Shape { slide, shape, index: index.unwrap_or(0), value: index.map(|index| Box::new(page.shapes[index].clone())) })
+        let neighbours = index.map(|index| {
+            let before = index.checked_sub(1).map(|previous| page.shapes[previous].id.0);
+            (before, page.shapes.get(index + 1).map(|next| next.id.0))
+        });
+        Some(Image::Shape {
+            slide,
+            shape,
+            index: index.unwrap_or(0),
+            before: neighbours.and_then(|(before, _)| before),
+            after: neighbours.and_then(|(_, after)| after),
+            value: index.map(|index| Box::new(page.shapes[index].clone())),
+        })
     }
 
     /// The image of one text body: a shape's own body (`None`: no body yet) or one table cell's.
@@ -212,7 +269,9 @@ impl Image {
             Image::Slide { id, index, value, sections, custom_shows } => {
                 Op::SlideRestore { id: *id, index: *index, value: value.clone(), sections: sections.clone(), custom_shows: custom_shows.clone() }
             }
-            Image::Shape { slide, shape, index, value } => Op::ShapeRestore { slide: *slide, shape: *shape, index: *index, value: value.clone() },
+            Image::Shape { slide, shape, index, before, after, value } => {
+                Op::ShapeRestore { slide: *slide, shape: *shape, index: *index, value: value.clone(), before: *before, after: *after }
+            }
             Image::Body { shape, cell, body } => Op::BodyRestore { shape: *shape, cell: *cell, body: body.clone().map(Box::new) },
         }
     }

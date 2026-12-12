@@ -49,5 +49,5 @@ pub use keys::{ShapeKey, SlideKey};
 pub use locks::{HeldLock, LockError, LockTable};
 pub use ops::{CellKey, ChangeSet, HistoryMove, Op, Origin, RunFormat};
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};
-pub use session::{Applied, Session};
+pub use session::{Applied, AppliedRecord, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};

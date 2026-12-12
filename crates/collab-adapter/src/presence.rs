@@ -60,12 +60,13 @@ impl PresenceFrame {
         serde_json::from_slice(bytes)
     }
 
+    /// Entries this frame carries; a removal-only frame has `len() == 0` but is not empty.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.removed.is_empty()
     }
 }
 
@@ -96,8 +97,8 @@ impl Presence {
             .max()
             .unwrap_or(0);
         self.clock = self.clock.saturating_add(1).max(floor.saturating_add(1));
-        // A local publish is the actor's new session: its own tombstone no longer applies.
-        self.removed.remove(&actor);
+        // The actor's tombstone stays: the new tick is already above it, so a delayed value from
+        // the ended session still cannot pass the cutoff, while the live entry survives.
         let entry = PresenceEntry { actor, kind, value, at: self.clock };
         self.entries.insert((entry.actor.clone(), entry.kind), entry);
         self.clock

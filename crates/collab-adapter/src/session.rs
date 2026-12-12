@@ -29,6 +29,31 @@ pub struct Applied {
     pub replayed: bool,
 }
 
+/// Why a change-set id is retained: the actor that authored it and a digest of the original
+/// request. An exact resend is acknowledged after a lock expired or a snapshot restored; a
+/// different write reusing the id is refused instead of being reported as already applied.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedRecord {
+    pub id: String,
+    pub actor: String,
+    pub request: u64,
+}
+
+/// A deterministic digest of the request a change set carries. `version` and `authored` are left
+/// out because the room rewrites them: a rebased command set is journaled at the accepting head,
+/// while the resend still carries the version its author wrote against.
+fn request_digest(set: &ChangeSet) -> u64 {
+    let bytes = serde_json::to_vec(&(&set.origin, &set.history, &set.ops)).unwrap_or_default();
+    // FNV-1a: stable across processes and restarts, unlike `DefaultHasher`.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// A lock rejection in words: the holder (or "another session" for a free scope) and the tick its
 /// lock stops being valid at. Shared by the two room-side entry points so the message stays one.
 fn locked_message(busy: &LockError, suffix: &str) -> String {
@@ -46,7 +71,7 @@ pub struct Session {
     base: Arc<Presentation>,
     /// The version `base` sits at. Zero for a freshly opened file; the head at `compact`.
     base_version: u64,
-    applied: HashSet<String>,
+    applied: HashMap<String, AppliedRecord>,
     journal: Vec<ChangeSet>,
     /// The version each journal entry was accepted at, parallel to `journal`. The head alone is
     /// not enough to rebase a text offset: the transform needs the operations that arrived after
@@ -97,7 +122,7 @@ impl Session {
             version: base_version,
             base,
             base_version,
-            applied: HashSet::new(),
+            applied: HashMap::new(),
             journal: Vec::new(),
             accepted: Vec::new(),
             texts,
@@ -116,9 +141,9 @@ impl Session {
     /// The serialisable image of this room: the base document, the journal after it, the version it
     /// reaches and the cabinet etag. Presence is not included, because it is never snapshotted.
     pub fn snapshot(&self) -> Snapshot {
-        // Sorted so the image is deterministic; the set is only membership, not order.
-        let mut applied: Vec<String> = self.applied.iter().cloned().collect();
-        applied.sort();
+        // Sorted so the image is deterministic; the map is only membership, not order.
+        let mut applied: Vec<AppliedRecord> = self.applied.values().cloned().collect();
+        applied.sort_by(|left, right| left.id.cmp(&right.id));
         // The payloads live in the live document; `base` may be a decoded Arc whose media bytes
         // were restored into the engine after `open`.
         let media = self.document().map(|document| document.media.iter().map(|item| (item.id.0, (*item.data).clone())).collect()).unwrap_or_default();
@@ -149,9 +174,12 @@ impl Session {
         if session.version != snapshot.version {
             return Err(Reject::invalid(format!("the snapshot reaches version {} but the image says {}", session.version, snapshot.version)));
         }
-        // A compacted set is no longer in the journal, so its id is restored from the image;
-        // journal ids were re-added by the replay. The union keeps every resend a replay.
-        session.applied.extend(applied);
+        // A compacted set is no longer in the journal, so its record is restored from the image;
+        // journal ids were re-added by the replay with the same record. The union keeps every
+        // exact resend a replay and every different reuse of an id a refusal.
+        for record in applied {
+            session.applied.insert(record.id.clone(), record);
+        }
         Ok(session)
     }
 
@@ -209,7 +237,7 @@ impl Session {
     }
 
     pub fn already_applied(&self, id: &str) -> bool {
-        self.applied.contains(id)
+        self.applied.contains_key(id)
     }
 
     pub fn presence(&self) -> &Presence {
@@ -250,6 +278,17 @@ impl Session {
         self.apply(set)
     }
 
+    /// Whether `set.id` was already accepted, and whether this is the write it names. A different
+    /// actor or a different request reusing an accepted id is refused: the id alone must not turn
+    /// a write that never landed into `Accepted { replayed: true }`.
+    fn check_replay(&self, set: &ChangeSet) -> Result<bool, Reject> {
+        let Some(record) = self.applied.get(&set.id) else { return Ok(false) };
+        if record.actor != set.actor || record.request != request_digest(set) {
+            return Err(Reject::invalid("a change set id is already used for a different write"));
+        }
+        Ok(true)
+    }
+
     /// The room's structured-command path (RFC-0020, the two-model session). A structural set must
     /// be covered by a live scope lock the authoring session already holds; a command-class set —
     /// text, run formatting, a table-cell offset, or an undo/redo restore — passes freely, because
@@ -261,7 +300,7 @@ impl Session {
         // A resend of a set the room already accepted is acknowledged before the lock is checked:
         // the lock may have expired or the room restarted, but the edit did land and reapplying it
         // is a no-op. A new write still needs its lock.
-        if self.applied.contains(&set.id) {
+        if self.check_replay(&set)? {
             return self.apply(set);
         }
         set.authored = None;
@@ -279,7 +318,7 @@ impl Session {
     }
 
     fn apply(&mut self, set: ChangeSet) -> Result<Applied, Reject> {
-        if self.applied.contains(&set.id) {
+        if self.check_replay(&set)? {
             return Ok(Applied { version: self.version, replayed: true });
         }
         // A restore carries an exact model value, so an edit may never submit one; an undo or a
@@ -321,7 +360,7 @@ impl Session {
         set.authored = Some(base);
         set.version = journal_version;
         self.version = accepted;
-        self.applied.insert(set.id.clone());
+        self.applied.insert(set.id.clone(), AppliedRecord { id: set.id.clone(), actor: set.actor.clone(), request: request_digest(&set) });
         // Only a user edit enters the actor's history; an undo or a redo moves it. A replica that
         // never saw the edit the move names applies the restores but has no stack to move.
         let step = if set.origin == Origin::Edit { Some(capture_step(&set.id, &set.actor, &touched, &before, self.document())) } else { None };
@@ -388,6 +427,11 @@ impl Session {
         let mut group = slides.clone();
         group.extend(shapes.iter().cloned());
         if !group.is_empty() {
+            // The per-operation path validates each restore in `run_op`; the grouped path must
+            // apply the same bound before a hostile snapshot can write an oversized value.
+            for op in &group {
+                check_restore(op)?;
+            }
             if let Err(reject) = self.run_restores(&slides, &shapes) {
                 return self.fail(reject, &group[0], before, before_texts);
             }
@@ -997,17 +1041,58 @@ impl Session {
         Ok(())
     }
 
-    /// Put one top-level shape back at `index`, or remove it, as one ordered group per slide.
+    /// Put one top-level shape back, or remove it, as one ordered group per slide.
+    ///
+    /// A saved index is only a slot between two neighbours, and a peer may have deleted or moved
+    /// them before the undo lands. Present values are therefore inserted in descending index order
+    /// and anchored on a surviving successor (or, failing that, a surviving predecessor). When
+    /// both captured neighbours are gone and neither is restored by this same group, the slot no
+    /// longer identifies itself and the undo is refused instead of placing the shape beside the
+    /// wrong one.
     fn restore_shape_group(&mut self, ops: &[Op]) -> Result<(), Reject> {
-        let mut by_slide: std::collections::BTreeMap<u32, Vec<(u32, usize, Option<&deckcraft_model::Shape>)>> = std::collections::BTreeMap::new();
+        struct Restore<'a> {
+            shape: u32,
+            index: usize,
+            value: Option<&'a deckcraft_model::Shape>,
+            before: Option<u32>,
+            after: Option<u32>,
+        }
+        let mut by_slide: std::collections::BTreeMap<u32, Vec<Restore<'_>>> = std::collections::BTreeMap::new();
         for op in ops {
-            if let Op::ShapeRestore { slide, shape, index, value } = op {
-                by_slide.entry(slide.0).or_default().push((*shape, *index, value.as_deref()));
+            if let Op::ShapeRestore { slide, shape, index, value, before, after } = op {
+                by_slide.entry(slide.0).or_default().push(Restore {
+                    shape: *shape,
+                    index: *index,
+                    value: value.as_deref(),
+                    before: *before,
+                    after: *after,
+                });
             }
         }
         for (slide, mut restores) in by_slide {
-            restores.sort_by_key(|(_, index, _)| *index);
-            let ids: HashSet<u32> = restores.iter().map(|(shape, _, _)| *shape).collect();
+            restores.sort_by_key(|restore| restore.index);
+            let ids: HashSet<u32> = restores.iter().map(|restore| restore.shape).collect();
+            let returning: HashSet<u32> = restores.iter().filter(|restore| restore.value.is_some()).map(|restore| restore.shape).collect();
+            let removed: HashSet<u32> = restores.iter().filter(|restore| restore.value.is_none()).map(|restore| restore.shape).collect();
+            let ambiguous = self.document().is_some_and(|document| {
+                let present: HashSet<u32> = document
+                    .slides
+                    .iter()
+                    .find(|page| page.id.0 == slide)
+                    .map(|page| page.shapes.iter().map(|shape| shape.id.0).filter(|id| !removed.contains(id)).collect())
+                    .unwrap_or_default();
+                let survives = |id: u32| present.contains(&id) || returning.contains(&id);
+                restores.iter().any(|restore| {
+                    if restore.value.is_none() {
+                        return false;
+                    }
+                    let (Some(before), Some(after)) = (restore.before, restore.after) else { return false };
+                    !survives(before) && !survives(after)
+                })
+            });
+            if ambiguous {
+                return Err(Reject::undo_conflict("the saved position no longer identifies the same slot"));
+            }
             self.engine
                 .edit(|document, selection| {
                     let slide_index = document
@@ -1020,15 +1105,20 @@ impl Session {
                         let page = Arc::make_mut(&mut document.slides[slide_index]);
                         page.shapes.retain(|candidate| !ids.contains(&candidate.id.0));
                     }
-                    for (shape, index, value) in &restores {
-                        if let Some(value) = value {
-                            let page = Arc::make_mut(&mut document.slides[slide_index]);
-                            if !page.shapes.iter().any(|candidate| candidate.id.0 == *shape) && find_shape(&page.shapes, ShapeId(*shape)).is_some() {
-                                return Err(EngineError::Other("the shape is nested in a group".into()));
-                            }
-                            let at = (*index).min(page.shapes.len());
-                            page.shapes.insert(at, (*value).clone());
+                    // Descending order inserts a successor from this group before the entry that
+                    // anchors on it, so each position is resolved against shapes already back.
+                    for restore in restores.iter().rev() {
+                        let Some(value) = restore.value else { continue };
+                        let page = Arc::make_mut(&mut document.slides[slide_index]);
+                        if !page.shapes.iter().any(|candidate| candidate.id.0 == restore.shape)
+                            && find_shape(&page.shapes, ShapeId(restore.shape)).is_some()
+                        {
+                            return Err(EngineError::Other("the shape is nested in a group".into()));
                         }
+                        let after = restore.after.and_then(|id| page.shapes.iter().position(|shape| shape.id.0 == id));
+                        let before = restore.before.and_then(|id| page.shapes.iter().position(|shape| shape.id.0 == id)).map(|index| index + 1);
+                        let at = after.or(before).unwrap_or(restore.index).min(page.shapes.len());
+                        page.shapes.insert(at, value.clone());
                     }
                     selection.target = Target::Slides;
                     selection.slide = slide_index;
