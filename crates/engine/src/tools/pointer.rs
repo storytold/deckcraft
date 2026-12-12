@@ -262,7 +262,7 @@ impl Session {
                 self.tool.drag = Some(Drag::Freeform { mode, points, pressed: false });
                 return self.finish_freeform(true);
             }
-            self.tool.press_added_vertex = points.len() < super::MAX_GESTURE_POINTS;
+            self.tool.press_added_vertex = points.len() < self.tool.press_point_cap();
             if self.tool.press_added_vertex {
                 points.push(p);
             }

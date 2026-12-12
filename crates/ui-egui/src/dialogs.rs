@@ -95,6 +95,9 @@ pub(crate) struct DialogState {
     pub closing: Option<closing::Closing>,
     /// Settings restored when Preferences closes with Cancel.
     pub preferences_opening: Option<preferences::PrefDraft>,
+    /// The agent settings restored when Preferences closes with Cancel.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents_opening: Option<craft::automation::agents::AgentSettings>,
 }
 
 /// An opener's dialog key and seed parameters.

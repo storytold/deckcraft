@@ -72,6 +72,7 @@ pub fn start() {
                     let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
+                        .i18n(deckcraft_ui_egui::i18n::host_i18n())
                         .build();
                     let wake = cc.egui_ctx.clone();
                     let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
@@ -212,5 +213,30 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+    }
+}
+
+#[cfg(test)]
+mod wasm_smoke_tests {
+    use deckcraft_engine::Session;
+
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    // Run with wasm-bindgen-test-runner in a real browser. wasm panic=abort means a panic here
+    // would stop the test process; the hostile requests below must return Results instead.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let mut session = Session::new();
+
+        assert!(session.execute("file.new", &serde_json::json!({})).is_ok(), "a presentation must be active before shape commands");
+
+        let bad_font = session.execute("font.add", &serde_json::json!({"data": "AAAA"}));
+        assert!(bad_font.is_err(), "invalid font data must return an error");
+
+        let bad_geometry = session.execute("shape.insert", &serde_json::json!({"preset": "not-a-shape"}));
+        assert!(bad_geometry.is_err(), "unknown geometry must return an error");
+
+        let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
+        assert!(valid.is_ok(), "a valid command must still work after malformed requests");
     }
 }

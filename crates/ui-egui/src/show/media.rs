@@ -89,16 +89,21 @@ fn media_bar_rect(shape: Rect, h: f32) -> Rect {
         Rect::from_min_size(pos2(shape.center().x - w / 2.0, shape.max.y + 4.0), vec2(w, h))
     }
 }
+fn current_hidden<'a>(show: &'a Show, doc: &Presentation, slide: usize) -> std::borrow::Cow<'a, [ShapeId]> {
+    show.frames.hidden(slide).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| super::render::hidden_on_entry(doc, slide).into())
+}
 
-/// Map media shapes through the canvas view before placing their screen-space playback bars, `bar_height` high.
+/// Map visible media through the canvas view before placing its playback bars, `bar_height` high.
 pub(super) fn slide_media_bars(
     view: CanvasView,
     doc: &Presentation,
     slide: usize,
     bar_height: f32,
+    hidden: &[ShapeId],
 ) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
     crate::media::slide_media(doc, slide)
         .into_iter()
+        .filter(|(id, _, _)| !hidden.contains(id))
         .map(|(id, x, clip)| {
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
             let bar = media_bar_rect(r, bar_height);
@@ -119,7 +124,8 @@ pub(super) fn media_bar_target(
         return None;
     }
     let p = view.to_screen(at);
-    let items = slide_media_bars(view, doc, show.state.slide, bar_height);
+    let hidden = current_hidden(show, doc, show.state.slide);
+    let items = slide_media_bars(view, doc, show.state.slide, bar_height, &hidden);
     if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
         return Some((*id, clip.clone(), *bar));
     }
@@ -127,11 +133,13 @@ pub(super) fn media_bar_target(
     Some((*id, clip.clone(), *bar))
 }
 
-/// The media shape under the pointer on the shown slide.
-pub(super) fn media_hit(doc: &Presentation, slide: usize, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
-    crate::media::slide_media(doc, slide)
+/// The visible media shape at the slide-space point.
+pub(super) fn media_hit(doc: &Presentation, show: &Show, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
+    let hidden = current_hidden(show, doc, show.state.slide);
+    crate::media::slide_media(doc, show.state.slide)
         .into_iter()
         .rev()
+        .filter(|(id, _, _)| !hidden.contains(id))
         .find_map(|(id, x, clip)| (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip)))
 }
 
@@ -171,7 +179,7 @@ fn inverse_transform_point(p: (f64, f64), center: (f64, f64), state: AnimState) 
 }
 
 impl Under {
-    fn visible(&self, id: ShapeId) -> bool {
+    pub(super) fn visible(&self, id: ShapeId) -> bool {
         self.shapes.iter().zip(&self.visible).find(|(h, _)| h.id == id).is_none_or(|(_, v)| *v)
     }
 }
@@ -200,7 +208,8 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
             HitShape { id: s.id, parent: s.parent, is_group: s.is_group, link: s.link.as_ref().map(|l| l.action.clone()), under_pointer }
         })
         .collect();
-    let visible: Vec<bool> = states.iter().map(|a| a.visible && a.opacity > 0.0).collect();
+    let hidden = current_hidden(show, doc, i);
+    let visible: Vec<bool> = shapes.iter().zip(&states).map(|(s, a)| a.visible && a.opacity > 0.0 && !hidden.contains(&s.id)).collect();
     let mut under = Under { shapes: hits, visible, pick: None };
     let shown = |id: ShapeId| under.visible(id);
     // A hyperlink in text applies when its shape is the one on top.

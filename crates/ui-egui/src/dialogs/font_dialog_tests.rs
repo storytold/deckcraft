@@ -1,5 +1,6 @@
 //! The font form applies all formatting in one undo step and preserves scheme colours.
 
+use craft::automation::control::ControlRequest;
 use deckcraft_engine::Session;
 use deckcraft_model::RunProps;
 use egui_kittest::Harness;
@@ -130,6 +131,68 @@ fn ok_with_color_untouched_keeps_a_color_the_dialog_cannot_send_back() {
         assert_eq!(props(&h).bold, Some(true), "status {:?}", h.state().status);
         assert_eq!(fill_of(&h), before);
     }
+}
+
+/// Escape closes the font dialog instead of leaving it open over the editing canvas (#2775).
+#[test]
+fn escape_closes_the_font_dialog() {
+    let mut h = harness();
+    h.get_by_label("Font…").click();
+    h.run_steps(2);
+    assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "font"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "font"), "Escape closes the font dialog");
+}
+
+/// Opens the font dialog over text being edited, as the reported sequence does (#2775).
+fn editing_font_open() -> Harness<'static, SlideApp> {
+    let mut h = harness();
+    let id = h.state().session.active().unwrap().selected_shapes()[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": id.0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("format.fontDialog", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "font"), "the font dialog opens");
+    assert!(h.state().session.active().is_some_and(|d| d.selection.text.is_some()), "text is being edited behind it");
+    h
+}
+
+fn font_open(h: &Harness<'_, SlideApp>) -> bool {
+    crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "font")
+}
+
+/// An Escape through the control channel's `ui.key` over editing text (#2775).
+#[test]
+fn ui_key_escape_closes_the_font_dialog_over_editing_text() {
+    let mut h = editing_font_open();
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new("ui.key", json!({"key": "Escape"}));
+    let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+    for _ in 0..12 {
+        h.run_steps(1);
+        if !font_open(&h) {
+            break;
+        }
+    }
+    assert!(!font_open(&h), "ui.key Escape closes the font dialog over editing text");
+}
+
+/// An Escape through the control channel's `engine.key` over editing text (#2775). The lowercase
+/// name is the session path's spelling, and the window-input parser takes it too.
+#[test]
+fn engine_key_escape_closes_the_font_dialog_over_editing_text() {
+    let mut h = editing_font_open();
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new("engine.key", json!({"key": "escape"}));
+    let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+    for _ in 0..12 {
+        h.run_steps(1);
+        if !font_open(&h) {
+            break;
+        }
+    }
+    assert!(!font_open(&h), "engine.key Escape closes the font dialog over editing text");
 }
 
 /// The open font dialog's fields, as the control protocol reports them.

@@ -62,10 +62,10 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
     };
     HostedParamDialog::new(ctx, "bullets", DialogFields::new(), |fields| {
         let shared = vec![
-            Param::new("size", "Size (% of text)", ParamKind::number(Some(MIN_SIZE), Some(MAX_SIZE), 100.0, 1.0, 0)).unit(UnitKind::Percent),
+            Param::new("size", tl!("Size (% of text)"), ParamKind::number(Some(MIN_SIZE), Some(MAX_SIZE), 100.0, 1.0, 0)).unit(UnitKind::Percent),
             Param::new(
                 "color",
-                "Color",
+                tl!("Color"),
                 ParamKind::choice(
                     vec![
                         ("".into(), "Automatic".into()),
@@ -93,7 +93,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         false,
                         5,
                     ),
-                    Param::new("custom", "Custom character", ParamKind::text("")),
+                    Param::new("custom", tl!("Custom character"), ParamKind::text("")),
                 ],
             ),
             ParamTab::new(
@@ -115,16 +115,16 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                         true,
                         4,
                     ),
-                    Param::new("start", "Start at", ParamKind::int(Some(MIN_START), Some(MAX_START), MIN_START)),
+                    Param::new("start", tl!("Start at"), ParamKind::int(Some(MIN_START), Some(MAX_START), MIN_START)),
                 ],
             ),
         ];
-        ParamDialog::new("bullets", "Bullets and Numbering", shared)
+        ParamDialog::new("bullets", tl!("Bullets and Numbering"), shared)
             .tabs(tabs)
             .shared_rows(SharedRows::Below)
             .layout(ParamLayout::Document)
             .caption_column(true)
-            .extra_buttons(vec![("none".into(), FooterButton::new("None", DialogRole::Alternative))])
+            .extra_buttons(vec![("none".into(), FooterButton::new(tl!("None"), DialogRole::Alternative))])
             .values(Bind::bound(fields))
     })
     .tab(tab)

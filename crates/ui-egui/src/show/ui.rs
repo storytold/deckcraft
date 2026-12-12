@@ -143,6 +143,12 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     if show.reading {
         bars::show(ui, show, p.doc, p.room, p.now);
     }
+    // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
+    // gestures keep the canvas's own page turn.
+    show.wheel_taken = false;
+    if !show.pen && !show.zoomed {
+        wheel_lines(&ctx, show, p.doc, p.now, out);
+    }
     let mut media_wake = None;
     with_env(
         ui,
@@ -218,6 +224,102 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         },
     );
     media_wake
+}
+
+/// Discrete wheel input must not share the trackpad's gesture gate. Keep every completed line in
+/// the order it arrived, including several notches in one frame, so movement at a boundary is not
+/// lost: a backward then forward notch at the first slide still moves forward. High-resolution
+/// and free-spin wheels send fractions of a line, accumulated in `show.wheel_carry`; a change of
+/// direction drops the leftover. The line events are taken out of the frame so the canvas's own
+/// wheel navigation does not turn the page a second time.
+fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
+    // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
+    // but every pass must take the lines out so the canvas does not also turn the page.
+    let act = !ctx.will_discard();
+    let mut steps = Vec::new();
+    let mut handled = false;
+    ctx.input_mut(|input| {
+        let slides = doc.slides.len();
+        input.events.retain(|event| {
+            let egui::Event::MouseWheel { unit, delta, modifiers, .. } = event else { return true };
+            if !matches!(unit, egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page)
+                || modifiers.ctrl
+                || modifiers.command
+                || modifiers.shift
+                || !delta.y.is_finite()
+                || delta.y == 0.0
+                || delta.y.abs() < delta.x.abs()
+            {
+                return true;
+            }
+            if act {
+                if show.wheel_carry * delta.y < 0.0 {
+                    show.wheel_carry = 0.0;
+                }
+                show.wheel_carry += delta.y;
+                // The small slack keeps sums such as 10 × 0.1 from falling just short of a line.
+                let whole = (show.wheel_carry.abs() + 1e-4).floor();
+                show.wheel_carry -= whole.copysign(show.wheel_carry);
+                let count = whole.min(slides as f32) as usize;
+                if count > 0 {
+                    steps.push(if delta.y < 0.0 { count as i32 } else { -(count as i32) });
+                }
+            }
+            handled = true;
+            false
+        });
+    });
+    show.wheel_taken = handled;
+    if !handled || !act {
+        return;
+    }
+    // Each line is applied in arrival order against the state the preceding line left.
+    for by in steps {
+        let count = by.unsigned_abs() as usize;
+        if show.ended {
+            if by > 0 {
+                out.keep = false;
+                break;
+            }
+            show.ended = false;
+            // Resume the last visible slide, even when the show ended from a hidden tail.
+            let Some(target) = show.state.last_index(doc) else { continue };
+            out.actions.push(show.state.goto(doc, target));
+            if count > 1
+                && let Some(target) = show.state.visible_step_clamped(doc, target, false, count - 1)
+            {
+                out.actions.push(show.state.goto(doc, target));
+            }
+            continue;
+        }
+        let forward = by > 0;
+        // A forward notch only finishes the slide's transition while it plays (#2084).
+        if forward && show.finish_transition(show.clock(now)) {
+            continue;
+        }
+        match show.state.visible_step_clamped(doc, show.state.slide, forward, count) {
+            Some(target) if target != show.state.slide => out.actions.push(show.state.goto(doc, target)),
+            Some(_) | None if forward => {
+                // A looping show wraps from its last visible slide to the first instead of ending.
+                if deckcraft_anim::looping(doc)
+                    && let Some(first) = show.state.first_index(doc)
+                {
+                    out.actions.push(show.state.goto(doc, first));
+                    if count > 1
+                        && let Some(target) = show.state.visible_step_clamped(doc, first, true, count - 1)
+                    {
+                        out.actions.push(show.state.goto(doc, target));
+                    }
+                } else {
+                    // A notch that cannot move forward shows the end screen instead of being
+                    // swallowed, as a trackpad flick past the last slide does.
+                    show.state.end();
+                    show.ended = true;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The slide's rect on screen when fitted to `rect`, as the unzoomed show draws it.
@@ -334,7 +436,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
         let button_rect = crate::media::gif_button_rect(rect);
         let mut child = ui.new_child(UiBuilder::new().id_salt(("show.gif", gif.id.0)).max_rect(button_rect));
         let mut button = IconButton::new(IconId::new(if gif.paused { "play" } else { "pause" }))
-            .label(Word::plain(if gif.paused { "Play animated GIF" } else { "Pause animated GIF" }))
+            .label(Word::plain(tl!(if gif.paused { "Play animated GIF" } else { "Pause animated GIF" })))
             .variant(IconButton::OVER_PICTURE);
         if button_rect.height() < button.measure_in(&child, Proposal::Ideal).y {
             button = button.size(ControlSize::Sm);

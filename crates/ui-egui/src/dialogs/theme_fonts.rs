@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::SlideApp;
 
 fn font_row(key: &'static str, label: &'static str, rows: Arc<Vec<HostFontRow>>) -> Param {
-    Param::custom(key, label, move |ui, fields, custom| {
+    Param::custom(key, crate::i18n::t(label), move |ui, fields, custom| {
         let mut family = fields.text(key).unwrap_or_default().to_owned();
         let groups = [HostFontGroup::new(None, rows.as_slice())];
         let output = FontPicker::new(label, Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
@@ -46,17 +46,17 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
     HostedParamDialog::new(ctx, "themeFonts", fields, move |fields| {
         ParamDialog::new(
             "themeFonts",
-            "Create New Theme Fonts",
+            tl!("Create New Theme Fonts"),
             vec![
                 font_row("major", "Heading font", Arc::clone(&rows)),
                 font_row("minor", "Body font", Arc::clone(&rows)),
-                Param::new("schemeName", "Name", ParamKind::text("Custom")),
+                Param::new("schemeName", tl!("Name"), ParamKind::text("Custom")),
             ],
         )
         .layout(ParamLayout::Document)
         .caption_column(true)
-        .ok_label("Save".into())
-        .footer_note("Heading and body fonts for this presentation.")
+        .ok_label(tl!("Save").into())
+        .footer_note(tl!("Heading and body fonts for this presentation."))
         .below(|ui, fields| {
             Text::new(format!("Heading sample  {}", fields.text("major").unwrap_or_default())).role(TypeRole::Heading).show(ui);
             Text::new(format!("Body sample  {}", fields.text("minor").unwrap_or_default())).role(TypeRole::Body).show(ui);
