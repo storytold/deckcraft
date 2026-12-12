@@ -6,6 +6,7 @@ use craft_audio::flac::{Encoder, EncoderConfig, STREAMINFO_OFFSET};
 use craft_opc::Package;
 use craft_xml::Local;
 use deckcraft_geom::Xfrm;
+use deckcraft_model::anim::Transition;
 use deckcraft_model::{MediaClip, MediaId, Presentation, Shape, ShapeId, ShapeKind, defaults};
 
 fn add_audio(p: &mut Presentation, media: MediaId) {
@@ -16,6 +17,10 @@ fn add_audio(p: &mut Presentation, media: MediaId) {
         kind: ShapeKind::Media(MediaClip { media, volume: 1.0, ..Default::default() }),
         ..Default::default()
     });
+}
+
+fn set_transition_sound(p: &mut Presentation, media: MediaId) {
+    Arc::make_mut(&mut p.slides[0]).transition = Some(Transition { kind: "fade".into(), sound: Some(media), sound_loop: true, ..Default::default() });
 }
 
 fn stereo_flac(left: &[i32], right: &[i32]) -> Vec<u8> {
@@ -49,6 +54,32 @@ fn embedded_audio_targets(pkg: &Package) -> Vec<String> {
         .collect()
 }
 
+fn transition_audio_target(pkg: &Package) -> String {
+    let path = "ppt/slides/slide1.xml";
+    let slide = craft_drawingml::xmlx::parse(pkg.get(path).expect("slide XML")).expect("parse slide");
+    let transition = slide.find(Local("transition")).expect("slide transition");
+    let start = transition.path(&[Local("sndAc"), Local("stSnd")]).expect("start transition sound");
+    assert_eq!(start.attr_local("loop"), Some("1"));
+    let id = start.child(Local("snd")).expect("transition sound").attr_local("r:embed").expect("sound relationship ID");
+    let relationships = pkg.rels(path);
+    let rel = relationships.list.iter().find(|r| r.id == id).expect("transition sound relationship");
+    assert_eq!(rel.kind(), "audio");
+    assert!(!rel.external);
+    rel.target.clone()
+}
+
+fn assert_stereo_pcm(pcm: &[u8], left: &[i32], right: &[i32]) {
+    assert_eq!(&pcm[..4], b"RIFF");
+    assert_eq!(&pcm[8..16], b"WAVEfmt ");
+    assert_eq!(u16::from_le_bytes([pcm[20], pcm[21]]), 1, "integer PCM");
+    assert_eq!(u16::from_le_bytes([pcm[22], pcm[23]]), 2, "stereo");
+    assert_eq!(&pcm[24..28], &48_000u32.to_le_bytes());
+    assert_eq!(&pcm[34..40], &[32, 0, b'd', b'a', b't', b'a']);
+    let samples: Vec<u8> = left.iter().zip(right).flat_map(|(&l, &r)| [l.to_le_bytes(), r.to_le_bytes()].into_iter().flatten()).collect();
+    assert_eq!(&pcm[40..44], &(samples.len() as u32).to_le_bytes());
+    assert_eq!(&pcm[44..], samples, "sample values and the stereo order survive");
+}
+
 #[test]
 fn embedded_flac_exports_as_lossless_wav_without_changing_the_source() {
     let left = [0x4000_0001i32, -3, 0, 0x10000, 0x3FFF_FFFD, 5, 9, 11];
@@ -64,6 +95,7 @@ fn embedded_flac_exports_as_lossless_wav_without_changing_the_source() {
     for id in [flac_id, flac_id, wav_id, m4a_id] {
         add_audio(&mut p, id);
     }
+    set_transition_sound(&mut p, flac_id);
 
     for (ext, part_type) in [("pptx", "presentation"), ("ppsx", "slideshow"), ("potx", "template")] {
         let bytes = if ext == "pptx" { deckcraft_pptx::export(&p) } else { deckcraft_pptx::export_as(&p, ext) }.expect("export");
@@ -77,27 +109,46 @@ fn embedded_flac_exports_as_lossless_wav_without_changing_the_source() {
         let targets = embedded_audio_targets(&pkg);
         let [first, repeated, wav_target, m4a_target] = targets.as_slice() else { panic!("all four clips have audio relationships") };
         assert_eq!(first, repeated, "reusing an asset reuses its exported part");
+        assert_eq!(first, &transition_audio_target(&pkg), "the transition shares the same converted asset");
         assert_ne!(first, wav_target);
         assert!(first.ends_with(".wav"));
         assert_eq!(types.of(first), Some("audio/wav"));
         assert_eq!(pkg.get(wav_target), Some(wav.as_slice()));
         assert_eq!(pkg.get(m4a_target), Some(m4a.as_slice()));
 
-        let pcm = pkg.get(first).expect("converted audio");
-        assert_eq!(&pcm[..4], b"RIFF");
-        assert_eq!(&pcm[8..16], b"WAVEfmt ");
-        assert_eq!(u16::from_le_bytes([pcm[20], pcm[21]]), 1, "integer PCM");
-        assert_eq!(u16::from_le_bytes([pcm[22], pcm[23]]), 2, "stereo");
-        assert_eq!(&pcm[24..28], &48_000u32.to_le_bytes());
-        assert_eq!(&pcm[34..40], &[32, 0, b'd', b'a', b't', b'a']);
-        let samples: Vec<u8> = left.iter().zip(&right).flat_map(|(&l, &r)| [l.to_le_bytes(), r.to_le_bytes()].into_iter().flatten()).collect();
-        assert_eq!(&pcm[40..44], &(samples.len() as u32).to_le_bytes());
-        assert_eq!(&pcm[44..], samples, "sample values and the stereo order survive");
+        assert_stereo_pcm(pkg.get(first).expect("converted audio"), &left, &right);
     }
     let source = p.media(flac_id).expect("original FLAC media");
     assert_eq!(source.name, "source.flac");
     assert_eq!(source.content_type, "audio/flac");
     assert_eq!(source.data.as_slice(), flac);
+}
+
+#[test]
+fn transition_only_flac_exports_as_lossless_wav() {
+    let left = [0x1000_0001i32, 9, -3, 0, 2, -6, 1, 11];
+    let right = [-0x1000_0001i32, 5, 0, 12, -8, 8, -1, 3];
+    let flac = stereo_flac(&left, &right);
+    let mut p = defaults::new_presentation(None);
+    let id = p.add_media("transition.flac", "audio/flac", flac.clone()).expect("transition FLAC");
+    p.add_media("unused.flac", "audio/flac", b"fLaC".to_vec()).expect("unreferenced media");
+    set_transition_sound(&mut p, id);
+
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let pkg = Package::open(&bytes, &craft_pptx::LIMITS).expect("package");
+    let target = transition_audio_target(&pkg);
+    assert!(target.ends_with(".wav"));
+    assert_eq!(pkg.content_types().of(&target), Some("audio/wav"));
+    assert!(!pkg.names().any(|part| part.ends_with(".flac")), "FLAC must not be packaged");
+    let pcm = pkg.get(&target).expect("converted transition audio");
+    assert_stereo_pcm(pcm, &left, &right);
+    assert_eq!(p.media(id).expect("source FLAC").data.as_slice(), flac);
+
+    let reopened = deckcraft_pptx::import(&bytes).expect("reopen");
+    let transition = reopened.slides[0].transition.as_ref().expect("reopened transition");
+    let audio = reopened.media(transition.sound.expect("reopened sound")).expect("reopened audio part");
+    assert!(transition.sound_loop);
+    assert_eq!(audio.data.as_slice(), pcm);
 }
 
 #[test]
@@ -108,4 +159,17 @@ fn unreadable_embedded_flac_aborts_pptx_export() {
 
     let error = deckcraft_pptx::export(&p).expect_err("referenced malformed FLAC");
     assert!(matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken.flac") && reason.contains("truncated")), "{error}");
+}
+
+#[test]
+fn unreadable_transition_only_flac_aborts_pptx_export() {
+    let mut p = defaults::new_presentation(None);
+    let id = p.add_media("broken-transition.flac", "audio/flac", b"fLaC".to_vec()).expect("transition FLAC");
+    set_transition_sound(&mut p, id);
+
+    let error = deckcraft_pptx::export(&p).expect_err("referenced malformed transition sound");
+    assert!(
+        matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken-transition.flac") && reason.contains("truncated")),
+        "{error}"
+    );
 }

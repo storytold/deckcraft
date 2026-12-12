@@ -15,7 +15,7 @@ pub(crate) fn convert_embedded_flac(presentation: &mut craft_pptx::Presentation)
         return Ok(());
     }
 
-    let mut audio_ids = HashSet::new();
+    let mut audio_ids: HashSet<_> = presentation.slides.iter().filter_map(|slide| slide.transition.as_ref()?.sound).collect();
     let mut collect_audio = |shapes: &[craft_pptx::Shape]| {
         craft_pptx::walk(shapes, &mut |shape, _| {
             if let craft_pptx::ShapeKind::Media(clip) = &shape.kind
