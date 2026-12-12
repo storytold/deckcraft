@@ -821,6 +821,54 @@ fn a_hidden_show_keeps_the_press_deadline_before_the_first_timed_frame() {
 }
 
 #[test]
+fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
+    use deckcraft_model::{
+        AnimClass, Animation, MediaClip, Shape, ShapeKind,
+        anim::{AnimStart, Transition},
+    };
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    let sound = ShapeId(doc.alloc_id().unwrap());
+    let slide = Arc::make_mut(&mut doc.slides[1]);
+    slide.transition = Some(Transition { kind: "fade".into(), duration_ms: 5, ..Default::default() });
+    slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+    slide.animations.push(Animation {
+        shape: sound,
+        class: AnimClass::Media,
+        effect: "pause".into(),
+        start: AnimStart::WithPrevious,
+        ..Default::default()
+    });
+
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+    let initial_deadline = show.step_start;
+    assert!(show.advance_hidden(&doc, 0.006));
+    assert!(show.trans.is_some());
+    assert!(show.media_cues.is_empty(), "a hidden tick past the authored duration is still under the Fade");
+    assert_eq!(initial_deadline, 0.01);
+    assert_eq!(show.step_start, initial_deadline);
+
+    let wall = web_time::Instant::now();
+    let first_timed = 0.008;
+    for now in [0.007, first_timed] {
+        show.observe_visible_frame(now, wall);
+        show.cue_media(&doc, show.state.step, now - show.step_start);
+        assert_eq!(show.trans.as_mut().unwrap().progress(now), 0.0);
+        assert!(show.media_cues.is_empty());
+    }
+    assert_eq!(show.trans.as_ref().unwrap().clock, Some(first_timed));
+
+    let fade_end = first_timed + 0.01;
+    show.observe_visible_frame(fade_end, wall);
+    show.cue_media(&doc, show.state.step, fade_end - show.step_start);
+    assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "pause".to_string())]);
+    show.cue_media(&doc, show.state.step, fade_end + 0.001 - show.step_start);
+    assert!(show.media_cues.is_empty(), "later frames must not toggle Pause again");
+}
+
+#[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
     let mut s = deckcraft_engine::Session::with_new();

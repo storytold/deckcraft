@@ -345,11 +345,11 @@ impl Show {
             && let Some(trans) = self.trans.as_ref().filter(|trans| trans.clock.is_none())
         {
             // Hidden playback that never got a timed transition frame still uses the press.
-            self.step_start = trans.start + trans.dur;
+            self.step_start = trans.start + trans.dur.max(0.01);
         }
         self.tick_triggers(doc, now);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
+        if self.trans.as_ref().is_some_and(|trans| now >= trans.start + trans.dur.max(0.01)) {
             self.trans = None;
         }
         let mut actions = Vec::new();
@@ -561,7 +561,7 @@ impl Show {
         if let Some(k) = started {
             // The slide's transition plays first; its animations start when it has finished, as
             // in PowerPoint (#2089). Hidden playback uses the key press until there is a drawn clock.
-            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
+            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur.max(0.01)));
             self.media_clock = Some((k, f64::NEG_INFINITY));
         }
     }
