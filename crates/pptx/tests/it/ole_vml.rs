@@ -109,7 +109,7 @@ fn an_ole_object_without_a_picture_shows_its_vml_preview() {
 
 #[test]
 fn a_vml_preview_inside_a_conditional_comment_is_found_by_its_o_spid() {
-    let p = deckcraft_pptx::import(&deck_with_vml(FRAME, &conditional_vml())).expect("import");
+    let p = deckcraft_pptx::import(&deck_with_vml(FRAME, conditional_vml())).expect("import");
     let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
     let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
     assert_eq!(p.media.iter().find(|x| x.id == *m).map(|x| x.name.as_str()), Some("preview.png"));
@@ -160,7 +160,7 @@ fn conditional_vml_previews_keep_their_ole_associations_across_xml_encodings() {
 fn a_vml_preview_uses_the_packages_declared_content_type() {
     let p = deckcraft_pptx::import(&deck_with_vml_preview(
         FRAME,
-        &conditional_vml(),
+        conditional_vml(),
         "preview.dat",
         image_bytes(200, image::ImageFormat::Bmp),
         r#"<Override PartName="/ppt/media/preview.dat" ContentType="image/bmp"/>"#,
@@ -177,7 +177,7 @@ fn a_vml_preview_uses_the_packages_declared_content_type() {
 fn a_declared_type_wins_over_its_extension() {
     let p = deckcraft_pptx::import(&deck_with_vml_preview(
         FRAME,
-        &conditional_vml(),
+        conditional_vml(),
         "preview.bmp",
         image_bytes(202, image::ImageFormat::Bmp),
         r#"<Default Extension="bmp" ContentType="image/x-ms-bmp"/>"#,
@@ -194,7 +194,7 @@ fn a_declared_type_wins_over_its_extension() {
 fn a_declared_octet_stream_wins_over_its_extension() {
     let p = deckcraft_pptx::import(&deck_with_vml_preview(
         FRAME,
-        &conditional_vml(),
+        conditional_vml(),
         "preview2.png",
         png(203),
         r#"<Default Extension="png" ContentType="application/octet-stream"/>"#,
@@ -211,7 +211,7 @@ fn a_declared_octet_stream_wins_over_its_extension() {
 fn an_empty_declaration_falls_back_to_the_extension() {
     let p = deckcraft_pptx::import(&deck_with_vml_preview(
         FRAME,
-        &conditional_vml(),
+        conditional_vml(),
         "preview2.png",
         png(204),
         r#"<Override PartName="/ppt/media/preview2.png" ContentType=""/>"#,
@@ -226,7 +226,7 @@ fn an_empty_declaration_falls_back_to_the_extension() {
 
 #[test]
 fn a_vml_preview_without_a_declaration_falls_back_to_its_extension() {
-    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.jpe", image_bytes(201, image::ImageFormat::Jpeg), ""))
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, conditional_vml(), "preview.jpe", image_bytes(201, image::ImageFormat::Jpeg), ""))
         .expect("import");
     let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
     let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
@@ -247,7 +247,7 @@ fn a_vml_preview_without_a_declaration_falls_back_for_the_added_image_extensions
     .enumerate()
     {
         let preview = format!("preview.{ext}");
-        let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), &preview, image_bytes(210 + i as u8, format), ""))
+        let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, conditional_vml(), &preview, image_bytes(210 + i as u8, format), ""))
             .expect("import");
         let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
         let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{ext}: {:?}", s.kind) };
@@ -259,7 +259,7 @@ fn a_vml_preview_without_a_declaration_falls_back_for_the_added_image_extensions
 
 #[test]
 fn a_vml_preview_without_a_known_type_keeps_octet_stream() {
-    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, &conditional_vml(), "preview.unknown", png(220), "")).expect("import");
+    let p = deckcraft_pptx::import(&deck_with_vml_preview(FRAME, conditional_vml(), "preview.unknown", png(220), "")).expect("import");
     let s = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("frame");
     let ShapeKind::Opaque { preview: Some(m), .. } = &s.kind else { panic!("{:?}", s.kind) };
     let media = p.media.iter().find(|x| x.id == *m).expect("media");
