@@ -873,3 +873,14 @@ the typed copy returned, and two same-caret inserts converge on both replicas. G
 travel as **document content**: the case asserts an untouched grouped/restacked slide is
 byte-identical after join and convergence. Editing them remains in "Deliberately not here" until the
 contract surface names the step.
+
+## The committed deck opens in a reader (2026-12-12)
+
+`tests/open_in_reader.rs` closes TASK §8's last item. Two clients author the same three-slide deck
+through the session seam — Alice inserts a slide and moves one, Bob types into two bodies, the room
+takes both sets and the replicas converge — and the room's document is exported with
+`deckcraft_pptx::export` into a temporary `.pptx`. The file is then read twice: `deckcraft_pptx::import`
+returns the same four slides and both clients' text, and, with `CRAFT_SOFFICE=1`, headless LibreOffice
+converts it to a PDF (exit 0, non-empty, `%PDF`). The conversion is opt-in because only the build host
+carries LibreOffice; `cargo xtask ci` without the variable still runs the import half. Measured on
+`agents`: 24 326 pptx bytes → 14 291 PDF bytes in 2 425 ms (LibreOffice 24.2.7.2).
