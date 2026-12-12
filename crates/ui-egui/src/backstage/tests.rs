@@ -305,6 +305,52 @@ fn save_of_an_opened_pptm_asks_for_a_new_file_and_leaves_it_alone() {
 }
 
 #[test]
+fn save_of_native_bytes_under_an_unsupported_name_suggests_a_native_copy() {
+    use deckcraft_engine::cmd::file::{OpenedFileFormat, loaded_file, save_bytes};
+
+    let original = save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+    let backup = Path::new("Cedar.bak");
+    let copy = Path::new("Cedar.deckcraft");
+    let pptx = Path::new("Explicit.pptx");
+    let saved = |path: &Path| Picked::Saved { path: path.to_path_buf(), file_type: None };
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, saved(backup), saved(copy), saved(pptx)]).with_file(backup, original.clone()));
+    let mut h = harness(Session::new(), files.clone());
+    h.state_mut().open_path("Cedar.bak").unwrap();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let slides = h.state().session.active().unwrap().doc.slides.len();
+
+    // Cancel and then try the original unsupported name. Neither answer saves the edited document.
+    for _ in 0..2 {
+        h.state_mut().save();
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.path.as_deref(), backup.to_str());
+        assert!(doc.is_dirty());
+        assert!(files.written().is_empty());
+        assert_eq!(files.file(backup).as_ref(), Some(&original));
+    }
+
+    h.state_mut().save();
+    let requests = files.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|r| r.kind == PickKind::Save && r.save_as && r.file_name.as_deref() == copy.to_str()));
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), copy.to_str());
+    assert!(!doc.is_dirty());
+    let reopened = loaded_file("Cedar.deckcraft", &files.file(copy).unwrap()).unwrap();
+    assert_eq!(reopened.format, Some(OpenedFileFormat::DeckCraft));
+    assert_eq!(reopened.doc.slides.len(), slides);
+
+    // An explicit Save As from the original backup still honors the chosen presentation format.
+    h.state_mut().open_path("Cedar.bak").unwrap();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.state_mut().save_as_dialog("pptx");
+    let opened_pptx = loaded_file("Explicit.pptx", &files.file(pptx).unwrap()).unwrap();
+    assert_eq!(opened_pptx.format, Some(OpenedFileFormat::OpenXml));
+    assert_eq!(opened_pptx.doc.slides.len(), slides);
+    assert_eq!(files.file(backup), Some(original));
+}
+
+#[test]
 fn save_as_to_an_unwritable_extension_is_refused() {
     let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: PathBuf::from("other.pptm"), file_type: None }]));
     let mut h = harness(Session::with_new(), files.clone());
