@@ -146,6 +146,14 @@ pub fn split_path(path: &str) -> (String, String) {
 
 fn recent_files(app: &mut SlideApp, query: &str) -> Vec<RecentFile> {
     let query = query.trim().to_lowercase();
+    if let Some(recents) = &app.browser_recents {
+        return recents
+            .entries()
+            .into_iter()
+            .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
+            .map(|entry| RecentFile::new(&entry.id, &entry.name).note(tl!("Browser copy")))
+            .collect();
+    }
     // Filtering precedes RecentList's limit: alpha, beta, alpha2 with query alpha and limit two keeps both matches.
     let paths: Vec<String> =
         app.ui.recent.iter().filter(|path| query.is_empty() || split_path(path).0.to_lowercase().contains(&query)).cloned().collect();
@@ -171,6 +179,15 @@ fn recent_empty(query: &str) -> String {
 fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) -> bool {
     let mut opened = false;
     for action in actions {
+        if let Some(recents) = &app.browser_recents {
+            match action {
+                StartAction::OpenRecent(id) => opened |= app.open_browser_recent(&id.to_string_lossy()),
+                StartAction::RemoveRecent(id) => recents.remove(&id.to_string_lossy()),
+                StartAction::ClearRecent => recents.clear(),
+                _ => {}
+            }
+            continue;
+        }
         match action {
             StartAction::OpenRecent(path) => {
                 opened |= app.request_path_open(&path.to_string_lossy());
@@ -228,7 +245,8 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
     if recent_actions(app, shown.actions) {
         out.close = true;
     }
-    if app.ui.recent.len() > 8 && clicked(&Link::new(tl!("More presentations")).show(ui)) {
+    let recent_count = app.browser_recents.as_ref().map_or_else(|| app.ui.recent.len(), |r| r.entries().len());
+    if recent_count > 8 && clicked(&Link::new(tl!("More presentations")).show(ui)) {
         out.page = Some(Page::Open);
     }
     let _ = Link::new(tl!("Join the ArtCraft community on Discord")).url(deckcraft_engine::links::DISCORD).show(ui);
@@ -314,6 +332,12 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                         .sizing(Sizing::FillWidth)
                         .show(ui);
                 });
+                if let Some(recents) = &app.browser_recents
+                    && !recents.entries().is_empty()
+                    && clicked(&Button::new(tl!("Clear Browser Recent")).show(ui))
+                {
+                    recents.clear();
+                }
             });
             let files = recent_files(app, &bs.query);
             let shown = RecentList::new(&files)

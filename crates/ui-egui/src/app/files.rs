@@ -8,7 +8,7 @@ use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_sav
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
-use crate::PendingFile;
+use crate::{BrowserRecentOpen, MAX_BROWSER_RECENT_BYTES, PendingFile};
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -808,6 +808,29 @@ pub(crate) fn web_image_files(
 
 impl SlideApp {
     /// Takes only answered tickets; a second pass cannot replay an answer consumed by the first.
+    /// A chooser presentation and a reopened browser copy use the same checked byte open.
+    fn open_browser_presentation(&mut self, name: &str, bytes: &[u8]) -> Option<u64> {
+        let previous = self.session.active().map(|doc| doc.uid);
+        let target = self.capture_file_target();
+        self.apply_external_file(FileOperation::Apply(FilePurpose::Open), target, name, bytes);
+        self.session.active().map(|doc| doc.uid).filter(|uid| Some(*uid) != previous)
+    }
+
+    pub(super) fn poll_browser_recent(&mut self) {
+        let Some(open) = self.browser_recents.as_ref().and_then(|recents| recents.take_open()) else { return };
+        match open {
+            BrowserRecentOpen::Found { id, name, bytes } => {
+                if let Some(uid) = self.open_browser_presentation(&name, &bytes) {
+                    self.bind_browser_recent(uid, id);
+                    self.close_backstage();
+                } else if let Some(recents) = &self.browser_recents {
+                    recents.remove(&id);
+                }
+            }
+            BrowserRecentOpen::Unavailable => self.notify(crate::tl!("The browser copy could not be opened.")),
+        }
+    }
+
     pub(crate) fn take_file_answers(&mut self) {
         let tickets: Vec<PickId> = self.pending_files.iter().map(|p| p.ticket).collect();
         for ticket in tickets {
@@ -843,7 +866,16 @@ impl SlideApp {
             }
             Picked::Contents(files) => {
                 for (name, bytes) in files {
-                    self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes);
+                    if self.browser_recents.is_some()
+                        && matches!(pending.operation, FileOperation::Apply(FilePurpose::Open))
+                        && open_command(&name) == Some("file.openBytes")
+                    {
+                        if let Some(uid) = self.open_browser_presentation(&name, &bytes) {
+                            self.remember_browser_recent(uid, &name, &bytes);
+                        }
+                    } else {
+                        self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes);
+                    }
                 }
             }
             Picked::Failed(e) | Picked::Unavailable(e) => self.set_status(e),
@@ -956,13 +988,20 @@ impl SlideApp {
         let mut tickets = Vec::new();
         if browser {
             for (name, bytes) in files {
+                // Keep the exact serialized bytes until a presentation download succeeds.
+                let recent_bytes =
+                    if self.browser_recents.is_some() && source.document_snapshot().is_some() && bytes.len() <= MAX_BROWSER_RECENT_BYTES {
+                        bytes.clone()
+                    } else {
+                        Vec::new()
+                    };
                 let ticket = self.host.files().save(request(&name), bytes);
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
                     operation: FileOperation::Save(SaveTransfer {
                         source: source.clone(),
-                        files: vec![(name, Vec::new())],
+                        files: vec![(name, recent_bytes)],
                         write_on_answer: false,
                         save_as,
                         batch: batch.clone(),
@@ -1018,6 +1057,12 @@ impl SlideApp {
                 }
             }
             Picked::Downloaded(name) => {
+                if transfer.source.document_snapshot().is_some()
+                    && let Some((_, bytes)) = transfer.files.first()
+                    && !bytes.is_empty()
+                {
+                    self.remember_browser_recent(uid, &name, bytes);
+                }
                 self.set_status(format!("Downloaded {name}"));
                 SaveOutcome::Downloaded
             }

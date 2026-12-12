@@ -44,6 +44,7 @@ pub fn start() {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
         let app_bridge = bridge.clone();
+        let standalone = web_sys::window().is_some_and(|window| window.parent().ok().flatten().as_ref() == Some(&window));
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -90,6 +91,9 @@ pub fn start() {
                         bridge.listen(cc.egui_ctx.clone());
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
+                    if standalone && app_bridge.is_none() {
+                        app.set_browser_recents(Box::new(crate::recent::Recents::new(cc.egui_ctx.clone())));
+                    }
                     app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
