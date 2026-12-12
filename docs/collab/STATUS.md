@@ -285,3 +285,27 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   an existing file is the two-line module registration in `lib.rs`; `.github/workflows` untouched.
   **Next:** the lock-free `crdt.*` passthrough, waiting for the shared contract (`craft-libs#3235`);
   the presence projection is what the shared `PresenceBar` will replace.
+
+## 2026-12-12 — #2791 review closed: 15 Major threads fixed, gate 8/8
+
+- **Head.** `3cc6c2bb` on `feat/collab-adapter-projection` (fork), also pushed to
+  `collab/adapter-increment1`, so #2791 now carries it (base `dc3fa522`); `.github` unchanged.
+- **Quick wins (8).** history: redo invalidation by overlapping slide/shape/body scopes, and an
+  over-limit image is a barrier. host: a `Submit` is bound to the authenticated peer. session:
+  client history sets rejected at both entry points; an offset base below `base_version` is
+  `Stale`; a same-set replacement resolves its later offsets in the new body. snapshot: `applied`
+  ids persisted. texts: a paste is spliced in one move.
+- **Heavy lift (7), one decision each.** The journal carries the authored base and the authored
+  ops, so replay keeps same-caret order around a tombstone; multi-slide undo applies removals then
+  inserts in index order; a deleted slide's section/custom-show memberships are captured and
+  restored (a removed container refuses the undo); restores route connectors from the restored
+  slide, not local selection; a shape delete whose animations/triggers reference it is a barrier;
+  a remote presence tick never advances the room clock; snapshots carry media bytes and install
+  them before replay.
+- **Gate — 8/8.** `gate/collab-adapter-projection` (`ae456b84` = `3cc6c2bb` plus the old-base
+  hevc/pptx lint fix `31a349bf`), local `cargo xtask ci` with `CARGO_PROFILE_*_DEBUG=0`: fmt,
+  pdf-deps, clippy, test (**2520 passed, 0 failed, 6 ignored**), doctest, assets, layers, wasm.
+  The test step first failed on `/tmp` disk space, not code; the debug=0 rerun, as in earlier
+  gates, is the verdict. Log: `.craft/artifacts/20261212/deckcraft-gate-3cc6c2bb.log`.
+- **PR.** #2791 head updated; the 15 threads are answered and resolved with the commit and test
+  names. Next: relay/`wss` (shared envelope, `app:"deckcraft"`) and shared `craft-libs#3235`.
