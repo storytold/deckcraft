@@ -77,6 +77,16 @@ pub struct Snapshot {
     /// compare-and-set instead of starting blind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// Ids of every accepted set, including those whose sets were folded into `base` by a
+    /// compaction. Without them a resend of a pre-compaction set would apply a second time after
+    /// a restart (`TextSet` bypasses both the structural and the offset staleness checks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<String>,
+    /// Embedded media payloads, keyed by `MediaId`, carried beside the model because
+    /// `MediaItem.data` is `#[serde(skip)]`; without them a restored image would export as a
+    /// placeholder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<(u32, Vec<u8>)>,
 }
 
 impl Snapshot {

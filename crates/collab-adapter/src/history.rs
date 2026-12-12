@@ -19,7 +19,7 @@
 //! that replays the journal reaches the same stacks. A replica that joins without the earlier
 //! edits still applies the restores and keeps no stack, which is enough for convergence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, Slide, TextBody, find_shape};
 
@@ -36,13 +36,53 @@ pub(crate) enum ObjectKey {
     Body { shape: ShapeKey, cell: Option<CellKey> },
 }
 
+/// Whether two touched objects overlap. A slide contains every shape and body on it, a shape
+/// contains its body, and a whole-body image (`cell: None`) covers every cell of that shape; two
+/// different cells of one table stay independent.
+fn overlaps(a: ObjectKey, b: ObjectKey) -> bool {
+    use ObjectKey::{Body, Shape, Slide};
+    match (a, b) {
+        (Slide(x), Slide(y)) => x == y,
+        (Slide(x), Shape { slide, .. }) | (Shape { slide, .. }, Slide(x)) => x == slide,
+        (Slide(x), Body { shape, .. }) | (Body { shape, .. }, Slide(x)) => x == shape.slide,
+        (Shape { slide: s1, shape: h1 }, Shape { slide: s2, shape: h2 }) => s1 == s2 && h1 == h2,
+        (Shape { slide, shape: h }, Body { shape, .. }) | (Body { shape, .. }, Shape { slide, shape: h }) => slide == shape.slide && h == shape.shape,
+        (Body { shape: s1, cell: c1 }, Body { shape: s2, cell: c2 }) => s1 == s2 && (c1 == c2 || c1.is_none() || c2.is_none()),
+    }
+}
+
+/// A redo entry is discarded when any object it would restore overlaps any object the accepted
+/// step changed. The hash-set `contains` check is not enough: a body key must not survive its
+/// enclosing shape's deletion.
+fn overlaps_any(left: &[ObjectKey], right: &[ObjectKey]) -> bool {
+    left.iter().any(|a| right.iter().any(|b| overlaps(*a, *b)))
+}
+
 /// The exact value of one object at one side of a step. `None` is a real state: a slide or shape
 /// that did not exist, or a shape whose text body had not been materialised yet.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Image {
-    Slide { id: u32, index: usize, value: Option<Box<Slide>> },
-    Shape { slide: SlideKey, shape: u32, index: usize, value: Option<Box<Shape>> },
-    Body { shape: ShapeKey, cell: Option<CellKey>, body: Option<TextBody> },
+    Slide {
+        id: u32,
+        index: usize,
+        value: Option<Box<Slide>>,
+        /// The sections and custom shows the slide belonged to, with the position it held there.
+        /// The engine drops these references on `slide.delete`, so a restore that only put the
+        /// slide value back would leave it outside its section.
+        sections: Vec<(String, usize)>,
+        custom_shows: Vec<(String, usize)>,
+    },
+    Shape {
+        slide: SlideKey,
+        shape: u32,
+        index: usize,
+        value: Option<Box<Shape>>,
+    },
+    Body {
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        body: Option<TextBody>,
+    },
 }
 
 impl Image {
@@ -50,7 +90,25 @@ impl Image {
     /// slide **and** the caller needed it to be there; absence is an image of its own.
     pub(crate) fn slide(document: &Presentation, id: u32) -> Option<Image> {
         let index = document.slides.iter().position(|slide| slide.id.0 == id);
-        Some(Image::Slide { id, index: index.unwrap_or(0), value: index.map(|index| Box::new((*document.slides[index]).clone())) })
+        let mut sections = Vec::new();
+        for section in &document.sections {
+            if let Some(position) = section.slides.iter().position(|held| held.0 == id) {
+                sections.push((section.name.clone(), position));
+            }
+        }
+        let mut custom_shows = Vec::new();
+        for show in &document.custom_shows {
+            if let Some(position) = show.slides.iter().position(|held| held.0 == id) {
+                custom_shows.push((show.name.clone(), position));
+            }
+        }
+        Some(Image::Slide {
+            id,
+            index: index.unwrap_or(0),
+            value: index.map(|index| Box::new((*document.slides[index]).clone())),
+            sections,
+            custom_shows,
+        })
     }
 
     /// The image of one **top-level** shape. A shape nested in a group cannot be put back by a
@@ -91,12 +149,33 @@ impl Image {
     /// undo of any edit — text, formatting or a structural delete — is exact.
     pub(crate) fn to_op(&self) -> Op {
         match self {
-            Image::Slide { id, index, value } => Op::SlideRestore { id: *id, index: *index, value: value.clone() },
+            Image::Slide { id, index, value, sections, custom_shows } => {
+                Op::SlideRestore { id: *id, index: *index, value: value.clone(), sections: sections.clone(), custom_shows: custom_shows.clone() }
+            }
             Image::Shape { slide, shape, index, value } => Op::ShapeRestore { slide: *slide, shape: *shape, index: *index, value: value.clone() },
             Image::Body { shape, cell, body } => Op::BodyRestore { shape: *shape, cell: *cell, body: body.clone().map(Box::new) },
         }
     }
+
+    /// Whether this image is small enough for [`check_restore`] to accept. A step whose image
+    /// would be refused on redo is recorded as a barrier instead of being called reversible, so
+    /// the room never accepts an edit it then cannot put back.
+    pub(crate) fn within_restore_limit(&self) -> bool {
+        match self {
+            Image::Slide { value, .. } => value.as_ref().is_none_or(|slide| slide.shapes.len() <= MAX_SHAPES),
+            Image::Shape { value, .. } => {
+                value.as_ref().is_none_or(|shape| !matches!(&shape.kind, ShapeKind::Group { children, .. } if children.len() > MAX_SHAPES))
+            }
+            Image::Body { body, .. } => body.as_ref().is_none_or(|body| {
+                body.paragraphs.len() <= MAX_PARAGRAPHS && body.paragraphs.iter().map(|paragraph| paragraph.runs.len()).sum::<usize>() <= MAX_RUNS
+            }),
+        }
+    }
 }
+
+const MAX_SHAPES: usize = 4096;
+const MAX_PARAGRAPHS: usize = 4096;
+const MAX_RUNS: usize = 16_384;
 
 /// One accepted [`crate::ChangeSet`] as the actor's history sees it.
 #[derive(Clone, Debug)]
@@ -138,12 +217,11 @@ impl Histories {
     /// edit discards every other actor's redo entries that touch one of its objects, because
     /// replaying them would overwrite the edit that just landed.
     pub(crate) fn record(&mut self, step: Step) {
-        let keys: HashSet<ObjectKey> = step.keys.iter().copied().collect();
         for (actor, history) in &mut self.actors {
             if *actor == step.actor {
                 history.redo.clear();
             } else {
-                history.redo.retain(|redo| !redo.keys.iter().any(|key| keys.contains(key)));
+                history.redo.retain(|redo| !overlaps_any(&redo.keys, &step.keys));
             }
         }
         self.actors.entry(step.actor.clone()).or_default().undo.push(step);
@@ -174,10 +252,9 @@ impl Histories {
     }
 
     fn invalidate_others(&mut self, actor: &str, step: &Step) {
-        let keys: HashSet<ObjectKey> = step.keys.iter().copied().collect();
         for (other, history) in &mut self.actors {
             if other != actor {
-                history.redo.retain(|redo| !redo.keys.iter().any(|key| keys.contains(key)));
+                history.redo.retain(|redo| !overlaps_any(&redo.keys, &step.keys));
             }
         }
     }
@@ -195,9 +272,6 @@ pub(crate) fn crossing_edit() -> Reject {
 /// A quick check that a restore operation cannot smuggle an unbounded document in: the model
 /// types are deserialised by serde before this runs, so the bound is on the value we would write.
 pub(crate) fn check_restore(op: &Op) -> Result<(), Reject> {
-    const MAX_SHAPES: usize = 4096;
-    const MAX_PARAGRAPHS: usize = 4096;
-    const MAX_RUNS: usize = 16_384;
     let too_big = match op {
         Op::SlideRestore { value, .. } => value.as_ref().is_some_and(|slide| slide.shapes.len() > MAX_SHAPES),
         Op::ShapeRestore { value, .. } => {

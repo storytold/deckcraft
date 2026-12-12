@@ -47,11 +47,17 @@ pub struct ChangeSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryMove>,
     pub ops: Vec<Op>,
+    /// The author's base, kept only on a journaled set. `version` is rewritten to the head the set
+    /// was accepted at so a structural step passes staleness on replay; the offset resolver still
+    /// needs the base its author actually wrote against, or a tombstone created between the two
+    /// makes a same-caret insert replay at a different place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored: Option<u64>,
 }
 
 impl ChangeSet {
     pub fn new(id: impl Into<String>, version: u64, actor: impl Into<String>, ops: Vec<Op>) -> Self {
-        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops }
+        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops, authored: None }
     }
 
     /// A set with any structural step needs the head its author wrote against.
@@ -214,6 +220,13 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Box<Slide>>,
+        /// The sections and custom shows the slide was in, with the position it held. The engine
+        /// drops those references on delete; the restore puts them back. Empty on a step that did
+        /// not touch them, so a deck without sections restores exactly as before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<(String, usize)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        custom_shows: Vec<(String, usize)>,
     },
     /// Undo/redo only: put one top-level shape back at `index` on `slide` (with its group, text
     /// and formatting), or remove it when `value` is `None`.

@@ -66,8 +66,13 @@ pub struct Presence {
 
 impl Presence {
     pub fn publish(&mut self, actor: impl Into<String>, kind: PresenceKind, value: serde_json::Value) -> u64 {
-        self.clock = self.clock.saturating_add(1);
-        let entry = PresenceEntry { actor: actor.into(), kind, value, at: self.clock };
+        let actor = actor.into();
+        // The local clock advances only on a local publish; a remote `at` never moves it. When a
+        // reconnect merged this actor's own handoff first, the new tick must still be above the
+        // held value, or latest-wins would discard the publish as a duplicate.
+        let floor = self.entries.iter().filter(|((held, _), _)| *held == actor).map(|(_, entry)| entry.at).max().unwrap_or(0);
+        self.clock = self.clock.saturating_add(1).max(floor.saturating_add(1));
+        let entry = PresenceEntry { actor, kind, value, at: self.clock };
         self.entries.insert((entry.actor.clone(), entry.kind), entry);
         self.clock
     }
@@ -93,7 +98,9 @@ impl Presence {
     pub fn merge(&mut self, frame: PresenceFrame) -> usize {
         let mut changed = 0;
         for entry in frame.entries {
-            self.clock = self.clock.max(entry.at);
+            // Do not advance the local clock from a peer's value: one peer publishing `at =
+            // u64::MAX` would otherwise saturate every later publish, and its own changed values
+            // would be discarded as equal-tick duplicates.
             let key = (entry.actor.clone(), entry.kind);
             let newer = self.entries.get(&key).is_none_or(|held| entry.at > held.at);
             if newer {

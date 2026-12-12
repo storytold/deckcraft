@@ -222,9 +222,9 @@ impl Draft {
                 seen += 1;
             }
         }
-        for (offset, id) in ids.iter().enumerate() {
-            self.seq.insert(position + offset, Some(*id));
-        }
+        // One splice moves the suffix once; a `Vec::insert` per character would shift it once per
+        // pasted character (a 64 Ki paste before 64 Ki of text is billions of shifts).
+        self.seq.splice(position..position, ids.iter().map(|&id| Some(id)));
         right
     }
 
@@ -371,5 +371,16 @@ mod tests {
         assert_eq!(draft.span(0, 1), vec![100], "the author's first character is the insert");
         draft.delete(0, 1);
         assert_eq!(draft.span(0, 1), vec![0], "after the delete the next offset names H again");
+    }
+
+    #[test]
+    fn a_draft_paste_keeps_order_and_one_anchor() {
+        let texts = Texts::seed("abc", 0);
+        let mut draft = Draft::from_visible(texts.visible_at(0));
+        let ids: Vec<u64> = (10..20).collect();
+        let right = draft.insert(1, &ids);
+        assert_eq!(right, Some(1), "the anchor is the character the paste lands before");
+        assert_eq!(draft.span(0, 4), vec![0, 10, 11, 12], "the pasted ids stay in order after the authored character");
+        assert_eq!(draft.span(1, 11), ids, "one splice keeps the whole paste in insertion order");
     }
 }

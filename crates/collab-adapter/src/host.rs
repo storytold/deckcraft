@@ -124,6 +124,11 @@ impl Host {
         match frame {
             HostFrame::Join => vec![self.welcome()],
             HostFrame::Submit { set } => {
+                // A set is authored by the peer that authenticated, never by a name it typed in.
+                // Without this a peer could borrow another's presentation lock and history.
+                if set.actor != peer.actor {
+                    return vec![HostFrame::Rejected { reject: Reject::forbidden("a change set must be authored by the authenticated peer") }];
+                }
                 // `submit_locked` checks the role and the room's lock table; a refused set moves
                 // nothing. The two fields are borrowed disjointly, so the session can read the
                 // table it is gated by.
