@@ -378,3 +378,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `.craft/artifacts/20261212/deckcraft-gate-round4-ac47b2e3.log`.
 - **Threads.** All 6 of the fourth round answered with the commit and resolved; `#2791` back to
   0 unresolved. Next: relay on the shared side (`craft-libs#3235`) and shared `craft-crdt`.
+
+## 2026-12-12 — the fifth CodeRabbit round on #2791: a redo sees its predecessors' output
+
+- **Branch.** `collab/adapter-increment1` (also `feat/collab-adapter-projection`), code head
+  **`0ac1837d`** on `62230bee`; `#2791` stays `MERGEABLE`; `.github` untouched; no `main` drift
+  (`origin/main` = `720c81d9`, `git merge-tree` rc 0).
+- **Redo projection.** `invalidate_redo` compared each entry's `before` image with the document as
+  it stands now. The stack replays from its top, so an entry deeper down actually runs after every
+  retained entry above it has written its after image; an entry that expected the old value kept
+  its place, answered `UndoConflict` and blocked the independent entries below. A `Projection` now
+  carries each retained entry's after image forward while the stack is walked in replay order:
+  slide, shape and body writes are materialised per touched slide (untouched slides stay shared),
+  a slide's saved index and a shape's neighbours stay placement hints, and an entry is kept
+  exactly when the state at its turn still holds its `before` image. `depends_on_discarded` is
+  subsumed: a discarded step's output is absent from the document, so a later entry expecting it
+  fails the same check.
+- **Test.** One conformance case: S1 (X = `B`) kept, S2 (X = `A` and a Y edit) discarded by a peer,
+  S3 (X = `C`) dropped because S1's replay leaves X = `B`, S4 (independent Z) stays reachable and
+  replays; the unchanged-body slide-move redo case of the fourth round still passes. Crate
+  conformance 92.
+- **Gate — 8/8.** `gate/collab-adapter-projection-5` (`f114f48b` = `0ac1837d` + the old-base
+  `needless_bool` fix `31a349bf`): fmt, pdf-deps, clippy, test (**2548 passed, 0 failed, 6
+  ignored**), doctest, assets, layers, wasm. Log:
+  `.craft/artifacts/20261212/deckcraft-gate-round5-0ac1837d.log`.
+- **Threads.** The 04:24Z thread is answered with the commit and resolved; `#2791` back to 0
+  unresolved. Next: relay on the shared side (`craft-libs#3235`) and shared `craft-crdt`.
