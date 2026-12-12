@@ -1212,3 +1212,27 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `copoka/craft-libs 269f4327` unchanged; `origin/main` = `720c81d9`. **Next.** Re-pin on merged
   #8139/#8201/#345, drop the fork pin; then the last TASK §8 item — commit → `.pptx` opens in a
   reader.
+
+## 2026-12-12 — the committed deck opens in a reader (TASK §8 complete)
+
+- **Branch** `collab/adapter-reader` off the truth `81551640`; code head `cf842d03`, this section
+  above it.
+- **The case** (`tests/open_in_reader.rs`, 198 lines, 1 test). Three slides; Alice inserts one and
+  moves one, Bob types into two bodies against the same base. The room takes both sets (version 2)
+  and both replicas converge on its document.
+- **Export and import.** The room's document goes through `deckcraft_pptx::export` into a temporary
+  `.pptx` (24 326 bytes, `PK`), and `deckcraft_pptx::import` reads back the same four slides and both
+  clients' text.
+- **LibreOffice, opt-in.** With `CRAFT_SOFFICE=1` on `agents`, LibreOffice 24.2.7.2 runs
+  `soffice --headless --norestore --convert-to pdf`: exit 0, a 14 291-byte PDF that starts with
+  `%PDF`, in 2 425 ms. The profile lives under the test's temp dir, so parallel binaries do not
+  contend. Without the variable the case still checks the import half (0.03 s), so `cargo xtask ci`
+  without LibreOffice is unchanged. Command and measurement:
+  `../.craft/artifacts/20261212/deckcraft-reader-measurement-20261212.md`.
+- **Gate — 8/8.** `f30b74fd`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2571 passed, 0 failed,
+  2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261212/deckcraft-gate-reader-f30b74fd.log`.
+- **Budget.** One test file plus docs; no product code. #2791 untouched (`ff1e9ac5` on `720c81d9`,
+  MERGEABLE); pin `copoka/craft-libs 269f4327` unchanged; `origin/main` = `720c81d9`.
+- **Next.** Re-pin on merged #8139/#8201/#345 and drop the fork pin; TASK §8 has no open item.
