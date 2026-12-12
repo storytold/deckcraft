@@ -48,11 +48,17 @@ pub struct ChangeSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryMove>,
     pub ops: Vec<Op>,
+    /// The author's base, kept only on a journaled set. `version` is rewritten to the head the set
+    /// was accepted at so a structural step passes staleness on replay; the offset resolver still
+    /// needs the base its author actually wrote against, or a tombstone created between the two
+    /// makes a same-caret insert replay at a different place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored: Option<u64>,
 }
 
 impl ChangeSet {
     pub fn new(id: impl Into<String>, version: u64, actor: impl Into<String>, ops: Vec<Op>) -> Self {
-        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops }
+        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops, authored: None }
     }
 
     /// A set with any structural step needs the head its author wrote against.
@@ -329,6 +335,16 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Box<Slide>>,
+        /// The sections and custom shows the slide was in, as
+        /// `(container index, container name, position)`. The index names one container even when
+        /// two share a name; the name guards against the list having shifted. Every occurrence of
+        /// the slide in a show is a separate entry, so a repeated reference is restored in full.
+        /// The engine drops those references on delete; the restore puts them back. Empty on a
+        /// step that did not touch them, so a deck without sections restores exactly as before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<(usize, String, usize)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        custom_shows: Vec<(usize, String, usize)>,
     },
     /// Undo/redo only: put one top-level shape back at `index` on `slide` (with its group, text
     /// and formatting), or remove it when `value` is `None`.
@@ -338,6 +354,13 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Box<Shape>>,
+        /// The top-level neighbours the shape had on each side when it was captured. A peer may
+        /// delete or reorder other shapes before the restore lands, so the slot is resolved from
+        /// a surviving neighbour instead of the saved index alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
     },
     /// Undo/redo only: put a whole text body back. `None` restores a shape whose text body did
     /// not exist yet; a table cell always has one.

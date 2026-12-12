@@ -9,13 +9,13 @@
 use std::sync::Arc;
 
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, CommitSink, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer,
-    Presence, PresenceEntry, PresenceFrame, PresenceKind, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, load_session,
-    save_session,
+    CellKey, ChangeSet, Class, CommitError, CommitSink, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op,
+    Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey,
+    SlideKey, Snapshot, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::style::{Dash, Glow, Gradient, GradientShape, GradientStop, Line, LineCap, Shadow};
-use deckcraft_model::{ColorRef, Fill, Presentation, Rgba, ShapeKind, TextBody};
+use deckcraft_model::{Animation, ColorRef, CustomShow, Fill, Presentation, Rgba, Section, Shape, ShapeId, ShapeKind, SlideId, TextBody, Xfrm};
 use serde_json::json;
 
 /// A two-slide deck would hide the title-slide placeholder; seed one blank slide with a text box,
@@ -921,7 +921,9 @@ fn a_restore_cannot_arrive_as_an_edit() {
     forged.id = "forged:59".into();
     forged.origin = Origin::Edit;
     let refused = server.submit(Role::Editor.into(), forged).expect_err("a restore is not a user edit");
-    assert_eq!(refused.code, RejectCode::Invalid);
+    // A set that carries a `history` field is refused at the submission entry, before its restore
+    // images could be written; a plain edit that carries one is refused lower down as `Invalid`.
+    assert_eq!(refused.code, RejectCode::Forbidden);
     assert_eq!(server.version(), 2, "the refused set moves nothing");
 }
 
@@ -1031,8 +1033,10 @@ fn a_presence_frame_merges_latest_wins_and_is_idempotent() {
     assert_eq!(joining.merge(frame), 0, "a duplicated frame is ignored");
     assert_eq!(joining.get("alice", PresenceKind::Cursor).expect("entry").value, json!({"at": [0, 1]}));
 
-    let stale =
-        PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Cursor, value: json!({"at": [0, 0]}), at: 0 }] };
+    let stale = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Cursor, value: json!({"at": [0, 0]}), at: 0 }],
+        ..PresenceFrame::default()
+    };
     assert_eq!(joining.merge(stale), 0, "an older tick never moves a value backwards");
     assert_eq!(joining.get("alice", PresenceKind::Cursor).expect("entry").value, json!({"at": [0, 1]}));
 }
@@ -1212,14 +1216,20 @@ fn the_host_bridge_dispatches_frames_and_hands_a_join_the_snapshot() {
     let refused = host.receive(&viewer, HostFrame::Submit { set: edit }, 3).remove(0);
     let HostFrame::Rejected { reject } = refused else { panic!("a viewer cannot edit") };
     assert_eq!(reject.code, RejectCode::Forbidden);
-    let presence_in =
-        PresenceFrame { entries: vec![PresenceEntry { actor: "eve".into(), kind: PresenceKind::Cursor, value: json!({"at": [1, 1]}), at: 1 }] };
+    let presence_in = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "eve".into(), kind: PresenceKind::Cursor, value: json!({"at": [1, 1]}), at: 1 }],
+        ..PresenceFrame::default()
+    };
     let fanout = host.receive(&viewer, HostFrame::Presence { frame: presence_in }, 3).remove(0);
     assert!(matches!(fanout, HostFrame::Presence { .. }), "a viewer publishes too");
 
-    // Leaving is a session end: the actor's locks and presence go, the document stays.
+    // Leaving is a session end: the actor's locks and presence go, the document stays, and the
+    // removal is announced so existing replicas drop the participant.
     let before = host.session().version();
-    assert!(host.receive(&alice, HostFrame::Leave, 4).is_empty());
+    let departure = host.receive(&alice, HostFrame::Leave, 4).remove(0);
+    let HostFrame::Presence { frame } = departure else { panic!("a session end is announced") };
+    assert_eq!(frame.removed.len(), 1, "the removed actor is named");
+    assert_eq!(frame.removed[0].actor, "alice");
     assert_eq!(host.session().version(), before);
     assert!(host.locks().is_empty(), "a session end drops its locks");
     assert_eq!(host.session().presence().get("alice", PresenceKind::Slide), None, "presence is removed on leave");
@@ -1490,3 +1500,993 @@ fn a_shadow_the_command_cannot_name_is_refused() {
     assert_eq!(refused.code, RejectCode::Invalid);
     assert_eq!(server.version(), 0);
 }
+
+// --- Review fixes (15 CodeRabbit Major threads on #2791) -------------------------------------
+
+/// A deck of `count` blank slides, each with a distinct id.
+fn seed_slides(count: usize) -> Presentation {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    for _ in 0..count {
+        engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    }
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.doc().expect("doc").doc.as_ref().clone()
+}
+
+/// A two-slide deck that belongs to one section and one custom show.
+fn seed_with_refs() -> (Presentation, Vec<u32>) {
+    let document = seed();
+    let mut engine = engine_with(&document);
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("second slide");
+    let mut document = engine.doc().expect("doc").doc.as_ref().clone();
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let slides = || ids.iter().copied().map(SlideId).collect::<Vec<_>>();
+    document.sections = vec![Section { name: "One".into(), slides: slides() }];
+    document.custom_shows = vec![CustomShow { name: "Show".into(), slides: slides() }];
+    (document, ids)
+}
+
+#[test]
+fn a_redo_is_invalidated_when_a_peer_deletes_the_enclosing_shape() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:90", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]))
+        .expect("alice types");
+    server.undo(Role::Editor.into(), "alice").expect("alice takes it back");
+
+    // Bob removes the shape the redo body lived in. The redo entry is keyed by the body, so an
+    // exact-key comparison would keep a branch whose object is gone.
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:90", 2, "bob", vec![Op::ShapeDelete { shape }])).expect("bob deletes the shape");
+
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("the branch is gone with its shape");
+    assert_eq!(refused.code, RejectCode::Invalid, "no redo entry remains to refuse as an undo conflict");
+    assert_eq!(server.version(), 3, "the refused redo moves nothing");
+}
+
+#[test]
+fn a_step_whose_image_exceeds_the_restore_limits_is_a_barrier() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    // 4097 newlines make a 4098-paragraph body: the engine accepts it, but a redo restore would
+    // be refused by the same limit that guards a hostile snapshot.
+    let huge = "\n".repeat(4097);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:91", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: huge }]))
+        .expect("the room accepts the edit");
+
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the step is a barrier, not a lying redo");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 1, "a barrier still keeps its place in the history");
+}
+
+#[test]
+fn the_host_binds_a_set_to_the_authenticated_peer() {
+    let document = seed();
+    let mut host = Host::new(session_from(&document), LockTable::new(30));
+    let alice = Peer::new("alice", Role::Editor);
+    let bob = Peer::new("bob", Role::Editor);
+    host.acquire(&alice, Scope::presentation(), 0).expect("alice holds the presentation lock");
+
+    let forged = ChangeSet::new("bob:92", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let answer = host.receive(&bob, HostFrame::Submit { set: forged }, 1).remove(0);
+    let HostFrame::Rejected { reject } = answer else { panic!("an actor mismatch is refused") };
+    assert_eq!(reject.code, RejectCode::Forbidden);
+    assert_eq!(host.session().version(), 0, "the refusal moves nothing");
+
+    // The same set under bob's own name still needs bob's lock, which he does not hold.
+    let honest = ChangeSet::new("bob:93", 0, "bob", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let answer = host.receive(&bob, HostFrame::Submit { set: honest }, 1).remove(0);
+    let HostFrame::Rejected { reject } = answer else { panic!("a structural step without a lock is refused") };
+    assert_eq!(reject.code, RejectCode::Locked);
+}
+
+#[test]
+fn a_client_cannot_submit_a_history_move() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:94", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]))
+        .expect("alice types");
+    server.undo(Role::Editor.into(), "alice").expect("alice takes it back");
+
+    let mut forged = server.journal().last().cloned().expect("the undo set").clone();
+    forged.id = "forged:94".into();
+    let refused = server.submit(Role::Editor.into(), forged).expect_err("a history set is not a client submission");
+    assert_eq!(refused.code, RejectCode::Forbidden);
+    assert_eq!(server.version(), 2, "the refused set moves nothing");
+}
+
+#[test]
+fn an_offset_step_authored_before_compaction_is_stale() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:95", 0, "alice", vec![Op::TextSet { shape, text: "XHello".into() }]))
+        .expect("the body is replaced");
+    server.compact().expect("the journal folds into the base");
+
+    // An in-flight version-0 delete still names the old body; compaction removed the journal that
+    // would resolve it, so it is refused with the head instead of deleting the wrong character.
+    let stale = ChangeSet::new("alice:96", 0, "alice", vec![Op::TextDelete { shape, from: 0, to: 1 }]);
+    let refused = server.submit(Role::Editor.into(), stale).expect_err("the base predates compaction");
+    assert_eq!(refused.code, RejectCode::Stale);
+    assert_eq!(refused.hint, Some(1));
+
+    // An offset authored at the compacted head still applies.
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:97", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "Y".into() }]))
+        .expect("the compacted head is a valid base");
+    assert_eq!(text_of(server.document().expect("document"), shape), "YXHello");
+}
+
+#[test]
+fn a_same_set_replacement_resolves_its_own_offsets() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("bob:98", 0, "bob", vec![Op::TextSet { shape, text: "peer".into() }]))
+        .expect("a peer replaces the body");
+
+    // A version-0 set replaces the body again and then deletes from *its own* new text. The
+    // guard must not judge that delete against the peer's body.
+    let set = ChangeSet::new("alice:98", 0, "alice", vec![Op::TextSet { shape, text: "abc".into() }, Op::TextDelete { shape, from: 0, to: 1 }]);
+    server.submit(Role::Editor.into(), set).expect("the set's own replacement is the delete's base");
+    assert_eq!(text_of(server.document().expect("document"), shape), "bc");
+}
+
+#[test]
+fn a_compacted_resend_stays_idempotent_after_restore() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let first = ChangeSet::new("alice:99", 0, "alice", vec![Op::TextSet { shape, text: "one".into() }]);
+    server.submit(Role::Editor.into(), first.clone()).expect("the first set");
+    server.compact().expect("the journal folds into the base");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:100", 1, "alice", vec![Op::TextSet { shape, text: "two".into() }]))
+        .expect("the second set");
+
+    let mut restored = server.snapshot().restore().expect("the image replays");
+    assert_eq!(restored.version(), 2);
+    let replay = restored.apply_remote(first).expect("a resent compacted set is recognised");
+    assert!(replay.replayed, "the retained id makes the resend idempotent");
+    assert_eq!(text_of(restored.document().expect("document"), shape), "two", "the resend does not overwrite the later set");
+}
+
+#[test]
+fn a_peer_cannot_saturate_the_presence_clock() {
+    let mut room = Presence::default();
+    let poisoned = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "mallory".into(), kind: PresenceKind::Cursor, value: json!(null), at: u64::MAX }],
+        ..PresenceFrame::default()
+    };
+    assert_eq!(room.merge(poisoned), 1, "the malicious entry lands under its own key");
+    assert!(room.clock() < u64::MAX, "a remote tick never moves the local clock");
+
+    let tick = room.publish("alice", PresenceKind::Cursor, json!({"at": [1, 1]}));
+    assert!(tick < u64::MAX, "alice still gets a usable tick");
+    let newer = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Cursor, value: json!({"at": [2, 2]}), at: tick + 1 }],
+        ..PresenceFrame::default()
+    };
+    assert_eq!(room.merge(newer.clone()), 1, "a later alice value is accepted");
+    assert_eq!(room.merge(newer), 0, "a duplicated frame stays idempotent");
+    assert_eq!(room.get("alice", PresenceKind::Cursor).expect("entry").value, json!({"at": [2, 2]}));
+}
+
+#[test]
+fn same_caret_inserts_keep_their_order_after_a_replay() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("seed:101", 0, "seed", vec![Op::TextSet { shape, text: "ab".into() }]))
+        .expect("a two-character body");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("seed:102", 1, "seed", vec![Op::TextDelete { shape, from: 0, to: 1 }]))
+        .expect("delete the first character");
+    // Both inserts are authored against version 1, where 'a' was still visible: the caret sits
+    // before a tombstone. The second must land after the first, in the live room and on replay.
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:103", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "X".into() }]))
+        .expect("the first insert");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:104", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "Y".into() }]))
+        .expect("the second insert");
+    assert_eq!(text_of(server.document().expect("document"), shape), "XYb");
+
+    let restored = server.snapshot().restore().expect("the journal replays");
+    assert_eq!(text_of(restored.document().expect("document"), shape), "XYb", "the replay resolves the same anchors");
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+}
+
+#[test]
+fn a_multi_slide_undo_restores_the_original_order() {
+    let document = seed_slides(4);
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let mut server = session_from(&document);
+    // Delete C then B in one set: the before images are C@2 and B@1.
+    let remove =
+        ChangeSet::new("alice:105", 0, "alice", vec![Op::SlideDelete { slide: SlideKey(ids[2]) }, Op::SlideDelete { slide: SlideKey(ids[1]) }]);
+    server.submit(Role::Editor.into(), remove).expect("both slides are removed");
+    assert_eq!(server.document().expect("document").slides.iter().map(|s| s.id.0).collect::<Vec<_>>(), vec![ids[0], ids[3]]);
+
+    server.undo(Role::Editor.into(), "alice").expect("the group comes back");
+    assert_eq!(
+        server.document().expect("document").slides.iter().map(|s| s.id.0).collect::<Vec<_>>(),
+        ids,
+        "B and C return to their original positions"
+    );
+}
+
+#[test]
+fn a_deleted_slide_returns_to_its_section_and_custom_show() {
+    let (document, ids) = seed_with_refs();
+    let mut server = Session::new(engine_with(&document)).expect("session");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:106", 0, "alice", vec![Op::SlideDelete { slide: SlideKey(ids[1]) }]))
+        .expect("the slide is removed");
+
+    server.undo(Role::Editor.into(), "alice").expect("the slide comes back");
+    let document = server.document().expect("document");
+    assert_eq!(document.sections[0].slides.iter().map(|id| id.0).collect::<Vec<_>>(), ids, "the section membership is restored");
+    assert_eq!(document.custom_shows[0].slides.iter().map(|id| id.0).collect::<Vec<_>>(), ids, "the custom show membership is restored");
+}
+
+#[test]
+fn a_shape_delete_with_an_animation_is_a_barrier() {
+    let document = seed();
+    let shape_id = document.slides[0].shapes[0].id;
+    let mut animated = document.clone();
+    let mut slide = (*animated.slides[0]).clone();
+    slide.animations.push(Animation { shape: shape_id, ..Default::default() });
+    animated.slides[0] = Arc::new(slide);
+    let (_, shape) = first_slide(&animated);
+    let mut server = Session::new(engine_with(&animated)).expect("session");
+
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:107", 0, "alice", vec![Op::ShapeDelete { shape }])).expect("the shape is removed");
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the lost animation cannot be put back");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 1, "the barrier keeps its place");
+}
+
+#[test]
+fn a_snapshot_carries_embedded_media_bytes() {
+    let mut document = seed();
+    let bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let id = document.add_media("pic.png", "image/png", bytes.clone()).expect("media id");
+    let server = Session::new(engine_with(&document)).expect("session");
+
+    let decoded = Snapshot::decode(&server.snapshot().encode().expect("encode")).expect("decode");
+    let restored = decoded.restore().expect("the image replays");
+    let media = restored.document().expect("document").media.iter().find(|item| item.id == id).expect("the media item");
+    assert_eq!(media.data.as_slice(), bytes.as_slice(), "the payload survives the snapshot even though the model JSON skips it");
+}
+
+// --- Second review round (13 CodeRabbit threads on #2791) -------------------------------------
+
+/// A one-slide deck with two text shapes.
+fn seed_two_shapes() -> (Presentation, ShapeKey, ShapeKey) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "x"})).expect("x");
+    engine.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 200, 100], "text": "y"})).expect("y");
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slide = &document.slides[0];
+    let keys: Vec<ShapeKey> = slide.shapes.iter().map(|shape| ShapeKey::new(slide.id, shape.id)).collect();
+    (document, keys[0], keys[1])
+}
+
+/// A one-slide deck with four top-level shapes, in stacking order.
+fn seed_four_shapes() -> (Presentation, Vec<ShapeKey>) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    for i in 0..4 {
+        engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100 + i * 60, 100, 50, 50]})).expect("shape");
+    }
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slide = &document.slides[0];
+    let keys = slide.shapes.iter().map(|shape| ShapeKey::new(slide.id, shape.id)).collect();
+    (document, keys)
+}
+
+fn shape_ids(document: &Presentation) -> Vec<u32> {
+    document.slides[0].shapes.iter().map(|shape| shape.id.0).collect()
+}
+
+#[test]
+fn a_dependent_redo_branch_is_pruned_with_its_parent() {
+    let (document, x, y) = seed_two_shapes();
+    let mut server = session_from(&document);
+    // One step edits both bodies, then a second edits X alone.
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:110",
+                0,
+                "alice",
+                vec![Op::TextInsert { shape: x, at: 0, text: "A".into() }, Op::TextInsert { shape: y, at: 0, text: "B".into() }],
+            ),
+        )
+        .expect("both bodies");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:111", 1, "alice", vec![Op::TextInsert { shape: x, at: 0, text: "C".into() }]))
+        .expect("X alone");
+    server.undo(Role::Editor.into(), "alice").expect("undo the second step");
+    server.undo(Role::Editor.into(), "alice").expect("undo the first step");
+
+    // Bob deletes Y's shape: the first redo branch goes. The second expects the first branch's X,
+    // so it must go too instead of answering UndoConflict forever.
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:112", 4, "bob", vec![Op::ShapeDelete { shape: y }])).expect("bob deletes Y");
+
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("the whole dependent branch is gone");
+    assert_eq!(refused.code, RejectCode::Invalid, "no redo entry remains");
+    assert_eq!(server.version(), 5, "the refused redo moves nothing");
+}
+
+#[test]
+fn a_presence_frame_must_carry_only_the_authenticated_peer() {
+    let document = seed();
+    let mut host = Host::new(session_from(&document), LockTable::new(30));
+    let bob = Peer::new("bob", Role::Editor);
+
+    let forged = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Cursor, value: json!({"at": [9, 9]}), at: 9 }],
+        ..PresenceFrame::default()
+    };
+    let answer = host.receive(&bob, HostFrame::Presence { frame: forged }, 0).remove(0);
+    let HostFrame::Rejected { reject } = answer else { panic!("a foreign actor is refused") };
+    assert_eq!(reject.code, RejectCode::Forbidden);
+    assert!(host.session().presence().is_empty(), "nothing was merged");
+
+    let own = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "bob".into(), kind: PresenceKind::Cursor, value: json!({"at": [1, 1]}), at: 1 }],
+        ..PresenceFrame::default()
+    };
+    let answer = host.receive(&bob, HostFrame::Presence { frame: own }, 0).remove(0);
+    assert!(matches!(answer, HostFrame::Presence { .. }), "the peer's own presence is accepted");
+
+    // Only the host may remove a participant.
+    let removal = PresenceFrame { entries: Vec::new(), removed: vec![PresenceRemoval { actor: "alice".into(), at: 2 }] };
+    let answer = host.receive(&bob, HostFrame::Presence { frame: removal }, 0).remove(0);
+    let HostFrame::Rejected { reject } = answer else { panic!("a peer cannot remove another actor") };
+    assert_eq!(reject.code, RejectCode::Forbidden);
+}
+
+#[test]
+fn a_leave_reaches_replicas_as_a_removal() {
+    let document = seed();
+    let mut host = Host::new(session_from(&document), LockTable::new(30));
+    let alice = Peer::new("alice", Role::Editor);
+    host.session_mut().presence_mut().publish("alice", PresenceKind::Slide, json!(0));
+
+    let mut replica = Presence::default();
+    replica.merge(host.session().presence().handoff());
+    assert!(replica.get("alice", PresenceKind::Slide).is_some());
+
+    let departure = host.receive(&alice, HostFrame::Leave, 1).remove(0);
+    let HostFrame::Presence { frame } = departure else { panic!("a leave is announced") };
+    let tick = frame.removed[0].at;
+    assert_eq!(replica.merge(frame), 1, "the removal drops the actor on the replica");
+    assert!(replica.get("alice", PresenceKind::Slide).is_none());
+
+    // A frame that was in flight before the departure must not bring the actor back.
+    let delayed = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(0), at: tick }],
+        ..PresenceFrame::default()
+    };
+    assert_eq!(replica.merge(delayed), 0, "a delayed frame is below the tombstone");
+    assert!(replica.get("alice", PresenceKind::Slide).is_none());
+}
+
+#[test]
+fn an_accepted_structural_resend_is_acknowledged_without_a_new_lock() {
+    let document = seed();
+    let mut server = session_from(&document);
+    let mut locks = LockTable::new(5);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::presentation(), "alice", 0).expect("alice takes the lock");
+    let insert = ChangeSet::new("alice:113", 0, "alice", vec![Op::SlideInsert { layout: "blank".into(), at: 1 }]);
+    let accepted = server.submit_locked(Role::Editor.into(), &locks, insert.clone(), 1).expect("the lock covers the step");
+    assert!(!accepted.replayed);
+    assert_eq!(server.version(), 1);
+
+    // The lock is long expired when the answer is lost and the step is resent.
+    let resend = server.submit_locked(Role::Editor.into(), &locks, insert, 10).expect("an accepted id is acknowledged before the lock");
+    assert!(resend.replayed, "the resend is a replay, not a second write");
+    assert_eq!(server.version(), 1, "the document did not move again");
+}
+
+#[test]
+fn a_deleted_target_returns_its_recovery_after_compaction() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:114", 0, "bob", vec![Op::ShapeDelete { shape }])).expect("bob deletes the shape");
+    server.compact().expect("the journal folds into the base");
+
+    // The target is gone, so the missing body is `Dead` and carries the typed copy — the
+    // compaction guard must not answer `Stale` first and lose it.
+    let late = ChangeSet::new("alice:114", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "X".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the target is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert_eq!(refused.recovered.as_ref().expect("the typed copy").text, "X");
+}
+
+#[test]
+fn an_offset_base_above_the_head_is_stale() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:115", 0, "bob", vec![Op::TextSet { shape, text: "ab".into() }])).expect("the head is 1");
+
+    let ahead = ChangeSet::new("alice:115", 2, "alice", vec![Op::TextDelete { shape, from: 0, to: 1 }]);
+    let refused = server.submit(Role::Editor.into(), ahead).expect_err("version 2 does not exist yet");
+    assert_eq!(refused.code, RejectCode::Stale);
+    assert_eq!(refused.hint, Some(1));
+    assert_eq!(text_of(server.document().expect("document"), shape), "ab");
+}
+
+#[test]
+fn an_offset_authored_before_a_restore_is_stale() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:116", 0, "alice", vec![Op::TextSet { shape, text: "ab".into() }]))
+        .expect("a two-character body");
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:117", 1, "alice", vec![Op::ShapeDelete { shape }])).expect("the shape is deleted");
+    server.undo(Role::Editor.into(), "alice").expect("the shape comes back with a reseeded body");
+
+    // The insert was authored at version 1, before the delete and the restore re-seeded the body.
+    let late = ChangeSet::new("alice:118", 1, "alice", vec![Op::TextInsert { shape, at: 1, text: "X".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the offsets predate the restore");
+    assert_eq!(refused.code, RejectCode::Stale);
+}
+
+#[test]
+fn a_slide_returns_to_the_section_with_its_name_not_only_the_first_match() {
+    let document = seed_slides(4);
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let mut document = document;
+    document.sections = vec![
+        Section { name: "Same".into(), slides: vec![SlideId(ids[0]), SlideId(ids[1])] },
+        Section { name: "Same".into(), slides: vec![SlideId(ids[2]), SlideId(ids[3])] },
+    ];
+    let mut server = Session::new(engine_with(&document)).expect("session");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:119", 0, "alice", vec![Op::SlideDelete { slide: SlideKey(ids[2]) }]))
+        .expect("the slide leaves the second section");
+    server.undo(Role::Editor.into(), "alice").expect("the slide comes back");
+
+    let document = server.document().expect("document");
+    assert_eq!(
+        document.sections[0].slides.iter().map(|id| id.0).collect::<Vec<_>>(),
+        vec![ids[0], ids[1]],
+        "the first same-named section is untouched"
+    );
+    assert_eq!(document.sections[1].slides.iter().map(|id| id.0).collect::<Vec<_>>(), vec![ids[2], ids[3]], "the slide returns to the second");
+}
+
+#[test]
+fn restored_custom_show_positions_are_independent_of_the_deck_order() {
+    let document = seed_slides(4);
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let mut document = document;
+    document.custom_shows =
+        vec![CustomShow { name: "Show".into(), slides: vec![SlideId(ids[3]), SlideId(ids[2]), SlideId(ids[1]), SlideId(ids[0])] }];
+    let mut server = Session::new(engine_with(&document)).expect("session");
+    // The deck order (B before C) and the show order (C before B) disagree.
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new("alice:120", 0, "alice", vec![Op::SlideDelete { slide: SlideKey(ids[1]) }, Op::SlideDelete { slide: SlideKey(ids[2]) }]),
+        )
+        .expect("two slides leave the show");
+    server.undo(Role::Editor.into(), "alice").expect("both slides come back");
+
+    let document = server.document().expect("document");
+    assert_eq!(document.slides.iter().map(|slide| slide.id.0).collect::<Vec<_>>(), ids, "the deck order is restored");
+    assert_eq!(
+        document.custom_shows[0].slides.iter().map(|id| id.0).collect::<Vec<_>>(),
+        vec![ids[3], ids[2], ids[1], ids[0]],
+        "the show order is restored, not rebuilt from the deck order"
+    );
+}
+
+#[test]
+fn multiple_shape_restores_keep_their_stacking_order() {
+    let (document, keys) = seed_four_shapes();
+    let ids: Vec<u32> = document.slides[0].shapes.iter().map(|shape| shape.id.0).collect();
+    let mut server = session_from(&document);
+    // Delete C then B in one set: the restore images are in deletion order.
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new("alice:121", 0, "alice", vec![Op::ShapeDelete { shape: keys[2] }, Op::ShapeDelete { shape: keys[1] }]),
+        )
+        .expect("both shapes are deleted");
+    assert_eq!(shape_ids(server.document().expect("document")), vec![ids[0], ids[3]]);
+    server.undo(Role::Editor.into(), "alice").expect("both shapes come back");
+    assert_eq!(shape_ids(server.document().expect("document")), ids, "the stacking order is unchanged");
+}
+
+#[test]
+fn a_multi_slide_move_undo_detaches_before_inserting() {
+    let document = seed_slides(4);
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let mut server = session_from(&document);
+    // Move D to the front, then B to the end, in one set: the undo must reverse both without
+    // shifting the index the other entry still names.
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:122",
+                0,
+                "alice",
+                vec![Op::SlideMove { slide: SlideKey(ids[3]), to: 0 }, Op::SlideMove { slide: SlideKey(ids[1]), to: 3 }],
+            ),
+        )
+        .expect("both slides move");
+    assert_eq!(server.document().expect("document").slides.iter().map(|slide| slide.id.0).collect::<Vec<_>>(), vec![ids[3], ids[0], ids[2], ids[1]]);
+    server.undo(Role::Editor.into(), "alice").expect("the moves come back");
+    assert_eq!(server.document().expect("document").slides.iter().map(|slide| slide.id.0).collect::<Vec<_>>(), ids, "the original order returns");
+}
+
+#[test]
+fn repeated_custom_show_references_are_restored() {
+    let document = seed_slides(3);
+    let ids: Vec<u32> = document.slides.iter().map(|slide| slide.id.0).collect();
+    let mut document = document;
+    // The show names B twice; deleting B removes both occurrences.
+    document.custom_shows = vec![CustomShow { name: "Repeated".into(), slides: vec![SlideId(ids[1]), SlideId(ids[0]), SlideId(ids[1])] }];
+    let mut server = Session::new(engine_with(&document)).expect("session");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:123", 0, "alice", vec![Op::SlideDelete { slide: SlideKey(ids[1]) }]))
+        .expect("the slide is deleted");
+    server.undo(Role::Editor.into(), "alice").expect("the slide comes back");
+    assert_eq!(
+        server.document().expect("document").custom_shows[0].slides.iter().map(|id| id.0).collect::<Vec<_>>(),
+        vec![ids[1], ids[0], ids[1]],
+        "both positions of the repeated reference are restored"
+    );
+}
+
+#[test]
+fn a_group_delete_with_a_child_animation_is_a_barrier() {
+    let document = seed();
+    let child = document.slides[0].shapes[0].clone();
+    let child_id = child.id;
+    let group_id = ShapeId(4_000);
+    let group = Shape {
+        id: group_id,
+        name: "group".into(),
+        xfrm: Some(Xfrm::new(50.0, 50.0, 300.0, 200.0)),
+        kind: ShapeKind::Group { children: vec![child], child: Xfrm::new(0.0, 0.0, 300.0, 200.0) },
+        ..Default::default()
+    };
+    let mut animated = document.clone();
+    let mut slide = (*animated.slides[0]).clone();
+    slide.shapes = vec![group];
+    slide.animations.push(Animation { shape: child_id, ..Default::default() });
+    let slide_id = slide.id;
+    animated.slides[0] = Arc::new(slide);
+    let mut server = Session::new(engine_with(&animated)).expect("session");
+
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:124", 0, "alice", vec![Op::ShapeDelete { shape: ShapeKey::new(slide_id, group_id) }]))
+        .expect("the group is deleted");
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the child animation cannot be put back");
+    assert_eq!(refused.code, RejectCode::Invalid, "the step is a barrier");
+    assert_eq!(server.version(), 1, "the barrier keeps its place");
+}
+
+/// One blank slide with three top-level shapes, in order, on it.
+fn seed_row() -> (Presentation, SlideKey, [ShapeKey; 3]) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    for (index, text) in ["A", "B", "C"].iter().enumerate() {
+        let left = 100.0 + 250.0 * index as f64;
+        engine.execute("shape.insert", &json!({"preset": "rect", "rect": [left, 100.0, 200.0, 100.0], "text": text})).expect("shape");
+    }
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slide = &document.slides[0];
+    let keys: [ShapeKey; 3] = std::array::from_fn(|index| ShapeKey::new(slide.id, slide.shapes[index].id));
+    let slide_key = SlideKey(slide.id.0);
+    (document, slide_key, keys)
+}
+
+#[test]
+fn a_removal_only_presence_frame_is_not_empty() {
+    let frame = PresenceFrame { entries: Vec::new(), removed: vec![PresenceRemoval { actor: "alice".into(), at: 1 }] };
+    assert_eq!(frame.len(), 0, "a removal carries no live entries");
+    assert!(!frame.is_empty(), "merging it still removes a participant");
+    assert!(PresenceFrame::default().is_empty());
+}
+
+#[test]
+fn a_republished_value_keeps_the_actors_removal_cutoff() {
+    let mut presence = Presence::default();
+    let removal = presence.remove_actor_versioned("alice");
+    let tick = presence.publish("alice", PresenceKind::Cursor, json!({"at": [0, 0]}));
+    assert!(tick > removal.at, "a new session publishes above the cutoff");
+
+    // A frame from the ended session, carrying another kind at the removal tick, must still be
+    // suppressed: dropping the cutoff on publish would let it restore an old slide value.
+    let delayed = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(2), at: removal.at }],
+        ..PresenceFrame::default()
+    };
+    assert_eq!(presence.merge(delayed), 0, "the tombstone still covers the earlier session");
+    assert!(presence.get("alice", PresenceKind::Slide).is_none());
+    assert!(presence.get("alice", PresenceKind::Cursor).is_some(), "the live value is kept");
+}
+
+#[test]
+fn a_routine_presence_update_fans_out_only_its_delta() {
+    let document = seed();
+    let mut host = Host::new(session_from(&document), LockTable::new(30));
+    let alice = Peer::new("alice", Role::Editor);
+    let bob = Peer::new("bob", Role::Editor);
+    host.receive(&alice, HostFrame::Leave, 1);
+
+    let own = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "bob".into(), kind: PresenceKind::Cursor, value: json!({"at": [1, 1]}), at: 2 }],
+        ..PresenceFrame::default()
+    };
+    let answer = host.receive(&bob, HostFrame::Presence { frame: own }, 2).remove(0);
+    let HostFrame::Presence { frame } = answer else { panic!("a peer's own presence is accepted") };
+    assert_eq!(frame.entries.len(), 1, "the delta carries the publish");
+    assert!(frame.removed.is_empty(), "a routine update does not clone historical tombstones");
+    assert_eq!(host.session().presence().handoff().removed.len(), 1, "the room still holds the tombstone for a handoff");
+}
+
+#[test]
+fn a_reused_change_set_id_with_a_different_write_is_refused() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let first = ChangeSet::new("shared:1", 0, "alice", vec![Op::TextSet { shape, text: "one".into() }]);
+    server.submit(Role::Editor.into(), first.clone()).expect("the first write lands");
+    assert_eq!(server.version(), 1);
+
+    let same_actor = ChangeSet::new("shared:1", 0, "alice", vec![Op::TextSet { shape, text: "two".into() }]);
+    let refused = server.submit(Role::Editor.into(), same_actor).expect_err("a different request may not reuse the id");
+    assert_eq!(refused.code, RejectCode::Invalid);
+
+    let other_actor = ChangeSet::new("shared:1", 0, "bob", vec![Op::TextSet { shape, text: "two".into() }]);
+    let refused = server.submit(Role::Editor.into(), other_actor).expect_err("another actor may not borrow an accepted id");
+    assert_eq!(refused.code, RejectCode::Invalid);
+
+    assert_eq!(server.version(), 1, "the refused writes move nothing");
+    assert_eq!(text_of(server.document().expect("document"), shape), "one");
+    let replay = server.submit(Role::Editor.into(), first).expect("the exact resend is still a replay");
+    assert!(replay.replayed);
+}
+
+#[test]
+fn a_grouped_restore_over_the_limit_is_refused_before_it_writes() {
+    let document = seed();
+    let slide = SlideKey(document.slides[0].id.0);
+    let children: Vec<Shape> = (0..4097).map(|index| Shape { id: ShapeId(10_000 + index), ..Default::default() }).collect();
+    let group = Shape {
+        id: ShapeId(9_000),
+        name: "too big".into(),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+        kind: ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+        ..Default::default()
+    };
+    let mut server = session_from(&document);
+    let set = ChangeSet {
+        id: "hostile:1".into(),
+        version: 0,
+        actor: "alice".into(),
+        origin: Origin::Undo,
+        history: None,
+        ops: vec![Op::ShapeRestore { slide, shape: 9_000, index: 1, value: Some(Box::new(group)), before: None, after: None }],
+        authored: None,
+    };
+    let refused = server.apply_remote(set).expect_err("a grouped restore is bounded like a single one");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), 0, "the refused image writes nothing");
+}
+
+#[test]
+fn a_restored_shape_finds_its_slot_between_surviving_neighbours() {
+    let (document, _, [a, b, c]) = seed_row();
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:140", 0, "alice", vec![Op::ShapeDelete { shape: b }]))
+        .expect("alice deletes the middle shape");
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:140", 1, "bob", vec![Op::ShapeDelete { shape: a }])).expect("bob deletes the left shape");
+
+    server.undo(Role::Editor.into(), "alice").expect("the middle shape comes back");
+    let ids: Vec<u32> = server.document().expect("document").slides[0].shapes.iter().map(|shape| shape.id.0).collect();
+    assert_eq!(ids, vec![b.shape, c.shape], "the restored shape stays before its surviving successor");
+}
+
+#[test]
+fn a_restored_shape_whose_whole_slot_is_gone_is_refused() {
+    let (document, _, [a, b, c]) = seed_row();
+    let mut server = session_from(&document);
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:141", 0, "alice", vec![Op::ShapeDelete { shape: b }]))
+        .expect("alice deletes the middle shape");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("bob:141", 1, "bob", vec![Op::ShapeDelete { shape: a }, Op::ShapeDelete { shape: c }]))
+        .expect("bob deletes both neighbours");
+
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the saved slot is no longer identifiable");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert_eq!(server.version(), 2, "the refused undo moves nothing");
+    assert!(server.document().expect("document").slides[0].shapes.is_empty());
+}
+
+#[test]
+fn a_redo_whose_enclosing_object_was_supplied_by_a_discarded_step_is_pruned() {
+    let document = seed();
+    let (slide, y) = first_slide(&document);
+    let mut server = session_from(&document);
+    let first = ChangeSet::new(
+        "alice:142",
+        0,
+        "alice",
+        vec![
+            Op::ShapeInsert { slide, preset: "rect".into(), rect: [10.0, 10.0, 50.0, 50.0], text: Some("x".into()) },
+            Op::TextInsert { shape: y, at: 0, text: "A".into() },
+        ],
+    );
+    server.submit(Role::Editor.into(), first).expect("the shape and the body change together");
+    let x = {
+        let document = server.document().expect("document");
+        ShapeKey::new(document.slides[0].id, document.slides[0].shapes.last().expect("the inserted shape").id)
+    };
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:143", 1, "alice", vec![Op::TextInsert { shape: x, at: 0, text: "B".into() }]))
+        .expect("the second step edits the new shape");
+    server.undo(Role::Editor.into(), "alice").expect("the second step is taken back");
+    server.undo(Role::Editor.into(), "alice").expect("the first step is taken back");
+
+    // Bob deletes the shape from the first step: its whole redo branch is gone, and the second
+    // step only expected the new shape because the first step supplied it.
+    let version = server.version();
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("bob:142", version, "bob", vec![Op::ShapeDelete { shape: y }]))
+        .expect("bob deletes the enclosing shape");
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("no entry of the branch can be replayed");
+    assert_eq!(refused.code, RejectCode::Invalid, "the dependent entry is pruned with its supplier");
+    assert_eq!(server.version(), version + 1, "the refused redo moves nothing");
+}
+
+/// A two-slide deck with one text body each, so one set can move a slide and edit the other.
+fn seed_two_slide_bodies() -> (Presentation, [SlideKey; 2], [ShapeKey; 2]) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "X"})).expect("first body");
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("second slide");
+    engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "Y"})).expect("second body");
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slides = [SlideKey(document.slides[0].id.0), SlideKey(document.slides[1].id.0)];
+    let shapes = [
+        ShapeKey::new(document.slides[0].id, document.slides[0].shapes[0].id),
+        ShapeKey::new(document.slides[1].id, document.slides[1].shapes[0].id),
+    ];
+    (document, slides, shapes)
+}
+
+#[test]
+fn a_redo_keeps_its_entry_when_the_discarded_step_only_moved_the_enclosing_slide() {
+    let (document, [first, second], [x, y]) = seed_two_slide_bodies();
+    let mut server = session_from(&document);
+    // One set moves the first slide and edits the body on the second; a second set edits the
+    // moved slide's body.
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:150",
+                0,
+                "alice",
+                vec![Op::SlideMove { slide: first, to: 1 }, Op::TextInsert { shape: y, at: 0, text: "A".into() }],
+            ),
+        )
+        .expect("the move and the body change together");
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("alice:151", 1, "alice", vec![Op::TextInsert { shape: x, at: 0, text: "B".into() }]))
+        .expect("the moved slide's body changes");
+    server.undo(Role::Editor.into(), "alice").expect("undo the second set");
+    server.undo(Role::Editor.into(), "alice").expect("undo the first set");
+
+    // Bob deletes Y's shape: the first branch goes, but X's body is unchanged and the slide still
+    // exists, so the second redo does not depend on the discarded move.
+    let version = server.version();
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:150", version, "bob", vec![Op::ShapeDelete { shape: y }])).expect("bob deletes Y's shape");
+    server.redo(Role::Editor.into(), "alice").expect("the independent redo still applies");
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, x), "BX", "the second set is replayed");
+    assert_eq!(document.slides.iter().map(|slide| slide.id.0).collect::<Vec<_>>(), vec![first.0, second.0], "the pruned move stays undone");
+}
+
+/// A one-slide deck with three independent one-line bodies: `X`, `Y` and `Z`.
+fn seed_three_bodies() -> (Presentation, [ShapeKey; 3]) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    for text in ["x", "y", "z"] {
+        engine.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": text})).expect("body");
+    }
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let slide = &document.slides[0];
+    let keys: Vec<ShapeKey> = slide.shapes.iter().map(|shape| ShapeKey::new(slide.id, shape.id)).collect();
+    (document, [keys[0], keys[1], keys[2]])
+}
+
+#[test]
+fn a_redo_is_judged_against_the_output_of_the_retained_redos_above_it() {
+    let (document, [x, y, z]) = seed_three_bodies();
+    let mut server = session_from(&document);
+    let set =
+        |id: &str, version: u64, shape: ShapeKey, text: &str| ChangeSet::new(id, version, "alice", vec![Op::TextSet { shape, text: text.into() }]);
+    // S1: X = "B". S2: X = "A" and a Y change. S3: X = "C". S4: the independent Z change.
+    server.submit(Role::Editor.into(), set("alice:160", 0, x, "B")).expect("S1");
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:161",
+                1,
+                "alice",
+                vec![Op::TextSet { shape: x, text: "A".into() }, Op::TextSet { shape: y, text: "changed".into() }],
+            ),
+        )
+        .expect("S2 edits X and Y together");
+    server.submit(Role::Editor.into(), set("alice:162", 2, x, "C")).expect("S3");
+    server.submit(Role::Editor.into(), set("alice:163", 3, z, "independent")).expect("S4");
+    for _ in 0..4 {
+        server.undo(Role::Editor.into(), "alice").expect("undo one step");
+    }
+
+    // Bob edits Y: S2 goes. S1 and S3 both still expect the current X = "x", so a document-only
+    // check keeps both; the first replay writes X = "B", and S3 can never meet its "A" again.
+    let version = server.version();
+    server
+        .submit(Role::Editor.into(), ChangeSet::new("bob:160", version, "bob", vec![Op::TextSet { shape: y, text: "bob's".into() }]))
+        .expect("bob edits Y");
+
+    server.redo(Role::Editor.into(), "alice").expect("S1 replays");
+    assert_eq!(text_of(server.document().expect("document"), x), "B", "the first redo is preserved");
+    let after_first = server.version();
+    server.redo(Role::Editor.into(), "alice").expect("the independent redo stays reachable past the dropped S3");
+    let document = server.document().expect("document");
+    assert_eq!(text_of(document, z), "independent", "S4 replays");
+    assert_eq!(text_of(document, x), "B", "the dropped S3 never ran");
+    let refused = server.redo(Role::Editor.into(), "alice").expect_err("the unsatisfied S3 is gone");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(server.version(), after_first + 1, "only S4 moved the room");
+}
+
+#[test]
+fn a_redo_does_not_treat_a_shifted_neighbour_as_a_change_to_the_restored_shape() {
+    let (document, keys) = seed_four_shapes();
+    let ids: Vec<u32> = document.slides[0].shapes.iter().map(|shape| shape.id.0).collect();
+    let mut server = session_from(&document);
+    // Alice deletes B; Bob deletes C, B's captured successor.
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:152", 0, "alice", vec![Op::ShapeDelete { shape: keys[1] }])).expect("B is deleted");
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:152", 1, "bob", vec![Op::ShapeDelete { shape: keys[2] }])).expect("C is deleted");
+    server.undo(Role::Editor.into(), "alice").expect("B comes back between A and D");
+    assert_eq!(shape_ids(server.document().expect("document")), vec![ids[0], ids[1], ids[3]]);
+    server.redo(Role::Editor.into(), "alice").expect("the redo does not compare B with its shifted neighbour");
+    assert_eq!(shape_ids(server.document().expect("document")), vec![ids[0], ids[3]], "the redo removes B again");
+}
+
+#[test]
+fn a_shape_restore_that_omits_its_hints_keeps_the_original_order() {
+    let (document, keys) = seed_four_shapes();
+    let ids: Vec<u32> = document.slides[0].shapes.iter().map(|shape| shape.id.0).collect();
+    let slide = SlideKey(document.slides[0].id.0);
+    let originals: Vec<Shape> = document.slides[0].shapes.to_vec();
+    let place = |b_hints: (Option<u32>, Option<u32>), c_hints: (Option<u32>, Option<u32>)| {
+        let mut server = session_from(&document);
+        server
+            .submit(
+                Role::Editor.into(),
+                ChangeSet::new("alice:153", 0, "alice", vec![Op::ShapeDelete { shape: keys[1] }, Op::ShapeDelete { shape: keys[2] }]),
+            )
+            .expect("B and C are deleted");
+        let set = ChangeSet {
+            id: "undo:153".into(),
+            version: server.version(),
+            actor: "alice".into(),
+            origin: Origin::Undo,
+            history: None,
+            ops: vec![
+                Op::ShapeRestore { slide, shape: ids[1], index: 1, value: Some(Box::new(originals[1].clone())), before: b_hints.0, after: b_hints.1 },
+                Op::ShapeRestore { slide, shape: ids[2], index: 2, value: Some(Box::new(originals[2].clone())), before: c_hints.0, after: c_hints.1 },
+            ],
+            authored: None,
+        };
+        server.apply_remote(set).expect("the raw undo restores both shapes");
+        shape_ids(server.document().expect("document"))
+    };
+    assert_eq!(place((Some(ids[0]), None), (None, None)), ids, "a hinted B and an unhinted C return in original order");
+    assert_eq!(place((None, None), (Some(ids[1]), Some(ids[3]))), ids, "a hinted C does not move an unhinted B");
+    assert_eq!(place((None, None), (None, None)), ids, "two unhinted restores still use their saved indices");
+}
+
+#[test]
+fn a_group_restore_resolves_returning_neighbours_before_it_inserts() {
+    let (document, keys) = seed_four_shapes();
+    let ids: Vec<u32> = document.slides[0].shapes.iter().map(|shape| shape.id.0).collect();
+    let mut server = session_from(&document);
+    // Alice deletes A and B in one set; Bob then deletes C. The undo returns A and B into [D].
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new("alice:154", 0, "alice", vec![Op::ShapeDelete { shape: keys[0] }, Op::ShapeDelete { shape: keys[1] }]),
+        )
+        .expect("A and B are deleted");
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:154", 1, "bob", vec![Op::ShapeDelete { shape: keys[2] }])).expect("C is deleted");
+    server.undo(Role::Editor.into(), "alice").expect("A and B come back");
+    assert_eq!(shape_ids(server.document().expect("document")), vec![ids[0], ids[1], ids[3]], "A and B land before D, not after it");
+}
+
+#[test]
+fn the_authoring_base_is_part_of_the_replay_identity() {
+    let document = seed();
+    let (_, shape) = first_slide(&document);
+    let mut server = session_from(&document);
+    let first = ChangeSet::new("base:1", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "x".into() }]);
+    server.submit(Role::Editor.into(), first).expect("the first write lands");
+    assert_eq!(server.version(), 1);
+    // The same id, actor and operation at another base can name another caret: it is a new write,
+    // not a resend of the first.
+    let second = ChangeSet::new("base:1", 1, "alice", vec![Op::TextInsert { shape, at: 0, text: "x".into() }]);
+    let refused = server.submit(Role::Editor.into(), second).expect_err("another base is a different write");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(text_of(server.document().expect("document"), shape), "xHello", "the refused write does not land");
+}
+
+#[test]
+fn a_restore_resend_stays_a_resend_after_the_room_reorders_the_ops() {
+    let (document, x, _) = seed_two_shapes();
+    let slide = SlideKey(document.slides[0].id.0);
+    let body = document.slides[0].shapes[0].text.clone().expect("the first shape has a body");
+    let restored = Shape { id: ShapeId(9_500), name: "restored".into(), xfrm: Some(Xfrm::new(100.0, 300.0, 50.0, 50.0)), ..Default::default() };
+    let set = ChangeSet {
+        id: "reorder:1".into(),
+        version: 0,
+        actor: "alice".into(),
+        origin: Origin::Undo,
+        history: None,
+        // The body restore comes first, but `run` journals the shape group before the tail.
+        ops: vec![
+            Op::BodyRestore { shape: x, cell: None, body: Some(Box::new(body)) },
+            Op::ShapeRestore { slide, shape: 9_500, index: 0, value: Some(Box::new(restored)), before: None, after: None },
+        ],
+        authored: None,
+    };
+    let mut server = session_from(&document);
+    let first = server.apply_remote(set.clone()).expect("the raw undo applies");
+    assert!(!first.replayed);
+    let resend = server.apply_remote(set).expect("the exact resend is a replay");
+    assert!(resend.replayed, "the digest ignores the room's journal order");
+    assert_eq!(server.version(), 1, "the resend does not write a second time");
+}
+

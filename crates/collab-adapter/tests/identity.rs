@@ -252,7 +252,10 @@ fn a_socket_that_outlives_its_token_is_retired() {
     let token = auth.issue(&alice(2_000)).expect("issue");
     let mut server = room(cabinet());
     server.accept(&auth_frame(&token, "alice"), 1_000).expect("accept");
-    let presence = PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(2), at: 1_000 }] };
+    let presence = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(2), at: 1_000 }],
+        ..PresenceFrame::default()
+    };
     let bytes = ClientMsg::Frame { frame: deckcraft_collab_adapter::HostFrame::Presence { frame: presence } }.encode().expect("encode");
     server.receive("alice", &bytes, 1_000).expect("presence");
     assert!(!server.session().presence().is_empty());
@@ -272,12 +275,18 @@ fn a_presence_publish_is_filtered_to_the_authenticated_actor() {
     server.accept(&auth_frame(&auth.issue(&alice(2_000)).expect("alice"), "alice"), 1_000).expect("alice");
     server.accept(&auth_frame(&auth.issue(&claims("bob", Role::Editor, 2_000)).expect("bob"), "bob"), 1_000).expect("bob");
 
-    let spoofed = PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(3), at: 1_000 }] };
+    let spoofed = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(3), at: 1_000 }],
+        ..PresenceFrame::default()
+    };
     let bytes = ClientMsg::Frame { frame: deckcraft_collab_adapter::HostFrame::Presence { frame: spoofed } }.encode().expect("encode");
     assert!(server.receive("bob", &bytes, 1_000).expect("dropped").is_empty());
     assert!(server.session().presence().get("alice", PresenceKind::Slide).is_none());
 
-    let honest = PresenceFrame { entries: vec![PresenceEntry { actor: "bob".into(), kind: PresenceKind::Slide, value: json!(3), at: 1_000 }] };
+    let honest = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "bob".into(), kind: PresenceKind::Slide, value: json!(3), at: 1_000 }],
+        ..PresenceFrame::default()
+    };
     let bytes = ClientMsg::Frame { frame: deckcraft_collab_adapter::HostFrame::Presence { frame: honest } }.encode().expect("encode");
     let deliveries = server.receive("bob", &bytes, 1_000).expect("accepted");
     assert_eq!(deliveries.len(), 1);

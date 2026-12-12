@@ -451,7 +451,10 @@ fn a_socket_the_relay_drops_takes_its_presence_out_of_the_panel() {
     mesh.join("alice", "alice-token");
     mesh.join("bob", "bob-token");
 
-    let frame = PresenceFrame { entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(1), at: 0 }] };
+    let frame = PresenceFrame {
+        entries: vec![PresenceEntry { actor: "alice".into(), kind: PresenceKind::Slide, value: json!(1), at: 0 }],
+        ..PresenceFrame::default()
+    };
     let bytes = mesh.relay.clients.get_mut("alice").expect("alice").publish(frame).expect("publish").expect("live");
     mesh.relay.relay_from_client("alice", bytes);
     mesh.settle();

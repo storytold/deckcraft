@@ -51,8 +51,8 @@ pub use host::{Host, HostFrame, Peer};
 pub use keys::{ShapeKey, SlideKey};
 pub use locks::{HeldLock, LockError, LockTable};
 pub use ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat};
-pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind};
-pub use session::{Applied, Session};
+pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};
+pub use session::{Applied, AppliedRecord, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub use transport::NativeDial;

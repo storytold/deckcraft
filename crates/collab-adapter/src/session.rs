@@ -30,6 +30,44 @@ pub struct Applied {
     pub replayed: bool,
 }
 
+/// Why a change-set id is retained: the actor that authored it and a digest of the original
+/// request. An exact resend is acknowledged after a lock expired or a snapshot restored; a
+/// different write reusing the id is refused instead of being reported as already applied.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedRecord {
+    pub id: String,
+    pub actor: String,
+    pub request: u64,
+}
+
+/// A deterministic digest of the request a change set carries. The authoring base is part of the
+/// identity: an insert at the same offset against a different version can name a different caret,
+/// so the same id and actor at another base is a different write, not a resend. A journaled set
+/// carries `authored`; a resend still carries the version its author wrote against, so both agree.
+///
+/// A restore's order is not part of the identity. An undo or redo is applied as a group, and the
+/// room journals the restores in its own order; digesting them canonically keeps an exact resend
+/// a resend after the first `run` has reordered the operations.
+fn request_digest(set: &ChangeSet) -> u64 {
+    let base = set.authored.unwrap_or(set.version);
+    let ops: Vec<Vec<u8>> = if !set.ops.is_empty() && set.ops.iter().all(|op| op.is_restore()) {
+        let mut ops: Vec<Vec<u8>> = set.ops.iter().map(|op| serde_json::to_vec(op).unwrap_or_default()).collect();
+        ops.sort();
+        ops
+    } else {
+        set.ops.iter().map(|op| serde_json::to_vec(op).unwrap_or_default()).collect()
+    };
+    let bytes = serde_json::to_vec(&(&set.origin, &set.history, base, &ops)).unwrap_or_default();
+    // FNV-1a: stable across processes and restarts, unlike `DefaultHasher`.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// A lock rejection in words: the holder (or "another session" for a free scope) and the tick its
 /// lock stops being valid at. Shared by the two room-side entry points so the message stays one.
 fn locked_message(busy: &LockError, suffix: &str) -> String {
@@ -47,7 +85,7 @@ pub struct Session {
     base: Arc<Presentation>,
     /// The version `base` sits at. Zero for a freshly opened file; the head at `compact`.
     base_version: u64,
-    applied: HashSet<String>,
+    applied: HashMap<String, AppliedRecord>,
     journal: Vec<ChangeSet>,
     /// The version each journal entry was accepted at, parallel to `journal`. The head alone is
     /// not enough to rebase a text offset: the transform needs the operations that arrived after
@@ -98,7 +136,7 @@ impl Session {
             version: base_version,
             base,
             base_version,
-            applied: HashSet::new(),
+            applied: HashMap::new(),
             journal: Vec::new(),
             accepted: Vec::new(),
             texts,
@@ -117,12 +155,20 @@ impl Session {
     /// The serialisable image of this room: the base document, the journal after it, the version it
     /// reaches and the cabinet etag. Presence is not included, because it is never snapshotted.
     pub fn snapshot(&self) -> Snapshot {
+        // Sorted so the image is deterministic; the map is only membership, not order.
+        let mut applied: Vec<AppliedRecord> = self.applied.values().cloned().collect();
+        applied.sort_by(|left, right| left.id.cmp(&right.id));
+        // The payloads live in the live document; `base` may be a decoded Arc whose media bytes
+        // were restored into the engine after `open`.
+        let media = self.document().map(|document| document.media.iter().map(|item| (item.id.0, (*item.data).clone())).collect()).unwrap_or_default();
         Snapshot {
             base: self.base.clone(),
             base_version: self.base_version,
             version: self.version,
             journal: self.journal.clone(),
             etag: self.commit.etag().map(str::to_string),
+            applied,
+            media,
         }
     }
 
@@ -131,14 +177,41 @@ impl Session {
     /// rebuilt by the same path a live room follows, not trusted from bytes. The restored head must
     /// match the image's, or the image is refused rather than silently mis-based.
     pub fn restore(snapshot: Snapshot) -> Result<Self, Reject> {
+        let applied = snapshot.applied.clone();
         let mut session = Self::open(engine_from(&snapshot.base), snapshot.base_version, snapshot.etag)?;
+        // `MediaItem.data` is not in the model's JSON, so the payloads are written back before the
+        // journal replays; a restore that skipped this would export every image as a placeholder.
+        session.install_media(snapshot.media);
         for set in snapshot.journal {
             session.apply_remote(set)?;
         }
         if session.version != snapshot.version {
             return Err(Reject::invalid(format!("the snapshot reaches version {} but the image says {}", session.version, snapshot.version)));
         }
+        // A compacted set is no longer in the journal, so its record is restored from the image;
+        // journal ids were re-added by the replay with the same record. The union keeps every
+        // exact resend a replay and every different reuse of an id a refusal.
+        for record in applied {
+            session.applied.insert(record.id.clone(), record);
+        }
         Ok(session)
+    }
+
+    /// Write embedded media payloads back into the model. The model's JSON skips `MediaItem.data`,
+    /// so a snapshot carries the bytes separately and this restores them before a replay or a
+    /// `.pptx` export reads the document.
+    fn install_media(&mut self, media: Vec<(u32, Vec<u8>)>) {
+        if media.is_empty() {
+            return;
+        }
+        if let Ok(state) = self.engine.doc_mut() {
+            let document = Arc::make_mut(&mut state.doc);
+            for (id, bytes) in media {
+                if let Some(item) = document.media.iter_mut().find(|item| item.id.0 == id) {
+                    item.data = Arc::new(bytes);
+                }
+            }
+        }
     }
 
     /// Fold the journal into the base: the current document becomes the new base at the current
@@ -178,7 +251,7 @@ impl Session {
     }
 
     pub fn already_applied(&self, id: &str) -> bool {
-        self.applied.contains(id)
+        self.applied.contains_key(id)
     }
 
     pub fn presence(&self) -> &Presence {
@@ -195,9 +268,22 @@ impl Session {
 
     /// The authoritative path: the hub has already resolved the JWT to a role and passes it here,
     /// so the backend — not the UI — is the gate.
-    pub fn submit(&mut self, gate: RoleGate, set: ChangeSet) -> Result<Applied, Reject> {
+    pub fn submit(&mut self, gate: RoleGate, mut set: ChangeSet) -> Result<Applied, Reject> {
         gate.check_write()?;
+        Self::reject_client_history(&set)?;
+        // A client cannot claim another authoring base; the room knows the base it received.
+        set.authored = None;
         self.apply(set)
+    }
+
+    /// A history move is generated locally by [`undo`](Self::undo)/[`redo`](Self::redo) from the
+    /// before/after images the room captured; it is never a set a client may hand in. Accepting
+    /// one would write restore images before checking a stack the caller never proved.
+    fn reject_client_history(set: &ChangeSet) -> Result<(), Reject> {
+        if set.origin != Origin::Edit || set.history.is_some() {
+            return Err(Reject::forbidden("an undo or redo is a local history move, not a client submission"));
+        }
+        Ok(())
     }
 
     /// The replica path. No role gate: the backend refused a viewer's set before it entered the
@@ -206,13 +292,32 @@ impl Session {
         self.apply(set)
     }
 
+    /// Whether `set.id` was already accepted, and whether this is the write it names. A different
+    /// actor or a different request reusing an accepted id is refused: the id alone must not turn
+    /// a write that never landed into `Accepted { replayed: true }`.
+    fn check_replay(&self, set: &ChangeSet) -> Result<bool, Reject> {
+        let Some(record) = self.applied.get(&set.id) else { return Ok(false) };
+        if record.actor != set.actor || record.request != request_digest(set) {
+            return Err(Reject::invalid("a change set id is already used for a different write"));
+        }
+        Ok(true)
+    }
+
     /// The room's structured-command path (RFC-0020, the two-model session). A structural set must
     /// be covered by a live scope lock the authoring session already holds; a command-class set —
     /// text, run formatting, a table-cell offset, or an undo/redo restore — passes freely, because
     /// it takes the lock-free path and rebases instead of blocking. The lock table lives on the
     /// room, not the replica: [`apply_remote`](Self::apply_remote) never re-checks it.
-    pub fn submit_locked(&mut self, gate: RoleGate, locks: &LockTable, set: ChangeSet, now: u64) -> Result<Applied, Reject> {
+    pub fn submit_locked(&mut self, gate: RoleGate, locks: &LockTable, mut set: ChangeSet, now: u64) -> Result<Applied, Reject> {
         gate.check_write()?;
+        Self::reject_client_history(&set)?;
+        // A resend of a set the room already accepted is acknowledged before the lock is checked:
+        // the lock may have expired or the room restarted, but the edit did land and reapplying it
+        // is a no-op. A new write still needs its lock.
+        if self.check_replay(&set)? {
+            return self.apply(set);
+        }
+        set.authored = None;
         if let Err(busy) = locks.check(&set, now) {
             return Err(Reject::locked(locked_message(&busy, "; take the lock before a structural step")));
         }
@@ -227,7 +332,7 @@ impl Session {
     }
 
     fn apply(&mut self, set: ChangeSet) -> Result<Applied, Reject> {
-        if self.applied.contains(&set.id) {
+        if self.check_replay(&set)? {
             return Ok(Applied { version: self.version, replayed: true });
         }
         // A restore carries an exact model value, so an edit may never submit one; an undo or a
@@ -253,26 +358,33 @@ impl Session {
                 self.version,
             ));
         }
-        let base = set.version;
+        // The offset resolver runs against the base its author wrote at; a journaled set carries
+        // that base separately because its `version` is rewritten to the accepting head below.
+        let base = set.authored.unwrap_or(set.version);
         let accepted = self.version.saturating_add(1);
         let journal_version = self.version;
         let before = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.clone();
         let mut set = set;
         // `run` resolves every offset against the author's base while the engine and the `Texts`
-        // sequence advance at the head. It writes the effective, head-relative offsets back into
-        // the operations, so the journal replays a set that already sits on its accepted head.
+        // sequence advance at the head. It journals the authored operations, so replay resolves
+        // them against the same base and reaches the same place around a tombstone.
         let touched = self.run(&mut set, base, accepted, &before)?;
-        // The stored base is the head the set was applied on, so a structural step passes the
-        // staleness check when the journal is replayed in order.
+        // The authored base travels with the set; `version` becomes the head it was accepted at so
+        // a structural step passes the staleness check when the journal is replayed in order.
+        set.authored = Some(base);
         set.version = journal_version;
         self.version = accepted;
-        self.applied.insert(set.id.clone());
+        self.applied.insert(set.id.clone(), AppliedRecord { id: set.id.clone(), actor: set.actor.clone(), request: request_digest(&set) });
         // Only a user edit enters the actor's history; an undo or a redo moves it. A replica that
         // never saw the edit the move names applies the restores but has no stack to move.
         let step = if set.origin == Origin::Edit { Some(capture_step(&set.id, &set.actor, &touched, &before, self.document())) } else { None };
         let origin = set.origin;
         let actor = set.actor.clone();
         let history = set.history.clone();
+        // The redo invalidation below runs against the document the accepted set produced: a
+        // redo whose prerequisite is still present is kept even when a discarded branch also
+        // supplied it.
+        let document = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.as_ref();
         self.journal.push(set);
         self.accepted.push(accepted);
         // A history move advances the sequence in both the room that made it and a room that
@@ -281,7 +393,7 @@ impl Session {
             self.history_seq = self.history_seq.saturating_add(1);
         }
         if let Some(step) = step {
-            self.history.record(step);
+            self.history.record(step, document);
         } else if let Some(history) = history {
             let undo = origin == Origin::Undo;
             if history.undo == undo
@@ -289,9 +401,9 @@ impl Session {
                 && top.id == history.step
             {
                 if undo {
-                    self.history.commit_undo(&actor);
+                    self.history.commit_undo(&actor, document);
                 } else {
-                    self.history.commit_redo(&actor);
+                    self.history.commit_redo(&actor, document);
                 }
             }
         }
@@ -308,16 +420,54 @@ impl Session {
     /// record their before and after images for per-user undo.
     fn run(&mut self, set: &mut ChangeSet, base: u64, accepted: u64, before: &Arc<Presentation>) -> Result<Vec<Touch>, Reject> {
         let before_texts = self.texts.clone();
-        let authored = set.ops.clone();
+        let authored = order_restores(set.ops.clone());
         let mut journaled: Vec<Op> = Vec::with_capacity(authored.len());
         let mut touched: Vec<Touch> = Vec::new();
         let mut drafts: HashMap<BodyKey, Draft> = HashMap::new();
         let mut created: HashSet<BodyKey> = HashSet::new();
-        for op in &authored {
+        // Bodies this set replaced itself. A later offset in the same set addresses that new body,
+        // not the peer body `replaced_after` would reject it against.
+        let mut replaced: HashSet<BodyKey> = HashSet::new();
+        // Slide and shape restores from one step go back as groups: every affected entry is
+        // detached first, then inserted in ascending index order. Restoring one at a time shifts
+        // the indices the next entry names, and a custom show's positions need their own order
+        // that the deck index cannot express.
+        let mut slides: Vec<Op> = Vec::new();
+        let mut shapes: Vec<Op> = Vec::new();
+        let mut tail: Vec<Op> = Vec::new();
+        for op in authored {
+            match op {
+                Op::SlideRestore { .. } => slides.push(op),
+                Op::ShapeRestore { .. } => shapes.push(op),
+                other => tail.push(other),
+            }
+        }
+        let mut group = slides.clone();
+        group.extend(shapes.iter().cloned());
+        if !group.is_empty() {
+            // The per-operation path validates each restore in `run_op`; the grouped path must
+            // apply the same bound before a hostile snapshot can write an oversized value.
+            for op in &group {
+                check_restore(op)?;
+            }
+            if let Err(reject) = self.run_restores(&slides, &shapes) {
+                return self.fail(reject, &group[0], before, before_texts);
+            }
+            for op in &group {
+                self.seed_restored_texts(op, accepted);
+                for key in self.register_new_bodies(accepted) {
+                    created.insert(key);
+                    drafts.remove(&key);
+                }
+                journaled.push(op.clone());
+                self.touch_structural(op, before, &mut touched);
+            }
+        }
+        for op in &tail {
             let outcome = match op.text_body_key() {
                 Some((shape, cell)) => {
                     let key = (shape, cell);
-                    match self.ensure_text_target(shape, cell, op.offsets().is_some(), key, base) {
+                    match self.ensure_text_target(shape, cell, op.offsets().is_some(), key, base, replaced.contains(&key)) {
                         Ok(()) => {
                             if let std::collections::hash_map::Entry::Vacant(entry) = drafts.entry(key) {
                                 let visible = if created.contains(&key) {
@@ -328,8 +478,14 @@ impl Session {
                                 entry.insert(Draft::from_visible(visible));
                             }
                             match drafts.get_mut(&key) {
-                                Some(draft) => self.apply_text(op, draft, accepted).map(|ops| {
-                                    journaled.extend(ops);
+                                Some(draft) => self.apply_text(op, draft, accepted).map(|_effective| {
+                                    if op_replaces_body(op, key) {
+                                        replaced.insert(key);
+                                    }
+                                    // Journal the authored operation, not the head-relative spread:
+                                    // replay resolves it against the authored base and reaches the
+                                    // same characters around a tombstone.
+                                    journaled.push(op.clone());
                                     touched.push(Touch::Body { shape, cell });
                                 }),
                                 None => Err(Reject::invalid("the text body is unknown")),
@@ -375,21 +531,47 @@ impl Session {
         Err(reject)
     }
 
-    /// The target must still exist. An offset authored before a whole-body replace is `Stale`; a
-    /// removed target is left for `fail` (`Dead` with the typed copy).
-    fn ensure_text_target(&self, shape: ShapeKey, cell: Option<CellKey>, offset_addressed: bool, key: BodyKey, base: u64) -> Result<(), Reject> {
+    /// The target must still exist. An offset authored before a whole-body replace or a structural
+    /// restore is `Stale`; a removed target is left for `fail` (`Dead` with the typed copy), so a
+    /// deleted shape still returns the text its author typed even after a compaction.
+    fn ensure_text_target(
+        &self,
+        shape: ShapeKey,
+        cell: Option<CellKey>,
+        offset_addressed: bool,
+        key: BodyKey,
+        base: u64,
+        replaced_in_set: bool,
+    ) -> Result<(), Reject> {
         let (index, id) = self.shape(shape)?;
         self.body(index, id, cell)?;
-        if offset_addressed && self.replaced_after(key, base) {
+        // An offset authored against a version the room has not reached cannot be resolved: the
+        // head is the newest coordinate space that exists.
+        if offset_addressed && !replaced_in_set && base > self.version {
+            return Err(Reject::stale(format!("the step was authored at version {base} but the head is {}", self.version), self.version));
+        }
+        // Compaction drops the journal an offset's base needs. A set still in flight from before
+        // the compaction point would be resolved against the reseeded body instead of the text its
+        // author saw, so it is refused with the current head and the author resyncs.
+        if offset_addressed && !replaced_in_set && base < self.base_version {
+            return Err(Reject::stale(
+                format!("the offset step was authored at version {base} but the room compacted at {}", self.base_version),
+                self.version,
+            ));
+        }
+        // An offset authored before a peer's replacement is stale, unless this same set replaced
+        // the body first — then the offset addresses the set's own new text.
+        if offset_addressed && !replaced_in_set && self.replaced_after(key, base) {
             return Err(Reject::stale("the text body was replaced after this edit began; resync first", self.version));
         }
         Ok(())
     }
 
-    /// Whether a whole-body replacement of `key` reached the journal after the author's `base`.
-    /// Such a replace makes every older offset meaningless; the author resyncs instead.
+    /// Whether a whole-body replacement or a structural restore of `key` reached the journal after
+    /// the author's `base`. A restored shape or slide re-seeds its bodies with new ids, so every
+    /// older offset is meaningless; the author resyncs instead of anchoring to the stale sequence.
     fn replaced_after(&self, key: BodyKey, base: u64) -> bool {
-        self.journal.iter().zip(&self.accepted).any(|(set, accepted)| *accepted > base && set.ops.iter().any(|op| body_replacement(op) == Some(key)))
+        self.journal.iter().zip(&self.accepted).any(|(set, accepted)| *accepted > base && set.ops.iter().any(|op| op_replaces_body(op, key)))
     }
 
     /// Seed a sequence for every body a structural step just created, so an offset step in the
@@ -651,22 +833,9 @@ impl Session {
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
-            Op::SlideRestore { id, index, value } => {
-                self.restore_slide(*id, *index, value.as_deref())?;
-                match value {
-                    Some(slide) => seed_shape_texts(&mut self.texts, *id, &slide.shapes, accepted),
-                    None => self.drop_slide_texts(*id, accepted),
-                }
-                Ok(())
-            }
-            Op::ShapeRestore { slide, shape, index, value } => {
-                self.restore_shape(*slide, *shape, *index, value.as_deref())?;
-                match value {
-                    Some(shape) => seed_shape_texts(&mut self.texts, slide.0, std::slice::from_ref(shape.as_ref()), accepted),
-                    None => self.drop_shape_texts(slide.0, *shape, accepted),
-                }
-                Ok(())
-            }
+            // A slide or shape restore is applied as a group in `run` (all removals, then all
+            // inserts in ascending index order); only a body restore reaches this per-op path.
+            Op::SlideRestore { .. } | Op::ShapeRestore { .. } => Err(Reject::invalid("a slide or shape restore is applied as a group")),
             Op::BodyRestore { shape, cell, body } => {
                 self.restore_body(*shape, *cell, body.as_deref())?;
                 let key = (*shape, *cell);
@@ -798,75 +967,305 @@ impl Session {
             origin,
             history: Some(HistoryMove { undo, step: step.id.clone() }),
             ops,
+            authored: None,
         };
         self.apply(set)
     }
 
-    /// Put a slide back at `index`, or remove it when `value` is `None`. A restore is the exact
-    /// model value, so a deleted slide's shapes, notes and layout come back unchanged.
-    fn restore_slide(&mut self, id: u32, index: usize, value: Option<&deckcraft_model::Slide>) -> Result<(), Reject> {
-        self.engine
-            .edit(|document, _| {
-                document.slides.retain(|slide| slide.id.0 != id);
-                if let Some(value) = value {
-                    let at = index.min(document.slides.len());
-                    document.slides.insert(at, Arc::new((*value).clone()));
-                }
-                Ok(())
-            })
-            .map_err(|error| Reject::invalid(format!("slide restore: {error}")))
+    /// Apply one step's slide and shape restores as groups. Every affected entry is detached
+    /// first; present values are then inserted in ascending index order, and each container's
+    /// memberships are rebuilt in position order. A one-at-a-time restore shifts the indices the
+    /// next entry names; a custom show's positions are independent of the deck order.
+    fn run_restores(&mut self, slides: &[Op], shapes: &[Op]) -> Result<(), Reject> {
+        if !slides.is_empty() {
+            self.restore_slide_group(slides)?;
+        }
+        if !shapes.is_empty() {
+            self.restore_shape_group(shapes)?;
+        }
+        Ok(())
     }
 
-    /// Put one top-level shape back at `index`, or remove it. A shape nested in a group cannot be
-    /// addressed by a top-level insert; the history records such a step as a barrier instead.
-    fn restore_shape(&mut self, slide: SlideKey, shape: u32, index: usize, value: Option<&deckcraft_model::Shape>) -> Result<(), Reject> {
+    /// Put a slide back at `index`, or remove it when `value` is `None`, as one ordered group.
+    fn restore_slide_group(&mut self, ops: &[Op]) -> Result<(), Reject> {
+        struct Restore<'a> {
+            id: u32,
+            index: usize,
+            value: Option<&'a deckcraft_model::Slide>,
+            sections: &'a [(usize, String, usize)],
+            custom_shows: &'a [(usize, String, usize)],
+        }
+        let mut restores = Vec::new();
+        for op in ops {
+            if let Op::SlideRestore { id, index, value, sections, custom_shows } = op {
+                restores.push(Restore { id: *id, index: *index, value: value.as_deref(), sections, custom_shows });
+            }
+        }
+        // A reference captured with the slide is only restorable while its container still exists
+        // at the same index and under the same name. A removed or shifted container is a crossing
+        // edit: refuse instead of silently returning the slide somewhere else.
+        if restores.iter().any(|restore| restore.value.is_some()) {
+            let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+            for restore in &restores {
+                if restore.value.is_none() {
+                    continue;
+                }
+                for (container, name, _) in restore.sections {
+                    match document.sections.get(*container) {
+                        Some(section) if section.name == *name => {}
+                        _ => {
+                            return Err(Reject::undo_conflict(format!(
+                                "the section {name:?} was removed after this step; the slide cannot return to it"
+                            )));
+                        }
+                    }
+                }
+                for (container, name, _) in restore.custom_shows {
+                    match document.custom_shows.get(*container) {
+                        Some(show) if show.name == *name => {}
+                        _ => {
+                            return Err(Reject::undo_conflict(format!(
+                                "the custom show {name:?} was removed after this step; the slide cannot return to it"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        let selected = restores.iter().filter(|restore| restore.value.is_some()).map(|restore| restore.index).max();
+        let removed_at = restores.first().map(|restore| restore.index).unwrap_or(0);
         self.engine
-            .edit(|document, _| {
-                let page = document
-                    .slides
-                    .iter_mut()
-                    .find(|candidate| candidate.id.0 == slide.0)
-                    .ok_or_else(|| EngineError::Other("the slide is gone".into()))?;
-                let page = Arc::make_mut(page);
-                if value.is_some()
-                    && !page.shapes.iter().any(|candidate| candidate.id.0 == shape)
-                    && find_shape(&page.shapes, ShapeId(shape)).is_some()
-                {
-                    return Err(EngineError::Other("the shape is nested in a group".into()));
+            .edit(|document, selection| {
+                let ids: HashSet<u32> = restores.iter().map(|restore| restore.id).collect();
+                document.slides.retain(|slide| !ids.contains(&slide.id.0));
+                for section in &mut document.sections {
+                    section.slides.retain(|held| !ids.contains(&held.0));
                 }
-                page.shapes.retain(|candidate| candidate.id.0 != shape);
-                if let Some(value) = value {
-                    let at = index.min(page.shapes.len());
-                    page.shapes.insert(at, (*value).clone());
+                for show in &mut document.custom_shows {
+                    show.slides.retain(|held| !ids.contains(&held.0));
                 }
+                let mut inserts: Vec<&Restore> = restores.iter().filter(|restore| restore.value.is_some()).collect();
+                inserts.sort_by_key(|restore| restore.index);
+                for restore in &inserts {
+                    if let Some(value) = restore.value {
+                        let at = restore.index.min(document.slides.len());
+                        document.slides.insert(at, Arc::new(value.clone()));
+                    }
+                }
+                // Put every captured membership back in position order. Removing all affected ids
+                // first means a repeated reference in a show is restored, not just the first.
+                let mut sections: std::collections::BTreeMap<usize, Vec<(usize, u32)>> = std::collections::BTreeMap::new();
+                let mut shows: std::collections::BTreeMap<usize, Vec<(usize, u32)>> = std::collections::BTreeMap::new();
+                for restore in &inserts {
+                    for (container, _, position) in restore.sections {
+                        sections.entry(*container).or_default().push((*position, restore.id));
+                    }
+                    for (container, _, position) in restore.custom_shows {
+                        shows.entry(*container).or_default().push((*position, restore.id));
+                    }
+                }
+                for (container, mut entries) in sections {
+                    if let Some(section) = document.sections.get_mut(container) {
+                        entries.sort_by_key(|(position, _)| *position);
+                        for (position, id) in entries {
+                            let at = position.min(section.slides.len());
+                            section.slides.insert(at, SlideId(id));
+                        }
+                    }
+                }
+                for (container, mut entries) in shows {
+                    if let Some(show) = document.custom_shows.get_mut(container) {
+                        entries.sort_by_key(|(position, _)| *position);
+                        for (position, id) in entries {
+                            let at = position.min(show.slides.len());
+                            show.slides.insert(at, SlideId(id));
+                        }
+                    }
+                }
+                let at = selected
+                    .map(|index| index.min(document.slides.len().saturating_sub(1)))
+                    .unwrap_or_else(|| removed_at.min(document.slides.len().saturating_sub(1)));
+                selection.target = Target::Slides;
+                selection.slide = at;
+                selection.slides = document.slides.get(at).map(|slide| vec![slide.id]).unwrap_or_default();
+                selection.shapes.clear();
+                selection.cells = None;
+                selection.text = None;
                 Ok(())
             })
-            .map_err(|error| Reject::invalid(format!("shape restore: {error}")))
+            .map_err(|error| Reject::invalid(format!("slide restore: {error}")))?;
+        // Route connectors once per restored slide: the group edit leaves one selection.
+        let ids: Vec<u32> = restores.iter().filter(|restore| restore.value.is_some()).map(|restore| restore.id).collect();
+        for id in ids {
+            self.route_slide(id)?;
+        }
+        Ok(())
+    }
+
+    /// Put one top-level shape back, or remove it, as one ordered group per slide.
+    ///
+    /// A saved index is only a slot between two neighbours, and a peer may have deleted or moved
+    /// them before the undo lands. Present values are therefore inserted in ascending index order,
+    /// anchored on a surviving successor (or, failing that, a predecessor already in place). A
+    /// hint that names another shape of this same group is already satisfied at that point, so the
+    /// whole returning run lands in its original order; an entry whose hints are both omitted
+    /// falls back to its saved index, which the ascending pass has kept meaningful. When both
+    /// captured neighbours are gone and neither is restored by this same group, the slot no longer
+    /// identifies itself and the undo is refused instead of placing the shape beside the wrong one.
+    fn restore_shape_group(&mut self, ops: &[Op]) -> Result<(), Reject> {
+        struct Restore<'a> {
+            shape: u32,
+            index: usize,
+            value: Option<&'a deckcraft_model::Shape>,
+            before: Option<u32>,
+            after: Option<u32>,
+        }
+        let mut by_slide: std::collections::BTreeMap<u32, Vec<Restore<'_>>> = std::collections::BTreeMap::new();
+        for op in ops {
+            if let Op::ShapeRestore { slide, shape, index, value, before, after } = op {
+                by_slide.entry(slide.0).or_default().push(Restore {
+                    shape: *shape,
+                    index: *index,
+                    value: value.as_deref(),
+                    before: *before,
+                    after: *after,
+                });
+            }
+        }
+        for (slide, mut restores) in by_slide {
+            restores.sort_by_key(|restore| restore.index);
+            let ids: HashSet<u32> = restores.iter().map(|restore| restore.shape).collect();
+            let returning: HashSet<u32> = restores.iter().filter(|restore| restore.value.is_some()).map(|restore| restore.shape).collect();
+            let removed: HashSet<u32> = restores.iter().filter(|restore| restore.value.is_none()).map(|restore| restore.shape).collect();
+            let ambiguous = self.document().is_some_and(|document| {
+                let present: HashSet<u32> = document
+                    .slides
+                    .iter()
+                    .find(|page| page.id.0 == slide)
+                    .map(|page| page.shapes.iter().map(|shape| shape.id.0).filter(|id| !removed.contains(id)).collect())
+                    .unwrap_or_default();
+                let survives = |id: u32| present.contains(&id) || returning.contains(&id);
+                restores.iter().any(|restore| {
+                    if restore.value.is_none() {
+                        return false;
+                    }
+                    let (Some(before), Some(after)) = (restore.before, restore.after) else { return false };
+                    !survives(before) && !survives(after)
+                })
+            });
+            if ambiguous {
+                return Err(Reject::undo_conflict("the saved position no longer identifies the same slot"));
+            }
+            self.engine
+                .edit(|document, selection| {
+                    let slide_index = document
+                        .slides
+                        .iter()
+                        .position(|candidate| candidate.id.0 == slide)
+                        .ok_or_else(|| EngineError::Other("the slide is gone".into()))?;
+                    let slide_id = document.slides[slide_index].id;
+                    {
+                        let page = Arc::make_mut(&mut document.slides[slide_index]);
+                        page.shapes.retain(|candidate| !ids.contains(&candidate.id.0));
+                    }
+                    // Ascending order restores an earlier slot before a later one, so a hint that
+                    // names a predecessor from this same group is already in place; an entry with
+                    // no hint keeps the saved index meaningful as the earlier shapes return.
+                    for restore in &restores {
+                        let Some(value) = restore.value else { continue };
+                        let page = Arc::make_mut(&mut document.slides[slide_index]);
+                        if !page.shapes.iter().any(|candidate| candidate.id.0 == restore.shape)
+                            && find_shape(&page.shapes, ShapeId(restore.shape)).is_some()
+                        {
+                            return Err(EngineError::Other("the shape is nested in a group".into()));
+                        }
+                        let after = restore.after.and_then(|id| page.shapes.iter().position(|shape| shape.id.0 == id));
+                        let before = restore.before.and_then(|id| page.shapes.iter().position(|shape| shape.id.0 == id)).map(|index| index + 1);
+                        let at = after.or(before).unwrap_or(restore.index).min(page.shapes.len());
+                        page.shapes.insert(at, value.clone());
+                    }
+                    selection.target = Target::Slides;
+                    selection.slide = slide_index;
+                    selection.slides = vec![slide_id];
+                    selection.shapes.clear();
+                    selection.cells = None;
+                    selection.text = None;
+                    Ok(())
+                })
+                .map_err(|error| Reject::invalid(format!("shape restore: {error}")))?;
+            self.route_slide(slide)?;
+        }
+        Ok(())
+    }
+
+    /// Put a restored slide's selection back so the engine routes its connectors, deterministically
+    /// on every replica.
+    fn route_slide(&mut self, slide: u32) -> Result<(), Reject> {
+        self.engine
+            .edit(|document, selection| {
+                let index = document.slides.iter().position(|candidate| candidate.id.0 == slide).unwrap_or(0);
+                selection.target = Target::Slides;
+                selection.slide = index;
+                selection.slides = document.slides.get(index).map(|slide| vec![slide.id]).unwrap_or_default();
+                selection.shapes.clear();
+                selection.cells = None;
+                selection.text = None;
+                Ok(())
+            })
+            .map_err(|error| Reject::invalid(format!("restore route: {error}")))
+    }
+
+    /// Seed the text sequence of every body a slide or shape restore put back, or tombstone the
+    /// bodies of a removed one, at the version the restore was accepted at.
+    fn seed_restored_texts(&mut self, op: &Op, accepted: u64) {
+        match op {
+            Op::SlideRestore { id, value, .. } => match value {
+                Some(slide) => seed_shape_texts(&mut self.texts, *id, &slide.shapes, accepted),
+                None => self.drop_slide_texts(*id, accepted),
+            },
+            Op::ShapeRestore { slide, shape, value, .. } => match value {
+                Some(shape) => seed_shape_texts(&mut self.texts, slide.0, std::slice::from_ref(shape.as_ref()), accepted),
+                None => self.drop_shape_texts(slide.0, *shape, accepted),
+            },
+            _ => {}
+        }
     }
 
     /// Put a whole text body back, with every run, its formatting and the paragraph properties.
     /// `None` restores a shape whose text body did not exist; a table cell always has one.
     fn restore_body(&mut self, shape: ShapeKey, cell: Option<CellKey>, body: Option<&TextBody>) -> Result<(), Reject> {
         self.engine
-            .edit(|document, _| {
-                let page = document
+            .edit(|document, selection| {
+                let slide_index = document
                     .slides
-                    .iter_mut()
-                    .find(|candidate| candidate.id.0 == shape.slide)
+                    .iter()
+                    .position(|candidate| candidate.id.0 == shape.slide)
                     .ok_or_else(|| EngineError::Other("the slide is gone".into()))?;
-                let page = Arc::make_mut(page);
-                let target = find_shape_mut(&mut page.shapes, ShapeId(shape.shape)).ok_or_else(|| EngineError::Other("the shape is gone".into()))?;
-                match cell {
-                    Some(cell) => {
-                        let ShapeKind::Table(table) = &mut target.kind else {
-                            return Err(EngineError::Other("the shape is not a table".into()));
-                        };
-                        let target =
-                            table.cell_mut(cell.row as usize, cell.col as usize).ok_or_else(|| EngineError::Other("the cell is gone".into()))?;
-                        target.text = body.cloned().unwrap_or_default();
+                let slide_id = document.slides[slide_index].id;
+                {
+                    let page = Arc::make_mut(&mut document.slides[slide_index]);
+                    let target =
+                        find_shape_mut(&mut page.shapes, ShapeId(shape.shape)).ok_or_else(|| EngineError::Other("the shape is gone".into()))?;
+                    match cell {
+                        Some(cell) => {
+                            let ShapeKind::Table(table) = &mut target.kind else {
+                                return Err(EngineError::Other("the shape is not a table".into()));
+                            };
+                            let target =
+                                table.cell_mut(cell.row as usize, cell.col as usize).ok_or_else(|| EngineError::Other("the cell is gone".into()))?;
+                            target.text = body.cloned().unwrap_or_default();
+                        }
+                        None => target.text = body.cloned(),
                     }
-                    None => target.text = body.cloned(),
                 }
+                // Route connectors against the restored body's own slide, not the replica's
+                // current selection, so every replica reroutes the same tree.
+                selection.target = Target::Slides;
+                selection.slide = slide_index;
+                selection.slides = vec![slide_id];
+                selection.shapes.clear();
+                selection.cells = None;
+                selection.text = None;
                 Ok(())
             })
             .map_err(|error| Reject::invalid(format!("body restore: {error}")))
@@ -1293,6 +1692,41 @@ fn compound_name(compound: Compound) -> &'static str {
     }
 }
 
+/// Put a step's slide restores back in two phases: every removal first, then the saved slides in
+/// ascending target-index order. A single-slide restore is unchanged; a multi-slide undo no longer
+/// inserts one entry and shifts the index that the next entry still names.
+fn order_restores(ops: Vec<Op>) -> Vec<Op> {
+    enum Slot {
+        Remove,
+        Before(usize),
+        Keep,
+    }
+    if !ops.iter().any(|op| matches!(op, Op::SlideRestore { .. })) {
+        return ops;
+    }
+    let mut removals = Vec::new();
+    let mut inserts: Vec<(usize, Op)> = Vec::new();
+    let mut others = Vec::new();
+    for op in ops {
+        let slot = match &op {
+            Op::SlideRestore { value: None, .. } => Slot::Remove,
+            Op::SlideRestore { value: Some(_), index, .. } => Slot::Before(*index),
+            _ => Slot::Keep,
+        };
+        match slot {
+            Slot::Remove => removals.push(op),
+            Slot::Before(index) => inserts.push((index, op)),
+            Slot::Keep => others.push(op),
+        }
+    }
+    inserts.sort_by_key(|(index, _)| *index);
+    let mut ordered = Vec::with_capacity(removals.len() + inserts.len() + others.len());
+    ordered.extend(removals);
+    ordered.extend(inserts.into_iter().map(|(_, op)| op));
+    ordered.extend(others);
+    ordered
+}
+
 /// A fresh engine holding exactly `presentation`: the snapshot's base document, with an empty
 /// engine history and a neutral selection so a replayed command cannot read local state.
 fn engine_from(presentation: &Presentation) -> Engine {
@@ -1369,6 +1803,28 @@ fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation,
             unique.push(*touch);
         }
     }
+    // A shape delete also strips the slide's animations for it — including an animation that
+    // targets a child of a deleted group — and clears triggers that point at one
+    // (`engine/src/cmd/edit.rs`); a shape image cannot carry that data, so the step cannot be put
+    // back exactly and is recorded as a barrier instead of a lying redo.
+    let animates = |slide: u32, shape: u32| {
+        before.slides.iter().find(|page| page.id.0 == slide).is_some_and(|page| {
+            let mut ids = vec![shape];
+            if let Some(target) = find_shape(&page.shapes, ShapeId(shape)) {
+                subtree_ids(target, &mut ids);
+            }
+            page.animations
+                .iter()
+                .any(|animation| ids.contains(&animation.shape.0) || animation.trigger.is_some_and(|trigger| ids.contains(&trigger.0)))
+        })
+    };
+    for touch in &unique {
+        if let Touch::Shape { slide, shape } = touch
+            && animates(*slide, *shape)
+        {
+            return Step::barrier(id.to_string(), actor.to_string(), keys());
+        }
+    }
     let mut before_images = Vec::with_capacity(unique.len());
     let mut after_images = Vec::with_capacity(unique.len());
     for touch in &unique {
@@ -1381,6 +1837,11 @@ fn capture_step(id: &str, actor: &str, touched: &[Touch], before: &Presentation,
         };
         match pair {
             Some((before, after)) => {
+                // The same limits `check_restore` applies on redo: an image it would refuse is a
+                // barrier here, so a step is never called reversible when its redo is invalid.
+                if !before.within_restore_limit() || !after.within_restore_limit() {
+                    return Step::barrier(id.to_string(), actor.to_string(), keys());
+                }
                 before_images.push(before);
                 after_images.push(after);
             }
@@ -1431,14 +1892,51 @@ fn seed_shape_texts(texts: &mut HashMap<BodyKey, Texts>, slide: u32, shapes: &[d
 }
 
 /// A step that replaces a whole body, so every offset authored before it is meaningless. A
-/// restore is a whole-body replacement too: an undo of a text edit resets the sequence.
-fn body_replacement(op: &Op) -> Option<BodyKey> {
+/// restore is a whole-body replacement too: an undo of a text edit resets the sequence, and a
+/// shape or slide restore re-seeds every body it carries with new ids at the accepted version.
+fn op_replaces_body(op: &Op, key: BodyKey) -> bool {
     match op {
-        Op::TextSet { shape, .. } => Some((*shape, None)),
-        Op::CellSet { shape, cell, .. } => Some((*shape, Some(*cell))),
-        Op::BodyRestore { shape, cell, .. } => Some((*shape, *cell)),
-        _ => None,
+        Op::TextSet { shape, .. } => (*shape, None) == key,
+        Op::CellSet { shape, cell, .. } => (*shape, Some(*cell)) == key,
+        Op::BodyRestore { shape, cell, .. } => (*shape, *cell) == key,
+        Op::ShapeRestore { slide, shape, value, .. } => {
+            if key.0.slide != slide.0 {
+                return false;
+            }
+            match value {
+                Some(value) => shape_holds(value, key.0.shape),
+                None => key.0.shape == *shape,
+            }
+        }
+        Op::SlideRestore { id, value, .. } => {
+            if key.0.slide != *id {
+                return false;
+            }
+            match value {
+                Some(slide) => slide.shapes.iter().any(|shape| shape_holds(shape, key.0.shape)),
+                None => true,
+            }
+        }
+        _ => false,
     }
+}
+
+/// The ids of `shape` and every descendant of a group, so an animation or trigger that points at
+/// a child of a deleted top-level group is found too.
+fn subtree_ids(shape: &deckcraft_model::Shape, ids: &mut Vec<u32>) {
+    if let ShapeKind::Group { children, .. } = &shape.kind {
+        for child in children {
+            if !ids.contains(&child.id.0) {
+                ids.push(child.id.0);
+            }
+            subtree_ids(child, ids);
+        }
+    }
+}
+
+/// Whether `shape` or a group descendant carries the given id.
+fn shape_holds(shape: &deckcraft_model::Shape, id: u32) -> bool {
+    shape.id.0 == id || matches!(&shape.kind, ShapeKind::Group { children, .. } if children.iter().any(|child| shape_holds(child, id)))
 }
 
 /// The text a refused step was carrying when its target was gone. A deletion carries nothing

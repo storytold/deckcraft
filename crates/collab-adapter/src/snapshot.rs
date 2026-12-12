@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::contract::Reject;
 use crate::ops::ChangeSet;
-use crate::session::Session;
+use crate::session::{AppliedRecord, Session};
 
 /// A byte store the host implements: durable, one current image at a time. `load` returns the last
 /// saved bytes (`None` before the first save), `save` replaces them. The error type is the host's
@@ -77,6 +77,17 @@ pub struct Snapshot {
     /// compare-and-set instead of starting blind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// Ids of every accepted set, including those whose sets were folded into `base` by a
+    /// compaction, with the actor and request digest that make an exact resend a replay. Without
+    /// them a resend of a pre-compaction set would apply a second time after a restart (`TextSet`
+    /// bypasses both the structural and the offset staleness checks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<AppliedRecord>,
+    /// Embedded media payloads, keyed by `MediaId`, carried beside the model because
+    /// `MediaItem.data` is `#[serde(skip)]`; without them a restored image would export as a
+    /// placeholder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<(u32, Vec<u8>)>,
 }
 
 impl Snapshot {

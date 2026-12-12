@@ -166,8 +166,10 @@ impl Net {
 
     fn publish(&mut self, id: &str, slide: u64) -> Result<(), WireError> {
         let actor = id;
-        let frame =
-            PresenceFrame { entries: vec![PresenceEntry { actor: actor.into(), kind: PresenceKind::Slide, value: json!(slide), at: self.now }] };
+        let frame = PresenceFrame {
+            entries: vec![PresenceEntry { actor: actor.into(), kind: PresenceKind::Slide, value: json!(slide), at: self.now }],
+            ..PresenceFrame::default()
+        };
         let Some(bytes) = self.clients.get_mut(id).ok_or(WireError::State("no client"))?.publish(frame)? else {
             return Ok(());
         };
