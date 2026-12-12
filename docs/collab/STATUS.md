@@ -679,3 +679,19 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Drift.** `origin/main` `6a5abac8` (macOS packaging: `Cargo.lock`, `Cargo.toml`, `xtask/src/pdf_deps.rs`)
   merged as **`c658670e`**; local `cargo xtask ci` on `gate/collab-mainmerge-6a5abac8` (`d0066878`,
   gate-only `default = ["collab"]`) is **8/8**: 2480 passed, 0 failed, 2 ignored; log in artifacts.
+
+## 2026-12-12 — the integration branch takes origin/main 720c81d9 (docs only)
+
+- **Drift.** `origin/main` `720c81d9` (#2942 + #2943) changes one file: `README.md` +7 (public
+  app cross-links and corrected Launcher/LoopCraft links). No `.github`, no code.
+- **Merge.** `collab/integration` `cf871051` merged as **`46bc8d44`** ("collab: merge origin/main
+  (720c81d9) into the integration branch"). `git diff --stat cf871051 HEAD` is `README.md` +7,
+  `-- .github` is empty, and the merge tree `daeb7c54` equals the `git merge-tree --write-tree`
+  result (rc 0): no conflict, no gate-only code change.
+- **Gate.** Not re-run and not needed: the merge touches Markdown only, so the code tree is the
+  one already gated 8/8 at `cf871051` (`gate/collab-mainmerge-6a5abac8`, 2480 passed). A gate on
+  the docs head would measure the same code.
+- **State.** Truth `collab/integration` = this docs commit; #2791 left untouched (its head stays on
+  `feat/collab-adapter-projection`/`collab/adapter-increment1`, code `3cc6c2bb`, unchanged
+  `MERGEABLE`, 0 unresolved); #2790 untouched (`c71f8b4d`; platform item recorded once, not
+  re-run). `.github` unchanged.
