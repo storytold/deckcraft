@@ -148,6 +148,7 @@ enum Drag {
         moved: bool,
         duplicate: bool,
         enter_text: Option<(ShapeId, Point)>,
+        deselect_on_click: Option<ShapeId>,
     },
     Resize {
         id: ShapeId,
