@@ -179,6 +179,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-12-12 | Reuse Slides shows each slide's picture beside its title, drawn from the picked file by the slide pane's renderer and thumbnail queue. Only the rows in view are drawn, and the pictures are dropped with the dialog (#1485). |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
 | 2026-12-06 | Nonblocking dialogs (#2120 / #2040) migrate cleanly to current main's shared host Files tickets, removing the obsolete local rfd launcher. Browser Change Picture retains its command and original shape ids; transition sounds retain selected slides. Cross-document Reuse Slides restores complete selection and viewed slide identity before reactivating the other document. |
@@ -387,6 +388,7 @@ unmerged dependency revision is pinned here.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-12 | trivial | Progress log: the Reuse Slides picker shows each slide's picture (#1485). Scores and milestone names unchanged |
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
 | 2026-11-30 | trivial | Nonblocking dialog review fixes (#2120): async-only capabilities, cross-document view/selection restoration, cancellation without timing retries; frozen-main functional and documentation histories retained; parity scores unchanged |
 | 2026-11-14 | trivial | Progress log: non-blocking desktop open dialogs (#2040); parity scores unchanged |

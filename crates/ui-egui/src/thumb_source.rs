@@ -121,6 +121,12 @@ pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
     Thumbnails::in_context(ctx, "deckcraft.slides", ThumbnailOptions::new())
 }
 
+/// Returns the Reuse Slides picker's store: the picked file's slides are kept apart from the open
+/// presentations', whose slide ids they may share.
+pub(crate) fn reuse_thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
+    Thumbnails::in_context(ctx, "deckcraft.reuse", ThumbnailOptions::new())
+}
+
 /// Shows a deck thumbnail picture.
 pub(crate) fn picture<'a>(label: impl Into<Label>, key: ThumbKey, thumbs: &'a Thumbnails<ThumbKey>, source: &'a DeckThumbs) -> Picture<'a> {
     Picture::rendered(label, key, thumbs, source)

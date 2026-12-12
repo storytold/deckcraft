@@ -125,3 +125,74 @@ fn nothing_is_inserted_once_that_presentation_is_closed() {
     assert_eq!(titles(&h), unchanged, "a closed target never redirects insertion to the active presentation");
     assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "reuseSlides"), "the held refusal keeps the dialog open");
 }
+
+/// The picker's pictures: the keys held, once every row in view has its picture.
+fn pictures(h: &mut Harness<'_, SlideApp>) -> Vec<crate::thumb_source::ThumbKey> {
+    let store = crate::thumb_source::reuse_thumbnails(&h.ctx);
+    // Rendering runs on worker lanes: step until nothing new arrives.
+    let mut last = usize::MAX;
+    for _ in 0..200 {
+        h.run_steps(2);
+        let held = store.cache().statistics(&h.ctx).entries;
+        if held == last && held > 0 {
+            break;
+        }
+        last = held;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut keys = Vec::new();
+    store.retain(&h.ctx, |key| {
+        keys.push(*key);
+        true
+    });
+    keys
+}
+
+fn source_ids(titles: &[&str]) -> Vec<deckcraft_model::SlideId> {
+    let doc = deckcraft_engine::cmd::file::open_presentation("src.deckcraft", &deck_bytes(titles)).unwrap();
+    doc.slides.iter().map(|slide| slide.id).collect()
+}
+
+#[test]
+fn each_listed_slide_shows_its_picture_from_the_picked_file() {
+    let source = ["Alpha", "Beta", "Gamma"];
+    let files = Arc::new(ScriptedFiles::new().with_file("/tmp/src.deckcraft", deck_bytes(&source)));
+    let mut h = harness(&files);
+    open_dialog(&mut h);
+    let mut held = pictures(&mut h);
+    let mut expected = source_ids(&source);
+    held.sort_by_key(|key| format!("{key:?}"));
+    expected.sort_by_key(|id| format!("{:?}", crate::thumb_source::ThumbKey::Slide(*id)));
+    assert_eq!(held, expected.into_iter().map(crate::thumb_source::ThumbKey::Slide).collect::<Vec<_>>(), "one picture per listed slide");
+    // Ticking still decides what is inserted.
+    let mut titles_after = titles(&h);
+    titles_after.push(source[1].to_owned());
+    press_insert(&mut h, &[1]);
+    assert_eq!(titles(&h), titles_after);
+}
+
+#[test]
+fn only_the_rows_in_view_get_pictures() {
+    let names: Vec<String> = (1..=40).map(|n| format!("Slide {n}")).collect();
+    let source: Vec<&str> = names.iter().map(String::as_str).collect();
+    let files = Arc::new(ScriptedFiles::new().with_file("/tmp/src.deckcraft", deck_bytes(&source)));
+    let mut h = harness(&files);
+    open_dialog(&mut h);
+    let held = pictures(&mut h).len();
+    assert!(held > 0 && held <= 12, "{held} pictures for 40 slides with about 8 rows in view");
+}
+
+#[test]
+fn the_pictures_leave_with_the_dialog() {
+    let files = Arc::new(ScriptedFiles::new().with_file("/tmp/src.deckcraft", deck_bytes(&["Alpha", "Beta"])));
+    let mut h = harness(&files);
+    let store = crate::thumb_source::reuse_thumbnails(&h.ctx);
+    for close in ["ui.dialog.cancel", "ui.dialog.close", "ui.dialog.confirm"] {
+        open_dialog(&mut h);
+        assert_eq!(pictures(&mut h).len(), 2);
+        control(&mut h, close, json!({"dialog": "top"}));
+        h.run_steps(4);
+        assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "{close} closes the picker");
+        assert_eq!(store.cache().statistics(&h.ctx).entries, 0, "{close}: the picker's pictures are dropped");
+    }
+}
