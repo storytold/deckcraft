@@ -309,3 +309,14 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   gates, is the verdict. Log: `.craft/artifacts/20261212/deckcraft-gate-3cc6c2bb.log`.
 - **PR.** #2791 head updated; the 15 threads are answered and resolved with the commit and test
   names. Next: relay/`wss` (shared envelope, `app:"deckcraft"`) and shared `craft-libs#3235`.
+- **Second round (13 threads, 00:50Z).** A fresh CodeRabbit pass on `3cc6c2bb` raised 13 findings;
+  all are closed in `14b98d17` with one conformance test each: repeated custom-show occurrences,
+  dependency-aware redo pruning, presence bound to the authenticated peer plus an actor-scoped
+  removal tombstone on leave, acknowledged structural resends without a new lock, `Dead` recovery
+  after compaction, offset bases above the head, restores counted as whole-body replacements,
+  container identity by index (duplicate section names), slide and shape restores grouped (detach
+  all, insert in index order, memberships in their own position order), and a group-delete barrier
+  for descendant animations. Gate `gate/collab-adapter-projection-2` (`3122b29d` = `14b98d17` +
+  `31a349bf`) — **8/8**, **2533 passed, 0 failed, 6 ignored**; log
+  `.craft/artifacts/20261212/deckcraft-gate-14b98d17.log`. The 13 threads are replied to and
+  resolved; #2791 stays `MERGEABLE`.
