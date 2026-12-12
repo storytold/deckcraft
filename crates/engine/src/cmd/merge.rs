@@ -123,6 +123,17 @@ fn recrop(fill: &mut deckcraft_model::style::PictureFill, from: &Xfrm, to: &Xfrm
     }
 }
 
+/// Each result groups one exterior with its holes.
+fn overlay_components(a: &Area, b: &Area, rule: OverlayRule) -> Vec<Area> {
+    a.overlay(b, rule, FillRule::NonZero)
+        .into_iter()
+        .map(|mut component| {
+            component.retain(|contour| contour.len() > 2);
+            component
+        })
+        .collect()
+}
+
 fn overlay(a: &Area, b: &Area, rule: OverlayRule) -> Area {
     if a.is_empty() && matches!(rule, OverlayRule::Union | OverlayRule::Xor) {
         return b.clone();
@@ -130,7 +141,7 @@ fn overlay(a: &Area, b: &Area, rule: OverlayRule) -> Area {
     if b.is_empty() {
         return if matches!(rule, OverlayRule::Intersect) { vec![] } else { a.clone() };
     }
-    a.overlay(b, rule, FillRule::NonZero).into_iter().flatten().filter(|c| c.len() > 2).collect()
+    overlay_components(a, b, rule).into_iter().flatten().collect()
 }
 
 fn area_size(a: &Area) -> f64 {
@@ -156,22 +167,22 @@ pub fn merge_areas(op: &str, areas: &[Area]) -> Vec<Area> {
             vec![overlay(first, &others, OverlayRule::Difference)]
         }
         _ => {
-            // Fragment: every region of the arrangement becomes its own shape.
-            let mut pieces: Vec<Area> = vec![first.clone()];
+            // Keep each region together for the next cut, then emit its connected components
+            // as separate shapes with their holes intact.
+            let mut pieces = vec![vec![first.clone()]];
             let mut covered = first.clone();
-            for b in rest {
+            for b in rest.iter().filter(|b| !b.is_empty()) {
                 let mut next = vec![];
-                for p in &pieces {
-                    next.push(overlay(p, b, OverlayRule::Intersect));
-                    next.push(overlay(p, b, OverlayRule::Difference));
+                for piece in pieces {
+                    let area = piece.into_iter().flatten().collect();
+                    next.push(overlay_components(&area, b, OverlayRule::Intersect));
+                    next.push(overlay_components(&area, b, OverlayRule::Difference));
                 }
-                next.push(overlay(b, &covered, OverlayRule::Difference));
+                next.push(overlay_components(b, &covered, OverlayRule::Difference));
                 covered = overlay(&covered, b, OverlayRule::Union);
                 pieces = next;
             }
-            // Split pieces into connected outer contours with their holes is not needed for
-            // rendering; keep each piece as one shape.
-            pieces
+            pieces.into_iter().flatten().collect()
         }
     };
     out.into_iter().filter(|a| area_size(a) > 0.01).collect()
@@ -280,12 +291,16 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use deckcraft_geom::Point;
     use deckcraft_model::{ShapeId, ShapeKind};
     use serde_json::json;
 
     use super::{Area, area_of, area_size, letters_of, merge_areas};
     use crate::Session;
     use crate::cmd::base64_encode;
+    use crate::tools::{PointerEvent, PointerKind};
 
     fn square(x: f64, y: f64, s: f64) -> Area {
         vec![vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]]]
@@ -306,6 +321,63 @@ mod tests {
         assert!((frags.iter().map(area_size).sum::<f64>() - 175.0).abs() < 1e-6);
         // Disjoint intersect is empty.
         assert!(merge_areas("intersect", &[square(0.0, 0.0, 1.0), square(5.0, 5.0, 1.0)]).is_empty());
+    }
+
+    fn filled_shape(s: &mut Session, preset: &str, rect: [i32; 4]) -> ShapeId {
+        let r = s.execute("shape.insert", &json!({"preset": preset, "rect": rect})).expect("insert shape");
+        let id = ShapeId(r["id"].as_u64().expect("shape ID") as u32);
+        s.execute("shape.fill", &json!({"ids": [id.0], "color": "#E9DE64"})).expect("fill");
+        s.execute("shape.line", &json!({"ids": [id.0], "none": true})).expect("no outline");
+        id
+    }
+
+    #[test]
+    fn fragment_makes_ring_quadrants_independently_selectable() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("blank slide");
+        let ring = filled_shape(&mut s, "donut", [100, 100, 200, 200]);
+        let horizontal = filled_shape(&mut s, "rect", [80, 190, 240, 20]);
+        let vertical = filled_shape(&mut s, "rect", [190, 80, 20, 240]);
+        let unrelated = filled_shape(&mut s, "rect", [400, 100, 40, 40]);
+        let operands = [ring, horizontal, vertical];
+        s.execute("edit.select", &json!({"ids": operands.map(|id| id.0)})).expect("select operands");
+        let before = s.doc().expect("doc").shapes().to_vec();
+
+        let result = s.execute("shape.merge", &json!({"op": "fragment"})).expect("fragment");
+        let selected = s.doc().expect("doc").selection.shapes.clone();
+        assert_eq!(result["ids"], json!(selected.iter().map(|id| id.0).collect::<Vec<_>>()));
+        let doc = s.doc().expect("doc");
+        assert!(operands.iter().all(|&id| doc.shape(id).is_none()));
+        assert_eq!(doc.shape(unrelated), before.iter().find(|shape| shape.id == unrelated));
+
+        s.execute("edit.select", &json!({"ids": []})).expect("clear selection");
+        assert!(s.hit_test(Point::new(200.0, 200.0), 1.0).is_some(), "the cutters still cover the center");
+        let mut quadrants = HashSet::new();
+        for (x, y) in [(135.0, 135.0), (265.0, 135.0), (135.0, 265.0), (265.0, 265.0)] {
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                s.pointer(PointerEvent { kind, x, y, tol: 1.0, ..Default::default() }).expect("click quadrant");
+            }
+            let [id] = s.doc().expect("doc").selection.shapes.as_slice() else { panic!("each click selects one quadrant") };
+            assert!(selected.contains(id) && quadrants.insert(*id), "each quadrant has its own result ID");
+        }
+
+        s.execute("edit.undo", &json!({})).expect("undo fragment");
+        let doc = s.doc().expect("doc");
+        assert_eq!(doc.shapes(), before.as_slice());
+        assert_eq!(doc.selection.shapes.as_slice(), operands.as_slice());
+    }
+
+    #[test]
+    fn fragment_keeps_an_enclosed_hole_inside_one_result() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("blank slide");
+        let ring = filled_shape(&mut s, "donut", [100, 100, 200, 200]);
+        let rect = filled_shape(&mut s, "rect", [400, 100, 40, 40]);
+        let result = s.execute("shape.merge", &json!({"op": "fragment", "ids": [ring.0, rect.0]})).expect("fragment");
+        assert_eq!(result["ids"].as_array().expect("result IDs").len(), 2, "one ring and one rectangle");
+        s.execute("edit.select", &json!({"ids": []})).expect("clear selection");
+        assert!(s.hit_test(Point::new(135.0, 135.0), 1.0).is_some(), "the ring stays filled");
+        assert!(s.hit_test(Point::new(200.0, 200.0), 1.0).is_none(), "the enclosed hole stays empty");
     }
 
     fn picture_and_text(s: &mut Session) -> (ShapeId, ShapeId) {
