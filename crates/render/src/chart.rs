@@ -16,6 +16,30 @@ use crate::color;
 const SLOTS: [SchemeSlot; 6] =
     [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6];
 
+fn title_layout(rctx: &Ctx, title: &str, size: f64, col: Rgba, rect: Rect) -> deckcraft_text::TextLayout {
+    let mut body = TextBody::from_text(title);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.anchor = Some(Anchor::Top);
+    body.body.wrap = Some(true);
+    for p in &mut body.paragraphs {
+        p.props.align = Some(Align::Center);
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size.get_or_insert(size);
+            run.props.bold.get_or_insert(false);
+            run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
+        }
+    }
+    let shape = Shape { text: Some(body.clone()), ..Default::default() };
+    let opts = deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: true };
+    deckcraft_text::layout(rctx, &shape, &body, &opts)
+}
+
 /// Colour of series/point `i`: accents, then darker and lighter rounds.
 pub fn series_color(ctx: &Ctx, c: &Chart, i: usize) -> Rgba {
     let slot = SLOTS.get(i % 6).copied().unwrap_or(SchemeSlot::Accent1);
@@ -49,6 +73,8 @@ enum Paint {
     Pattern(String, Rgba, Rgba),
     /// `a:noFill`: only the outline, if any, shows.
     Nothing,
+    /// A line series' legend key: its colour and width, and whether it carries a marker.
+    Line(Rgba, f64, bool),
 }
 
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
@@ -72,6 +98,20 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
         }
         Paint::Pattern(name, fg, bg) => crate::pattern::fill(ctx, name, *fg, *bg, 1.0, &r.to_path(0.1), m),
         Paint::Nothing => {}
+        Paint::Line(c, width, marker) => {
+            // A short stretch of the series' line through the key's middle, with the marker on it.
+            let mid = (r.y0 + r.y1) / 2.0;
+            let mut p = BezPath::new();
+            p.move_to((r.x0, mid));
+            p.line_to((r.x1, mid));
+            ctx.set_transform(m);
+            ctx.set_paint(color(*c, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(width.min(r.height() * 0.4)));
+            ctx.stroke_path(&p);
+            if *marker {
+                ctx.fill_path(&kurbo::Circle::new(((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3).to_path(0.1));
+            }
+        }
     }
 }
 
@@ -95,6 +135,13 @@ fn bar_paint(ctx: &Ctx, c: &Chart, si: usize, pi: usize, s: &deckcraft_model::ch
         return Paint::Color(series_color(ctx, c, pi));
     }
     paint_of(ctx, s.fill.as_ref(), series_color(ctx, c, si))
+}
+
+/// Colour of pie slice `i`: its `<c:dPt>` solid fill, else the palette's. Slices and legend keys share it.
+fn pie_slice_color(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Series>, i: usize) -> Rgba {
+    s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i))
+        .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(ctx.color(cc, None)) } else { None })
+        .unwrap_or_else(|| series_color(ctx, c, i))
 }
 
 fn polyline(pts: &[Point]) -> BezPath {
@@ -322,15 +369,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let title_size = c.title_size.unwrap_or(base * 1.4);
     let mut area = Rect::new(w * 0.04, h * 0.04, w * 0.96, h * 0.96);
     if let Some(t) = &c.title {
-        label(
-            ctx,
-            rctx,
-            m,
-            t,
-            Rect::new(0.0, area.y0, w, area.y0 + title_size * 1.3),
-            LabelStyle { size: title_size, align: Align::Center, anchor: Anchor::Top, col: text_col, bold: false },
-        );
-        area.y0 += title_size * 1.7;
+        let title_rect = Rect::new(0.0, area.y0, w, h);
+        let layout = title_layout(rctx, t, title_size, text_col, title_rect);
+        let advance = title_advance(area, layout.content_height, title_size, base);
+        let title_clip = Rect::new(0.0, area.y0, w, area.y0 + advance);
+        ctx.set_transform(m);
+        ctx.push_clip_layer(&title_clip.to_path(0.1));
+        crate::draw_layout(ctx, &layout, title_rect, m);
+        ctx.pop_layer();
+        area.y0 += advance;
     }
     let pie = matches!(c.kind, ChartType::Pie | ChartType::Doughnut);
     // Legend placed by `c:legendPos`.
@@ -386,9 +433,9 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     };
     let gutter_r = second.filter(|_| !c.y2_hidden).map(|sc| clamp_soft(label_w(true, sc), base * 1.5, area.width() * 0.3)).unwrap_or(0.0);
     let plot = if horiz {
-        Rect::new(area.x0 + gutter, area.y0, area.x1, area.y1 - base * 1.6)
+        Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
-        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, area.y1 - base * 1.8)
+        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, auto_plot_bottom(area, base, 1.8))
     };
     if let Some(f) = &c.plot_fill {
         crate::paint::fill_path(ctx, rctx, f, None, &plot.to_path(0.1), plot, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
@@ -535,6 +582,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     ctx.stroke_path(&ax);
 }
 
+fn auto_plot_bottom(area: Rect, base: f64, inset: f64) -> f64 {
+    (area.y1 - base * inset).max(area.y0 + 1.0)
+}
+
+fn title_advance(area: Rect, content_height: f64, size: f64, base: f64) -> f64 {
+    // Reserve the axis-title band and plot inset too, not just one point below the chart title.
+    (content_height + size * 0.4).min((area.height() - base * 3.7 - 1.0).max(0.0))
+}
+
 struct LegendDraw<'a, 'ctx> {
     rctx: &'a Ctx<'ctx>,
     chart: &'a Chart,
@@ -613,7 +669,7 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
         // A map draws its own colour scale.
         vec![]
     } else if pie {
-        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), Paint::Color(series_color(rctx, c, i)), None)).collect()
+        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), Paint::Color(pie_slice_color(rctx, c, c.series.first(), i)), None)).collect()
     } else {
         c.series
             .iter()
@@ -621,7 +677,14 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
             .map(|(i, s)| {
                 let k = c.series_kind(s);
                 let line = !k.is_bar_like() && !matches!(k, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
-                if line {
+                if matches!(k, ChartType::Line | ChartType::LineMarkers | ChartType::StackedLine | ChartType::Radar) {
+                    let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
+                    (
+                        s.name.clone(),
+                        Paint::Line(series_line(rctx, c, i, s), lw, k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some())),
+                        None,
+                    )
+                } else if line {
                     (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
                 } else if k.is_bar_like() {
                     let paint = if c.vary_colors && c.series.len() == 1 && s.fill.is_none() {
@@ -1179,12 +1242,7 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         p.extend(arc.append_iter(0.1));
         p.close_path();
         ctx.set_transform(m);
-        let col = s
-            .point_fills
-            .iter()
-            .find(|(k, _)| *k == i)
-            .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(rctx.color(cc, None)) } else { None })
-            .unwrap_or_else(|| series_color(rctx, c, i));
+        let col = pie_slice_color(rctx, c, Some(s), i);
         ctx.set_paint(color(col, 1.0));
         ctx.fill_path(&p);
         ctx.set_paint(color(Rgba::WHITE, 1.0));
@@ -1490,6 +1548,50 @@ mod tests {
     fn tiny_data_gets_several_ticks() {
         let sc = deckcraft_model::chart::axis_scale(1e-13, 5e-13, None, None, None, 8, true);
         assert!(axis_ticks(sc).count() >= 3, "{sc:?}");
+    }
+
+    #[test]
+    fn chart_titles_wrap_and_report_their_actual_height() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        let two = title_layout(&rctx, "A chart title wrapping onto two lines", 18.0, Rgba::BLACK, Rect::new(0.0, 0.0, 260.0, 280.0));
+        let three = title_layout(
+            &rctx,
+            "A much longer chart title that should wrap into three lines at this width",
+            18.0,
+            Rgba::BLACK,
+            Rect::new(0.0, 0.0, 260.0, 280.0),
+        );
+        assert!(two.lines.len() >= 2);
+        assert!(three.lines.len() >= two.lines.len());
+        assert!(three.content_height > two.content_height);
+    }
+
+    #[test]
+    fn long_chart_title_keeps_a_positive_plot_height() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        let area = Rect::new(0.0, 10.0, 200.0, 90.0);
+        let title = title_layout(
+            &rctx,
+            "A very long chart title that needs more height than the tiny chart provides",
+            18.0,
+            Rgba::BLACK,
+            Rect::new(0.0, area.y0, area.x1, 100.0),
+        );
+        let base = 13.0;
+        let advance = title_advance(area, title.content_height, 18.0, base);
+        let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
+        let axis_area = Rect::new(after_title.x0, after_title.y0, after_title.x1, after_title.y1 - base * 1.9);
+        let plot_bottom = auto_plot_bottom(axis_area, base, 1.8);
+        assert!(plot_bottom - (area.y0 + advance) >= 1.0);
+    }
+
+    #[test]
+    fn tiny_auto_plot_keeps_a_positive_height() {
+        let area = Rect::new(0.0, 0.0, 20.0, 4.0);
+        assert!(auto_plot_bottom(area, 18.0, 1.6) - area.y0 >= 1.0);
+        assert!(auto_plot_bottom(area, 18.0, 1.8) - area.y0 >= 1.0);
     }
 
     #[test]
