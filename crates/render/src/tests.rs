@@ -3288,6 +3288,88 @@ fn pie_data_labels_take_the_chart_text_colour_when_it_has_one() {
     assert!(count(&plain, &white) > count(&coloured, &white), "the labels were white before");
 }
 
+/// #1366: a pie whose labels ask for the category name and percentage (not the value) draws
+/// them: the labels take the series' colour, a point's own text is drawn in place of the
+/// composed one, a deleted point draws none, and a slice's gradient fill paints the slice in the
+/// gradient's last stop.
+#[test]
+fn pie_labels_show_category_and_percent_with_their_own_style() {
+    use deckcraft_model::chart::{DataLabels, PointLabel};
+    use deckcraft_model::style::{Fill, Gradient, GradientStop};
+    let red = ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let draw = |labels: Option<DataLabels>, fill: Option<Fill>| {
+        let mut c = Chart::sample(ChartType::Pie);
+        c.title = None;
+        c.legend = None;
+        c.data_labels = false;
+        c.series[0].labels = labels;
+        c.series[0].point_fills = fill.map(|f| vec![(0, f)]).unwrap_or_default();
+        let sh = Shape { id: ShapeId(634), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let is_red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let red_ink = |img: &Image| (0..400u32).flat_map(|x| (0..400u32).map(move |y| (x, y))).filter(|(x, y)| is_red(img.pixel(*x, *y))).count();
+    let asked = DataLabels { category_name: true, percent: true, color: Some(red.clone()), ..Default::default() };
+    let plain = draw(None, None);
+    let composed = draw(Some(asked.clone()), None);
+    assert_eq!(red_ink(&plain), 0, "no red without labels");
+    assert!(red_ink(&composed) > 30, "the labels are drawn in the series' colour: {} red pixels", red_ink(&composed));
+    // The text drawn is the composed one: giving every point that very text as its own draws
+    // the same picture, and a different text another.
+    let own = |texts: [&str; 4]| DataLabels {
+        points: texts.iter().enumerate().map(|(i, t)| PointLabel { idx: i, text: Some((*t).into()), ..Default::default() }).collect(),
+        ..asked.clone()
+    };
+    let same = draw(Some(own(["Q1\n27%", "Q2\n18%", "Q3\n24%", "Q4\n31%"])), None);
+    assert_eq!(same.pixels, composed.pixels, "the composed text is the category over the share");
+    let other = draw(Some(own(["Q1\n27%", "Q2\n18%", "Q3\n24%", "Other"])), None);
+    assert_ne!(other.pixels, composed.pixels, "a point's own text replaces the composed one");
+    // A deleted point draws no label.
+    let deleted = draw(Some(DataLabels { points: vec![PointLabel { idx: 3, delete: true, ..Default::default() }], ..asked.clone() }), None);
+    assert!(red_ink(&deleted) < red_ink(&composed), "a deleted point adds no ink: {} < {}", red_ink(&deleted), red_ink(&composed));
+    // A gradient fill paints the slice as a solid of its last stop would.
+    let accent = |shade: i32| ColorRef::scheme(deckcraft_color::SchemeSlot::Accent6).with(deckcraft_color::ColorTransform::Shade(shade));
+    let gradient = Fill::Gradient(Gradient {
+        stops: vec![GradientStop { pos: 0.0, color: accent(51000) }, GradientStop { pos: 1.0, color: accent(94000) }],
+        shape: deckcraft_model::style::GradientShape::Linear { angle: 90.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    });
+    let shaded = draw(None, Some(gradient));
+    assert_eq!(shaded.pixels, draw(None, Some(Fill::solid(accent(94000)))).pixels, "the slice takes the gradient's last stop");
+    assert_ne!(shaded.pixels, plain.pixels, "and not the palette's colour");
+}
+
+/// #1366: a pie label moved by hand (`c:manualLayout`) is moved from the outside-end place,
+/// where PowerPoint measures the offset from, not from the inside best-fit spot: a point with an
+/// offset draws exactly as the same point placed `outEnd` with that offset, and elsewhere than
+/// the inside label moved by the same amount.
+#[test]
+fn a_pie_label_with_a_manual_offset_moves_from_the_outside_end() {
+    use deckcraft_model::chart::{DataLabels, PointLabel};
+    let draw = |point: PointLabel| {
+        let mut c = Chart::sample(ChartType::Pie);
+        c.title = None;
+        c.legend = None;
+        c.data_labels = false;
+        c.series[0].labels = Some(DataLabels {
+            category_name: true,
+            percent: true,
+            color: Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))),
+            points: vec![point],
+            ..Default::default()
+        });
+        let sh = Shape { id: ShapeId(635), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let moved = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), ..Default::default() });
+    let from_out_end = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), position: Some("outEnd".into()), ..Default::default() });
+    assert_eq!(moved.pixels, from_out_end.pixels, "the offset is measured from the outside end");
+    let from_inside = draw(PointLabel { idx: 0, offset: Some((-0.05, 0.08)), position: Some("ctr".into()), ..Default::default() });
+    assert_ne!(moved.pixels, from_inside.pixels, "and not from an inside spot");
+}
+
 /// #2066: a line series that asks for value labels (`c:dLbls/c:showVal`, chart-wide or its own)
 /// shows each point's value above it; with the chart's text red, the labels add red ink there.
 /// Area series still draw none (their labels belong inside the area, not on a point).

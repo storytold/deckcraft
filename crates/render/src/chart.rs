@@ -137,10 +137,16 @@ fn bar_paint(ctx: &Ctx, c: &Chart, si: usize, pi: usize, s: &deckcraft_model::ch
     paint_of(ctx, s.fill.as_ref(), series_color(ctx, c, si))
 }
 
-/// Colour of pie slice `i`: its `<c:dPt>` solid fill, else the palette's. Slices and legend keys share it.
+/// Colour of pie slice `i`: its `<c:dPt>` solid fill, a gradient's last stop (PowerPoint's
+/// slice gradients run one accent from lighter to darker, and the slice reads as the darker
+/// end), else the palette's. Slices and legend keys share it.
 fn pie_slice_color(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Series>, i: usize) -> Rgba {
     s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i))
-        .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(ctx.color(cc, None)) } else { None })
+        .and_then(|(_, f)| match f {
+            Fill::Solid { color: cc } => Some(ctx.color(cc, None)),
+            Fill::Gradient(g) => g.stops.iter().max_by(|a, b| a.pos.total_cmp(&b.pos)).map(|st| ctx.color(&st.color, None)),
+            _ => None,
+        })
         .unwrap_or_else(|| series_color(ctx, c, i))
 }
 
@@ -1223,6 +1229,37 @@ mod bar_label_tests {
     }
 }
 
+/// Where the segment from `from` to the centre of `r` first enters `r`: the end of a leader
+/// line, which stops at the label's box. `from` itself when it already lies inside.
+fn box_entry(from: Point, r: Rect) -> Point {
+    if r.contains(from) {
+        return from;
+    }
+    let to = r.center();
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let mut best = 1.0f64;
+    // Vertical edges (x fixed), then horizontal ones (y fixed).
+    for x in [r.x0, r.x1] {
+        if dx.abs() > 1e-9 {
+            let t = (x - from.x) / dx;
+            let y = from.y + t * dy;
+            if (0.0..=1.0).contains(&t) && y >= r.y0 - 1e-6 && y <= r.y1 + 1e-6 {
+                best = best.min(t);
+            }
+        }
+    }
+    for y in [r.y0, r.y1] {
+        if dy.abs() > 1e-9 {
+            let t = (y - from.y) / dy;
+            let x = from.x + t * dx;
+            if (0.0..=1.0).contains(&t) && x >= r.x0 - 1e-6 && x <= r.x1 + 1e-6 {
+                best = best.min(t);
+            }
+        }
+    }
+    Point::new(from.x + best * dx, from.y + best * dy)
+}
+
 fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rect, base: f64, text_col: Rgba) {
     let Some(s) = c.series.first() else { return };
     let vals: Vec<f64> = s.values.iter().map(|v| v.unwrap_or(0.0).max(0.0)).collect();
@@ -1232,6 +1269,7 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
     }
     let r = (area.width().min(area.height()) / 2.0) * 0.95;
     let cen = area.center();
+    let dl = s.labels.as_ref();
     let mut a0 = -std::f64::consts::FRAC_PI_2;
     for (i, v) in vals.iter().enumerate() {
         let sweep = v / total * std::f64::consts::TAU;
@@ -1248,24 +1286,55 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         ctx.set_paint(color(Rgba::WHITE, 1.0));
         ctx.set_stroke(kurbo::Stroke::new(1.0));
         ctx.stroke_path(&p);
-        if c.series_data_labels(s) {
+        if let Some(text) = c.point_label(s, i) {
+            // The point's own style, else the series' labels', else the chart's: white on the
+            // slices themselves, unless the chart's text was given a colour (#1366).
+            let own = dl.and_then(|d| d.point(i));
+            let size = own.and_then(|p| p.size).or(dl.and_then(|d| d.size)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(base);
+            let bold = own.and_then(|p| p.bold).or(dl.and_then(|d| d.bold)).unwrap_or(false);
+            let col = own
+                .and_then(|p| p.color.as_ref())
+                .or(dl.and_then(|d| d.color.as_ref()))
+                .map(|cr| rctx.color(cr, None))
+                .unwrap_or(if c.text_color.is_some() { text_col } else { Rgba::WHITE });
+            let rows = text.lines().count().max(1) as f64;
+            let cols = text.lines().map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f64;
+            let (w, h) = ((cols * size * 0.6 + 8.0).max(60.0), (rows * size * 1.2 + 4.0).max(20.0));
             let mid = a0 + sweep / 2.0;
-            let lp = Point::new(cen.x + r * 0.65 * mid.cos(), cen.y + r * 0.65 * mid.sin());
-            label(
-                ctx,
-                rctx,
-                m,
-                &c.data_label(s, *v),
-                Rect::new(lp.x - 30.0, lp.y - 10.0, lp.x + 30.0, lp.y + 10.0),
-                LabelStyle {
-                    size: base,
-                    align: Align::Center,
-                    anchor: Anchor::Middle,
-                    // On the slices themselves: white, unless the chart's text was given a colour.
-                    col: if c.text_color.is_some() { text_col } else { Rgba::WHITE },
-                    bold: false,
-                },
-            );
+            let (dir_x, dir_y) = (mid.cos(), mid.sin());
+            // `c:dLblPos`: inside at the centre or near the rim, outside the rim, or the best
+            // fit: inside, unless the slice is thinner than the label where it would sit. A
+            // best-fit label moved by hand (`c:manualLayout`) is moved from the outside-end
+            // place, the label's box just outside the rim: PowerPoint measures the offset from there.
+            let pos = own.and_then(|p| p.position.as_deref()).or(dl.and_then(|d| d.position.as_deref())).unwrap_or("bestFit");
+            let offset = own.and_then(|p| p.offset);
+            let outside = r + 4.0 + (w * dir_x.abs() + h * dir_y.abs()) / 2.0;
+            let dist = match pos {
+                "bestFit" if offset.is_some() => outside,
+                "ctr" => r * 0.5,
+                "inEnd" => r * 0.8,
+                "outEnd" => outside,
+                _ if sweep * r * 0.65 < h => outside,
+                _ => r * 0.65,
+            };
+            let mut lp = Point::new(cen.x + dist * dir_x, cen.y + dist * dir_y);
+            if let Some((ox, oy)) = offset {
+                lp.x += ox.clamp(-1.0, 1.0) * area.width();
+                lp.y += oy.clamp(-1.0, 1.0) * area.height();
+            }
+            let rect = Rect::new(lp.x - w / 2.0, lp.y - h / 2.0, lp.x + w / 2.0, lp.y + h / 2.0);
+            if dl.is_some_and(|d| d.leader_lines) && (lp - cen).hypot() > r {
+                // A thin line in the text colour from the slice's rim to the label's box.
+                let rim = Point::new(cen.x + r * dir_x, cen.y + r * dir_y);
+                let mut line = BezPath::new();
+                line.move_to(rim);
+                line.line_to(box_entry(rim, rect));
+                ctx.set_transform(m);
+                ctx.set_paint(color(col, 1.0));
+                ctx.set_stroke(kurbo::Stroke::new(0.75));
+                ctx.stroke_path(&line);
+            }
+            label(ctx, rctx, m, &text, rect, LabelStyle { size, align: Align::Center, anchor: Anchor::Middle, col, bold });
         }
         a0 += sweep;
     }

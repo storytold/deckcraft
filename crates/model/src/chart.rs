@@ -245,6 +245,85 @@ pub struct Series {
     /// `c:errBars` on the values (y bars; a bar chart's run along its value axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_bars: Option<ErrorBars>,
+    /// What the data labels say beyond the value, how they are set, and the points with labels
+    /// of their own (`c:dLbls`); `None` when the file gives none of that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<DataLabels>,
+}
+
+/// A series' data-label settings (`c:dLbls`) beyond [`Series::data_labels`] (`c:showVal`): the
+/// other parts the labels show, their separator, number format for the percentage, place and
+/// text style, and the points with a label of their own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataLabels {
+    /// `c:showSerName`.
+    pub series_name: bool,
+    /// `c:showCatName`.
+    pub category_name: bool,
+    /// `c:showPercent`: the point's share of the series' positive values.
+    pub percent: bool,
+    /// `c:separator` between the parts; `None` is a line break.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separator: Option<String>,
+    /// The percentage's number format (`c:numFmt`, when not linked to the source); `None` is `0%`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_format: Option<String>,
+    /// `c:dLblPos` (`bestFit`, `ctr`, `inEnd`, `outEnd`…); `None` is best fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    /// `c:showLeaderLines`: a line joins a label that sits outside its slice to the slice.
+    pub leader_lines: bool,
+    /// Text size in points of the labels (`c:txPr`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Weight of the labels (`c:txPr`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    /// Colour of the labels (`c:txPr`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorRef>,
+    /// Points with a label of their own (`c:dLbl`), in file order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<PointLabel>,
+}
+
+impl DataLabels {
+    /// Does the series ask for any label part other than the value?
+    pub fn shows_any(&self) -> bool {
+        self.series_name || self.category_name || self.percent
+    }
+    /// Point `idx`'s own label, if it has one.
+    pub fn point(&self, idx: usize) -> Option<&PointLabel> {
+        self.points.iter().find(|p| p.idx == idx)
+    }
+}
+
+/// One point's own label (`c:dLbl`): its text as typed, or that it shows nothing, and its own
+/// style and place over the series'.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PointLabel {
+    pub idx: usize,
+    /// `c:delete`: the point shows no label.
+    pub delete: bool,
+    /// `c:tx/c:rich`: the label's own text, shown as typed (line breaks included) instead of
+    /// the composed parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorRef>,
+    /// `c:layout/c:manualLayout` `c:x`/`c:y`: how far the label was moved from its automatic
+    /// place, as fractions of the chart's width and height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<(f64, f64)>,
+    /// `c:dLblPos` of this point alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
 }
 
 /// Error bars (`c:errBars`): how far each point's bar reaches below and above it.
@@ -771,6 +850,53 @@ impl Chart {
         s.data_labels.unwrap_or(self.data_labels)
     }
 
+    /// Does series `s` show any label at all: its values ([`Chart::series_data_labels`]), or
+    /// the series name, category name or percentage its `c:dLbls` asks for (#1366)?
+    pub fn series_shows_labels(&self, s: &Series) -> bool {
+        self.series_data_labels(s) || s.labels.as_ref().is_some_and(DataLabels::shows_any)
+    }
+
+    /// The text of point `i`'s label in series `s`, as PowerPoint composes it: the point's own
+    /// text when it has one (`c:dLbl/c:tx`), else the series name, category name, value and
+    /// percentage the labels ask for, in that order, joined by the separator (a line break by
+    /// default). `None` when the point shows no label: its series shows none, it was deleted, or
+    /// it has no value.
+    pub fn point_label(&self, s: &Series, i: usize) -> Option<String> {
+        if !self.series_shows_labels(s) {
+            return None;
+        }
+        let own = s.labels.as_ref().and_then(|d| d.point(i));
+        if own.is_some_and(|p| p.delete) {
+            return None;
+        }
+        if let Some(text) = own.and_then(|p| p.text.clone()) {
+            return Some(text);
+        }
+        let v = s.values.get(i).copied().flatten()?;
+        let mut parts = Vec::new();
+        if let Some(d) = &s.labels {
+            if d.series_name {
+                parts.push(s.name.clone());
+            }
+            if d.category_name {
+                parts.push(self.categories.get(i).cloned().unwrap_or_default());
+            }
+        }
+        if self.series_data_labels(s) {
+            parts.push(self.data_label(s, v));
+        }
+        if let Some(d) = s.labels.as_ref().filter(|d| d.percent) {
+            let total: f64 = s.values.iter().flatten().filter(|v| v.is_finite() && **v > 0.0).sum();
+            let share = if total > 0.0 { v.max(0.0) / total } else { 0.0 };
+            parts.push(crate::numfmt::format(d.percent_format.as_deref().unwrap_or("0%"), share, self.lang.as_deref()));
+        }
+        let sep = s.labels.as_ref().and_then(|d| d.separator.as_deref()).unwrap_or(
+            "
+",
+        );
+        Some(parts.join(sep))
+    }
+
     fn waterfall_value_range(&self) -> (f64, f64) {
         let mut lo: f64 = 0.0;
         let mut hi: f64 = 0.0;
@@ -987,6 +1113,35 @@ mod tests {
         c.y_log_base = Some(10.0);
         assert_eq!(c.log_axis_scale(8), Some((0.0, 5.0, 1.0)));
         assert_eq!(c.log_axis_scale(2), Some((0.0, 6.0, 3.0)));
+    }
+
+    /// #1366: a pie label says what its `c:dLbls` asks for, in PowerPoint's order and joined by
+    /// its separator; a point's own text shows as typed and a deleted point shows nothing.
+    #[test]
+    fn pie_labels_compose_their_parts() {
+        let mut c = Chart::sample(ChartType::Pie);
+        c.data_labels = false;
+        assert_eq!(c.point_label(&c.series[0], 0), None, "no labels asked for");
+        let mut s = c.series[0].clone();
+        s.labels = Some(DataLabels { category_name: true, percent: true, ..Default::default() });
+        assert!(c.series_shows_labels(&s) && !c.series_data_labels(&s));
+        assert_eq!(c.point_label(&s, 0).as_deref(), Some("Q1\n27%"), "category, then the share, on two lines");
+        let mut s2 = s.clone();
+        s2.data_labels = Some(true);
+        let d = s2.labels.as_mut().unwrap();
+        d.series_name = true;
+        d.separator = Some(", ".into());
+        d.percent_format = Some("0.0%".into());
+        d.points = vec![
+            PointLabel { idx: 1, text: Some("Own\n2%".into()), ..Default::default() },
+            PointLabel { idx: 2, delete: true, ..Default::default() },
+        ];
+        assert_eq!(c.point_label(&s2, 0).as_deref(), Some("Series 1, Q1, 4.2, 27.5%"), "series name, category, value, share");
+        assert_eq!(c.point_label(&s2, 1).as_deref(), Some("Own\n2%"), "a point's own text, as typed");
+        assert_eq!(c.point_label(&s2, 2), None, "a deleted point shows nothing");
+        let mut none = s.clone();
+        none.values[3] = None;
+        assert_eq!(c.point_label(&none, 3), None, "a point without a value has no label");
     }
 
     /// #868: a series' own label setting wins; an unset series takes the chart-wide one.
