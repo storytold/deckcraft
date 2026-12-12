@@ -55,6 +55,10 @@ craft-live = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90
 # RGA text behind `craft_live::Texts` (storytold/craft-libs#345/#8201): the replicated
 # sequence the adapter keeps behind an offset address.
 craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+# The relay's shared half (storytold/craft-libs#8201): one document's relay over
+# `craft_live::Session`, a durable journal and the versioned `Command`/`Crdt`/`Frame`
+# envelope. Same rev as `craft-live`, so the contract types are one crate.
+craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }

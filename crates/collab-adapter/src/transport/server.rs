@@ -26,23 +26,28 @@ pub enum Audience {
 }
 
 /// One outbound message and its audience.
+///
+/// `durable` marks the deliveries a relay has to keep: an accepted change set is the state another
+/// replica rebuilds from, so it is journaled before it reaches a peer. A verdict, a presence
+/// batch and a close are answers, not state, and stay out of the journal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub to: Audience,
     pub bytes: Vec<u8>,
+    pub durable: bool,
 }
 
 impl Delivery {
     fn one(client_id: impl Into<String>, message: &ServerMsg) -> Result<Self, WireError> {
-        Ok(Delivery { to: Audience::One(client_id.into()), bytes: message.encode()? })
+        Ok(Delivery { to: Audience::One(client_id.into()), bytes: message.encode()?, durable: false })
     }
 
     fn except(client_id: impl Into<String>, message: &ServerMsg) -> Result<Self, WireError> {
-        Ok(Delivery { to: Audience::AllExcept(client_id.into()), bytes: message.encode()? })
+        Ok(Delivery { to: Audience::AllExcept(client_id.into()), bytes: message.encode()?, durable: false })
     }
 
     fn all(message: &ServerMsg) -> Result<Self, WireError> {
-        Ok(Delivery { to: Audience::All, bytes: message.encode()? })
+        Ok(Delivery { to: Audience::All, bytes: message.encode()?, durable: false })
     }
 }
 
@@ -173,7 +178,10 @@ impl<A: Authenticator> RoomServer<A> {
                     let message = ServerMsg::Frame { frame: answer };
                     match &message {
                         ServerMsg::Frame { frame: HostFrame::Apply { .. } } => {
-                            out.push(Delivery::except(submitted.clone().unwrap_or_else(|| from.to_string()), &message)?);
+                            out.push(Delivery {
+                                durable: true,
+                                ..Delivery::except(submitted.clone().unwrap_or_else(|| from.to_string()), &message)?
+                            });
                         }
                         ServerMsg::Frame { frame: HostFrame::Presence { .. } } => out.push(Delivery::except(from, &message)?),
                         _ => out.push(Delivery::one(from, &message)?),

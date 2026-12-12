@@ -7,6 +7,7 @@ mod client;
 mod jwt;
 mod link;
 mod relay;
+mod relay_service;
 mod server;
 mod wire;
 
@@ -19,6 +20,7 @@ pub use client::{Client, ClientEvent, Endpoint, RETRY_BASE_MS, RETRY_CAP_MS, Sta
 pub use jwt::{JwtAuthenticator, JwtClaims, MAX_TOKEN_LEN};
 pub use link::{Link, LinkError, LinkEvent};
 pub use relay::{Dial, HostMsg, RelayEndpoint, RelayEvent, RelayHost, RelayMsg, RelayStatus, RelayUrl, Route};
+pub use relay_service::RelayService;
 pub use server::{Audience, Delivery, RoomServer};
 pub use wire::{APP, AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
 

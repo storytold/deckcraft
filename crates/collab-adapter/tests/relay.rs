@@ -145,11 +145,22 @@ struct Relay {
     closed: BTreeMap<String, String>,
     tokens: Tokens,
     now: u64,
+    /// The double's durable counter: this suite only needs the room to see the acknowledgment.
+    sequence: u64,
 }
 
 impl Relay {
     fn new(hub: Hub) -> Self {
-        Relay { hub, registered: None, clients: BTreeMap::new(), inboxes: BTreeMap::new(), closed: BTreeMap::new(), tokens: Tokens::new(), now: 0 }
+        Relay {
+            hub,
+            registered: None,
+            clients: BTreeMap::new(),
+            inboxes: BTreeMap::new(),
+            closed: BTreeMap::new(),
+            tokens: Tokens::new(),
+            now: 0,
+            sequence: 0,
+        }
     }
 
     /// Everything the room wrote. A register is answered; an answer is routed.
@@ -159,7 +170,7 @@ impl Relay {
                 HostMsg::Register { token, app, doc, host_id, now } => match self.tokens.identify(&token, now) {
                     Ok(claims) if claims.app == app && claims.doc == doc => {
                         self.registered = Some(host_id.clone());
-                        self.hub.bytes(RelayMsg::Registered { host_id, app, doc });
+                        self.hub.bytes(RelayMsg::Registered { host_id, app, doc, sequence: self.sequence });
                         for client_id in self.clients.keys() {
                             self.hub.bytes(RelayMsg::PeerOpen { client_id: client_id.clone() });
                         }
@@ -168,6 +179,10 @@ impl Relay {
                     Err(error) => self.hub.bytes(RelayMsg::Close { reason: error.message.into(), retryable: error.retryable }),
                 },
                 HostMsg::Out { to, message } => self.route(to, message),
+                HostMsg::Commit { .. } => {
+                    self.sequence = self.sequence.saturating_add(1);
+                    self.hub.bytes(RelayMsg::Committed { sequence: self.sequence });
+                }
                 HostMsg::ClosePeer { client_id, reason } => {
                     // The two answers the room wrote before this frame are still delivered; the
                     // socket is marked closed so nothing new is routed into it.
@@ -316,7 +331,7 @@ fn the_room_registers_over_a_secure_relay_and_two_clients_converge() {
     mesh.connect();
     assert_eq!(mesh.host.status(), &RelayStatus::Live { peers: 0 }, "the room is registered");
     assert_eq!(mesh.hub.dials(), 1);
-    assert_eq!(mesh.host.take_events().first(), Some(&RelayEvent::Registered { host_id: "host-1".into() }));
+    assert_eq!(mesh.host.take_events().first(), Some(&RelayEvent::Registered { host_id: "host-1".into(), sequence: 0 }));
 
     mesh.join("alice", "alice-token");
     assert_eq!(mesh.relay.status("alice"), Status::Synced);
@@ -518,9 +533,9 @@ fn the_relay_envelope_round_trips_and_never_carries_the_token_in_debug() {
         RoomServer::new(Host::new(Session::new(engine_with(&seed())).expect("session"), LockTable::new(30)), Tokens::new(), APP, DOC),
         RelayEndpoint::new(URL, Token::new(HOST_TOKEN), "host-1").expect("endpoint"),
     );
-    let wrong = RelayMsg::Registered { host_id: "host-1".into(), app: "wordcraft".into(), doc: DOC.into() };
+    let wrong = RelayMsg::Registered { host_id: "host-1".into(), app: "wordcraft".into(), doc: DOC.into(), sequence: 0 };
     assert!(host.receive(&wrong.encode().expect("encode"), 0).is_err(), "another application is not this room");
-    let ok = RelayMsg::Registered { host_id: "host-1".into(), app: APP.into(), doc: DOC.into() };
+    let ok = RelayMsg::Registered { host_id: "host-1".into(), app: APP.into(), doc: DOC.into(), sequence: 0 };
     assert!(host.receive(&ok.encode().expect("encode"), 0).expect("ok").is_empty());
     assert!(host.status().is_live());
     let _ = ServerMsg::Pong { ts: 0 };

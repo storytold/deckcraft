@@ -69,6 +69,6 @@ pub use transport::NativeDial;
 pub use transport::WsLink;
 pub use transport::{
     APP, Audience, AuthError, Authenticator, Claims, Client, ClientEvent, ClientMsg, Delivery, Dial, Endpoint, HostMsg, JwtAuthenticator, JwtClaims,
-    Link, LinkError, LinkEvent, MAX_TOKEN_LEN, RETRY_BASE_MS, RETRY_CAP_MS, RelayEndpoint, RelayEvent, RelayHost, RelayMsg, RelayStatus, RelayUrl,
-    RoomServer, Route, ServerMsg, Status, Token, WireError, retry_delay,
+    Link, LinkError, LinkEvent, MAX_TOKEN_LEN, RETRY_BASE_MS, RETRY_CAP_MS, RelayEndpoint, RelayEvent, RelayHost, RelayMsg, RelayService,
+    RelayStatus, RelayUrl, RoomServer, Route, ServerMsg, Status, Token, WireError, retry_delay,
 };

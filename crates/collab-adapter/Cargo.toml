@@ -18,6 +18,7 @@ ws = []
 [dependencies]
 craft-live = { workspace = true }
 craft-crdt = { workspace = true }
+craft-live-relay = { workspace = true }
 deckcraft-engine = { path = "../engine" }
 deckcraft-model = { path = "../model" }
 deckcraft-pptx = { path = "../pptx" }

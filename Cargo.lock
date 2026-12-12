@@ -1674,6 +1674,14 @@ version = "0.1.0"
 source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
 
 [[package]]
+name = "craft-live-relay"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+dependencies = [
+ "craft-live",
+]
+
+[[package]]
 name = "craft-mcp-server"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
@@ -2487,6 +2495,7 @@ version = "0.20.0"
 dependencies = [
  "craft-crdt",
  "craft-live",
+ "craft-live-relay",
  "deckcraft-engine",
  "deckcraft-model",
  "deckcraft-pptx",

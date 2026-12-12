@@ -16,6 +16,14 @@
 //! registers again under the same host id. A client's token is verified by the room
 //! ([`RoomServer`]), not by the relay, so an identity refused by [`Authenticator`] never becomes a
 //! socket: the peer is told why and the relay is asked to close it.
+//!
+//! A durable answer is [`HostMsg::Commit`]: the accepted set a replica rebuilds from, journaled by
+//! the relay before it reaches anyone, answered with [`RelayMsg::Committed`] and kept behind the
+//! relay's [`sequence`](RelayMsg::Registered). The shared backend for that half is
+//! [`craft_live_relay`](https://github.com/storytold/craft-libs): [`RelayService`](super::RelayService)
+//! is the relay this link registers at, so presence and commits cross the wire on the
+//! versioned journal the contract names. The relay itself stays opaque: it never decodes a
+//! [`HostFrame`](crate::host::HostFrame).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -126,6 +134,12 @@ pub enum HostMsg {
         to: Route,
         message: String,
     },
+    /// The room's durable half: `body` is an accepted change set (the frame another replica
+    /// rebuilds from) and the relay appends it to the room's journal before answering
+    /// [`RelayMsg::Committed`] with the new sequence. The relay never decodes the body.
+    Commit {
+        body: String,
+    },
     /// The identity of this client was refused: the relay must drop its socket, not keep it open.
     ClosePeer {
         client_id: String,
@@ -151,10 +165,13 @@ pub enum Route {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum RelayMsg {
     /// The room is registered; every client socket for the document will be opened here.
+    /// `sequence` is the relay's durable counter: the position of the last change set it
+    /// journaled, so a room that re-registers learns where the journal stands.
     Registered {
         host_id: String,
         app: String,
         doc: String,
+        sequence: u64,
     },
     /// A client socket for this document opened. Its first [`RelayMsg::Peer`] carries the auth
     /// frame; the room refuses it the way a socket would.
@@ -172,6 +189,19 @@ pub enum RelayMsg {
     },
     Pong {
         ts: u64,
+    },
+    /// The committed change set is in the journal at `sequence`, so the cabinet can record a
+    /// durable position. The sequence only moves on an append: a commit that was never answered
+    /// may be sent again, and the counter says whether it landed.
+    Committed {
+        sequence: u64,
+    },
+    /// The relay could not journal a commit. `sequence` is the durable position it still holds;
+    /// `retryable` is whether the same body may be committed again.
+    CommitFailed {
+        sequence: u64,
+        message: String,
+        retryable: bool,
     },
     Error {
         code: String,
@@ -233,6 +263,8 @@ impl RelayStatus {
 pub enum RelayEvent {
     Registered {
         host_id: String,
+        /// The relay's durable counter at registration.
+        sequence: u64,
     },
     PeerOpened {
         client_id: String,
@@ -245,6 +277,16 @@ pub enum RelayEvent {
     PeerRefused {
         client_id: String,
         code: String,
+    },
+    /// An accepted change set is journaled at `sequence`.
+    Committed {
+        sequence: u64,
+    },
+    /// The relay could not journal an accepted change set; `sequence` is the last durable one.
+    CommitFailed {
+        sequence: u64,
+        message: String,
+        retryable: bool,
     },
     /// The room was retired. A retryable close re-registers after the backoff with a fresh token.
     Retired {
@@ -266,6 +308,9 @@ pub struct RelayHost<A: Authenticator> {
     attempt: u32,
     open: BTreeSet<String>,
     events: Vec<RelayEvent>,
+    /// The relay's durable counter: the position of the last journaled change set it acknowledged,
+    /// or the position it reported at registration.
+    committed: u64,
 }
 
 impl<A: Authenticator> fmt::Debug for RelayHost<A> {
@@ -278,7 +323,7 @@ impl<A: Authenticator> RelayHost<A> {
     /// A room that will register at `endpoint`. Nothing is dialed until [`RelayHost::connect`] or
     /// [`RelayHost::begin`].
     pub fn new(room: RoomServer<A>, endpoint: RelayEndpoint) -> Self {
-        RelayHost { room, endpoint, link: None, status: RelayStatus::Closed, attempt: 0, open: BTreeSet::new(), events: Vec::new() }
+        RelayHost { room, endpoint, link: None, status: RelayStatus::Closed, attempt: 0, open: BTreeSet::new(), events: Vec::new(), committed: 0 }
     }
 
     /// Dial the relay through `dialer` and keep the link. An `Open` event makes [`RelayHost::pump`]
@@ -384,13 +429,14 @@ impl<A: Authenticator> RelayHost<A> {
     /// speak for another peer; the room verifies the client's own token at its first frame.
     pub fn receive(&mut self, bytes: &[u8], now: u64) -> Result<Vec<Vec<u8>>, WireError> {
         match RelayMsg::decode(bytes)? {
-            RelayMsg::Registered { host_id, app, doc } => {
+            RelayMsg::Registered { host_id, app, doc, sequence } => {
                 if app != self.room.app() || doc != self.room.doc() {
                     return Err(WireError::Protocol("the relay registered another application or document".into()));
                 }
                 self.status = RelayStatus::Live { peers: self.open.len() };
                 self.attempt = 0;
-                self.events.push(RelayEvent::Registered { host_id });
+                self.committed = sequence;
+                self.events.push(RelayEvent::Registered { host_id, sequence });
                 Ok(Vec::new())
             }
             RelayMsg::PeerOpen { client_id } => {
@@ -412,6 +458,16 @@ impl<A: Authenticator> RelayHost<A> {
                 self.routes(deliveries)
             }
             RelayMsg::Pong { .. } => Ok(Vec::new()),
+            RelayMsg::Committed { sequence } => {
+                self.committed = sequence;
+                self.events.push(RelayEvent::Committed { sequence });
+                Ok(Vec::new())
+            }
+            RelayMsg::CommitFailed { sequence, message, retryable } => {
+                self.committed = self.committed.max(sequence);
+                self.events.push(RelayEvent::CommitFailed { sequence, message, retryable });
+                Ok(Vec::new())
+            }
             RelayMsg::Error { code, message, retryable } => {
                 if retryable {
                     self.retire();
@@ -498,6 +554,11 @@ impl<A: Authenticator> RelayHost<A> {
             };
             let message =
                 String::from_utf8(delivery.bytes).map_err(|_| WireError::Protocol("the room answered bytes that are not JSON text".into()))?;
+            // A durable answer is committed even when its audience is empty: the journal keeps the
+            // accepted set for the room's rebuild, not only for the peers that happen to be online.
+            if delivery.durable {
+                out.push(HostMsg::Commit { body: message.clone() }.encode()?);
+            }
             out.push(HostMsg::Out { to, message }.encode()?);
         }
         Ok(out)
@@ -565,6 +626,12 @@ impl<A: Authenticator> RelayHost<A> {
 
     pub fn status(&self) -> &RelayStatus {
         &self.status
+    }
+
+    /// The relay's durable counter: the position of the last journaled change set it acknowledged,
+    /// or the position it reported at registration. The cabinet records it as the durable point.
+    pub fn committed(&self) -> u64 {
+        self.committed
     }
 
     pub fn endpoint(&self) -> &RelayEndpoint {
