@@ -197,7 +197,6 @@ impl SlideApp {
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
-            sent_title: String::new(),
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]

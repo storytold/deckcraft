@@ -3,28 +3,27 @@ use craft::platform::autosave::{Autosave, AutosaveDoc, INTERVAL_CHOICES_MINUTES,
 use std::time::{Duration, Instant};
 
 impl SlideApp {
-    /// The window's title: `<presentation> — DeckCraft`, with ` •` after the name while it has
-    /// unsaved changes, or `DeckCraft` with none open. The desktop shows it where the system lists
+    /// The window's title: `<presentation> — DeckCraft` (the channel's name, [`crate::flavor::app_name`]),
+    /// with ` •` after the name while it has unsaved changes, or the name alone with none open. The desktop shows it where the system lists
     /// windows (taskbar, window switcher); a host embedding the web build reads it to tell which
     /// presentation a drop opened and whether it is saved (#1058).
     pub fn window_title(&self) -> String {
-        let Some(d) = self.session.active() else { return "DeckCraft".into() };
+        let app = crate::flavor::app_name();
+        let Some(d) = self.session.active() else { return app.into() };
         let mut name = d.title();
         // X11 window titles are C strings: a NUL from a file name would not reach the window.
         name.retain(|c| c != '\0');
-        format!("{name}{} — DeckCraft", if d.is_dirty() { " •" } else { "" })
+        format!("{name}{} — {app}", if d.is_dirty() { " •" } else { "" })
     }
 
-    /// Send the window title when it changed: a viewport command schedules a repaint, so sending
-    /// it every frame would keep an idle window redrawing. Runs from `logic`, so a document opened
-    /// or renamed while the window is hidden updates it too, and again at the end of each UI pass,
-    /// so an edit made in the pass marks the title in that same pass.
-    pub(super) fn sync_window_title(&mut self, ctx: &egui::Context) {
-        let title = self.window_title();
-        if title != self.sent_title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.sent_title = title;
-        }
+    /// Hand the window title to the window host, which sends it only when it differs from the one
+    /// it last set for the window (a viewport command schedules a repaint, so resending it every
+    /// frame would keep an idle window redrawing). Runs from `logic`, so a document opened or
+    /// renamed while the window is hidden updates it too, and again at the end of each UI pass, so
+    /// an edit made in the pass marks the title in that same pass.
+    pub(super) fn sync_window_title(&self, ctx: &egui::Context) {
+        use craft::ui::runtime::windows::{WindowAction, WindowHost};
+        WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::SetTitle(self.window_title()));
     }
 
     /// AutoRecover on a monotonic deadline, even when nothing is painted.

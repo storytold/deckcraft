@@ -246,8 +246,6 @@ pub struct SlideApp {
     pub integrated_titlebar: bool,
     /// Whether the window has the macOS inset frame, where the status bar also moves the window.
     pub inset_titlebar: bool,
-    /// The window title last sent (`ViewportCommand::Title`), so it is sent only when it changes.
-    sent_title: String,
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
