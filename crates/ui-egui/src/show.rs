@@ -52,6 +52,8 @@ pub struct Show {
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
     step_start: f64,
+    /// The incoming slide's first automatic step waits for its transition.
+    deferred_first_step: bool,
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
@@ -218,6 +220,7 @@ impl Show {
             keep_cursor: false,
             timeline: None,
             step_start: 0.0,
+            deferred_first_step: false,
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
@@ -312,6 +315,18 @@ impl Show {
     /// later hidden logic tick advances from.
     pub(crate) fn observe_visible_frame(&mut self, visible_time: f64, now: web_time::Instant) {
         self.hidden_anchor = Some((visible_time, now));
+        let Some(trans) = &mut self.trans else { return };
+        if trans.clock.is_some() {
+            return;
+        }
+        // The first draw primes the transition. Bind its actual clock on the next visible
+        // pass, before advancing steps or media. Until then the entrance stays deferred.
+        if trans.primed {
+            trans.clock = Some(visible_time);
+        }
+        if self.deferred_first_step && self.state.playing && self.state.step == 0 {
+            self.step_start = visible_time + trans.dur.max(0.01);
+        }
     }
 
     /// Whether hidden logic is running a show that has already passed its first visible frame.
@@ -324,9 +339,17 @@ impl Show {
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
+        if self.deferred_first_step
+            && self.state.playing
+            && self.state.step == 0
+            && let Some(trans) = self.trans.as_ref().filter(|trans| trans.clock.is_none())
+        {
+            // Hidden playback that never got a timed transition frame still uses the press.
+            self.step_start = trans.start + trans.dur.max(0.01);
+        }
         self.tick_triggers(doc, now);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
+        if self.trans.as_ref().is_some_and(|trans| now >= trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)) {
             self.trans = None;
         }
         let mut actions = Vec::new();
@@ -454,6 +477,7 @@ impl Show {
         let now = self.clock(now);
         match a {
             ShowAction::PlayStep(k) => {
+                self.deferred_first_step = false;
                 self.step_start = now;
                 self.media_clock = Some((k, f64::NEG_INFINITY));
             }
@@ -533,10 +557,11 @@ impl Show {
         } else {
             None
         };
+        self.deferred_first_step = self.trans.is_some() && started == Some(0);
         if let Some(k) = started {
             // The slide's transition plays first; its animations start when it has finished, as
-            // in PowerPoint (#2089).
-            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
+            // in PowerPoint (#2089). Hidden playback uses the key press until there is a drawn clock.
+            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur.max(0.01)));
             self.media_clock = Some((k, f64::NEG_INFINITY));
         }
     }
@@ -635,7 +660,7 @@ impl Show {
             }
         };
         if let Some(trans) = &self.trans {
-            consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
+            consider((now + 1.0 / 60.0).min(trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)));
         }
         let fallback;
         let timeline = match &self.timeline {
