@@ -35,7 +35,7 @@ impl SlideApp {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
-                    let (name, _, _) = super::files::save_target(d.path.as_deref(), &d.title());
+                    let (name, _, _) = super::files::save_target(d);
                     match self.save_document(uid) {
                         SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
                         SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),

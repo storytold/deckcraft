@@ -224,6 +224,8 @@ pub struct DocState {
     pub interaction: Option<Interaction>,
     pub uid: u64,
     pub title: String,
+    /// The detected format of a retained opened path, for Save's copy suggestion.
+    pub opened_format: Option<cmd::file::OpenedFileFormat>,
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
@@ -267,6 +269,7 @@ impl DocState {
             interaction: None,
             uid: next_uid(),
             title,
+            opened_format: None,
             missing_fonts: Vec::new(),
             composition: None,
             compare: None,

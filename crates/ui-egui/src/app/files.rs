@@ -515,9 +515,10 @@ impl SlideApp {
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
         let opened = deckcraft_engine::cmd::file::loaded_file(shown, bytes).and_then(|mut f| {
-            // `file.adopt` keeps the path only for a native file; a name the page didn't send
-            // for a presentation must not become one.
-            f.native &= named;
+            // `file.adopt` only retains a presentation path when the page supplied such a name.
+            if !named {
+                f.format = None;
+            }
             let token = self.session.stage_loaded(f);
             self.session.execute("file.adopt", &json!({"path": shown, "token": token}))
         });
@@ -864,8 +865,7 @@ impl SlideApp {
         };
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
-        let title = d.title();
-        let (name, format, refused) = save_target(own.as_deref(), &title);
+        let (name, format, refused) = save_target(d);
         if let Some(original) = refused {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
@@ -1100,23 +1100,24 @@ fn presentation_save_format(path: &str) -> Option<&'static str> {
     writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
 }
 
-/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` can't be saved as a presentation, that file's
-/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
-/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
-pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
-    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
-        let name = format!("{title}.deckcraft");
-        let format = format_for_path(&name);
-        return (name, format, None);
+/// The name and format for Save, plus the original filename when it needs a separate destination.
+/// If the original suffix cannot be written, use the detected family to suggest a copy.
+pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static str, Option<String>) {
+    use deckcraft_engine::cmd::file::OpenedFileFormat;
+
+    let Some(current) = doc.path.as_deref().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
+        return (format!("{}.deckcraft", doc.title()), "deckcraft", None);
     };
     match presentation_save_format(&current) {
         Some(format) => (current, format, None),
         None => {
-            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
-            let name = format!("{title}.{ext}");
-            let format = format_for_path(&name);
-            (name, format, Some(current))
+            let format = match doc.opened_format {
+                Some(OpenedFileFormat::DeckCraft) => "deckcraft",
+                Some(OpenedFileFormat::OpenXml) => "pptx",
+                None if current.to_ascii_lowercase().ends_with(".slidecraft") => "deckcraft",
+                None => "pptx",
+            };
+            (format!("{}.{format}", doc.title()), format, Some(current))
         }
     }
 }
