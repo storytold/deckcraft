@@ -697,3 +697,35 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `14b98d17` (gate 8/8 on `gate/collab-adapter-projection-2`, `3122b29d`, 2533 passed) and the PR
   head is now `ac18abc5`, `MERGEABLE`, 0 unresolved. #2790 untouched (`c71f8b4d`; platform item
   recorded once, not re-run). `.github` unchanged.
+
+## 2026-12-12 — the relay link and the lock frames
+
+- **Branch** `collab/adapter-relay` (fork), based on `collab/integration 0a294b35` (increments 1–13
+  and the `720c81d9` merge). Code head **`ac4231a6`**; `#2791` untouched at `ac18abc5`
+  (`MERGEABLE`, 0 unresolved). `.github/workflows` untouched.
+- **The envelope (`transport/relay.rs`).** `HostMsg` (`register`, `out`, `closePeer`, `ping`,
+  `leave`) and `RelayMsg` (`registered`, `peerOpen`, `peer`, `peerClosed`, `pong`, `error`,
+  `close`): the room dials the relay, registers with the cabinet token, the application and one
+  document, and the relay hands it one virtual socket per client. A client message is an opaque
+  string inside `peer` and every answer names its `Route` (`one`/`allExcept`/`all`), so the relay
+  never decodes a `HostFrame` and one relay serves every application.
+- **The room behind the relay.** `RelayHost` owns the `RoomServer`, the endpoint and one `Link`:
+  `receive` dispatches, `pump` is the loop, `connect`/`tick` redial on the client's backoff and
+  `refresh` stores the cabinet's fresh ticket. A link that dies retires every peer (presence leaves,
+  locks stay keyed on the session); a refused client token answers `error`/`close` and `closePeer`,
+  so it never becomes a socket. `wss://` is TLS termination: `NativeDial` refuses it instead of
+  downgrading, and a host plugs its TLS stack in through `Dial`.
+- **The lock frames (`host.rs`).** `Lock`/`Unlock` inbound and `Locked { scope, holder,
+  expires_at }`/`Unlocked { released }` outbound put the structured-command lock on the wire; a
+  viewer is `Rejected Forbidden`. `client.rs` queues a set or a lock and refreshes its held scopes
+  after `welcome`, so a reconnect re-takes the session-keyed lock.
+- **Tests.** `tests/relay.rs` (8 cases): registration over `wss://` and two-client convergence, a
+  socket drop and the backoff redial re-registering the same room, an expired host ticket refused as
+  non-retryable and reopened by `refresh`, a viewer refused a lock and a structural step while an
+  editor takes both and unlocks, a relay-dropped socket taking presence out of the panel, an unknown
+  client token never becoming a socket, and the envelope round-trip with the token redacted.
+- **Gate — 8/8.** This head, local `cargo xtask ci` with `CARGO_PROFILE_*_DEBUG=0`: fmt, pdf-deps,
+  clippy, test (**2466 passed, 0 failed, 2 ignored**, the relay suite included), doctest, assets,
+  layers, wasm. Log `.craft/artifacts/20261212/deckcraft-gate-relay.log`.
+- **Budget.** ~1 350 changed lines including the suite. Next: the relay on the shared side (a second
+  `app` in the common envelope, `craft-libs#3235`) and the shared `craft-crdt` behind `Texts`.

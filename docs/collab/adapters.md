@@ -457,6 +457,52 @@ still no new workspace dependency:
   `dc3fa522` and `collab/integration` at `4af59be3`. **Next:** the relay/`wss` link and the shared
   contracts (`craft-libs#3235`, `craft-crdt`).
 
+## The relay link and the lock frames (2026-12-12)
+
+This slice gives the authoritative room its outbound half, so the cabinet can put it behind a
+shared relay. Still one crate and still no new workspace dependency.
+
+- **The envelope (`transport/relay.rs`).** `HostMsg` is what the room sends (`register`, `out`,
+  `closePeer`, `ping`, `leave`) and `RelayMsg` what the relay sends back (`registered`, `peerOpen`,
+  `peer`, `peerClosed`, `pong`, `error`, `close`). The app names are the shared ones — `register`,
+  `peer`, `error`, `close` — and the application is an `app` claim, not a second protocol:
+  `register` names the application and the document, so the same relay serves every Craft editor.
+- **The relay stays opaque.** A client message travels as a JSON string inside `peer` and the room
+  answers with `out { to, message }`, where `to` is the routing audience (`one`, `allExcept`,
+  `all`). The relay routes between a client id and the room and never decodes a `HostFrame`; one
+  client's socket cannot speak for another because every answer names its virtual socket.
+- **The room behind the relay (`RelayHost`).** It owns the `RoomServer`, the endpoint (the relay
+  `ws://`/`wss://` url, the cabinet's token for this host, the host id) and one `Link`. `receive`
+  dispatches a relay frame; `pump` is the whole socket loop (poll, dispatch, write) when this type
+  owns the link; `connect`/`tick` dial and redial on the same deterministic backoff the client
+  uses. A dial is `ws://` through the crate's own `WsLink`; `wss://` is TLS termination, so a
+  native host supplies a `Dial` for its TLS stack and the browser's `WebSocket` dials it natively.
+  `NativeDial` refuses a secure url instead of downgrading.
+- **The two tokens.** The relay verifies the room's own cabinet token at `register`; a retryable
+  `close` says the ticket is stale, a non-retryable one (the `expired` refusal) leaves the room
+  `Closed` and `RelayHost::refresh` is the cabinet exchange that reopens it on the next `tick`. The
+  client's token is the room's to verify (`Authenticator`), so a refused identity never becomes a
+  socket: the peer gets the same `error`/`close` pair a socket would send and the relay is asked to
+  drop it (`closePeer`). Every peer socket is retired with the link, its presence goes, and its
+  locks stay keyed on the session for a reconnect (same room, same version).
+- **The lock frames (`host.rs`).** A remote peer could not take the scope lock the structured path
+  needs, so `HostFrame::Lock { scope }` and `Unlock { scope }` are inbound now, answered with
+  `Locked { scope, holder, expires_at }` (a live foreign holder is named, so the peer retries after
+  the expiry) and `Unlocked { released }`. A viewer is refused with the usual `Rejected
+  { Forbidden }`. The client's request queue carries a set or a lock, so a lock answer never pops a
+  pending set; the scopes a client believes it holds are refreshed by the first frames after a
+  `welcome`, which is the session-keyed lock contract over the wire.
+- **Tests.** `tests/relay.rs` runs a relay double that decodes only the host's envelope: a room
+  registers over a `wss://` url and two clients converge through the relay; a socket drop retires
+  every peer, the redial redials only after the backoff and re-registers the same room; an expired
+  host ticket leaves the room `Closed`, `refresh` plus `tick` re-registers; a viewer is refused a
+  lock and a structural step while an editor takes the lock, applies the step and unlocks; a peer
+  socket the relay drops takes its presence out of the panel; an unknown client token never becomes
+  a socket; and the envelope round-trips with the token redacted.
+- **Budget.** ~1 350 changed lines including the suite; `.github/workflows` untouched. **Next:** the
+  relay implementation on the shared side (a second `app` in the common envelope, `craft-libs#3235`)
+  and the shared `craft-crdt` behind the `Texts` address.
+
 ## Conformance (`tests/conformance.rs`)
 
 Ported by name and assertion from the branch's `two_clients.rs` and `restarted_room.rs`, run
