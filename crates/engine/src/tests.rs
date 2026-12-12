@@ -5453,6 +5453,40 @@ fn autocorrect_options_as_you_type() {
     assert_eq!(s.execute("text.get", &json!({"id": title})).unwrap()["text"], "monday notes ");
 }
 
+/// #2626, #2627: typing through the editor's `replace_text_range`, as the desktop canvas does,
+/// records AutoCorrect as its own step like `text.insert` does: Undo takes back only the
+/// correction, and a later command does not pick up an old snapshot as an extra step.
+#[test]
+fn desktop_typing_undoes_only_the_autocorrect() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text = |s: &Session| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    let type_text = |s: &mut Session, typed: &str| {
+        for c in typed.chars() {
+            let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+            s.replace_text_range(at..at, &c.to_string(), crate::TextReplaceKind::Typed).unwrap();
+        }
+    };
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    type_text(&mut s, "hello ");
+    assert_eq!(text(&s), "Hello ");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "hello ", "the correction is undone, the space stays");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "hello", "the next Undo removes the space");
+
+    // A command after more typing is one step: no stale AutoCorrect snapshot rides along.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    type_text(&mut s, "hello world again");
+    assert_eq!(text(&s), "Hello world again");
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "Hello world again", "Undo takes back only the !");
+}
+
 /// #2184: Undo right after AutoCorrect takes back only the correction; the space that set it off
 /// stays, and typing on does not correct the word again. A second Undo removes the space.
 #[test]
@@ -8553,7 +8587,7 @@ fn editor_replacements_report_autocorrection_and_cancel_only_the_open_session() 
     assert_eq!(title_text(&s), expected);
     assert_eq!(written.range, 0..expected.chars().count());
     assert_eq!(written.selection.caret, (0, expected.chars().count()));
-    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 2, "the typed space and its AutoCorrect are two steps (#2626)");
     let before = s.doc().unwrap().clone();
     assert!(s.replace_text_range(0..usize::MAX, "x", crate::TextReplaceKind::Typed).is_err());
     let after = s.doc().unwrap();
