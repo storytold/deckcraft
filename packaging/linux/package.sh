@@ -236,7 +236,9 @@ if has appimage; then
     install -Dm755 "$HERE/nightly-package-launch.sh" "$APPDIR/AppRun"
     install -Dm755 "$HERE/nightly-package-launch.sh" "$APPDIR/usr/bin/deckcraft-nightly"
   else
-    ln -s usr/bin/deckcraft "$APPDIR/AppRun"
+    # AppRun is a script, not a symlink: it forwards --cli to deckcraft-cli, and
+    # installs the .desktop entry and icons into $XDG_DATA_HOME before launching GUI.
+    install -Dm755 "$HERE/AppRun" "$APPDIR/AppRun"
   fi
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
@@ -247,6 +249,7 @@ if has appimage; then
         -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
         -e "s|^Name=DeckCraft$|Name=DeckCraft Nightly|" \
         -e '/^MimeType=/d' \
+        -e '/^X-AppImage-Integrate=/d' \
         "$APPDIR/usr/share/applications/$APP_ID.desktop" >"$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop"
     rm -f "$APPDIR/usr/share/applications/$APP_ID.desktop"
     cp "$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop" "$APPDIR/$APPIMAGE_ID.desktop"

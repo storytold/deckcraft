@@ -24,6 +24,34 @@ esac
 here="$(CDPATH='' cd "$(dirname "$self")" && pwd -P)"
 self="$here/$(basename "$self")"
 
+# Select the bundled headless CLI before the GUI profile wrap, so MCP stdio stays clean
+# and CLI invocations work even when HOME and XDG_DATA_HOME are unset.
+run_cli=0
+if [ "${1:-}" = --cli ]; then
+  shift
+  run_cli=1
+else
+  case "${ARGV0:-}" in
+    deckcraft-cli | */deckcraft-cli | deckcraft-nightly-cli | */deckcraft-nightly-cli)
+      run_cli=1
+      ;;
+  esac
+fi
+if [ "$run_cli" = 1 ]; then
+  cli=
+  for candidate in "$here/deckcraft-cli" "$here/usr/bin/deckcraft-cli" "$here/deckcraft-nightly-cli"; do
+    if [ -f "$candidate" ] && [ -x "$candidate" ] && [ ! "$candidate" -ef "$self" ]; then
+      cli="$candidate"
+      break
+    fi
+  done
+  if [ -z "$cli" ]; then
+    echo "deckcraft-nightly: no deckcraft-cli binary beside $self" >&2
+    exit 2
+  fi
+  exec "$cli" "$@"
+fi
+
 # The GUI each placement keeps inside its own tree, never from a parent folder: `deckcraft-bin`
 # beside the launcher (the flat nightly tar, the distro tree, the Flatpak sandbox), the same name
 # in an AppImage's `usr/bin`, and the hidden copy the Arch handoff keeps. A candidate that is this
