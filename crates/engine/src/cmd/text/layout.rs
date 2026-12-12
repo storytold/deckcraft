@@ -117,7 +117,13 @@ pub fn text_frame(st: &DocState, t: &TextSel) -> Option<(deckcraft_text::TextLay
     let sh = st.shape(t.shape)?;
     let ctx = ctx_for(&st.doc, &st.selection)?;
     let lay = |s: &Shape, body: &TextBody, rect: Rect| {
-        deckcraft_text::layout(&ctx, s, body, &deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false })
+        (*deckcraft_text::layout_cached(
+            &ctx,
+            s,
+            body,
+            &deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
+        ))
+        .clone()
     };
     if let Some((r, c)) = t.cell {
         // A cell's text is laid out in the cell's rect with the cell's margins, anchor and the
@@ -166,7 +172,7 @@ pub fn caret_line(st: &DocState, t: &TextSel) -> Option<(deckcraft_geom::Point, 
     if body.paragraphs.is_empty() {
         body.paragraphs.push(deckcraft_model::text::Paragraph::default());
     }
-    let l = deckcraft_text::layout(
+    let l = deckcraft_text::layout_cached(
         &ctx,
         sh,
         &body,
