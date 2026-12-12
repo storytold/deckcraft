@@ -6,6 +6,7 @@ use deckcraft_geom::{PathEl, Rect, Xfrm};
 use deckcraft_model::{CustomPath, Geom, Shape, ShapeId, ShapeKind};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::overlay::FloatOverlay;
 use i_overlay::float::single::SingleFloatOverlay;
 use serde_json::{Value, json};
 
@@ -44,7 +45,7 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
 
 /// The filled outline of `s` in slide points (curves flattened). A text box with no fill and no
 /// outline is its letters, as in PowerPoint (merging text with a picture fills the letters).
-fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shape) -> Area {
+fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shape, fragment: bool) -> Area {
     if let Some((letters, _)) = letters_of(doc, sel, s) {
         return letters;
     }
@@ -52,8 +53,22 @@ fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shap
     let geo = deckcraft_render::shape_geometry(s, x.w, x.h);
     let a = x.affine();
     let mut out: Area = vec![];
-    for sp in geo.paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None) {
-        flatten(&sp.path, a, &mut out);
+    let filled = geo.paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None);
+    if fragment && filled.clone().any(|p| p.even_odd) {
+        // Convert each independently filled path to consistent exterior/hole winding before
+        // Fragment combines the contours under its nonzero fill rule.
+        for sp in filled {
+            let mut contours = Area::new();
+            flatten(&sp.path, a, &mut contours);
+            if !contours.is_empty() {
+                let rule = if sp.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+                out.extend(FloatOverlay::with_subj(&contours).overlay(OverlayRule::Subject, rule).into_iter().flatten());
+            }
+        }
+    } else {
+        for sp in filled {
+            flatten(&sp.path, a, &mut out);
+        }
     }
     out
 }
@@ -228,7 +243,7 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if shapes.len() < 2 || !shapes.iter().all(mergeable) {
         return Err(bad("shape.merge", "select two or more shapes (not lines, groups, tables or charts)"));
     }
-    let areas: Vec<Area> = shapes.iter().map(|x| area_of(&st.doc, &st.selection, x)).collect();
+    let areas: Vec<Area> = shapes.iter().map(|x| area_of(&st.doc, &st.selection, x, op == "fragment")).collect();
     let results = merge_areas(&op, &areas);
     let mut template = shapes[0].clone();
     let template_box = xfrm_of(&st.doc, &st.selection, &template);
@@ -293,14 +308,14 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
 mod tests {
     use std::collections::HashSet;
 
-    use deckcraft_geom::Point;
+    use deckcraft_geom::{KurboShape as _, PathEl, Point};
     use deckcraft_model::{ShapeId, ShapeKind};
     use serde_json::json;
 
     use super::{Area, area_of, area_size, letters_of, merge_areas};
     use crate::Session;
     use crate::cmd::base64_encode;
-    use crate::tools::{PointerEvent, PointerKind};
+    use crate::tools::{Hit, PointerEvent, PointerKind};
 
     fn square(x: f64, y: f64, s: f64) -> Area {
         vec![vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]]]
@@ -373,11 +388,35 @@ mod tests {
         s.execute("slide.new", &json!({"layout": "blank"})).expect("blank slide");
         let ring = filled_shape(&mut s, "donut", [100, 100, 200, 200]);
         let rect = filled_shape(&mut s, "rect", [400, 100, 40, 40]);
+        let center = Point::new(200.0, 200.0);
+        s.execute("edit.select", &json!({"ids": []})).expect("clear selection before sampling");
+        let source_hit = s.hit_test(center, 1.0);
+        assert_ring_geometry_and_fill(&s, ring, 2);
+
         let result = s.execute("shape.merge", &json!({"op": "fragment", "ids": [ring.0, rect.0]})).expect("fragment");
         assert_eq!(result["ids"].as_array().expect("result IDs").len(), 2, "one ring and one rectangle");
         s.execute("edit.select", &json!({"ids": []})).expect("clear selection");
-        assert!(s.hit_test(Point::new(135.0, 135.0), 1.0).is_some(), "the ring stays filled");
-        assert!(s.hit_test(Point::new(200.0, 200.0), 1.0).is_none(), "the enclosed hole stays empty");
+        let Some(Hit::Shape { id, .. }) = s.hit_test(Point::new(135.0, 135.0), 1.0) else { panic!("the filled ring stays selectable") };
+        assert!(result["ids"].as_array().expect("result IDs").contains(&json!(id.0)));
+        assert_ring_geometry_and_fill(&s, id, 0);
+        assert!(s.hit_test(center, 1.0).is_none(), "the Fragment hole clicks through; source preset hit: {source_hit:?}");
+    }
+
+    fn assert_ring_geometry_and_fill(s: &Session, id: ShapeId, center_winding: i32) {
+        let st = s.doc().expect("doc");
+        let ring = st.shape(id).expect("ring");
+        let x = ring.xfrm.expect("ring bounds");
+        let geometry = deckcraft_render::shape_geometry(ring, x.w, x.h);
+        let [path] = geometry.paths.as_slice() else { panic!("the ring is one filled path") };
+        assert!(path.even_odd);
+        assert_eq!(path.path.elements().iter().filter(|el| matches!(el, PathEl::MoveTo(_))).count(), 2);
+        let center = x.affine().inverse() * Point::new(200.0, 200.0);
+        assert_eq!(path.path.winding(center).abs(), center_winding, "raw winding at the center");
+
+        let image = deckcraft_render::render_slide(&st.doc, st.selection.slide, &deckcraft_render::RenderOpts { scale: 1.0, ..Default::default() });
+        let background = image.pixel(350, 200);
+        assert_eq!(image.pixel(200, 200), background, "the renderer leaves the hole empty");
+        assert_ne!(image.pixel(135, 135), background, "the outer ring still paints");
     }
 
     fn picture_and_text(s: &mut Session) -> (ShapeId, ShapeId) {
@@ -415,7 +454,7 @@ mod tests {
         // The result is the letters' outline, well inside the text box.
         let x = out.xfrm.expect("box");
         assert!(x.x >= 150.0 && x.y >= 120.0 && x.x + x.w <= 450.0 && x.y + x.h <= 220.0, "{x:?}");
-        let merged = area_of(&st.doc, &st.selection, &out);
+        let merged = area_of(&st.doc, &st.selection, &out, false);
         assert!((area_size(&merged) - area_size(&letters)).abs() < area_size(&letters) * 0.05, "{} vs {}", area_size(&merged), area_size(&letters));
         // The picture stays where it was on the slide: cropped to the new box.
         let [l, t, rr, b] = fill.crop;
