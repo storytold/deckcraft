@@ -691,7 +691,9 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Gate.** Not re-run and not needed: the merge touches Markdown only, so the code tree is the
   one already gated 8/8 at `cf871051` (`gate/collab-mainmerge-6a5abac8`, 2480 passed). A gate on
   the docs head would measure the same code.
-- **State.** Truth `collab/integration` = this docs commit; #2791 left untouched (its head stays on
-  `feat/collab-adapter-projection`/`collab/adapter-increment1`, code `3cc6c2bb`, unchanged
-  `MERGEABLE`, 0 unresolved); #2790 untouched (`c71f8b4d`; platform item recorded once, not
-  re-run). `.github` unchanged.
+- **State.** Truth `collab/integration` = this docs commit; the merge does not touch #2791 — its
+  head stays on `collab/adapter-increment1` (`feat/collab-adapter-projection` carries the docs).
+  During the pass CodeRabbit posted a second round of 13 threads on `3cc6c2bb`; they are closed in
+  `14b98d17` (gate 8/8 on `gate/collab-adapter-projection-2`, `3122b29d`, 2533 passed) and the PR
+  head is now `ac18abc5`, `MERGEABLE`, 0 unresolved. #2790 untouched (`c71f8b4d`; platform item
+  recorded once, not re-run). `.github` unchanged.
