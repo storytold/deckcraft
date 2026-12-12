@@ -320,3 +320,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `31a349bf`) — **8/8**, **2533 passed, 0 failed, 6 ignored**; log
   `.craft/artifacts/20261212/deckcraft-gate-14b98d17.log`. The 13 threads are replied to and
   resolved; #2791 stays `MERGEABLE`.
+
+## 2026-12-12 — the third CodeRabbit round on #2791: replay records, restore slots, presence deltas
+
+- **Branch.** `collab/adapter-increment1` (also on `feat/collab-adapter-projection`), code head
+  **`63224d13`** on `ac18abc5`; `#2791` stays `MERGEABLE`. `.github` untouched; no `main` drift
+  (truth already carries `720c81d9` through `46bc8d44`).
+- **Replay record (Major).** `applied` is now `HashMap<String, AppliedRecord { id, actor,
+  request }>`; `request` is an FNV-1a digest of `origin`, `history` and `ops` (the version and
+  `authored` are excluded because the room rewrites them on a rebase). `check_replay` refuses an
+  id reused by another actor or for a different request, and still acknowledges an exact resend
+  after a lock expired or a snapshot restored; the snapshot carries the records.
+- **Redo pruning.** `invalidate_redo` keys discarded after-images by object and prunes dependents
+  by containment as well as exact value (a `Body` depends on its `Shape`, a `Shape`/`Body` on its
+  `Slide`). It walks the stack once in replay order against a hash index, so a discarded enclosing
+  shape takes the later branch with it instead of leaving a redo that always answers `UndoConflict`.
+- **Shape restore slots.** `Op::ShapeRestore` carries the captured `before`/`after` neighbour ids;
+  the grouped path inserts present values in descending index order, anchored on a surviving
+  successor and then a predecessor. In the A,B,C case a restored B lands before surviving C; when
+  both neighbours are gone the undo is `UndoConflict` rather than a misplaced shape.
+- **Grouped restore bound.** `run` applies `check_restore` to every member before the grouped
+  slide/shape path writes, closing the snapshot route around the per-operation limit.
+- **Presence.** A removal-only frame is not `is_empty`; `publish` keeps the actor's tombstone (the
+  new tick is above it); routine updates fan out the accepted delta instead of cloning every
+  historical removal, while `Welcome` and `Leave` still carry the full handoff/removal.
+- **Tests.** Eight new conformance cases (one per thread plus replay/reuse and the 4097-child group); crate conformance 85 passed.
+- **Gate — 8/8.** `gate/collab-adapter-projection-3` (`07187946` = `63224d13` + the old-base
+  `needless_bool` gate fix): fmt, pdf-deps, clippy, test (**2541 passed, 0 failed, 6 ignored**),
+  doctest, assets (48 files), layers, wasm. Log:
+  `.craft/artifacts/20261212/deckcraft-gate-round3-63224d13.log`.
+- **Threads.** All 8 of the 02:06Z round answered with the commit and resolved; `#2791` is back to
+  0 unresolved. Next: the relay on the shared side (`craft-libs#3235`) and the shared `craft-crdt`.
