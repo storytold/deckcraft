@@ -148,7 +148,7 @@ impl SlideApp {
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
         let visible = WindowHost::of(ctx).visible();
-        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return };
+        let Some((doc_uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
         let Some(show) = self.show.as_mut() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
@@ -169,9 +169,11 @@ impl SlideApp {
         let keep = show.advance_hidden(&doc, &self.media, show_time);
         if !keep {
             self.show = None;
+            self.media.stop_owned(media::Owner::Show);
             return;
         }
-        if let Some(deadline) = show.next_wake(&doc, show_time) {
+        show.sync_media(&mut self.media, doc_uid, &doc);
+        if let Some(deadline) = show.next_wake(&doc, &self.media, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));

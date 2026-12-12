@@ -345,10 +345,8 @@ impl MediaHost {
         self.videos.get(&id).and_then(|v| v.tex)
     }
 
-    /// Run the media clocks, apply loop/rewind and report state to the engine. Called from
-    /// `logic` on every call (including hidden logic), with monotonic seconds, so playback does
-    /// not depend on a painted frame. Returns whether anything is playing.
-    pub fn tick_clock(&mut self, now: f64, session: &mut Session) -> bool {
+    /// Run the media clocks and apply loop/rewind with monotonic seconds, even when hidden.
+    pub fn tick_clock(&mut self, now: f64) {
         self.player.tick(now);
         let mut ended = vec![];
         for (id, owned) in &self.owners {
@@ -363,11 +361,17 @@ impl MediaHost {
         for id in ended {
             self.stop(id);
         }
+    }
+
+    /// Report the voices after applying hidden cues and whether a media wake is needed.
+    pub(crate) fn publish_status(&self, session: &mut Session) -> bool {
+        let mut playing = false;
         session.media_status = self
             .owners
             .keys()
             .filter_map(|id| {
                 self.player.status(key(*id)).map(|s| {
+                    playing |= matches!(s.state, PlayState::Playing | PlayState::Loading);
                     (
                         *id,
                         MediaStatus {
@@ -380,7 +384,7 @@ impl MediaHost {
                 })
             })
             .collect();
-        self.owners.keys().any(|id| self.is_playing(*id))
+        playing
     }
 
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
@@ -707,7 +711,7 @@ mod tests {
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.04, "the audio track sounds: peak {peak}");
         assert!(host.videos.get(&id).is_some_and(|v| v.feed.is_none()), "VP8 opens no video feed");
-        host.tick_clock(0.1, &mut s);
+        host.tick_clock(0.1);
         host.sync_video_textures(&egui::Context::default());
         assert!(host.texture(id).is_none(), "no VP8 frame exists to show");
     }

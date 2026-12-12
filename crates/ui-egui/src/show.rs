@@ -367,12 +367,7 @@ impl Show {
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 // After timings still start pending animation steps. Only leaving the slide waits
                 // for its playing audio, without restarting an already elapsed timer.
-                let next_is_step = !doc.show.without_animation && cur_step < n_steps;
-                if next_is_step
-                    || self.preview_only
-                    || self.media_slide != Some(self.state.slide)
-                    || !media.playing_slide_audio(doc, self.state.slide)
-                {
+                if !self.audio_holds_departure(doc, media, n_steps) {
                     actions.push(self.state.next(doc));
                 }
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
@@ -632,7 +627,7 @@ impl Show {
 
 impl Show {
     /// The next show wake deadline.
-    pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+    pub(crate) fn next_wake(&self, doc: &Presentation, media: &MediaHost, now: f64) -> Option<f64> {
         if self.hold.is_some() || !now.is_finite() {
             return None;
         }
@@ -666,11 +661,13 @@ impl Show {
                 if self.autoplay && self.state.step < timeline.steps() {
                     consider(idle_from + AUTOPLAY_DELAY);
                 }
+                // The media clock already wakes the show while the expired timer waits.
                 if !self.rehearse
                     && !self.ended
-                    && let Some(after) = self.state.advance_after(doc)
+                    && let Some(deadline) = self.state.advance_after(doc).map(|after| idle_from + after)
+                    && (deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
                 {
-                    consider(idle_from + after);
+                    consider(deadline);
                 }
             }
             if self.preview_only && self.state.step >= timeline.steps() {
@@ -701,6 +698,13 @@ impl Show {
 
     fn clock_navigation_held(&self) -> bool {
         self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+    }
+
+    fn audio_holds_departure(&self, doc: &Presentation, media: &MediaHost, steps: usize) -> bool {
+        (doc.show.without_animation || self.state.step >= steps)
+            && !self.preview_only
+            && self.media_slide == Some(self.state.slide)
+            && media.playing_slide_audio(doc, self.state.slide)
     }
 }
 
