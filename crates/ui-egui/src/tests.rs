@@ -2109,6 +2109,23 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
 }
 
+/// The participants pane is a live-room view: the command is refused until the host attaches a
+/// collaboration session, so a single-user build cannot open an empty pane. Once the host is
+/// ready the pane opens and toggles like every other task pane.
+#[test]
+fn the_participants_pane_needs_a_collaboration_host() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    let app = h.state_mut();
+    assert!(app.run("view.pane", json!({"pane": "participants"})).is_err(), "no room, no pane");
+    assert_eq!(app.ui.pane, None, "the refused command leaves the pane closed");
+
+    app.collab_ready = true;
+    app.run("view.pane", json!({"pane": "participants"})).unwrap();
+    assert_eq!(app.ui.pane.as_deref(), Some("participants"));
+    app.run("view.pane", json!({"pane": "participants", "toggle": true})).unwrap();
+    assert_eq!(app.ui.pane, None, "the same command toggles it closed");
+}
+
 #[test]
 fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
     // #1305: the install-location hint was a status message, which opening the file Finder

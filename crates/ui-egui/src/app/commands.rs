@@ -29,9 +29,14 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
+        let saves_to_page = id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none();
+        // A collaboration host turns document-changing engine commands into change sets; it asks
+        // for the copy-on-write document the command starts from, before the engine replaces it.
+        let collab_before =
+            (self.capture_local_edits && !is_ui_command(id) && !saves_to_page).then(|| self.session.active().map(|d| d.doc.clone())).flatten();
         let r = if is_ui_command(id) {
             self.run_ui(id, &params)
-        } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
+        } else if saves_to_page {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
@@ -48,6 +53,13 @@ impl SlideApp {
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        if let (Ok(result), Some(before)) = (&r, collab_before)
+            && let Some(after) = self.session.active().map(|d| d.doc.clone())
+            && !std::sync::Arc::ptr_eq(&before, &after)
+        {
+            // Selection-only commands keep the same `Arc`; only a replaced document is an edit.
+            self.local_edits.push(crate::local_edit::LocalEdit { command: id.to_string(), params: params.clone(), result: result.clone(), before });
+        }
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {
                 if let (Some(slide), Some(index)) = (
@@ -191,6 +203,12 @@ impl SlideApp {
             }
             "view.pane" => {
                 let pane = p.get("pane").and_then(Value::as_str).map(String::from);
+                // The participants pane is a live-room view: without a host that can attach a
+                // collaboration session there is nothing to list, so it stays closed rather
+                // than showing an empty pane title.
+                if pane.as_deref() == Some(crate::presence::PANE) && !self.collab_ready && !self.presence.enabled {
+                    return Err("the participants pane needs a collaboration session".into());
+                }
                 self.ui.pane =
                     if pane.is_some() && pane == self.ui.pane && p.get("toggle").and_then(Value::as_bool).unwrap_or(false) { None } else { pane };
                 if let Some(tab) = p.get("tab").and_then(Value::as_str) {

@@ -1661,6 +1661,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-live"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da#bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da"
+
+[[package]]
 name = "craft-mcp-server"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
@@ -2429,11 +2434,15 @@ dependencies = [
  "craft",
  "craft-nightly",
  "craft-update",
+ "deckcraft-collab-adapter",
  "deckcraft-engine",
+ "deckcraft-geom",
  "deckcraft-media",
+ "deckcraft-model",
  "deckcraft-ui-egui",
  "eframe",
  "egui",
+ "egui_kittest",
  "image",
  "log",
  "rfd",
@@ -2462,6 +2471,22 @@ dependencies = [
  "deckcraft-mcp",
  "serde_json",
  "zip 3.0.0",
+]
+
+[[package]]
+name = "deckcraft-collab-adapter"
+version = "0.20.0"
+dependencies = [
+ "craft-live",
+ "deckcraft-engine",
+ "deckcraft-model",
+ "deckcraft-pptx",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

@@ -1,0 +1,481 @@
+//! Ordered change sets: the unit of collaboration.
+//!
+//! A set names the version its author wrote against. The server refuses a structural set whose
+//! base is not the head (the slide list moved under it); a command may still apply, because it
+//! addresses one object by key. Every operation maps to a `deckcraft-engine` command in
+//! [`crate::Session::run_op`] — the adapter never edits the model itself.
+
+use deckcraft_model::style::{Glow, Gradient, Line, PatternFill, Shadow};
+use deckcraft_model::{Shape, Slide, TextBody};
+use serde::{Deserialize, Serialize};
+
+use crate::contract::{Class, Scope};
+use crate::keys::{ShapeKey, SlideKey};
+
+/// Why a set exists. An undo or redo is itself an ordered set, so the room applies it like any
+/// other; the engine's own history is not shared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Origin {
+    #[default]
+    Edit,
+    Undo,
+    Redo,
+}
+
+/// Which way one actor's history moves, carried by an undo or a redo change set. The target is
+/// the journal id of the edit being taken back or replayed; a replica that never saw that edit
+/// still applies the restore operations, while the room uses the id to move its own stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMove {
+    /// `true` for an undo, `false` for a redo.
+    pub undo: bool,
+    pub step: String,
+}
+
+/// One ordered set of operations, authored against `version`.
+///
+/// `id` is the client's idempotency key: a resend after a lost answer is recognised and replayed
+/// without touching the document twice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    pub id: String,
+    pub version: u64,
+    pub actor: String,
+    #[serde(default)]
+    pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryMove>,
+    pub ops: Vec<Op>,
+    /// The author's base, kept only on a journaled set. `version` is rewritten to the head the set
+    /// was accepted at so a structural step passes staleness on replay; the offset resolver still
+    /// needs the base its author actually wrote against, or a tombstone created between the two
+    /// makes a same-caret insert replay at a different place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored: Option<u64>,
+}
+
+impl ChangeSet {
+    pub fn new(id: impl Into<String>, version: u64, actor: impl Into<String>, ops: Vec<Op>) -> Self {
+        ChangeSet { id: id.into(), version, actor: actor.into(), origin: Origin::Edit, history: None, ops, authored: None }
+    }
+
+    /// A set with any structural step needs the head its author wrote against.
+    pub fn is_structural(&self) -> bool {
+        self.ops.iter().any(|op| op.class().is_structural())
+    }
+}
+
+/// One cell of a table shape, addressed by row and column. A cell body has its own character
+/// offsets (§`CellInsert`), and the cell can be removed by a structural row/column step while the
+/// table shape itself stays alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellKey {
+    pub row: u32,
+    pub col: u32,
+}
+
+impl CellKey {
+    pub fn new(row: u32, col: u32) -> Self {
+        CellKey { row, col }
+    }
+}
+
+/// Final run properties a formatting step writes, one `Option` per property it names. Values are
+/// absolute, never relative: a replica that applies the step twice or applies it after a
+/// concurrent one still reaches the same runs. `underline`/`strike`/`caps` carry the engine's own
+/// names (`none`, `sng`, `dbl`, `small`, `all`); `highlight: "none"` clears a highlight.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunFormat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caps: Option<String>,
+}
+
+impl RunFormat {
+    /// A step that names no property would apply nothing; the session refuses it as `Invalid`
+    /// instead of acknowledging an empty change.
+    pub fn is_empty(&self) -> bool {
+        self.font.is_none()
+            && self.size.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strike.is_none()
+            && self.color.is_none()
+            && self.highlight.is_none()
+            && self.caps.is_none()
+    }
+}
+
+/// The final fill of a shape, in the adapter's vocabulary. A plain solid colour, a gradient and a
+/// pattern travel as their model value; an explicit `noFill` (`None`) and an inherited/cleared fill
+/// (`Clear`) are kept distinct because the model keeps them apart. A picture fill has no step: its
+/// media id is local to one document, so the capture refuses it rather than pointing a replica at
+/// bytes it does not hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FillValue {
+    Solid {
+        color: String,
+    },
+    /// A gradient: stops, shape (linear or path) and the flip/tile options the engine models. The
+    /// replica rebuilds it through `shape.fill`, so a gradient the command cannot reproduce (a
+    /// non-zero tile rectangle, a scaled linear gradient) is refused by the capture's proof.
+    Gradient(Gradient),
+    /// A pattern: a preset and its foreground/background colours, exactly the three fields the
+    /// model keeps.
+    Pattern(PatternFill),
+    /// `a:noFill`: the shape paints nothing.
+    None,
+    /// No explicit fill: the shape inherits a style fill again (the engine's `reset`).
+    Clear,
+}
+
+/// One effect field in a step: absent when the field did not change, `Clear` when the effect was
+/// removed, `Set` when it was replaced. The explicit state keeps a cleared effect apart from one
+/// the step never mentioned, which `Option<Option<T>>` cannot carry through serde.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state", content = "value")]
+pub enum EffectChange<T> {
+    Clear,
+    Set(T),
+}
+
+/// A change to one shape's effects, field by field. Each field is `None` when the effect did not
+/// change; values are absolute, so applying the step twice reaches the same effects. `reset`
+/// clears the whole set (the engine's `reset`). Effects the adapter does not carry — reflection, a
+/// fill overlay, a 3-D camera or material — are not named here, so a change to one of them fails
+/// the capture's proof and is refused.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectsValue {
+    /// `Clear` removes both the outer and the inner shadow; a `Set` shadow carries which one it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<EffectChange<Shadow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glow: Option<EffectChange<Glow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_edge: Option<EffectChange<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<EffectChange<String>>,
+    /// Clear every effect (`shape.effects` with `reset: true`). No other field is then read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+}
+
+impl EffectsValue {
+    /// A step that names no effect would apply nothing; the session refuses it as `Invalid`.
+    pub fn is_empty(&self) -> bool {
+        !self.reset && self.shadow.is_none() && self.glow.is_none() && self.soft_edge.is_none() && self.bevel.is_none()
+    }
+}
+
+/// One operation. The payload is the final model value, not a derived one: group frames, routes
+/// and autofit stay with the engine on each replica.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Op {
+    /// Insert a slide at `at`, from a layout name or kind.
+    SlideInsert {
+        layout: String,
+        at: usize,
+    },
+    SlideDelete {
+        slide: SlideKey,
+    },
+    /// Move one slide so it starts at index `to` (counted without the moved slide).
+    SlideMove {
+        slide: SlideKey,
+        to: usize,
+    },
+    /// Insert a preset shape on `slide` at `rect` (points) with optional text.
+    ShapeInsert {
+        slide: SlideKey,
+        preset: String,
+        rect: [f64; 4],
+        #[serde(default)]
+        text: Option<String>,
+    },
+    ShapeDelete {
+        shape: ShapeKey,
+    },
+    /// The box of one top-level shape in points, `[x, y, w, h]`. A move and a resize are one step;
+    /// the replica applies the engine's `shape.setBounds`, so clamping and the rotation-centre rule
+    /// stay in the engine on both sides. Rotation and flips are [`Op::ShapeRotation`], a step of
+    /// their own, because a flip mirrors the rotation and the two are not one box.
+    ShapeGeometry {
+        shape: ShapeKey,
+        rect: [f64; 4],
+    },
+    /// A shape's solid, gradient or pattern fill, an explicit `noFill` or a cleared (inherited)
+    /// fill. See [`FillValue`].
+    ShapeFill {
+        shape: ShapeKey,
+        fill: FillValue,
+    },
+    /// The rotation and both flips of one top-level shape: absolute degrees and booleans. The
+    /// replica flips each axis whose bit differs and then applies `shape.rotate` with the absolute
+    /// angle, because the engine's flip mirrors the rotation (its `rot` becomes `360 - rot`).
+    ShapeRotation {
+        shape: ShapeKey,
+        rot: f64,
+        flip_h: bool,
+        flip_v: bool,
+    },
+    /// A shape's outline, the model `Line`, or none when it is cleared (`reset`). The replica
+    /// applies `shape.line` with every field the command can name; a custom dash, a non-solid
+    /// outline fill or an arrowhead size the command cannot express is refused, never dropped.
+    ShapeOutline {
+        shape: ShapeKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Box<Line>>,
+    },
+    /// A shape's effects, field by field. The replica applies `shape.effects`; see [`EffectsValue`]
+    /// for what travels and what the capture refuses.
+    ShapeEffects {
+        shape: ShapeKey,
+        effects: EffectsValue,
+    },
+    /// The slide canvas size in points (the deck's own page). The replica applies the engine's
+    /// `design.slideSize` with `scale: "none"`; the masters and layouts stretch to the new size on
+    /// both sides by the same command. A resize that also rescales slide content is not modelled.
+    SlideSize {
+        width: f64,
+        height: f64,
+    },
+    /// A slide's speaker notes as plain text with `\n` between paragraphs. The engine keeps the
+    /// formatting of paragraphs that were not retyped; the proof refuses a notes change that does
+    /// not round-trip, so a formatting-only edit is neither shared nor dropped silently.
+    Notes {
+        slide: SlideKey,
+        text: String,
+    },
+    /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
+    TextSet {
+        shape: ShapeKey,
+        text: String,
+    },
+    /// Insert `text` at a whole-body character offset (a paragraph break counts as one
+    /// character). Offsets are rebased against the journal tail, so two authors typing in one
+    /// body both keep their text and no lock is needed.
+    TextInsert {
+        shape: ShapeKey,
+        at: u32,
+        text: String,
+    },
+    /// Remove the characters in `[from, to)` of a shape's whole-body text. A range emptied by a
+    /// concurrent edit is refused, never widened or moved to another object.
+    TextDelete {
+        shape: ShapeKey,
+        from: u32,
+        to: u32,
+    },
+    /// Apply `format` to the characters in `[from, to)` of a shape's whole-body text. Like a
+    /// delete, the span is rebased past the journal tail, so a concurrent insert before it does
+    /// not move the formatting to other characters; an empty span is refused.
+    TextFormat {
+        shape: ShapeKey,
+        from: u32,
+        to: u32,
+        format: RunFormat,
+    },
+    /// Replace one table cell's whole text.
+    CellSet {
+        shape: ShapeKey,
+        cell: CellKey,
+        text: String,
+    },
+    /// Insert `text` at a character offset of a table cell's own body (a paragraph break counts
+    /// as one character, the same coordinates `TextInsert` uses).
+    CellInsert {
+        shape: ShapeKey,
+        cell: CellKey,
+        at: u32,
+        text: String,
+    },
+    /// Remove the characters in `[from, to)` of a table cell's body.
+    CellDelete {
+        shape: ShapeKey,
+        cell: CellKey,
+        from: u32,
+        to: u32,
+    },
+    /// Apply run formatting to `[from, to)` of a table cell's body.
+    CellFormat {
+        shape: ShapeKey,
+        cell: CellKey,
+        from: u32,
+        to: u32,
+        format: RunFormat,
+    },
+    /// Undo/redo only: put a slide back at `index`, or remove it when `value` is `None`. The
+    /// payload is the whole model slide, so a delete of any content is exactly reversible; it is
+    /// never accepted with [`Origin::Edit`], only in a history move.
+    SlideRestore {
+        id: u32,
+        index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Box<Slide>>,
+        /// The sections and custom shows the slide was in, as
+        /// `(container index, container name, position)`. The index names one container even when
+        /// two share a name; the name guards against the list having shifted. Every occurrence of
+        /// the slide in a show is a separate entry, so a repeated reference is restored in full.
+        /// The engine drops those references on delete; the restore puts them back. Empty on a
+        /// step that did not touch them, so a deck without sections restores exactly as before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<(usize, String, usize)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        custom_shows: Vec<(usize, String, usize)>,
+    },
+    /// Undo/redo only: put one top-level shape back at `index` on `slide` (with its group, text
+    /// and formatting), or remove it when `value` is `None`.
+    ShapeRestore {
+        slide: SlideKey,
+        shape: u32,
+        index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Box<Shape>>,
+        /// The top-level neighbours the shape had on each side when it was captured. A peer may
+        /// delete or reorder other shapes before the restore lands, so the slot is resolved from
+        /// a surviving neighbour instead of the saved index alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+    },
+    /// Undo/redo only: put a whole text body back. `None` restores a shape whose text body did
+    /// not exist yet; a table cell always has one.
+    BodyRestore {
+        shape: ShapeKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<CellKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Box<TextBody>>,
+    },
+}
+
+impl Op {
+    pub fn class(&self) -> Class {
+        match self {
+            Op::TextSet { .. }
+            | Op::TextInsert { .. }
+            | Op::TextDelete { .. }
+            | Op::TextFormat { .. }
+            | Op::CellSet { .. }
+            | Op::CellInsert { .. }
+            | Op::CellDelete { .. }
+            | Op::CellFormat { .. }
+            | Op::ShapeGeometry { .. }
+            | Op::ShapeFill { .. }
+            | Op::ShapeRotation { .. }
+            | Op::ShapeOutline { .. }
+            | Op::ShapeEffects { .. }
+            | Op::SlideSize { .. }
+            | Op::Notes { .. }
+            | Op::SlideRestore { .. }
+            | Op::ShapeRestore { .. }
+            | Op::BodyRestore { .. } => Class::Command,
+            _ => Class::Structural,
+        }
+    }
+
+    /// A restore is the payload of an undo or redo, never a user edit: it carries an exact model
+    /// value, so it would let an edit bypass every command's validation.
+    pub fn is_restore(&self) -> bool {
+        matches!(self, Op::SlideRestore { .. } | Op::ShapeRestore { .. } | Op::BodyRestore { .. })
+    }
+
+    /// The object the session's lock table keys on.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Op::SlideInsert { .. } => Scope::presentation(),
+            Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
+            Op::ShapeDelete { shape }
+            | Op::ShapeGeometry { shape, .. }
+            | Op::ShapeFill { shape, .. }
+            | Op::ShapeRotation { shape, .. }
+            | Op::ShapeOutline { shape, .. }
+            | Op::ShapeEffects { shape, .. }
+            | Op::TextSet { shape, .. }
+            | Op::TextInsert { shape, .. }
+            | Op::TextDelete { shape, .. }
+            | Op::TextFormat { shape, .. }
+            | Op::CellSet { shape, .. }
+            | Op::CellInsert { shape, .. }
+            | Op::CellDelete { shape, .. }
+            | Op::CellFormat { shape, .. } => Scope::shape(*shape),
+            Op::SlideSize { .. } => Scope::presentation(),
+            Op::Notes { slide, .. } => Scope::slide(*slide),
+            Op::SlideRestore { .. } => Scope::presentation(),
+            Op::ShapeRestore { slide, .. } => Scope::slide(*slide),
+            Op::BodyRestore { shape, .. } => Scope::shape(*shape),
+        }
+    }
+
+    /// The text body this operation writes: a shape's own body, or one table cell's body. Two
+    /// operations edit the same body only when both this key and the cell match. A restore is a
+    /// whole-object image, not an offset edit, so it names no body here.
+    pub fn text_body_key(&self) -> Option<(ShapeKey, Option<CellKey>)> {
+        match self {
+            Op::TextSet { shape, .. } | Op::TextInsert { shape, .. } | Op::TextDelete { shape, .. } | Op::TextFormat { shape, .. } => {
+                Some((*shape, None))
+            }
+            Op::CellSet { shape, cell, .. }
+            | Op::CellInsert { shape, cell, .. }
+            | Op::CellDelete { shape, cell, .. }
+            | Op::CellFormat { shape, cell, .. } => Some((*shape, Some(*cell))),
+            _ => None,
+        }
+    }
+
+    /// The character span this operation addresses, in its body's offsets. An insertion is a
+    /// point (`from == to`); a whole-body replacement has no span.
+    pub fn offsets(&self) -> Option<(u32, u32)> {
+        match self {
+            Op::TextInsert { at, .. } | Op::CellInsert { at, .. } => Some((*at, *at)),
+            Op::TextDelete { from, to, .. } | Op::TextFormat { from, to, .. } | Op::CellDelete { from, to, .. } | Op::CellFormat { from, to, .. } => {
+                Some((*from, *to))
+            }
+            _ => None,
+        }
+    }
+
+    /// Write a rebased span back. A point keeps `from`; a range keeps both ends.
+    pub fn set_offsets(&mut self, from: u32, to: u32) {
+        match self {
+            Op::TextInsert { at, .. } | Op::CellInsert { at, .. } => *at = from,
+            Op::TextDelete { from: f, to: t, .. }
+            | Op::TextFormat { from: f, to: t, .. }
+            | Op::CellDelete { from: f, to: t, .. }
+            | Op::CellFormat { from: f, to: t, .. } => {
+                *f = from;
+                *t = to;
+            }
+            _ => {}
+        }
+    }
+
+    /// A span operation, as opposed to an insertion point or a whole-body replacement.
+    pub fn is_span(&self) -> bool {
+        matches!(self, Op::TextDelete { .. } | Op::TextFormat { .. } | Op::CellDelete { .. } | Op::CellFormat { .. })
+    }
+}

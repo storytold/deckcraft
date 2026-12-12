@@ -92,6 +92,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         picture::show(app, ui, &space);
         app.perf.render_ms = app.picture.last_render_ms;
         media::show_frames(app, ui, &space);
+        // Remote selections, carets and name labels, in the peer's colour. A no-op while the host
+        // has no collaboration session, so the single-user canvas paints exactly as before.
+        crate::presence::paint(ui.painter(), &app.presence, |p| space.view.to_screen(p));
         if !app.anim_preview_active() {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
