@@ -349,7 +349,7 @@ impl Show {
         }
         self.tick_triggers(doc, now);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now >= trans.start + trans.dur.max(0.01)) {
+        if self.trans.as_ref().is_some_and(|trans| now >= trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)) {
             self.trans = None;
         }
         let mut actions = Vec::new();

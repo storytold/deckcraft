@@ -821,6 +821,37 @@ fn a_hidden_show_keeps_the_press_deadline_before_the_first_timed_frame() {
 }
 
 #[test]
+fn a_bound_fade_keeps_its_deadline_when_the_show_is_hidden() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+
+    let wall = web_time::Instant::now();
+    show.observe_visible_frame(1.95, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(1.95), 0.0);
+    show.observe_visible_frame(2.0, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.0), 0.0);
+
+    let deadline = show.step_start;
+    assert_eq!(deadline, 2.5);
+    assert!(show.advance_hidden(&doc, 2.1));
+    assert_eq!(show.trans.as_ref().expect("hidden tick keeps the bound Fade").clock, Some(2.0));
+    assert_eq!(show.step_start, deadline);
+
+    show.observe_visible_frame(2.25, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.25), 0.5, "the visible Fade resumes from its bound clock");
+    assert!(show.advance_hidden(&doc, deadline - 0.01));
+    assert!(show.trans.is_some());
+    assert!(show.advance_hidden(&doc, deadline));
+    assert!(show.trans.is_none(), "the hidden tick settles the Fade at the bound deadline");
+    assert_eq!(show.step_start, deadline);
+}
+
+#[test]
 fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
     use deckcraft_model::{
         AnimClass, Animation, MediaClip, Shape, ShapeKind,
