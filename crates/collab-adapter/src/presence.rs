@@ -30,11 +30,24 @@ pub struct PresenceEntry {
     pub at: u64,
 }
 
+/// An actor the host removed at a logical tick. A replica merges it as a tombstone: a delayed
+/// presence frame with an older or equal tick cannot restore the departed participant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceRemoval {
+    pub actor: String,
+    pub at: u64,
+}
+
 /// One batch of presence, the unit a peer hands to the relay and the relay fans out. It is opaque
 /// to the relay (RFC-0020 constraint 4) and carries both a publish and a join handoff.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PresenceFrame {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<PresenceEntry>,
+    /// Actors a host removed at `at`, so an explicit session end reaches existing replicas; a
+    /// handoff carries the current tombstones too. Only the host may send a removal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<PresenceRemoval>,
 }
 
 impl PresenceFrame {
@@ -61,6 +74,9 @@ impl PresenceFrame {
 #[derive(Debug, Default)]
 pub struct Presence {
     entries: BTreeMap<(String, PresenceKind), PresenceEntry>,
+    /// The highest tick an actor was explicitly removed at: entries at or below it are ignored, so
+    /// a delayed frame cannot bring a departed participant back.
+    removed: BTreeMap<String, u64>,
     clock: u64,
 }
 
@@ -69,9 +85,19 @@ impl Presence {
         let actor = actor.into();
         // The local clock advances only on a local publish; a remote `at` never moves it. When a
         // reconnect merged this actor's own handoff first, the new tick must still be above the
-        // held value, or latest-wins would discard the publish as a duplicate.
-        let floor = self.entries.iter().filter(|((held, _), _)| *held == actor).map(|(_, entry)| entry.at).max().unwrap_or(0);
+        // held value, or latest-wins would discard the publish as a duplicate. A removal tombstone
+        // also raises the floor: the returning actor publishes above the tick replicas suppressed.
+        let floor = self
+            .entries
+            .iter()
+            .filter(|((held, _), _)| *held == actor)
+            .map(|(_, entry)| entry.at)
+            .chain(self.removed.get(&actor).copied())
+            .max()
+            .unwrap_or(0);
         self.clock = self.clock.saturating_add(1).max(floor.saturating_add(1));
+        // A local publish is the actor's new session: its own tombstone no longer applies.
+        self.removed.remove(&actor);
         let entry = PresenceEntry { actor, kind, value, at: self.clock };
         self.entries.insert((entry.actor.clone(), entry.kind), entry);
         self.clock
@@ -85,19 +111,37 @@ impl Presence {
         self.entries.get(&(actor.to_string(), kind))
     }
 
-    /// The batch a joining peer is handed: every current value, never a version. The relay sends
-    /// this on join so a newcomer sees who is on which slide without replaying the journal.
+    /// The batch a joining peer is handed: every current value plus the current tombstones,
+    /// never a version. The relay sends this on join so a newcomer sees who is on which slide and
+    /// does not resurrect an actor the room already removed.
     pub fn handoff(&self) -> PresenceFrame {
-        PresenceFrame { entries: self.entries.values().cloned().collect() }
+        PresenceFrame {
+            entries: self.entries.values().cloned().collect(),
+            removed: self.removed.iter().map(|(actor, at)| PresenceRemoval { actor: actor.clone(), at: *at }).collect(),
+        }
     }
 
-    /// Merge a peer's frame with latest-wins per `(actor, kind)`. An older or equal `at` is
-    /// ignored, so a duplicated or reordered frame is idempotent and cannot move a value
-    /// backwards. Returns how many entries were replaced or added, so the host can skip a redraw
-    /// when nothing changed.
+    /// Merge a peer's frame with latest-wins per `(actor, kind)`, then apply its removals. An older
+    /// or equal `at` is ignored, so a duplicated or reordered frame is idempotent and cannot move a
+    /// value backwards. Returns how many entries were replaced, added or removed, so the host can
+    /// skip a redraw when nothing changed.
     pub fn merge(&mut self, frame: PresenceFrame) -> usize {
         let mut changed = 0;
+        for removal in frame.removed {
+            let newer = self.removed.get(&removal.actor).is_none_or(|held| removal.at > *held);
+            if !newer {
+                continue;
+            }
+            self.removed.insert(removal.actor.clone(), removal.at);
+            let before = self.entries.len();
+            self.entries.retain(|(actor, _), entry| !(*actor == removal.actor && entry.at <= removal.at));
+            changed += before - self.entries.len();
+        }
         for entry in frame.entries {
+            // A frame that was in flight before an actor's session ended must not bring it back.
+            if self.removed.get(&entry.actor).is_some_and(|removed| entry.at <= *removed) {
+                continue;
+            }
             // Do not advance the local clock from a peer's value: one peer publishing `at =
             // u64::MAX` would otherwise saturate every later publish, and its own changed values
             // would be discarded as equal-tick duplicates.
@@ -113,11 +157,30 @@ impl Presence {
 
     /// The frame an outgoing publish is spread as. It carries only this peer's own entries.
     pub fn publish_frame(&self, actor: &str) -> PresenceFrame {
-        PresenceFrame { entries: self.entries.values().filter(|entry| entry.actor == actor).cloned().collect() }
+        PresenceFrame { entries: self.entries.values().filter(|entry| entry.actor == actor).cloned().collect(), ..PresenceFrame::default() }
     }
 
     pub fn remove_actor(&mut self, actor: &str) {
         self.entries.retain(|(known, _), _| known != actor);
+    }
+
+    /// Remove an actor and record the tick, for a host that must tell existing replicas. The
+    /// returned removal is fanned out; a later publish by the same actor starts above the
+    /// tombstone, so it is not suppressed as stale.
+    pub fn remove_actor_versioned(&mut self, actor: &str) -> PresenceRemoval {
+        let floor = self
+            .entries
+            .iter()
+            .filter(|((held, _), _)| held == actor)
+            .map(|(_, entry)| entry.at)
+            .chain(self.removed.get(actor).copied())
+            .max()
+            .unwrap_or(0);
+        self.entries.retain(|(known, _), _| known != actor);
+        self.clock = self.clock.max(floor).saturating_add(1);
+        let at = self.clock;
+        self.removed.insert(actor.to_string(), at);
+        PresenceRemoval { actor: actor.to_string(), at }
     }
 
     pub fn len(&self) -> usize {

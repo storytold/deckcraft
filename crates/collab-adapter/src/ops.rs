@@ -220,13 +220,16 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Box<Slide>>,
-        /// The sections and custom shows the slide was in, with the position it held. The engine
-        /// drops those references on delete; the restore puts them back. Empty on a step that did
-        /// not touch them, so a deck without sections restores exactly as before.
+        /// The sections and custom shows the slide was in, as
+        /// `(container index, container name, position)`. The index names one container even when
+        /// two share a name; the name guards against the list having shifted. Every occurrence of
+        /// the slide in a show is a separate entry, so a repeated reference is restored in full.
+        /// The engine drops those references on delete; the restore puts them back. Empty on a
+        /// step that did not touch them, so a deck without sections restores exactly as before.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        sections: Vec<(String, usize)>,
+        sections: Vec<(usize, String, usize)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        custom_shows: Vec<(String, usize)>,
+        custom_shows: Vec<(usize, String, usize)>,
     },
     /// Undo/redo only: put one top-level shape back at `index` on `slide` (with its group, text
     /// and formatting), or remove it when `value` is `None`.

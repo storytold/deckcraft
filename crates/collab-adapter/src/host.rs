@@ -120,6 +120,9 @@ impl Host {
     /// not a Rust error: the host relays it to the peer. An outbound-only frame is ignored, so a
     /// caller that echoes a frame back cannot loop. `now` is the transport's logical tick, shared
     /// with the lock table.
+    /// A peer publishes presence. The entries are its own: a frame that names another actor, or
+    /// that carries a removal (only a host may remove), is refused, not merged. The answer is the
+    /// room's current state to fan out.
     pub fn receive(&mut self, peer: &Peer, frame: HostFrame, now: u64) -> Vec<HostFrame> {
         match frame {
             HostFrame::Join => vec![self.welcome()],
@@ -138,15 +141,21 @@ impl Host {
                 }
             }
             HostFrame::Presence { frame } => {
+                if !frame.removed.is_empty() {
+                    return vec![HostFrame::Rejected { reject: Reject::forbidden("only the host removes a participant") }];
+                }
+                if frame.entries.iter().any(|entry| entry.actor != peer.actor) {
+                    return vec![HostFrame::Rejected {
+                        reject: Reject::forbidden("a presence frame must carry only the authenticated peer's entries"),
+                    }];
+                }
                 self.session.presence_mut().merge(frame);
                 vec![HostFrame::Presence { frame: self.session.presence().handoff() }]
             }
             // A session end, not a socket close: `leave` drops every lock of the actor and its
-            // presence. A reconnect under the same identity keeps nothing stale.
-            HostFrame::Leave => {
-                self.leave(peer);
-                Vec::new()
-            }
+            // presence, and answers with the removal existing replicas apply. A reconnect under
+            // the same identity keeps nothing stale.
+            HostFrame::Leave => vec![self.leave(peer)],
             // Outbound-only frames are not inputs.
             HostFrame::Welcome { .. } | HostFrame::Accepted { .. } | HostFrame::Rejected { .. } => Vec::new(),
         }
@@ -162,10 +171,13 @@ impl Host {
         self.locks.release(scope, &peer.actor)
     }
 
-    /// End the peer's session: release all its locks and remove its presence. A socket close is a
-    /// disconnect a reconnecting peer recovers from; `leave` is the explicit end.
-    pub fn leave(&mut self, peer: &Peer) {
+    /// End the peer's session: release all its locks and remove its presence. The answer is the
+    /// removal frame existing replicas apply, so a departed participant does not linger on their
+    /// screens; a socket close is a disconnect a reconnecting peer recovers from, `leave` is the
+    /// explicit end.
+    pub fn leave(&mut self, peer: &Peer) -> HostFrame {
         self.locks.release_actor(&peer.actor);
-        self.session.presence_mut().remove_actor(&peer.actor);
+        let removal = self.session.presence_mut().remove_actor_versioned(&peer.actor);
+        HostFrame::Presence { frame: PresenceFrame { entries: Vec::new(), removed: vec![removal] } }
     }
 }

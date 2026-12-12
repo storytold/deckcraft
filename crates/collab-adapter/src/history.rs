@@ -58,6 +58,58 @@ fn overlaps_any(left: &[ObjectKey], right: &[ObjectKey]) -> bool {
     left.iter().any(|a| right.iter().any(|b| overlaps(*a, *b)))
 }
 
+/// Whether one image holds the same object value as another, ignoring the index and the captured
+/// memberships: a dependency is about the value the next step expects to find, not its position.
+fn same_value(left: &Image, right: &Image) -> bool {
+    match (left, right) {
+        (Image::Slide { id: a, value: one, .. }, Image::Slide { id: b, value: two, .. }) => a == b && one == two,
+        (Image::Shape { slide: s1, shape: h1, value: one, .. }, Image::Shape { slide: s2, shape: h2, value: two, .. }) => {
+            s1 == s2 && h1 == h2 && one == two
+        }
+        (Image::Body { shape: s1, cell: c1, body: one }, Image::Body { shape: s2, cell: c2, body: two }) => s1 == s2 && c1 == c2 && one == two,
+        _ => false,
+    }
+}
+
+/// Discard every redo entry whose change overlaps `changed`, then every entry that expects the
+/// output of a discarded one. If Alice edited X and Y together and then X alone, a peer deleting
+/// Y's shape removes the first branch; the second expects the first branch's X and would answer
+/// `UndoConflict` on every attempt, so it goes too. Independent entries stay available.
+fn invalidate_redo(redo: &mut Vec<Step>, changed: &[ObjectKey]) {
+    let mut discarded: Vec<Image> = Vec::new();
+    redo.retain(|entry| {
+        if overlaps_any(&entry.keys, changed) {
+            if let Some(after) = &entry.after {
+                discarded.extend(after.iter().cloned());
+            }
+            false
+        } else {
+            true
+        }
+    });
+    loop {
+        let mut removed = false;
+        let mut next: Vec<Image> = Vec::new();
+        redo.retain(|entry| {
+            let dependent =
+                entry.before.as_ref().is_some_and(|before| before.iter().any(|image| discarded.iter().any(|gone| same_value(image, gone))));
+            if dependent {
+                removed = true;
+                if let Some(after) = &entry.after {
+                    next.extend(after.iter().cloned());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if !removed {
+            break;
+        }
+        discarded.extend(next);
+    }
+}
+
 /// The exact value of one object at one side of a step. `None` is a real state: a slide or shape
 /// that did not exist, or a shape whose text body had not been materialised yet.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,11 +118,13 @@ pub(crate) enum Image {
         id: u32,
         index: usize,
         value: Option<Box<Slide>>,
-        /// The sections and custom shows the slide belonged to, with the position it held there.
-        /// The engine drops these references on `slide.delete`, so a restore that only put the
-        /// slide value back would leave it outside its section.
-        sections: Vec<(String, usize)>,
-        custom_shows: Vec<(String, usize)>,
+        /// The sections and custom shows the slide belonged to, as
+        /// `(container index, container name, position)`: the index names the container even when
+        /// two share a name, and every repeated occurrence in a show is captured. The engine drops
+        /// these references on `slide.delete`, so a restore that only put the slide value back
+        /// would leave it outside its section.
+        sections: Vec<(usize, String, usize)>,
+        custom_shows: Vec<(usize, String, usize)>,
     },
     Shape {
         slide: SlideKey,
@@ -91,15 +145,21 @@ impl Image {
     pub(crate) fn slide(document: &Presentation, id: u32) -> Option<Image> {
         let index = document.slides.iter().position(|slide| slide.id.0 == id);
         let mut sections = Vec::new();
-        for section in &document.sections {
-            if let Some(position) = section.slides.iter().position(|held| held.0 == id) {
-                sections.push((section.name.clone(), position));
+        for (container, section) in document.sections.iter().enumerate() {
+            // A section can name the same slide twice, just like a custom show: every position is
+            // part of the image, not only the first one.
+            for (position, held) in section.slides.iter().enumerate() {
+                if held.0 == id {
+                    sections.push((container, section.name.clone(), position));
+                }
             }
         }
         let mut custom_shows = Vec::new();
-        for show in &document.custom_shows {
-            if let Some(position) = show.slides.iter().position(|held| held.0 == id) {
-                custom_shows.push((show.name.clone(), position));
+        for (container, show) in document.custom_shows.iter().enumerate() {
+            for (position, held) in show.slides.iter().enumerate() {
+                if held.0 == id {
+                    custom_shows.push((container, show.name.clone(), position));
+                }
             }
         }
         Some(Image::Slide {
@@ -221,7 +281,7 @@ impl Histories {
             if *actor == step.actor {
                 history.redo.clear();
             } else {
-                history.redo.retain(|redo| !overlaps_any(&redo.keys, &step.keys));
+                invalidate_redo(&mut history.redo, &step.keys);
             }
         }
         self.actors.entry(step.actor.clone()).or_default().undo.push(step);
@@ -254,7 +314,7 @@ impl Histories {
     fn invalidate_others(&mut self, actor: &str, step: &Step) {
         for (other, history) in &mut self.actors {
             if other != actor {
-                history.redo.retain(|redo| !overlaps_any(&redo.keys, &step.keys));
+                invalidate_redo(&mut history.redo, &step.keys);
             }
         }
     }
