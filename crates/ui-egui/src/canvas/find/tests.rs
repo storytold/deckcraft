@@ -3,7 +3,7 @@ use deckcraft_engine::Session;
 use egui::accesskit::Role;
 use egui::{Color32, Event, Key, Rect, Shape};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::{Services, SlideApp, test_harness::harness};
