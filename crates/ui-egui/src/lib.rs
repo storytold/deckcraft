@@ -73,7 +73,6 @@ use serde_json::{Value, json};
 use app::web_image_files;
 pub use app::{AppError, key_name};
 use canvas::preview;
-pub mod presence;
 pub use canvas::squiggles;
 #[cfg(not(target_arch = "wasm32"))]
 use dialogs::updates_ui;
