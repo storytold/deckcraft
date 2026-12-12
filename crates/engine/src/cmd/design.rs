@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use deckcraft_geom::Size;
 use deckcraft_model::text::{Run, RunKind, TextBody};
-use deckcraft_model::theme::{builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, builtin_themes};
-use deckcraft_model::{Background, Fill, PhType, Presentation, Shape, ShapeId, defaults};
+use deckcraft_model::theme::{Theme, builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, builtin_themes};
+use deckcraft_model::{Background, Fill, Master, MasterId, MediaItem, PhType, Presentation, Shape, ShapeId, defaults};
 use serde_json::{Value, json};
 
 use super::{
     CommandSpec, NO_ID_SPACE, always, bad, bool_or, bool_param, cmd, color_param, color_value, f64_param, has_doc, has_slide, ok, opt_usize_param,
     rect_param, str_param, usize_param, with_param,
 };
-use crate::{Result, Session, Target};
+use crate::{DocState, Result, Session, Target, media_refs};
 
 mod colors;
 mod master_view;
@@ -34,7 +34,7 @@ use slide_setup::{ShapeScale, cell_default_sizes, header_footer, scale_shapes, s
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("design.theme", "Themes", ["Design", "Themes"], None, "{name} (see design.themes)", has_doc, theme),
+        cmd!("design.theme", "Themes", ["Design", "Themes"], None, "{name} (see design.themes) | {opened: true}", has_doc, theme),
         cmd!(
             "design.browseTheme",
             "Browse for Themes…",
@@ -149,7 +149,93 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Theme data from an opened presentation, independent of later saves and Undo history.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenedTheme {
+    master: MasterId,
+    master_name: String,
+    theme: Theme,
+    color_map: Vec<(String, String)>,
+    media: Vec<MediaItem>,
+}
+
+impl OpenedTheme {
+    fn is_current(&self, master: &Master) -> bool {
+        self.theme == master.theme && self.master_name == master.name && self.color_map == master.color_map
+    }
+}
+
+impl DocState {
+    /// The master whose theme the Design theme action will change.
+    pub fn design_master(&self) -> Option<&Master> {
+        self.doc.masters.get(master_index(&self.doc, &self.selection)).map(AsRef::as_ref)
+    }
+
+    /// The opened theme for the current master, and whether it is already applied.
+    pub fn opened_design_theme(&self) -> Option<(&Theme, bool)> {
+        let master = self.design_master()?;
+        let opened = self.opened_theme(master.id)?;
+        Some((&opened.theme, opened.is_current(master)))
+    }
+
+    fn opened_theme(&self, master: MasterId) -> Option<&OpenedTheme> {
+        self.opened_themes.iter().find(|theme| theme.master == master)
+    }
+}
+
+pub(super) fn remember_opened_themes(st: &mut DocState) {
+    let builtins = builtin_themes();
+    st.opened_themes = st
+        .doc
+        .masters
+        .iter()
+        .filter(|m| !m.color_map.is_empty() || !builtins.contains(&m.theme))
+        .map(|m| {
+            let mut ids = BTreeSet::new();
+            media_refs::visit::theme(&m.theme, &mut |id| {
+                ids.insert(*id);
+            });
+            OpenedTheme {
+                master: m.id,
+                master_name: m.name.clone(),
+                theme: m.theme.clone(),
+                color_map: m.color_map.clone(),
+                media: ids.into_iter().filter_map(|id| st.doc.media(id).cloned()).collect(),
+            }
+        })
+        .collect();
+}
+
+fn apply_opened_theme(s: &mut Session) -> Result<Value> {
+    let st = s.active().ok_or_else(|| bad("design.theme", "no presentation"))?;
+    let master = st.design_master().ok_or_else(|| bad("design.theme", "no master"))?;
+    let opened = st.opened_theme(master.id).ok_or_else(|| bad("design.theme", "no opened theme for this master"))?;
+    let response = json!({"theme": opened.theme.name});
+    if !opened.is_current(master) {
+        let opened = opened.clone();
+        s.edit(|doc, sel| {
+            // These ids came from this same document. If picture compression dropped unused
+            // media while the theme was inactive, restore the original entries under their ids.
+            for item in opened.media {
+                if doc.media(item.id).is_none() {
+                    doc.media.push(item);
+                }
+            }
+            let mi = master_index(doc, sel);
+            let m = Arc::make_mut(doc.masters.get_mut(mi).ok_or_else(|| bad("design.theme", "no master"))?);
+            m.theme = opened.theme;
+            m.name = opened.master_name;
+            m.color_map = opened.color_map;
+            Ok(())
+        })?;
+    }
+    Ok(response)
+}
+
 fn theme(s: &mut Session, p: &Value) -> Result<Value> {
+    if bool_or(p, "opened", false) {
+        return apply_opened_theme(s);
+    }
     let name = str_param(p, "name").ok_or_else(|| bad("design.theme", "missing `name`"))?;
     let t =
         builtin_themes().into_iter().find(|t| t.name.eq_ignore_ascii_case(name)).ok_or_else(|| bad("design.theme", format!("no theme `{name}`")))?;
@@ -331,4 +417,64 @@ pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
         MasterView::Handout => st.selection.target == Target::Handout,
         MasterView::Notes => st.selection.target == Target::NotesMaster,
     })
+}
+
+#[cfg(test)]
+mod opened_theme_tests {
+    use super::{Arc, Session, json};
+    use deckcraft_model::style::PictureFill;
+    use deckcraft_model::{Fill, theme::builtin_themes};
+
+    #[test]
+    fn opened_themes_belong_to_their_masters_and_documents() {
+        let mut session = Session::new();
+        let mut doc = deckcraft_model::defaults::new_presentation(None);
+        let original = doc.clone();
+        let mut second =
+            super::super::reuse::import_master("test", &mut doc, &original, &original.masters[0], &mut Default::default(), &mut Default::default())
+                .unwrap();
+        second.theme.name = "Second master".into();
+        doc.masters.push(Arc::new(second));
+        let swatch = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+        let picture = doc.add_media("swatch.svg", "image/svg+xml", swatch.to_vec()).unwrap();
+        let first = Arc::make_mut(&mut doc.masters[0]);
+        first.theme.name = "Ember".into();
+        first.theme.format.fills.push(Fill::Picture(PictureFill { media: picture, ..Default::default() }));
+        let opened = first.theme.clone();
+        let index = super::super::file::add_opened(&mut session, "Themes.pptx", None, doc);
+
+        session.execute("design.theme", &json!({"name": "Ember"})).unwrap();
+        let state = session.active().unwrap();
+        let builtin = builtin_themes().into_iter().find(|t| t.name == "Ember").unwrap();
+        assert_eq!(state.design_master().unwrap().theme, builtin);
+        assert_eq!(state.opened_design_theme(), Some((&opened, false)));
+
+        // Emulate removal of an unused format-scheme asset after changing and saving the theme.
+        session
+            .edit(|doc, _| {
+                doc.media.retain(|item| item.id != picture);
+                Ok(())
+            })
+            .unwrap();
+        super::super::file::mark_saved(&mut session, None).unwrap();
+        session.execute("view.slideMaster", &json!({"master": 1})).unwrap();
+        assert_eq!(session.active().unwrap().opened_design_theme().unwrap().0.name, "Second master");
+        session.execute("design.theme", &json!({"opened": true})).unwrap();
+        let state = session.active().unwrap();
+        assert_eq!(state.design_master().unwrap().theme.name, "Second master");
+        assert_eq!(state.doc.masters[0].theme, builtin);
+
+        session.execute("view.slideMaster", &json!({"master": 0})).unwrap();
+        session.execute("design.theme", &json!({"opened": true})).unwrap();
+        let state = session.active().unwrap();
+        assert_eq!(state.opened_design_theme(), Some((&opened, true)));
+        assert_eq!(state.doc.masters[1].theme.name, "Second master");
+        assert_eq!(state.doc.media(picture).unwrap().data.as_slice(), swatch);
+
+        session.execute("file.new", &json!({})).unwrap();
+        assert!(session.active().unwrap().opened_design_theme().is_none());
+        assert!(session.execute("design.theme", &json!({"opened": true})).is_err());
+        session.set_active(index);
+        assert_eq!(session.active().unwrap().opened_design_theme(), Some((&opened, true)));
+    }
 }

@@ -17,28 +17,49 @@ use serde_json::json;
 
 /// Opens the document design controls in the ribbon.
 pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    theme_gallery(app, row);
+    design_options(app, row);
+}
+
+fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let themes = deckcraft_model::theme::builtin_themes();
-    let current = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.name.clone())).unwrap_or_default();
+    let active = app.session.active();
+    let current = active.and_then(deckcraft_engine::DocState::design_master).map(|m| m.theme.name.as_str());
+    let opened = active.and_then(deckcraft_engine::DocState::opened_design_theme);
+    // Leave the built-in keys stable when the opened tile is present.
+    let opened_key = themes.len();
     let names: Vec<_> = themes.iter().map(|t| t.name.clone()).collect();
     let paints: Vec<Box<dyn Fn(&ContentPainterCx, Rect) + '_>> = themes
         .iter()
         .map(|th| Box::new(move |cx: &ContentPainterCx, r| paint_theme_tile(cx, r, th)) as Box<dyn Fn(&ContentPainterCx, Rect)>)
         .collect();
-    let items: Vec<_> = names
+    let mut items: Vec<_> = names
         .iter()
         .zip(&paints)
         .enumerate()
         .map(|(i, (name, paint))| GalleryItem { key: i, label: name.clone().into(), face: GalleryFace::Paint(&**paint) })
         .collect();
-    let selected = names.iter().position(|n| *n == current);
+    let opened_paint = opened.map(|(theme, _)| move |cx: &ContentPainterCx, r: Rect| paint_theme_tile(cx, r, theme));
+    if let (Some((theme, _)), Some(paint)) = (opened, opened_paint.as_ref()) {
+        items.insert(0, GalleryItem { key: opened_key, label: theme.name.clone().into(), face: GalleryFace::Paint(paint) });
+    }
+    let selected = if opened.is_some_and(|(_, current)| current) { Some(opened_key) } else { names.iter().position(|n| Some(n.as_str()) == current) };
+    let selected_in_grid = selected.and_then(|key| items.iter().position(|item| item.key == key));
+    let mut picked = None;
     row.group(RibbonGroup::new("themes", tl!("Themes"), Icon::Themes.id().into()), |ui| {
         let mut more_pick = None;
         let mut more = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            if let Some(i) = grid_pick(ui, TileGrid::new(tl!("Themes")).card_columns(4), themes.len(), selected, |i| {
+            if let Some(i) = grid_pick(ui, TileGrid::new(tl!("Themes")).card_columns(4), items.len(), selected_in_grid, |i| {
+                let i = items[i].key;
+                if let Some((theme, _)) = opened
+                    && i == opened_key
+                {
+                    return Tile::new(theme.name.clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, theme));
+                }
                 let th = &themes[i];
                 Tile::new(names[i].clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
             }) {
-                more_pick = Some(names[i].clone());
+                more_pick = Some(items[i].key);
                 cx.request_close();
             }
         };
@@ -48,12 +69,17 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .caption(CaptionPlace::Below)
             .more(GalleryMore::Body(&mut more))
             .show(ui);
-        if let Some(name) = output.picked.and_then(|i| names.get(i).cloned()).or(more_pick) {
-            let _ = app.run("design.theme", json!({"name": name}));
-        }
+        picked = output.picked.or(more_pick);
         // PLAN: plan error: design.browseTheme requires import data; the picker command is app.browseThemeDialog.
         Button::command("app.browseThemeDialog").label(tl!("Browse for Themes…")).icon(Icon::Themes.id()).show(ui);
     });
+    if let Some(i) = picked {
+        let params = if i == opened_key { json!({"opened": true}) } else { json!({"name": names[i]}) };
+        let _ = app.run("design.theme", params);
+    }
+}
+
+fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(th) = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.clone())) {
         let variants = deckcraft_model::theme::theme_variants(&th);
         let tiles: Vec<_> = variants.iter().map(|c| deckcraft_model::Theme { colors: c.clone(), ..th.clone() }).collect();

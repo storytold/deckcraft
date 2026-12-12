@@ -221,6 +221,8 @@ pub struct DocState {
     pub path: Option<String>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
+    /// The themes read when this document opened, keyed by its original masters.
+    opened_themes: Vec<cmd::design::OpenedTheme>,
     pub interaction: Option<Interaction>,
     pub uid: u64,
     pub title: String,
@@ -259,6 +261,7 @@ impl DocState {
         let doc = Arc::new(doc);
         DocState {
             saved_doc: doc.clone(),
+            opened_themes: Vec::new(),
             doc,
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },

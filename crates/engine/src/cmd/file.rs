@@ -272,6 +272,7 @@ pub fn add_opened(s: &mut Session, name: &str, path: Option<String>, p: Presenta
     crate::fonts::install_embedded_fonts(&p);
     let missing_fonts = crate::fonts::missing_fonts(&p);
     let mut st = DocState::new(p, path, title);
+    super::design::remember_opened_themes(&mut st);
     st.missing_fonts = missing_fonts;
     s.add_document(st)
 }

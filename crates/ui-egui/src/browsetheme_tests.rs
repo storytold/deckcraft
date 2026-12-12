@@ -1,15 +1,17 @@
-//! Design › Browse for Themes…: picking a .pptx applies its theme.
+//! Design themes from a picked file or the current presentation.
 
 use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
 
+use deckcraft_color::{Rgba, SchemeSlot};
 use deckcraft_engine::Session;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
-use crate::Services;
+use crate::{Services, SlideApp};
 
 #[test]
 fn browse_button_applies_the_picked_files_theme() {
@@ -50,4 +52,60 @@ fn browse_button_applies_a_deferred_ticket_without_a_blocking_picker() {
     assert!(files.answer(Picked::Contents(vec![("Brand.pptx".into(), bytes)])).is_some());
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
+}
+
+fn click_themes_more(h: &Harness<'_, SlideApp>) {
+    let strip = h.get_by_role_and_label(Role::RadioButton, "Moss Signal");
+    let mut parent = strip.parent();
+    while let Some(node) = parent {
+        if let Some(more) = node.query_all_by_role_and_label(Role::Button, "More").next() {
+            more.click();
+            return;
+        }
+        parent = node.parent();
+    }
+    panic!("the Themes gallery has no More button");
+}
+
+#[test]
+fn opened_theme_can_be_restored_from_design_gallery() {
+    // Generate our own PPTX with the color and theme name from the Moss Signal reproduction.
+    let mut source = Session::with_new();
+    source.execute("design.colors", &json!({"name": "Moss Signal Accents", "colors": {"accent1": "#17866B"}})).unwrap();
+    source
+        .edit(|doc, _| {
+            Arc::make_mut(&mut doc.masters[0]).theme.name = "Moss Signal".into();
+            Ok(())
+        })
+        .unwrap();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&source.active().unwrap().doc, "pptx").unwrap();
+    let mut session = Session::new();
+    session.execute("file.openBytes", &json!({"name": "Moss Signal.pptx", "data": deckcraft_engine::cmd::base64_encode(&bytes)})).unwrap();
+    let opened = session.active().unwrap().doc.clone();
+
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.tab = "Design".into();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Moss Signal").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Moss Signal Accents").is_some());
+
+    h.get_by_role_and_label(Role::RadioButton, "Ember").click();
+    h.run_steps(4);
+    let switched = h.state().session.active().unwrap().doc.clone();
+    assert_eq!(switched.masters[0].theme.name, "Ember");
+
+    click_themes_more(&h);
+    h.run_steps(4);
+    let original = h.get_by_role_and_label(Role::ListItem, "Moss Signal");
+    assert_ne!(original.accesskit_node().is_selected(), Some(true));
+    original.click();
+    h.run_steps(4);
+    let restored = &h.state().session.active().unwrap().doc;
+    assert_eq!(restored.masters, opened.masters);
+    assert_eq!(restored.slides, opened.slides);
+    assert_eq!(restored.masters[0].theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(0x17, 0x86, 0x6B));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Moss Signal").accesskit_node().toggled(), Some(Toggled::True));
+
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().doc.masters, switched.masters);
 }
