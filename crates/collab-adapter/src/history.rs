@@ -91,11 +91,18 @@ impl Image {
 
 /// Whether a redo entry's `before` image needs an object that a discarded branch supplied.
 ///
-/// The value comparison catches the same object; the containment arms catch a body whose
-/// enclosing shape, or a shape or body whose enclosing slide, only exists because of a discarded
-/// restore. A `Shape` after-image therefore invalidates a later `Body` redo on the same shape,
-/// which an exact-value comparison misses.
-fn depends_on_discarded(before: &Image, discarded: &HashMap<ImageKey, Vec<Image>>) -> bool {
+/// A prerequisite that already holds does not depend on anything: if the object and value the
+/// redo expects are still in the document, skipping the discarded step leaves the redo applicable.
+/// Only a missing prerequisite is chased through the discarded branch — the value comparison
+/// catches the same object, and the containment arms catch a body whose enclosing shape, or a
+/// shape or body whose enclosing slide, only exists because of a discarded restore. A `Shape`
+/// after-image therefore invalidates a later `Body` redo on the same shape, which an exact-value
+/// comparison misses, while a discarded slide move no longer prunes a redo inside the still-present
+/// slide.
+fn depends_on_discarded(before: &Image, discarded: &HashMap<ImageKey, Vec<Image>>, document: &Presentation) -> bool {
+    if before.matches(document) {
+        return false;
+    }
     if discarded.get(&before.key()).is_some_and(|gone| gone.iter().any(|gone| same_value(before, gone))) {
         return true;
     }
@@ -117,7 +124,7 @@ fn depends_on_discarded(before: &Image, discarded: &HashMap<ImageKey, Vec<Image>
 /// The redo stack is walked in the order it replays (from its top), so a discarded entry is added
 /// to the unavailable index before the entry that depends on it is tested: one pass, one lookup
 /// per image, instead of rescanning the remaining entries against a growing list each round.
-fn invalidate_redo(redo: &mut Vec<Step>, changed: &[ObjectKey]) {
+fn invalidate_redo(redo: &mut Vec<Step>, changed: &[ObjectKey], document: &Presentation) {
     let mut discarded: HashMap<ImageKey, Vec<Image>> = HashMap::new();
     redo.retain(|entry| {
         if overlaps_any(&entry.keys, changed) {
@@ -135,7 +142,7 @@ fn invalidate_redo(redo: &mut Vec<Step>, changed: &[ObjectKey]) {
     // entries recorded before it, which sit at a higher index and are visited first.
     let mut keep = vec![true; redo.len()];
     for index in (0..redo.len()).rev() {
-        if redo[index].before.as_ref().is_some_and(|before| before.iter().any(|image| depends_on_discarded(image, &discarded))) {
+        if redo[index].before.as_ref().is_some_and(|before| before.iter().any(|image| depends_on_discarded(image, &discarded, document))) {
             keep[index] = false;
             if let Some(after) = &redo[index].after {
                 for image in after {
@@ -254,10 +261,14 @@ impl Image {
 
     /// Whether the document still holds exactly this image. A step's after image is the
     /// expectation an undo must meet; the before image is the expectation a redo must meet.
+    ///
+    /// For a shape the neighbours are placement hints, not part of its value: a peer deleting or
+    /// reordering another shape on the slide moves the saved neighbours without changing the
+    /// restored shape, so `redo` keeps the value comparison but ignores where the shape sits.
     pub(crate) fn matches(&self, document: &Presentation) -> bool {
         match self {
             Image::Slide { id, .. } => Image::slide(document, *id).as_ref() == Some(self),
-            Image::Shape { slide, shape, .. } => Image::shape(document, *slide, *shape).as_ref() == Some(self),
+            Image::Shape { slide, shape, .. } => Image::shape(document, *slide, *shape).is_some_and(|current| same_value(&current, self)),
             Image::Body { shape, cell, .. } => Image::body(document, *shape, *cell).as_ref() == Some(self),
         }
     }
@@ -335,12 +346,12 @@ impl Histories {
     /// Record an accepted edit. A new edit from an actor discards that actor's redo branch; any
     /// edit discards every other actor's redo entries that touch one of its objects, because
     /// replaying them would overwrite the edit that just landed.
-    pub(crate) fn record(&mut self, step: Step) {
+    pub(crate) fn record(&mut self, step: Step, document: &Presentation) {
         for (actor, history) in &mut self.actors {
             if *actor == step.actor {
                 history.redo.clear();
             } else {
-                invalidate_redo(&mut history.redo, &step.keys);
+                invalidate_redo(&mut history.redo, &step.keys, document);
             }
         }
         self.actors.entry(step.actor.clone()).or_default().undo.push(step);
@@ -357,23 +368,23 @@ impl Histories {
 
     /// Move the top of `undo` to `redo` after the restoring set was accepted. Another actor's
     /// redo entries on the restored objects are discarded: the document they expected is gone.
-    pub(crate) fn commit_undo(&mut self, actor: &str) {
+    pub(crate) fn commit_undo(&mut self, actor: &str, document: &Presentation) {
         let Some(step) = self.actors.get_mut(actor).and_then(|history| history.undo.pop()) else { return };
-        self.invalidate_others(actor, &step);
+        self.invalidate_others(actor, &step, document);
         self.actors.entry(actor.to_string()).or_default().redo.push(step);
     }
 
     /// Move the top of `redo` back to `undo` after the replaying set was accepted.
-    pub(crate) fn commit_redo(&mut self, actor: &str) {
+    pub(crate) fn commit_redo(&mut self, actor: &str, document: &Presentation) {
         let Some(step) = self.actors.get_mut(actor).and_then(|history| history.redo.pop()) else { return };
-        self.invalidate_others(actor, &step);
+        self.invalidate_others(actor, &step, document);
         self.actors.entry(actor.to_string()).or_default().undo.push(step);
     }
 
-    fn invalidate_others(&mut self, actor: &str, step: &Step) {
+    fn invalidate_others(&mut self, actor: &str, step: &Step, document: &Presentation) {
         for (other, history) in &mut self.actors {
             if other != actor {
-                invalidate_redo(&mut history.redo, &step.keys);
+                invalidate_redo(&mut history.redo, &step.keys, document);
             }
         }
     }

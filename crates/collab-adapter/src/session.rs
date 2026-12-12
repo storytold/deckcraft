@@ -40,11 +40,24 @@ pub struct AppliedRecord {
     pub request: u64,
 }
 
-/// A deterministic digest of the request a change set carries. `version` and `authored` are left
-/// out because the room rewrites them: a rebased command set is journaled at the accepting head,
-/// while the resend still carries the version its author wrote against.
+/// A deterministic digest of the request a change set carries. The authoring base is part of the
+/// identity: an insert at the same offset against a different version can name a different caret,
+/// so the same id and actor at another base is a different write, not a resend. A journaled set
+/// carries `authored`; a resend still carries the version its author wrote against, so both agree.
+///
+/// A restore's order is not part of the identity. An undo or redo is applied as a group, and the
+/// room journals the restores in its own order; digesting them canonically keeps an exact resend
+/// a resend after the first `run` has reordered the operations.
 fn request_digest(set: &ChangeSet) -> u64 {
-    let bytes = serde_json::to_vec(&(&set.origin, &set.history, &set.ops)).unwrap_or_default();
+    let base = set.authored.unwrap_or(set.version);
+    let ops: Vec<Vec<u8>> = if !set.ops.is_empty() && set.ops.iter().all(|op| op.is_restore()) {
+        let mut ops: Vec<Vec<u8>> = set.ops.iter().map(|op| serde_json::to_vec(op).unwrap_or_default()).collect();
+        ops.sort();
+        ops
+    } else {
+        set.ops.iter().map(|op| serde_json::to_vec(op).unwrap_or_default()).collect()
+    };
+    let bytes = serde_json::to_vec(&(&set.origin, &set.history, base, &ops)).unwrap_or_default();
     // FNV-1a: stable across processes and restarts, unlike `DefaultHasher`.
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
@@ -367,6 +380,10 @@ impl Session {
         let origin = set.origin;
         let actor = set.actor.clone();
         let history = set.history.clone();
+        // The redo invalidation below runs against the document the accepted set produced: a
+        // redo whose prerequisite is still present is kept even when a discarded branch also
+        // supplied it.
+        let document = self.engine.doc().map_err(|e| Reject::invalid(e.to_string()))?.doc.as_ref();
         self.journal.push(set);
         self.accepted.push(accepted);
         // A history move advances the sequence in both the room that made it and a room that
@@ -375,7 +392,7 @@ impl Session {
             self.history_seq = self.history_seq.saturating_add(1);
         }
         if let Some(step) = step {
-            self.history.record(step);
+            self.history.record(step, document);
         } else if let Some(history) = history {
             let undo = origin == Origin::Undo;
             if history.undo == undo
@@ -383,9 +400,9 @@ impl Session {
                 && top.id == history.step
             {
                 if undo {
-                    self.history.commit_undo(&actor);
+                    self.history.commit_undo(&actor, document);
                 } else {
-                    self.history.commit_redo(&actor);
+                    self.history.commit_redo(&actor, document);
                 }
             }
         }
@@ -1044,11 +1061,13 @@ impl Session {
     /// Put one top-level shape back, or remove it, as one ordered group per slide.
     ///
     /// A saved index is only a slot between two neighbours, and a peer may have deleted or moved
-    /// them before the undo lands. Present values are therefore inserted in descending index order
-    /// and anchored on a surviving successor (or, failing that, a surviving predecessor). When
-    /// both captured neighbours are gone and neither is restored by this same group, the slot no
-    /// longer identifies itself and the undo is refused instead of placing the shape beside the
-    /// wrong one.
+    /// them before the undo lands. Present values are therefore inserted in ascending index order,
+    /// anchored on a surviving successor (or, failing that, a predecessor already in place). A
+    /// hint that names another shape of this same group is already satisfied at that point, so the
+    /// whole returning run lands in its original order; an entry whose hints are both omitted
+    /// falls back to its saved index, which the ascending pass has kept meaningful. When both
+    /// captured neighbours are gone and neither is restored by this same group, the slot no longer
+    /// identifies itself and the undo is refused instead of placing the shape beside the wrong one.
     fn restore_shape_group(&mut self, ops: &[Op]) -> Result<(), Reject> {
         struct Restore<'a> {
             shape: u32,
@@ -1105,9 +1124,10 @@ impl Session {
                         let page = Arc::make_mut(&mut document.slides[slide_index]);
                         page.shapes.retain(|candidate| !ids.contains(&candidate.id.0));
                     }
-                    // Descending order inserts a successor from this group before the entry that
-                    // anchors on it, so each position is resolved against shapes already back.
-                    for restore in restores.iter().rev() {
+                    // Ascending order restores an earlier slot before a later one, so a hint that
+                    // names a predecessor from this same group is already in place; an entry with
+                    // no hint keeps the saved index meaningful as the earlier shapes return.
+                    for restore in &restores {
                         let Some(value) = restore.value else { continue };
                         let page = Arc::make_mut(&mut document.slides[slide_index]);
                         if !page.shapes.iter().any(|candidate| candidate.id.0 == restore.shape)
