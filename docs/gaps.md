@@ -24,7 +24,7 @@ revision history.
 | 2 | Data loss and crashes on common paths (#60, #40, #59) | Stability | B | 6–12 | this file |
 | 3 | PPTX round trip drops media playback options (#74) | File format | B | 2–4 | [file-format-parity.md](file-format-parity.md) |
 | 4 | SVG pictures don't render (EMF/WMF do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
-| 5 | Localization: English, German, French and Spanish only | Localization | B (2 more languages) | 35–70 | [localization-parity.md](localization-parity.md) |
+| 5 | Localization: English, German, French and Spanish only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
 | 6 | No printing | Feature | B | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 7 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 8 | Image paste fails on Windows (#1414); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
@@ -341,9 +341,9 @@ Detail in [localization-parity.md](localization-parity.md).
 - **English, German, French and Spanish only** (#15, #30; Ukrainian PR #34 open). The interface
   reads the shared craft-i18n catalogs and follows the system language; German covers the ribbon,
   menus, palette, status bar, File tab, dialogs and panes, French (#1492) much of the same, not yet
-  native-reviewed, and Spanish (#2607) about as much, with its DeckCraft rows native-reviewed.
+  native-reviewed, and Spanish (#2607) about as much, with its DeckCraft rows (not the shared rows) native-reviewed.
   PowerPoint for Mac ships 26 languages: 3–16 h per language plus native review. Beta needs at
-  least Simplified Chinese and Japanese as well (~15–25 h).
+  least Simplified Chinese and Japanese as well (~10–17 h: 6–10 and 4–7).
 - **Hangul in the interface needs an installed Korean font** (#101). craft-fonts has no Korean face
   (Noto CJK is excluded by the asset policy), so the web build draws Korean file names, notes and
   outline text as boxes; desktop borrows Malgun Gothic, Apple SD Gothic Neo or Noto Sans CJK.
@@ -379,7 +379,6 @@ Detail in [localization-parity.md](localization-parity.md).
 |---|---|---|
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |
-| 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
 | 2026-10-30 | trivial | Chart titles wrap and clip to their reserved area while leaving a positive minimum plot height; line-count checks tolerate font metrics |
 | 2026-11-02 | trivial | Run alternate-language metadata now survives native and PPTX saves; UI and proofing gaps remain; scores unchanged |

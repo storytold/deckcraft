@@ -16,7 +16,7 @@ engine, the native macOS menu bar and some dialog choice lists. Other requests: 
 in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
 (see below). Dimension score: **~21% ready** (estimated: English complete, German, French and
 Spanish mostly, slide-text script
-support partly there), **35–70 h** to parity plus native-speaker review.
+support partly there), **40–71 h** to parity (the sum of the twelve rows below) plus native-speaker review.
 
 ## How the numbers are measured
 
@@ -37,7 +37,7 @@ support partly there), **35–70 h** to parity plus native-speaker review.
 |---|---|---|---|---|---|---|---|---|
 | English | en | ~1,050 / ~1,050 (100%) | yes / yes / no help | full | yes | **full** | yes | 0 |
 | Simplified Chinese (Mandarin) | zh-Hans | 0 (0%) | no | native candidate optionally embeds LXGW WenKai Lite via craft-fonts, with existing per-character fallback; other builds use system CJK fonts (Noto CJK remains excluded); UAX #14 breaking; IME composition (#101); no true vertical layout | no | none | yes | 6–10 (incl. IME) |
-| Spanish | es | ~660 DeckCraft rows plus shared ones, AI-translated and reviewed by a native speaker | partly / yes / no help | full (Latin) | DeckCraft rows yes | **partial** | yes (es, es-MX) | 1–3 |
+| Spanish | es | ~660 DeckCraft rows plus shared ones, AI-translated; a native speaker reviewed the DeckCraft rows, not the shared ones | partly / yes / no help | full (Latin) | DeckCraft rows yes | **partial** | yes (es, es-MX) | 1–3 |
 | Hindi | hi | 0 (0%) | no | Devanagari shaping through HarfRust, untested; no bundled Devanagari font | no | none | **no** (Windows only) | 4–7 |
 | Arabic | ar | 0 (0%) | no | bidi, contextual shaping, kashida justification, RTL bullets and caret (#4); **UI not mirrored**; browser export shows boxes (#81) | no | none | yes | 10–16 (incl. UI mirroring) |
 | French | fr | ~650 DeckCraft rows plus shared ones, AI-assisted and not yet native-reviewed | partly / yes / no help | full (Latin) | no | **partial** | yes (fr, fr-CA) | 1–3 |
@@ -48,7 +48,7 @@ support partly there), **35–70 h** to parity plus native-speaker review.
 | Korean | ko | 0 (0%) | no | system Hangul fonts, in the interface too; IME composition (#101) | no | none | yes | 4–7 |
 | Vietnamese | vi | 0 (0%) | no | stacked diacritics through HarfRust | no | none | **no** (Windows only) | 3–5 |
 
-Other languages shipped: **German**, **French** (`fr`, ~650 DeckCraft rows in craft-i18n plus the shared ones) and **Spanish** (`es`, ~660 DeckCraft rows, native-reviewed); Ukrainian is in review as PR #34. PowerPoint for Mac ships 16 more
+Other languages shipped: **German**, **French** (`fr`, ~650 DeckCraft rows in craft-i18n plus the shared ones) and **Spanish** (`es`, ~660 DeckCraft rows, native-reviewed; the shared rows are not); Ukrainian is in review as PR #34. PowerPoint for Mac ships 16 more
 than the twelve above: Czech, Danish, Greek, Finnish, Hebrew, Hungarian, Italian, Dutch, Norwegian,
 Polish, Russian, Slovak, Swedish, Thai, Turkish and Traditional Chinese.
 
@@ -79,7 +79,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones; one catalog for Spain and Latin America |
+| 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones, which no native speaker has reviewed; one catalog for Spain and Latin America |
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
 | 2026-11-13 | minor | French interface (`fr`, #1492): ~650 DeckCraft rows in craft-i18n plus the shared ones; catalogs craft-i18n has for languages not yet offered are embedded but not shown |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |

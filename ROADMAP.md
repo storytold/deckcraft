@@ -86,7 +86,7 @@ EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the b
 | UI/UX fidelity | ~60% | 30–50 | [docs/ui-parity.md](docs/ui-parity.md) |
 | File formats (PPTX, PDF, legacy, export) | ~58% | 60–110 | [docs/file-format-parity.md](docs/file-format-parity.md) |
 | Hardware (GPU raster, video decode, displays, pens) | ~40% | 25–45 | [docs/hardware-parity.md](docs/hardware-parity.md) |
-| Localization | ~21% | 35–70 + native review | [docs/localization-parity.md](docs/localization-parity.md) |
+| Localization | ~21% | 40–71 + native review | [docs/localization-parity.md](docs/localization-parity.md) |
 | Performance (unmeasured) | ~55% | 10–20 | [docs/hardware-parity.md](docs/hardware-parity.md#performance) |
 | Stability | ~60% | 10–20 | [docs/gaps.md](docs/gaps.md#stability) |
 | Platforms | ~80% | 5–10 | [Downloads in README](README.md#downloads) |
@@ -128,7 +128,7 @@ English, German, French and Spanish. Interface text comes from the shared [craft
 |---|---|---:|---|---|
 | English | en | 100% | full | 0 |
 | Simplified Chinese | zh-Hans | 0% | none | 6–10 |
-| Spanish | es | ~75% | partial (DeckCraft rows native-reviewed) | 1–3 |
+| Spanish | es | ~75% | partial (DeckCraft rows native-reviewed, shared rows not) | 1–3 |
 | Hindi | hi | 0% | none | 4–7 |
 | Arabic | ar | 0% (slide text: bidi and shaping done) | none | 10–16 |
 | French | fr | ~75% | partial (not yet native-reviewed) | 1–3 |
