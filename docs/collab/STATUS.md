@@ -1533,35 +1533,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 
 ## 2026-12-13 — the client fetches the room's picture by id
 
-- **Gap.** A welcome image names the embedded payloads and carries no bytes, so a replica restored
-  on join held a placeholder where the room had a picture: the hosted window drew a blank over it.
+- **Gap.** A welcome image names the payloads and carries no bytes, so a joining replica held a
+  placeholder where the room had a picture, and the hosted window drew a blank.
 - **The route.** `media.rs`: `MediaUrl::from_sync` derives the asset address from the session's own
   sync endpoint (`ws` → `http`, `wss` → `https`, the socket's path and query dropped) and builds
   `/rooms/<room>/media/<id>`; a room that is not one path segment names no route.
 - **The transport.** `MediaFetch` is the seam — `request(id)` starts one fetch, `poll()` takes the
   answers since the last call. `media_fetch` picks the platform's: plain HTTP/1.1 over `std::net` on
-  a thread per asset, capped at `MAX_MEDIA_BYTES` (32 MiB); `web_sys` `fetch` in the page, where the
-  browser owns TLS. Every request carries `Authorization: Bearer` with the session's ticket, which
-  is never formatted into a message, a log line or an error.
+  a thread per asset, capped at `MAX_MEDIA_BYTES` (32 MiB); `web_sys` `fetch` in the page. Every
+  request carries `Authorization: Bearer` with the session's ticket, never logged or echoed.
 - **The pump.** On `Welcome`, `ClientFeed` restores with the payloads it already holds, asks for the
-  ids the image names that it lacks, installs each answer into the replica (`install_media`) and
-  marks it changed; held payloads seed the next restore, an id in flight or held is not asked for
-  twice, and a refused id is reported once (`Not shown: …`) without stopping the room.
-- **Tests.** `media.rs`: the route follows the socket scheme and drops the socket's path; an address
-  with no host or a room that is not one segment is refused. `live.rs`: a welcome that names a
-  payload makes the replica ask for it and hold the fetched bytes; a held payload is not asked for
-  again; a `404` is reported once and leaves the replica on its placeholder with the session
-  `Synced`. `collab-server/tests/room.rs`: the adapter's fetch gets the stored blob and its type over
-  loopback behind an editor's ticket, `401`s a foreign document's and an unsigned token, `404`s an
-  unknown id, and a replica restored from the room's image with the fetched payload holds it.
-- **Boundary.** The native build has no TLS client: a desktop whose sync endpoint is `wss://` does
-  not fetch media, the page does. A named id the room does not hold stays a placeholder.
-- **Gate — 8/8.** `866d2160`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
-  without debug info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test
-  (**2606 passed, 2 skipped**), doctest, assets, layers, wasm; log
-  `../.craft/artifacts/20261213/deckcraft-gate-media-fetch-866d2160.log`.
-- **Budget.** 695 lines in six files (368 `media.rs`, 207 `live.rs`, 69 `room.rs`, 15 `Cargo.toml`,
-  2 `lib.rs`, 41 `adapters.md`) plus this record above the gated head. #2791 fast-forwarded to
-  `05f95c1e` (43 commits, ancestor) and MERGEABLE; #2790 untouched; pin `269f4327`; `.github`
-  untouched; `origin/main` = `720c81d9`.
+  ids it lacks, installs each answer into the replica (`install_media`) and marks it changed; held
+  payloads seed the next restore, an id in flight or held is not asked twice, and a refused id is
+  reported once (`Not shown: …`) without stopping the room.
+- **Tests.** `media.rs`: the route follows the socket scheme and drops its path; a bad host or a
+  room that is not one segment is refused. `live.rs`: a welcome naming a payload makes the replica
+  ask for it and hold the bytes, a held payload is not asked again, and a `404` is reported once
+  with the replica on its placeholder and the session `Synced`. `room.rs`: the adapter's fetch gets
+  the blob and its type over loopback behind an editor's ticket, `401`s a foreign or unsigned token,
+  `404`s an unknown id, and a replica restored from the room's image with the fetched payload holds
+  it.
+- **Boundary.** The native build has no TLS client, so a `wss://` desktop does not fetch media (the
+  page does); a named id the room does not hold stays a placeholder.
+- **Gate — 8/8.** `866d2160`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, no debug
+  info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test (**2606 passed,
+  2 skipped**), doctest, assets, layers, wasm; log `../.craft/artifacts/20261213/deckcraft-gate-media-fetch-866d2160.log`.
+- **Budget.** 695 lines in six files (368 `media.rs`, 207 `live.rs`, 69 `room.rs`, 41 docs) above the
+  gated head; #2791 FF to `05f95c1e` (MERGEABLE); #2790, pin `269f4327`, `.github` untouched; main `720c81d9`.
 - **Next.** No client media item is open. The re-pin still waits on #8139/#8201/#345.
