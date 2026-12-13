@@ -853,6 +853,59 @@ fn a_first_animation_after_or_with_previous_plays_when_the_slide_appears() {
     assert!(matches!(show.state.next(&doc), ShowAction::PlayStep(0)));
 }
 
+#[test]
+fn cutting_a_transition_starts_the_deferred_entrance_and_media_clock() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let entered = 10.0;
+    let cut = 10.5;
+    for (start, delay_ms) in [(AnimStart::WithPrevious, 0), (AnimStart::AfterPrevious, 250)] {
+        let mut doc = deck_with_first_animation(start);
+        let sound = ShapeId(doc.alloc_id().unwrap());
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 3000, ..Default::default() });
+        let id = slide.animations[0].shape;
+        slide.animations[0] =
+            Animation { shape: id, class: AnimClass::Entrance, effect: "fade".into(), start, duration_ms: 500, delay_ms, ..Default::default() };
+        slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+        slide.animations.push(Animation {
+            shape: sound,
+            class: AnimClass::Media,
+            effect: "play".into(),
+            start: AnimStart::WithPrevious,
+            duration_ms: 5000,
+            ..Default::default()
+        });
+
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, entered));
+        assert_eq!(show.step_start, 13.0);
+        show.cue_media(&doc, 0, 10.25 - show.step_start);
+        assert!(show.media_cues.is_empty(), "the cue waits while the transition plays");
+
+        assert!(show.finish_transition(cut));
+        assert!(show.trans.is_none(), "the slide is revealed in the cut pass");
+        assert_eq!((show.state.slide, show.state.step, show.state.playing), (1, 0, true));
+        assert_eq!(show.step_start, cut);
+        assert_eq!(show.slide_start, entered);
+        show.cue_media(&doc, 0, cut - show.step_start);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the due cue fires in the cut pass");
+
+        let tl = ShowState::timeline(&doc, 1);
+        let at = |now: f64| state_for(&tl, id, show.state.step, now - show.step_start, &[], &[]);
+        let starts_at = cut + f64::from(delay_ms) / 1000.0;
+        assert!(!at(starts_at - 0.125).visible, "the authored delay still belongs to this step");
+        let partial = at(starts_at + 0.125);
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is in progress before the original deadline");
+        let done = show.state.step_done(&doc);
+        assert!(show.apply(done, &doc, starts_at + 0.5));
+        assert!(show.media_cues.is_empty(), "reaching the end of the step does not replay the cue");
+        assert!(!show.state.playing);
+    }
+}
+
 /// A running show on the first of three slides, with presenter view off.
 fn show_of_three() -> egui_kittest::Harness<'static, SlideApp> {
     show_of_with_hidden(3, &[])
