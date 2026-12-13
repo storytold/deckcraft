@@ -1040,3 +1040,31 @@ fn long_notes_keep_each_line_whole_across_pages() {
     let kinds = |behind: bool| pages.iter().flat_map(|pg| &pg.layout.decos).filter(|d| d.behind == behind).count();
     assert!(kinds(true) > 0 && kinds(false) > 0, "highlights, underlines and strikethroughs are laid out");
 }
+
+/// A wavy underline in notes is drawn as a stroked zigzag, as on the slide, not a straight bar.
+#[test]
+fn notes_draw_wavy_underlines_as_zigzags() {
+    use deckcraft_model::text::{Paragraph, Run, RunProps};
+    use hayro_syntax::content::ops::TypedInstruction;
+    // Stroke operators, and line segments, on the notes page.
+    let ops = |underline: &str| {
+        let mut p = notes_deck(0, None);
+        let run = Run::with("underlined notes text", RunProps { underline: Some(underline.into()), ..Default::default() });
+        Arc::make_mut(&mut p.slides[0]).notes =
+            TextBody { paragraphs: vec![Paragraph { runs: vec![run], ..Default::default() }], ..Default::default() };
+        let pdf = hayro_syntax::Pdf::new(export(&p, &opts(PageLayout::Notes)).unwrap()).unwrap();
+        let (mut strokes, mut segments) = (0, 0);
+        let mut it = pdf.pages()[0].typed_operations();
+        while let Some(op) = it.next() {
+            match op {
+                TypedInstruction::StrokePath(_) => strokes += 1,
+                TypedInstruction::LineTo(_) => segments += 1,
+                _ => {}
+            }
+        }
+        (strokes, segments)
+    };
+    let (straight, wavy) = (ops("sng"), ops("wavy"));
+    assert!(wavy.0 > straight.0, "the wavy underline is stroked: {wavy:?} vs {straight:?}");
+    assert!(wavy.1 > straight.1 + 4, "along a zigzag: {wavy:?} vs {straight:?}");
+}

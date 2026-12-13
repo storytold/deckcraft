@@ -860,15 +860,32 @@ impl Exporter<'_> {
         Ok(())
     }
 
-    /// `pt`'s highlights (`behind`) or its underlines and strikethroughs, as filled boxes.
+    /// `pt`'s highlights (`behind`) or its underlines and strikethroughs: filled boxes, or a wavy
+    /// line's zigzag stroked, as the renderer draws them.
     fn decos(&self, s: &mut Surface, pt: &PlacedText, behind: bool) {
+        // The page transform scales evenly, so a stroke's width scales by the same factor.
+        let scale = pt.transform.determinant().abs().sqrt();
         for d in pt.layout.decos.iter().filter(|d| d.behind == behind) {
             let c = d.color;
-            s.set_fill(Some(Fill {
-                paint: krilla::color::rgb::Color::new(c.r, c.g, c.b).into(),
-                opacity: NormalizedF32::new(f32::from(c.a) / 255.0).unwrap_or(NormalizedF32::ONE),
-                ..Default::default()
-            }));
+            let paint: krilla::paint::Paint = krilla::color::rgb::Color::new(c.r, c.g, c.b).into();
+            let opacity = NormalizedF32::new(f32::from(c.a) / 255.0).unwrap_or(NormalizedF32::ONE);
+            if let Some((pts, w)) = d.wave() {
+                let mut zigzag = kurbo::BezPath::new();
+                for (i, p) in pts.into_iter().enumerate() {
+                    if i == 0 {
+                        zigzag.move_to(p);
+                    } else {
+                        zigzag.line_to(p);
+                    }
+                }
+                if let Some(path) = to_path(&(pt.transform * zigzag)) {
+                    s.set_stroke(Some(krilla::paint::Stroke { paint, opacity, width: (w.max(0.01) * scale) as f32, ..Default::default() }));
+                    s.draw_path(&path);
+                    s.set_stroke(None);
+                }
+                continue;
+            }
+            s.set_fill(Some(Fill { paint, opacity, ..Default::default() }));
             for r in d.pieces() {
                 let path = pt.transform * kurbo::Shape::to_path(&r, 0.1);
                 if let Some(path) = to_path(&path) {
