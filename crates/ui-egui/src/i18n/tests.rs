@@ -214,23 +214,47 @@ fn embedded_catalogs_parse_cleanly() {
     }
 }
 
-/// The French catalogs reach the strings the UI draws: shared `common.tsv` rows, a two-line ribbon
-/// label, a placeholder status line and a regional system tag. Skipped without `CRAFT_I18N_DIR`.
+/// A French catalog for the tests, in craft-i18n's format. Exact wording and plural forms are
+/// checked here, so a wording change in craft-i18n never fails a pin bump.
+const FR: &str = "@id\tlanguage.name\tFrançais
+\tInsert\tInsérer
+\tCancel\tAnnuler
+\tNew\\nSlide\tNouvelle\\ndiapositive
+\tSlide {n} of {total}\tDiapositive {n} sur {total}
+@plural\t{n} item|{n} items\t{n} élément|{n} éléments
+";
+
+/// A build that embeds craft-i18n (`CRAFT_I18N_DIR`, always so in CI and releases) must embed the
+/// French DeckCraft catalog and offer it: a checkout without `fr/deckcraft.tsv` fails here instead
+/// of silently dropping French. Without craft-i18n the interface is English only, which stays valid.
+/// The rows are checked for being used, not for their wording (see [`FR`] for that).
 #[test]
-fn the_french_catalog_translates_core_labels() {
-    let Some(french) = Lang::from_code("fr") else {
-        eprintln!("skipped: the fr catalogs are not embedded");
+fn an_embedded_french_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
         return;
-    };
-    assert_eq!(french.name(), "Français");
-    assert_eq!(tr(french, "Insert"), "Insérer");
-    assert_eq!(tr(french, "Cancel"), "Annuler");
-    assert_eq!(tr(french, "New\nSlide"), "Nouvelle\ndiapositive");
-    assert_eq!(fmt(tr(french, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositive 1 sur 8");
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "fr"), "craft-i18n has no fr/deckcraft.tsv: French would be dropped");
+    let french = Lang::from_code("fr").expect("fr is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(french, key), "the French catalog has no row for {key:?}");
+        assert_ne!(tr(french, key), key, "{key:?} is not translated");
+    }
+    assert_ne!(tr(french, "Slide {n} of {total}"), "Slide {n} of {total}");
     for tag in ["fr-FR", "fr-CA", "fr_BE.UTF-8"] {
         assert_eq!(lang_from_tag(tag), Some(french), "{tag}");
     }
-    // French puts 0 in the singular, unlike English.
+}
+
+/// French wording, a two-line ribbon label, a placeholder line and the plural rule that puts 0 in
+/// the singular, from a fixture.
+#[test]
+fn french_catalog_lookups_and_plurals() {
+    let french = fixture_lang("fr", FR);
+    assert_eq!(french.name(), "Français");
+    assert_eq!(tr(french, "Insert"), "Insérer");
+    assert_eq!(tr(french, "New\nSlide"), "Nouvelle\ndiapositive");
+    assert_eq!(fmt(tr(french, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositive 1 sur 8");
     let count = |n| french.i18n().trn(french.lang, n, "{n} item", "{n} items");
     assert_eq!(count(0), "0 élément");
     assert_eq!(count(1), "1 élément");
