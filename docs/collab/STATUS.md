@@ -1591,3 +1591,23 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Next.** The re-pin of `269f4327` waits on #8139/#8201/#345. No TASK §7/§8/§9 item is open; the
   only forward item is the shared-contract surface for grouping/z-order and the other §2 content,
   which cannot be cut locally without forking the contract.
+
+## 2026-12-13 — #2790 closes as superseded; main already carries the shared AGENTS.md
+
+- **The PR.** `storytold/deckcraft#2790` (`chore/app-agents-bb36ef2`, head `c71f8b4d`) was one
+  AGENTS.md commit from 2026-12-07 on `48e22031`, the fork's main of 2026-11-08. It showed
+  `CONFLICTING`, and every rebase attempt died on the platform: a rebase onto `origin/main`
+  brings upstream `.github/workflows` into the branch, which the fork's token and deploy key
+  cannot push.
+- **Why it is superseded.** `origin/main` (`720c81d9`) already carries the shared file: commit
+  `3ffeffcd` "Adopt the shared AGENTS.md (RFC-0072) #2268", marker source sha `5b1a2b19`. The
+  branch's file pins source `bb36ef2`, whose block is older than the adopted `5b1a2b19`; that older
+  block is the whole difference. Rebasing would replay a superseded block.
+- **Closed.** `gh pr close` with the reference to `3ffeffcd` / RFC-0072 / ADR-0021 §3, and the
+  fork branch `chore/app-agents-bb36ef2` is deleted (verified gone from the fork). Queue items
+  `deckcraft-2790-rebase-e6de4cac-20261212` and `deckcraft-2790-platform-hold-20261212` close
+  against this record. No code changed, so no gate: the last green gate is the code head
+  `866d2160` (record above).
+- **#2791** stays OPEN and `MERGEABLE` at `05f95c1e`; `.github` and pin `269f4327` untouched.
+- **Next.** The re-pin of `269f4327` after #8139/#8201/#345 merge; the shared-contract surface for
+  grouping/z-order remains the only forward item.
