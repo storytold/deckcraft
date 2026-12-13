@@ -464,3 +464,224 @@ fn disabling_system_fallback_gates_automatic_family_loads() {
     db.set_system_fallback(false);
     assert!(!db.system_fallback_enabled());
 }
+
+/// Builds an SFNT font binary from sorted `(tag, bytes)` tables.
+fn mini_sfnt(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut font = Vec::new();
+    font.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    font.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    font.extend_from_slice(&[0; 6]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in tables {
+        font.extend_from_slice(tag);
+        font.extend_from_slice(&[0; 4]);
+        font.extend_from_slice(&(offset as u32).to_be_bytes());
+        font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in tables {
+        font.extend_from_slice(data);
+        font.resize(font.len().next_multiple_of(4), 0);
+    }
+    font
+}
+
+/// Patches the compiled-in `UBUNTU_LIGHT` font with a synthetic format-0 `name` table containing
+/// `(platform, encoding, language, name_id, raw_bytes)` records.
+fn with_raw_name_records(records: &[(u16, u16, u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let font = skrifa::FontRef::new(epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    let mut encoded: Vec<(u16, u16, u16, u16, Vec<u8>)> = records.to_vec();
+    encoded.sort_by_key(|&(pid, eid, lid, id, _)| (pid, eid, lid, id));
+    let mut name = Vec::new();
+    for v in [0u16, encoded.len() as u16, (6 + 12 * encoded.len()) as u16] {
+        name.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut offset = 0usize;
+    for &(pid, eid, lid, id, ref bytes) in &encoded {
+        for v in [pid, eid, lid, id, bytes.len() as u16, offset as u16] {
+            name.extend_from_slice(&v.to_be_bytes());
+        }
+        offset += bytes.len();
+    }
+    for (_, _, _, _, bytes) in &encoded {
+        name.extend_from_slice(bytes);
+    }
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = font
+        .table_directory()
+        .table_records()
+        .iter()
+        .filter(|r| r.tag() != skrifa::Tag::new(b"name"))
+        .map(|r| (r.tag().to_be_bytes(), font.table_data(r.tag()).unwrap().as_bytes().to_vec()))
+        .collect();
+    tables.push((*b"name", name));
+    tables.sort_by_key(|t| t.0);
+    mini_sfnt(&tables)
+}
+
+/// Patches `UBUNTU_LIGHT` with `(platform, encoding, language, name_id, text)` records. Platforms
+/// 0 and 3 (including `(3, 10)`) encode UTF-16BE with surrogate pairs outside the BMP, as required
+/// by the OpenType `name` table specification.
+fn with_name_records(records: &[(u16, u16, u16, u16, &str)]) -> Vec<u8> {
+    let raw: Vec<(u16, u16, u16, u16, Vec<u8>)> = records
+        .iter()
+        .map(|&(pid, eid, lid, id, text)| {
+            let bytes = if pid == 1 { text.as_bytes().to_vec() } else { text.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+            (pid, eid, lid, id, bytes)
+        })
+        .collect();
+    with_raw_name_records(&raw)
+}
+
+#[test]
+fn forked_thai_it9_with_stale_id16_coexists_with_parent_in_both_orders() {
+    let parent = with_name_records(&[
+        (1, 0, 0, 1, "TH SarabunPSK"),
+        (1, 0, 0, 2, "Regular"),
+        (3, 1, 0x0409, 1, "TH SarabunPSK"),
+        (3, 1, 0x0409, 2, "Regular"),
+        (3, 1, 0x0409, 4, "TH SarabunPSK"),
+        (3, 1, 0x0409, 16, "TH SarabunPSK"),
+        (3, 1, 0x0409, 17, "Regular"),
+    ]);
+    let fork = with_name_records(&[
+        (1, 0, 0, 1, "TH SarabunPSK"),
+        (1, 0, 0, 2, "Regular"),
+        (1, 0, 0, 16, "TH SarabunPSK"),
+        (1, 0, 0, 17, "Regular"),
+        (3, 1, 0x0409, 1, "TH SarabunIT๙"),
+        (3, 1, 0x0409, 2, "Regular"),
+        (3, 1, 0x0409, 4, "TH SarabunIT๙"),
+        (3, 1, 0x0409, 16, "TH SarabunPSK"),
+        (3, 1, 0x0409, 17, "Regular"),
+    ]);
+
+    for pair in [[&parent, &fork], [&fork, &parent]] {
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.set_system_fallback(false);
+        for bytes in pair {
+            assert_eq!(db.add_font(bytes.clone()), 1);
+        }
+        let families = db.families();
+        assert!(families.iter().any(|f| f == "TH SarabunPSK"), "{families:?}");
+        assert!(families.iter().any(|f| f == "TH SarabunIT๙"), "{families:?}");
+        let psk = db.face("TH SarabunPSK", "Regular");
+        let it9 = db.face("TH SarabunIT๙", "Regular");
+        assert_eq!(psk.family, "TH SarabunPSK");
+        assert_eq!(it9.family, "TH SarabunIT๙");
+        assert_ne!(psk.id(), it9.id());
+        assert_eq!(it9.legacy, None, "stale parent name must not become a legacy alias");
+    }
+}
+
+#[test]
+fn typographic_family_handles_compound_id17_word_boundaries_marks_and_bounded_records() {
+    // 1. Legitimate typographic family (Windows ID 1 includes subfamily) keeps both names.
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    assert_eq!(
+        db.add_font(with_name_records(&[
+            (3, 1, 0x0409, 1, "Acme Sans Semibold"),
+            (3, 1, 0x0409, 2, "Regular"),
+            (3, 1, 0x0409, 16, "Acme Sans"),
+            (3, 1, 0x0409, 17, "Semibold"),
+        ])),
+        1
+    );
+    let typographic = db.face("Acme Sans", "Semibold");
+    assert_eq!((typographic.family.as_str(), typographic.style.as_str()), ("Acme Sans", "Semibold"));
+    assert_eq!(db.face("Acme Sans Semibold", "Regular").id(), typographic.id());
+
+    // 2. Compact ID 17 ("BoldItalic" / "bolditalic" / "BOLDITALIC") abbreviates like "Bold Italic",
+    //    while unrelated hyphen tails ("-BdFork") are rejected.
+    for id17 in ["Bold Italic", "BoldItalic", "bolditalic", "BOLDITALIC"] {
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.set_system_fallback(false);
+        assert_eq!(
+            db.add_font(with_name_records(&[
+                (3, 1, 0x0409, 1, "NHaasGroteskTXPro-BdIt"),
+                (3, 1, 0x0409, 2, "Regular"),
+                (3, 1, 0x0409, 16, "Neue Haas Grotesk Text Pro"),
+                (3, 1, 0x0409, 17, id17),
+            ])),
+            1
+        );
+        assert_eq!(db.face("Neue Haas Grotesk Text Pro", "Bold Italic").family, "Neue Haas Grotesk Text Pro", "ID 17 {id17:?}");
+
+        let db_fork = FontDb::with_font_dirs(Vec::new());
+        db_fork.set_system_fallback(false);
+        assert_eq!(
+            db_fork.add_font(with_name_records(&[
+                (3, 1, 0x0409, 1, "NHaasGroteskTXPro-BdFork"),
+                (3, 1, 0x0409, 2, "Regular"),
+                (3, 1, 0x0409, 4, "NHaasGroteskTXPro-BdFork"),
+                (3, 1, 0x0409, 16, "Neue Haas Grotesk Text Pro"),
+                (3, 1, 0x0409, 17, id17),
+            ])),
+            1
+        );
+        assert_eq!(db_fork.face("NHaasGroteskTXPro-BdFork", "Regular").family, "NHaasGroteskTXPro-BdFork", "ID 17 {id17:?}");
+    }
+
+    // 3. Word boundary in ID 4 rejects "Acme B" inside "Acme Bold" while accepting "Family Pro" in "Family Pro Regular".
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    assert_eq!(
+        db.add_font(with_name_records(&[
+            (3, 1, 0x0409, 1, "Acme"),
+            (3, 1, 0x0409, 2, "Bold"),
+            (3, 1, 0x0409, 4, "Acme Bold"),
+            (3, 1, 0x0409, 16, "Acme B"),
+        ])),
+        1
+    );
+    assert_eq!(db.face("Acme", "Bold").family, "Acme");
+    assert_eq!(
+        db.add_font(with_name_records(&[
+            (3, 1, 0x0409, 1, "Family"),
+            (3, 1, 0x0409, 2, "Regular"),
+            (3, 1, 0x0409, 4, "Family Pro Regular"),
+            (3, 1, 0x0409, 16, "Family Pro"),
+            (3, 1, 0x0409, 17, "Regular"),
+        ])),
+        1
+    );
+    assert_eq!(db.face("Family Pro", "Regular").family, "Family Pro");
+
+    // 4. Thai tone marks stay distinct ("ก่า" != "กา"), Mac Roman 0x8E decodes as 'é', and
+    //    (3, 10) UTF-16BE non-BMP surrogates beat (3, 1).
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    assert_eq!(
+        db.add_font(with_name_records(&[
+            (3, 1, 0x0409, 1, "ก่า"),
+            (3, 1, 0x0409, 2, "Regular"),
+            (3, 1, 0x0409, 16, "กา"),
+            (3, 1, 0x0409, 17, "Regular"),
+        ])),
+        1
+    );
+    assert_eq!(db.face("ก่า", "Regular").family, "ก่า");
+
+    let db_mac = FontDb::with_font_dirs(Vec::new());
+    db_mac.set_system_fallback(false);
+    assert_eq!(db_mac.add_font(with_raw_name_records(&[(1, 0, 0, 1, vec![b'C', b'a', b'f', 0x8E]), (1, 0, 0, 2, b"Regular".to_vec()),])), 1);
+    assert_eq!(db_mac.face("Café", "Regular").family, "Café");
+
+    let db_ucs4 = FontDb::with_font_dirs(Vec::new());
+    db_ucs4.set_system_fallback(false);
+    assert_eq!(
+        db_ucs4.add_font(with_name_records(&[(3, 1, 0x0409, 1, "Win BMP"), (3, 10, 0x0409, 1, "Win Full 𝔄"), (3, 1, 0x0409, 2, "Regular")])),
+        1
+    );
+    assert_eq!(db_ucs4.face("Win Full 𝔄", "Regular").family, "Win Full 𝔄");
+
+    // 5. Hostile large whitespace records remain bounded.
+    let huge_spaces = " ".repeat(20_000).encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = (0..260u16).map(|i| (3, 1, 0x0410 + (i % 100), 1, huge_spaces.clone())).collect();
+    records.push((3, 1, 0x0409, 1, "Bounded Font".encode_utf16().flat_map(u16::to_be_bytes).collect()));
+    records.push((3, 1, 0x0409, 2, "Regular".encode_utf16().flat_map(u16::to_be_bytes).collect()));
+    let db_hostile = FontDb::with_font_dirs(Vec::new());
+    db_hostile.set_system_fallback(false);
+    assert_eq!(db_hostile.add_font(with_raw_name_records(&records)), 1);
+    assert_eq!(db_hostile.face("Bounded Font", "Regular").family, "Bounded Font");
+}
