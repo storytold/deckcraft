@@ -239,6 +239,12 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
             states.set(CommandRef::new(framework_id_of(row.id)), state);
         }
     }
+    // A room owns the per-actor history, and its document clears the engine's stacks on every
+    // adoption: the two rows follow the room's history instead of the engine's empty one.
+    if app.room_history {
+        states.set(CommandRef::new("edit.undo"), CommandState::new().enabled(app.room_undo));
+        states.set(CommandRef::new("edit.redo"), CommandState::new().enabled(app.room_redo));
+    }
     for row in UI_COMMANDS {
         // The ribbon publisher owns these rows, including their enabled state.
         if matches!(row.id, "app.find" | "show.start") {

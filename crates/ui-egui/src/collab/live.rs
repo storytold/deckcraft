@@ -922,7 +922,7 @@ mod tests {
     use std::rc::Rc;
 
     use deckcraft_collab_adapter::{
-        APP, Audience, AuthError, Authenticator, Claims, Host, LinkError, LockTable, RoomServer, Session as CollabSession, Token, WireError,
+        APP, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, RoomServer, Session as CollabSession, Token, WireError,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -965,6 +965,12 @@ mod tests {
         fn deliver(&mut self, from: &str, bytes: &[u8]) -> Result<(), WireError> {
             let deliveries =
                 if self.server.has_peer(from) { self.server.receive(from, bytes, self.now)? } else { self.server.accept(bytes, self.now)? };
+            self.route(deliveries);
+            Ok(())
+        }
+
+        /// Hand one batch of answers to the clients the room addressed them to.
+        fn route(&mut self, deliveries: Vec<Delivery>) {
             for delivery in deliveries {
                 match delivery.to {
                     Audience::One(client) => self.push(&client, delivery.bytes),
@@ -982,7 +988,6 @@ mod tests {
                     }
                 }
             }
-            Ok(())
         }
 
         fn push(&mut self, id: &str, bytes: Vec<u8>) {
@@ -1406,6 +1411,49 @@ mod tests {
             [Point::new(bounds.x0, bounds.y0), Point::new(bounds.x1, bounds.y0), Point::new(bounds.x1, bounds.y1), Point::new(bounds.x0, bounds.y1)],
             "the frame follows the selected shape"
         );
+    }
+
+    #[test]
+    fn a_host_history_move_takes_back_only_its_actor_and_reaches_every_replica() {
+        let hub = MockHub::new();
+        let mut ada = feed(&hub, "ada-token", "ada@example.com", "Ada");
+        ada.drive(0).expect("ada connects");
+        let mut bo = feed(&hub, "bo-token", "bo@example.com", "Bo");
+        bo.drive(0).expect("bo connects");
+        let slide = ada.document().expect("the replica's document").slides[0].id.0;
+
+        ada.submit(vec![Op::ShapeInsert {
+            slide: deckcraft_collab_adapter::SlideKey(slide),
+            preset: "rect".into(),
+            rect: [80.0, 80.0, 200.0, 120.0],
+            text: Some("Ada".into()),
+        }])
+        .expect("ada's shape is queued");
+        ada.drive(0).expect("the lock is granted and the set travels");
+        ada.drive(0).expect("ada drains her answer");
+        assert_eq!(ada.applied(), 1);
+        bo.drive(0).expect("bo adopts ada's shape");
+        assert_eq!(bo.applied(), 1);
+
+        bo.submit(vec![Op::Notes { slide: deckcraft_collab_adapter::SlideKey(slide), text: "Bo's notes".into() }]).expect("bo's notes are queued");
+        bo.drive(0).expect("bo drains his answer");
+        assert_eq!(bo.applied(), 2);
+        ada.drive(0).expect("ada adopts bo's notes");
+
+        // The room moves Ada's history, not a client's: the journaled set is an apply for every
+        // replica, so both windows show Ada's step taken back and Bo's later edit standing.
+        let deliveries = hub.borrow_mut().server.undo("ada@example.com").expect("the host moves ada's history");
+        hub.borrow_mut().route(deliveries);
+        ada.drive(0).expect("ada applies her own rollback");
+        bo.drive(0).expect("bo applies ada's rollback");
+        assert_eq!(ada.applied(), 3, "the undo is a set of its own");
+        assert_eq!(bo.applied(), 3);
+        for (name, replica) in [("ada", &ada), ("bo", &bo)] {
+            let document = replica.document().expect("a replica");
+            let has_ada = document.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|text| text.text().contains("Ada")));
+            assert!(!has_ada, "{name} sees ada's shape gone");
+            assert_eq!(notes_text(&json!(&*document)), "Bo's notes", "{name} keeps the peer's later edit");
+        }
     }
 
     #[test]

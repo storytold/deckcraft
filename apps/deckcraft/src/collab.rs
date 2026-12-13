@@ -106,6 +106,12 @@ impl Room {
         room.applied = room.host.session().version();
         app.capture_local_edits = true;
         app.local_edits.clear();
+        // The room now holds the per-actor history: the engine's stacks are cleared with every
+        // adopted document, and `edit.undo`/`edit.redo` ask the room from here.
+        app.room_history = true;
+        app.room_undo = false;
+        app.room_redo = false;
+        app.history_request = None;
         Ok(room)
     }
 
@@ -178,6 +184,14 @@ impl Room {
         } else {
             self.flush(app);
         }
+        // The user's Undo/Redo is the room's history move, not the engine's: the request waited in
+        // the app so the pending edit above could land first.
+        if let Some(undo) = app.history_request.take()
+            && let Err(reason) = if undo { self.undo(app) } else { self.redo(app) }
+        {
+            app.set_status(format!("Not undone: {reason}"));
+        }
+        self.sync_history(app);
         let Some(d) = app.session.active() else { return };
         let slide = d.selection.slide;
         let shapes = if d.selection.target == Target::Slides { json!(d.selection.shapes) } else { json!([]) };
@@ -288,6 +302,43 @@ impl Room {
         let Some(member) = self.roster.get(actor) else { return Err(format!("{actor} is not in the room")) };
         let peer = Peer::new(actor, adapter_role(member.role));
         self.submit(&peer, ops).map_err(|reject| reject.message)
+    }
+
+    /// Take back the local actor's latest edit through the authoritative room. The room journals
+    /// the restore and every replica applies it; this window adopts it at once. A step a peer's
+    /// later change crossed is refused and the document stays where the room has it.
+    pub fn undo(&mut self, app: &mut SlideApp) -> Result<u64, String> {
+        self.history_move(app, true)
+    }
+
+    /// Replay the local actor's step their latest undo took back.
+    pub fn redo(&mut self, app: &mut SlideApp) -> Result<u64, String> {
+        self.history_move(app, false)
+    }
+
+    fn history_move(&mut self, app: &mut SlideApp, undo: bool) -> Result<u64, String> {
+        let answers = if undo { self.host.undo(&self.local) } else { self.host.redo(&self.local) };
+        let mut version = None;
+        for answer in answers {
+            match answer {
+                HostFrame::Apply { version: applied, .. } => version = Some(applied),
+                HostFrame::Rejected { reject } => {
+                    self.sync_history(app);
+                    return Err(reject.message);
+                }
+                _ => {}
+            }
+        }
+        let Some(version) = version else { return Err("the room answered a history move with no set".into()) };
+        self.adopt(app);
+        self.sync_history(app);
+        Ok(version)
+    }
+
+    /// Publish whether this actor's room history has a step each way, for the ribbon's rows.
+    fn sync_history(&self, app: &mut SlideApp) {
+        app.room_undo = self.host.can_undo(&self.local.actor);
+        app.room_redo = self.host.can_redo(&self.local.actor);
     }
 
     fn publish_local(&mut self, kind: PresenceKind, value: Value) {
@@ -606,6 +657,38 @@ mod tests {
         assert_eq!(room.version(), 1, "one typed character, one accepted set");
         assert_eq!(app_document(&app), room_document(&room), "the application holds the room's document");
         assert_eq!(body_text(&app, shape), "Hello!");
+    }
+
+    /// Undo is the room's per-actor history, not the engine's: the local actor's last step goes
+    /// back while a peer's later edit stays, and redo replays the step through the same room.
+    #[test]
+    fn undo_takes_back_only_the_local_actors_step() {
+        let (mut app, mut room, shape) = typing_app();
+        room.join("mira@example.com", "Mira", ParticipantRole::Editor);
+        app.run("text.edit", json!({"id": shape, "at": [0, 5]})).unwrap();
+        app.run("text.insert", json!({"text": "!"})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(room.version(), 1);
+        let slide = app.session.active().expect("a document").doc.slides[0].id.0;
+        room.edit_as("mira@example.com", vec![Op::Notes { slide: deckcraft_collab_adapter::SlideKey(slide), text: "Mira's notes".into() }])
+            .expect("the peer's notes land");
+        room.observe(&mut app);
+        assert_eq!(body_text(&app, shape), "Hello!", "the peer's edit is adopted");
+
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(body_text(&app, shape), "Hello!", "the request waits for the room");
+        room.observe(&mut app);
+        assert_eq!(body_text(&app, shape), "Hello", "only the local actor's step is taken back");
+        assert_eq!(notes_text(&app_document(&app)), "Mira's notes", "the peer's later edit stands");
+        assert_eq!(app_document(&app), room_document(&room), "the window holds the room's document");
+        assert!(!app.room_undo, "the local actor's history is spent");
+        assert!(app.room_redo, "the taken-back step can be replayed");
+
+        app.run("edit.redo", json!({})).unwrap();
+        room.observe(&mut app);
+        assert_eq!(body_text(&app, shape), "Hello!", "redo replays the step through the room");
+        assert_eq!(notes_text(&app_document(&app)), "Mira's notes");
+        assert_eq!(app_document(&app), room_document(&room));
     }
 
     #[test]

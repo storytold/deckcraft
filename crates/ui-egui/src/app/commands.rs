@@ -29,6 +29,12 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
+        // In a room the per-actor history lives on the authoritative session, not in the engine:
+        // the host takes the move and answers with the journaled rollback every replica adopts.
+        if self.room_history && matches!(id, "edit.undo" | "edit.redo") {
+            self.history_request = Some(id == "edit.undo");
+            return Ok(json!({}));
+        }
         let saves_to_page = id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none();
         // A collaboration host turns document-changing engine commands into change sets; it asks
         // for the copy-on-write document the command starts from, before the engine replaces it.

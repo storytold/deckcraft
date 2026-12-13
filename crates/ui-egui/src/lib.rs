@@ -239,6 +239,16 @@ pub struct SlideApp {
     /// The host asked for engine edits to be captured into change sets. It is turned on while a
     /// room is open and off again when the room closes.
     pub capture_local_edits: bool,
+    /// A room owns the per-actor history: `edit.undo`/`edit.redo` ask the host instead of moving
+    /// the engine's stack, where the room's document has replaced it.
+    pub room_history: bool,
+    /// Whether the room's history has a step to take back for this actor.
+    pub room_undo: bool,
+    /// Whether the room's history has a step to replay for this actor.
+    pub room_redo: bool,
+    /// The last history direction the user asked for (`true` undoes), for the room to hand to the
+    /// authoritative session. `None` when nothing is pending.
+    pub history_request: Option<bool>,
     /// The collaboration session the host bridge handed the app (the cabinet's `sessionId`,
     /// `wsUrl`, ticket and role). `None` is the single-user app: nothing connects and the
     /// participants pane stays as it was.

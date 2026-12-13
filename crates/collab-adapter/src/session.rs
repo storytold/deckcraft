@@ -277,6 +277,18 @@ impl Session {
         &self.journal
     }
 
+    /// Whether `actor` has an edit this room can take back. The history is the room's, so a
+    /// window in a room asks here instead of its own engine's stack, which the room's document
+    /// replaces on every adopted set.
+    pub fn can_undo(&self, actor: &str) -> bool {
+        self.history.peek_undo(actor).is_ok()
+    }
+
+    /// Whether `actor` has a step this room can replay after an undo.
+    pub fn can_redo(&self, actor: &str) -> bool {
+        self.history.peek_redo(actor).is_ok()
+    }
+
     pub fn already_applied(&self, id: &str) -> bool {
         self.applied.contains_key(id)
     }

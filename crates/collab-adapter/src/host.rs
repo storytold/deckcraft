@@ -166,6 +166,46 @@ impl Host {
         HostFrame::Welcome { version: self.session.join(), presence: self.session.presence().handoff(), snapshot: self.session.snapshot() }
     }
 
+    /// Whether `actor` has a step this room can take back, for the pane's history rows. The
+    /// per-actor history belongs to the room; a replica has no stack of its own to ask.
+    pub fn can_undo(&self, actor: &str) -> bool {
+        self.session.can_undo(actor)
+    }
+
+    /// Whether `actor` has a step to replay after an undo.
+    pub fn can_redo(&self, actor: &str) -> bool {
+        self.session.can_redo(actor)
+    }
+
+    /// Take back `peer`'s latest edit on the authoritative room.
+    ///
+    /// A history move is never a client-submitted set — the wire refuses one by design, because a
+    /// restore is written from images the room captured, not from a stack the caller proved — so
+    /// this is the host's own entry point. The room moves the stack it holds for the actor and
+    /// answers with the journaled set as a [`HostFrame::Apply`] for every replica, the actor's
+    /// included, so a window that never sent the set still shows the same rollback. A viewer, or
+    /// a step a later change crossed, answers [`HostFrame::Rejected`] and moves nothing.
+    pub fn undo(&mut self, peer: &Peer) -> Vec<HostFrame> {
+        self.history_move(peer, true)
+    }
+
+    /// Replay the step `peer`'s latest undo took back, as an [`HostFrame::Apply`].
+    pub fn redo(&mut self, peer: &Peer) -> Vec<HostFrame> {
+        self.history_move(peer, false)
+    }
+
+    fn history_move(&mut self, peer: &Peer, undo: bool) -> Vec<HostFrame> {
+        let gate = self.gate_of(peer);
+        let applied = if undo { self.session.undo(gate, &peer.actor) } else { self.session.redo(gate, &peer.actor) };
+        match applied {
+            Ok(applied) => match self.session.journal().last() {
+                Some(set) => vec![HostFrame::Apply { version: applied.version, set: set.clone() }],
+                None => vec![HostFrame::Rejected { reject: Reject::invalid("the history move was not journaled") }],
+            },
+            Err(reject) => vec![HostFrame::Rejected { reject }],
+        }
+    }
+
     /// Dispatch one decoded inbound frame. A business refusal is a [`HostFrame::Rejected`] answer,
     /// not a Rust error: the host relays it to the peer. An outbound-only frame is ignored, so a
     /// caller that echoes a frame back cannot loop. `now` is the transport's logical tick, shared

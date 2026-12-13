@@ -118,6 +118,11 @@ impl App {
         // in-process room would take the same captured edits, so it stays closed.
         if self.pump.tick(&mut self.app, ctx, elapsed).is_some() {
             self.room = None;
+            // The socket owns the history path; the in-process room's rows and request go with it.
+            self.app.room_history = false;
+            self.app.room_undo = false;
+            self.app.room_redo = false;
+            self.app.history_request = None;
             self.drain_presence_focus();
             return;
         }
@@ -127,6 +132,8 @@ impl App {
             // the engine stops capturing edits (nobody would send them).
             self.room = None;
             self.app.capture_local_edits = false;
+            self.app.room_history = false;
+            self.app.history_request = None;
             self.app.local_edits.clear();
             self.app.presence = Default::default();
         }

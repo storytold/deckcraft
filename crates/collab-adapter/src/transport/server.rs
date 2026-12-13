@@ -216,6 +216,38 @@ impl<A: Authenticator> RoomServer<A> {
         self.host.grant(actor, role)
     }
 
+    /// Move one participant's history on the authoritative room. A history move is not a
+    /// client-submitted frame — the wire refuses one by design — so the cabinet's host calls this
+    /// for the actor its socket authenticated. The journaled set fans out to every replica, the
+    /// actor's too: a host-side undo is an [`Audience::All`] apply, so both windows adopt the same
+    /// rollback and a peer's later edit stands.
+    pub fn undo(&mut self, client_id: &str) -> Result<Vec<Delivery>, WireError> {
+        self.history_move(client_id, true)
+    }
+
+    /// Replay the step that participant's latest undo took back.
+    pub fn redo(&mut self, client_id: &str) -> Result<Vec<Delivery>, WireError> {
+        self.history_move(client_id, false)
+    }
+
+    fn history_move(&mut self, client_id: &str, undo: bool) -> Result<Vec<Delivery>, WireError> {
+        let Some(connection) = self.peers.get(client_id).cloned() else {
+            return Err(WireError::Protocol("the socket is not authenticated".into()));
+        };
+        let answers = if undo { self.host.undo(&connection.peer) } else { self.host.redo(&connection.peer) };
+        let mut out = Vec::with_capacity(answers.len());
+        for answer in answers {
+            let message = ServerMsg::Frame { frame: answer };
+            match &message {
+                // The apply is state every replica rebuilds from, so a relay must keep it, and it
+                // goes to the author as well: the author did not send the set.
+                ServerMsg::Frame { frame: HostFrame::Apply { .. } } => out.push(Delivery { durable: true, ..Delivery::all(&message)? }),
+                _ => out.push(Delivery::one(client_id, &message)?),
+            }
+        }
+        Ok(out)
+    }
+
     /// Revoke a participant's access. Every socket of `actor` is closed with a non-retryable
     /// reason, its locks go, the remaining peers are told its presence left, and the ticket
     /// (`actor`, cabinet `sid`) is remembered so the same ticket cannot rejoin. A ticket the

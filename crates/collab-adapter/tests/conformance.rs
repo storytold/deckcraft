@@ -1303,6 +1303,47 @@ fn the_host_bridge_dispatches_frames_and_hands_a_join_the_snapshot() {
 }
 
 #[test]
+fn a_host_history_move_takes_back_one_actors_step_for_every_replica() {
+    let document = seed();
+    let (slide, shape) = first_slide(&document);
+    let mut host = Host::new(session_from(&document), LockTable::new(30));
+    let alice = Peer::new("alice", Role::Editor);
+    let bob = Peer::new("bob", Role::Editor);
+    let viewer = Peer::new("eve", Role::Viewer);
+    host.receive(&alice, HostFrame::Join, 0);
+    host.receive(&bob, HostFrame::Join, 1);
+    assert!(!host.can_undo("alice"), "a fresh actor has no step to take back");
+
+    let typed = ChangeSet::new("alice:100", 0, "alice", vec![Op::TextInsert { shape, at: 0, text: "A".into() }]);
+    host.receive(&alice, HostFrame::Submit { set: typed }, 2);
+    let notes = ChangeSet::new("bob:101", 1, "bob", vec![Op::Notes { slide, text: "Bob's notes".into() }]);
+    host.receive(&bob, HostFrame::Submit { set: notes }, 3);
+    assert!(host.can_undo("alice"), "the room holds alice's step");
+
+    // The host moves alice's history, not a client's set: the answer is the journaled rollback as
+    // an apply for every replica, so the author's window adopts it without having sent it.
+    let answers = host.undo(&alice);
+    let [HostFrame::Apply { version, set }] = answers.as_slice() else { panic!("an undo is an apply") };
+    assert_eq!(*version, 3, "the undo is a set of its own");
+    assert_eq!(set.origin, Origin::Undo);
+    assert_eq!(set.actor, "alice");
+    assert_eq!(text_of(host.session().document().expect("document"), shape), "Hello", "alice's step is taken back");
+    assert!(json_of(host.session().document())["slides"][0]["notes"].to_string().contains("Bob's notes"), "bob's later edit stands");
+    assert!(!host.can_undo("alice"), "the only step was taken back");
+    assert!(host.can_redo("alice"));
+
+    let redone = host.redo(&alice);
+    let [HostFrame::Apply { version, set }] = redone.as_slice() else { panic!("a redo is an apply") };
+    assert_eq!(*version, 4);
+    assert_eq!(set.origin, Origin::Redo);
+    assert_eq!(text_of(host.session().document().expect("document"), shape), "AHello", "redo replays the step");
+
+    let refused = host.undo(&viewer);
+    let [HostFrame::Rejected { reject }] = refused.as_slice() else { panic!("a viewer is refused") };
+    assert_eq!(reject.code, RejectCode::Forbidden, "the room gates the host history move too");
+}
+
+#[test]
 fn a_role_change_on_the_host_gates_the_next_frame_and_a_revocation_ends_the_grant() {
     let document = seed();
     let (_, shape) = first_slide(&document);
