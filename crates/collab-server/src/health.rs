@@ -22,6 +22,10 @@ pub struct Counters {
     pub store_failures: AtomicU64,
     /// Threshold snapshots written.
     pub snapshots: AtomicU64,
+    /// Journals folded into their image.
+    pub compactions: AtomicU64,
+    /// Empty rooms whose files an idle sweep removed.
+    pub ttl_removals: AtomicU64,
 }
 
 /// The room state a health answer reports.
@@ -33,14 +37,16 @@ pub struct Status {
     pub records: u64,
     /// Durable bytes in the room's journal; zero for an in-memory room.
     pub bytes: u64,
+    /// The version the image on disk sits at; zero when there is none yet.
+    pub image: u64,
 }
 
 /// `/healthz`: `ok` while the room admits joins, `closed` once its owner ended it.
 pub fn health_json(status: &Status) -> String {
     let state = if status.closed { "closed" } else { "ok" };
     format!(
-        "{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{},\"journalRecords\":{},\"journalBytes\":{}}}\n",
-        status.version, status.peers, status.closed, status.records, status.bytes
+        "{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{},\"journalRecords\":{},\"journalBytes\":{},\"imageVersion\":{}}}\n",
+        status.version, status.peers, status.closed, status.records, status.bytes, status.image
     )
 }
 
@@ -62,6 +68,9 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
     let _ = writeln!(out, "# HELP deckcraft_journal_bytes Durable bytes in the room's journal.");
     let _ = writeln!(out, "# TYPE deckcraft_journal_bytes gauge");
     let _ = writeln!(out, "deckcraft_journal_bytes {}", status.bytes);
+    let _ = writeln!(out, "# HELP deckcraft_image_version The version the room's image on disk sits at.");
+    let _ = writeln!(out, "# TYPE deckcraft_image_version gauge");
+    let _ = writeln!(out, "deckcraft_image_version {}", status.image);
     for (name, help, counter) in [
         ("deckcraft_connections_active", "Sockets the listener serves right now.", &counters.active),
         ("deckcraft_connections_total", "Sockets the listener accepted.", &counters.total),
@@ -73,6 +82,8 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
         ("deckcraft_bytes_in_total", "Client frame payload bytes read.", &counters.bytes_in),
         ("deckcraft_store_failures_total", "Accepted sets the journal refused to keep.", &counters.store_failures),
         ("deckcraft_snapshots_total", "Threshold snapshots written.", &counters.snapshots),
+        ("deckcraft_compactions_total", "Journals folded into their image.", &counters.compactions),
+        ("deckcraft_ttl_removals_total", "Empty rooms an idle sweep removed from disk.", &counters.ttl_removals),
     ] {
         let _ = writeln!(out, "# HELP {name} {help}");
         let _ = writeln!(out, "# TYPE {name} counter");

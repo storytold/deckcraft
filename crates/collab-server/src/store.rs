@@ -15,6 +15,17 @@
 //! room starts at the last complete one. A record that is not truncated but corrupt is refused —
 //! silently skipping it would move the version over a hole.
 //!
+//! A journal that only ever grows keeps every accepted set for the life of the room. [`Store::compact`]
+//! folds them into the image — the room's current document becomes the base at the head, the records
+//! it covers are cut back to the header — and [`Store::needs_compaction`] says when a store with a
+//! threshold has reached it. The image is made durable before the records are cut, so a crash between
+//! the two leaves records at or below the image's version, which a restore already skips.
+//!
+//! A room that has no peer and never accepted a set holds nothing but the opening image, and the
+//! source document still describes it. [`Store::reap`] drops such a room's files after its TTL; a
+//! room that accepted a set is never dropped, however idle, and the live room outlives its files
+//! ([`Store::revive`] writes the anchor again before the next set is journaled).
+//!
 //! The store never logs a record: its errors name a path, an offset and (for a replay) the wire's
 //! reject code, never a slide, a text or a token.
 
@@ -139,6 +150,12 @@ pub enum StoreError {
     /// A delivery marked durable did not carry an accepted change set.
     #[error("the durable delivery does not carry an accepted change set")]
     NotDurable,
+    /// Compaction has no document to make the new base.
+    #[error("store {path}: the room has no document to fold the journal into")]
+    NoDocument {
+        /// The store directory.
+        path: PathBuf,
+    },
 }
 
 /// One accepted set as the journal keeps it: the head it reached and the set itself.
@@ -155,12 +172,20 @@ struct Durable {
     len: u64,
     since_snapshot: u64,
     broken: Option<String>,
+    /// The version of the image on disk, once it is known: `load` reads it and every write of an
+    /// image records it. `None` means no image has been read or written yet.
+    image: Option<u64>,
+    /// The second the room was last seen holding no peer, if it is idle.
+    idle_since: Option<u64>,
+    /// An idle sweep removed this store's files; the next accepted set writes the anchor again.
+    evicted: bool,
 }
 
 /// The durable half of one room: the journal and the snapshot beside it.
 pub struct Store {
     dir: PathBuf,
     snapshot_after: u64,
+    compact_after: u64,
     durable: Mutex<Durable>,
 }
 
@@ -171,6 +196,7 @@ impl Store {
     ///
     /// `snapshot_after` is how many accepted sets may follow the last snapshot before the room
     /// writes a new one. Zero disables threshold snapshots (the anchor image is still written).
+    /// Compaction is off until [`with_compaction`](Self::with_compaction) names a threshold.
     pub fn open(dir: impl Into<PathBuf>, snapshot_after: u64) -> Result<Self, StoreError> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|source| io_error(&dir, "create the directory", source))?;
@@ -195,7 +221,41 @@ impl Store {
                 None => (split.entries.len(), bytes.len() as u64),
             }
         };
-        Ok(Store { dir, snapshot_after, durable: Mutex::new(Durable { entries, len, since_snapshot: 0, broken: None }) })
+        Ok(Store {
+            dir,
+            snapshot_after,
+            compact_after: 0,
+            durable: Mutex::new(Durable { entries, len, since_snapshot: 0, broken: None, image: None, idle_since: None, evicted: false }),
+        })
+    }
+
+    /// The store that folds its journal into the image once `compact_after` accepted sets follow
+    /// the last one. Zero leaves compaction to an explicit [`compact`](Self::compact) call.
+    pub fn with_compaction(mut self, compact_after: u64) -> Self {
+        self.compact_after = compact_after;
+        self
+    }
+
+    /// How many accepted sets the journal may hold before it is folded. Zero means it never is
+    /// on its own.
+    pub fn compaction_threshold(&self) -> u64 {
+        self.compact_after
+    }
+
+    /// Whether the journal has reached the threshold and should be folded now.
+    pub fn needs_compaction(&self) -> bool {
+        self.compact_after != 0 && self.lock().entries as u64 >= self.compact_after
+    }
+
+    /// The version the image on disk sits at, once the store has read or written one.
+    pub fn image_version(&self) -> Option<u64> {
+        self.lock().image
+    }
+
+    /// Whether an idle sweep removed this store's files, so the next accepted set rewrites the
+    /// anchor before it is journaled.
+    pub fn evicted(&self) -> bool {
+        self.lock().evicted
     }
 
     /// How many complete records the journal holds.
@@ -230,6 +290,7 @@ impl Store {
             return Err(StoreError::Unanchored { path: self.dir.clone(), records: entries.len() });
         };
         let snapshot_version = snapshot.version;
+        self.lock().image = Some(snapshot_version);
         let mut session = snapshot.restore().map_err(|_| StoreError::Restore { path: self.snapshot_path() })?;
         let mut since = 0;
         for (index, entry) in entries.iter().enumerate() {
@@ -277,10 +338,122 @@ impl Store {
     }
 
     /// Write the room's current image and make it the threshold base. The journal is not truncated:
-    /// records at or below the image's version are skipped on restore, and compaction is its own
-    /// step.
+    /// records at or below the image's version are skipped on restore, and
+    /// [`compact`](Self::compact) is the step that cuts them.
     pub fn snapshot(&self, session: &Session) -> Result<(), StoreError> {
         let image = session.snapshot();
+        self.write_image(&image)?;
+        self.set_since(0);
+        Ok(())
+    }
+
+    /// Fold the journal into the image: the room's current document becomes the base at its head,
+    /// the image carries no journal, and the records it covers are cut back to the header. Returns
+    /// the version the image sits at, or `None` for a store that never accepted a set.
+    ///
+    /// The image is durable before the journal is cut, so a crash between the two leaves records at
+    /// or below the image's version, which a restore already skips. The live session is only read:
+    /// its per-actor history and `Texts` sequence stay, so an undo still reaches the sets a client
+    /// made before the fold.
+    pub fn compact(&self, session: &Session) -> Result<Option<u64>, StoreError> {
+        {
+            let state = self.lock();
+            if let Some(reason) = &state.broken {
+                return Err(StoreError::Broken { path: self.journal_path(), reason: reason.clone() });
+            }
+            // An evicted store never accepted a set, so it has no journal to fold.
+            if state.evicted {
+                return Ok(None);
+            }
+        }
+        let Some(document) = session.document_arc() else {
+            return Err(StoreError::NoDocument { path: self.dir.clone() });
+        };
+        let mut image = session.snapshot();
+        image.base = document;
+        image.base_version = image.version;
+        image.journal.clear();
+        self.write_image(&image)?;
+        self.truncate_journal()?;
+        self.set_since(0);
+        Ok(Some(image.version))
+    }
+
+    /// Note that the room held no peer at `now`. The first observation starts the clock, so a room
+    /// is measured from the moment it was last held; [`busy`](Self::busy) restarts the measurement.
+    pub fn idle(&self, now: u64) {
+        let mut state = self.lock();
+        if state.idle_since.is_none() {
+            state.idle_since = Some(now);
+        }
+    }
+
+    /// The room took a peer again: the idle clock is cleared.
+    pub fn busy(&self) {
+        self.lock().idle_since = None;
+    }
+
+    /// Drop a room that no peer has held for `ttl` seconds and that never accepted a set, and
+    /// return whether its files were removed.
+    ///
+    /// The room's data cannot be lost by construction: the image is the source document at version
+    /// zero, and the source still describes it, so a restart reopens from the document. A room that
+    /// accepted a set holds an image or records that describe edits nobody else has, and is never
+    /// dropped, however idle; neither is a store whose validation broke.
+    pub fn reap(&self, now: u64, ttl: u64) -> bool {
+        if ttl == 0 {
+            return false;
+        }
+        let mut state = self.lock();
+        if state.broken.is_some() || state.evicted || state.entries > 0 || state.image != Some(0) {
+            return false;
+        }
+        let Some(since) = state.idle_since else {
+            state.idle_since = Some(now);
+            return false;
+        };
+        if now.saturating_sub(since) < ttl {
+            return false;
+        }
+        match self.remove_files() {
+            Ok(()) => {
+                state.entries = 0;
+                state.len = 0;
+                state.image = None;
+                state.idle_since = None;
+                state.evicted = true;
+                true
+            }
+            Err(reason) => {
+                state.broken = Some(reason);
+                false
+            }
+        }
+    }
+
+    /// Write the anchor again after [`reap`](Self::reap) removed it: the room's session outlived
+    /// its files, so its image becomes the base and the journal starts empty.
+    pub fn revive(&self, session: &Session) -> Result<(), StoreError> {
+        let path = self.journal_path();
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(JOURNAL_MAGIC).map_err(|source| io_error(&path, "write the header", source))?;
+                file.sync_all().map_err(|source| io_error(&path, "flush the header", source))?;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(io_error(&path, "create", source)),
+        }
+        {
+            let mut state = self.lock();
+            state.entries = 0;
+            state.len = JOURNAL_MAGIC.len() as u64;
+            state.evicted = false;
+        }
+        self.snapshot(session)
+    }
+
+    /// Write one image through a temporary name: a reader never sees half an image.
+    fn write_image(&self, image: &Snapshot) -> Result<(), StoreError> {
         let bytes = image.encode().map_err(|source| StoreError::Image { path: self.snapshot_path(), source })?;
         let path = self.snapshot_path();
         let temporary = self.dir.join(format!(".snapshot-{}-{}.tmp", std::process::id(), SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)));
@@ -296,7 +469,7 @@ impl Store {
         })();
         match written {
             Ok(()) => {
-                self.set_since(0);
+                self.lock().image = Some(image.version);
                 Ok(())
             }
             Err(source) => {
@@ -304,6 +477,40 @@ impl Store {
                 Err(io_error(&path, "write the snapshot", source))
             }
         }
+    }
+
+    /// Cut the journal back to its header and make the cut durable.
+    fn truncate_journal(&self) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        let path = self.journal_path();
+        let result = (|| -> std::io::Result<()> {
+            let file = OpenOptions::new().write(true).open(&path)?;
+            file.set_len(JOURNAL_MAGIC.len() as u64)?;
+            file.sync_all()
+        })();
+        match result {
+            Ok(()) => {
+                state.entries = 0;
+                state.len = JOURNAL_MAGIC.len() as u64;
+                Ok(())
+            }
+            Err(source) => Err(io_error(&path, "cut the journal back to its header", source)),
+        }
+    }
+
+    /// Remove the journal and the image; the directory stays, so a `Store` keeps its path.
+    fn remove_files(&self) -> Result<(), String> {
+        for path in [self.journal_path(), self.snapshot_path()] {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("removing {} failed: {error}", path.display())),
+            }
+        }
+        if let Ok(directory) = File::open(&self.dir) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
     }
 
     fn snapshot_path(&self) -> PathBuf {

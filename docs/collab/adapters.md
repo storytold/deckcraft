@@ -1016,9 +1016,27 @@ a complete record that does not decode is refused: skipping a hole would move th
 A record at or below the snapshot's version is already inside the image and is skipped; a record
 that skips or repeats a version refuses the restore.
 
-**Operating surface.** `/healthz` and `/metrics` add `journalRecords`/`deckcraft_journal_records`
-and `journalBytes`/`deckcraft_journal_bytes`, plus `deckcraft_store_failures_total` and
-`deckcraft_snapshots_total`. Errors from the store name a path, an offset and a wire reject code —
+**Compaction.** The journal only grows while the room runs, so a store can fold it into the image:
+the room's current document becomes the base at the head, the image carries no journal, and the
+records it covers are cut back to the header. `Store::with_compaction(n)` asks the room to fold once
+`n` accepted sets follow the last image; `Server::compact` folds on demand. The image is made durable
+before the records are cut, so a crash between the two leaves records at or below the image's
+version, which a restore already skips. The fold holds the room lock so no set is accepted between
+the image and the cut, and it only reads the session: per-actor history and the `Texts` sequence stay
+live, so an undo still reaches the sets a client made before the fold.
+
+**Idle TTL.** A room that has no socket and never accepted a set holds nothing but the opening image,
+and the source document still describes it, so `Store::reap` drops such a room's files after an idle
+TTL. A room that accepted a set — including one whose journal was compacted — is never dropped,
+however idle. The clock is the caller's: `Server::with_idle_ttl(seconds)` sweeps when the last socket
+retires, and `Server::reap(now, ttl)` lets an embedder drive it from its own tick. The live room
+outlives its files: the first accepted set after a sweep writes the anchor again before it is
+journaled.
+
+**Operating surface.** `/healthz` and `/metrics` add `journalRecords`/`deckcraft_journal_records`,
+`journalBytes`/`deckcraft_journal_bytes` and `imageVersion`/`deckcraft_image_version`, plus
+`deckcraft_store_failures_total`, `deckcraft_snapshots_total`, `deckcraft_compactions_total` and
+`deckcraft_ttl_removals_total`. Errors from the store name a path, an offset and a wire reject code —
 never a record's bytes — and the crate still has no logging dependency.
 
 **Tests** (`crates/collab-server/tests/room.rs`, loopback): a room restarted from its directory
@@ -1026,7 +1044,9 @@ answers `/healthz` at the recorded head, the author's next set is accepted at `h
 rebuilt document equals a replica that applied the same sets; with `snapshot_after = 2`, a
 snapshot at version 2 plus the third record equals the full three-set replay; a torn length header
 is dropped at open and the journal continues; a foreign journal and a zero-length record are
-refused with an error that does not quote the file.
+refused with an error that does not quote the file. A folded room restores to the same head as the
+full replay and accepts `head + 1`; a journal folded at the second set equals the same replay; an
+idle room that never accepted a set is dropped after its TTL, the live room revives its store on the
+next set, and a room that holds a set keeps its files however idle.
 
-**Not here yet** (next increments): compaction (folding the journal into the snapshot's base and
-truncating it), a retention TTL and media assets by id.
+**Not here yet** (next increment): media assets by id.

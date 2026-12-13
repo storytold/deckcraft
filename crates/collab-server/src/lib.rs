@@ -15,8 +15,10 @@
 //! A room can be opened behind a [`Store`]: each accepted change set is appended to a journal on
 //! disk before it is fanned out, a snapshot is written every threshold, and [`Server::open`]
 //! rebuilds the room from `snapshot` plus the journal tail at startup. A torn tail is dropped (that
-//! record was never acknowledged) and a corrupt record is refused, never skipped. Compaction, a
-//! TTL and media assets are the next increments.
+//! record was never acknowledged) and a corrupt record is refused, never skipped. The journal is
+//! folded into the image at a threshold ([`Server::compact`]) and a room that never accepted a set
+//! is dropped from disk after an idle TTL ([`Server::reap`]); a room that holds an accepted set is
+//! never dropped. Media assets are the next increment.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -76,6 +78,9 @@ pub struct Server<A: Authenticator> {
     /// The journal a durable accepted set is written to before it is fanned out, when the room is
     /// opened behind one. Without it the room is in-memory only.
     store: Option<Arc<Store>>,
+    /// How long a durable room that never accepted a set may sit without a peer before its files
+    /// are dropped. `None` never sweeps on its own.
+    idle_ttl: Option<u64>,
 }
 
 impl<A: Authenticator> Clone for Server<A> {
@@ -87,6 +92,7 @@ impl<A: Authenticator> Clone for Server<A> {
             generations: Arc::clone(&self.generations),
             limits: self.limits.clone(),
             store: self.store.as_ref().map(Arc::clone),
+            idle_ttl: self.idle_ttl,
         }
     }
 }
@@ -100,6 +106,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             generations: Arc::new(AtomicU64::new(0)),
             limits,
             store: None,
+            idle_ttl: None,
         }
     }
 
@@ -134,6 +141,76 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     /// The store the room is journaled to, when it is.
     pub fn store(&self) -> Option<&Store> {
         self.store.as_deref()
+    }
+
+    /// Drop a durable room's files once no peer has held it for `seconds`. Zero (the default)
+    /// leaves the sweep to an embedder that owns its own clock and calls [`reap`](Self::reap).
+    ///
+    /// Only a room that never accepted a set is ever dropped: its image is the source document at
+    /// version zero and the source still describes it. The listener sweeps when its last socket
+    /// retires, because that is the moment a one-room listener learns the room became empty.
+    pub fn with_idle_ttl(mut self, seconds: u64) -> Self {
+        self.idle_ttl = (seconds > 0).then_some(seconds);
+        self
+    }
+
+    /// The idle TTL the listener sweeps with, in seconds, when it does.
+    pub fn idle_ttl(&self) -> Option<u64> {
+        self.idle_ttl
+    }
+
+    /// Fold the room's journal into its image and cut the journal back to its header. Returns the
+    /// version the image sits at, or `None` for an in-memory room or a store with nothing folded.
+    ///
+    /// The room lock is held across the write so a set cannot be accepted between the image and the
+    /// cut; a set that was already accepted but not yet journaled is inside the image, and its
+    /// record, if it lands afterwards, is at or below the image's version and skipped on restore.
+    pub fn compact(&self) -> Result<Option<u64>, StoreError> {
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        let room = self.lock_room();
+        let folded = store.compact(room.session());
+        drop(room);
+        match &folded {
+            Ok(Some(_)) => {
+                self.counters.compactions.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        folded
+    }
+
+    /// Drop the room's files if no peer holds it and it never accepted a set, `ttl` seconds having
+    /// passed since it was last seen empty. Returns whether the files were removed.
+    ///
+    /// The clock is the caller's: an embedder can drive the sweep from its own tick without a
+    /// background thread, and a listener calls it when its last socket retires.
+    pub fn reap(&self, now: u64, ttl: u64) -> bool {
+        let Some(store) = self.store.as_ref() else {
+            return false;
+        };
+        if ttl == 0 {
+            return false;
+        }
+        // The guard is dropped before the store is touched, so a slow disk never blocks a join.
+        let held = {
+            let room = self.lock_room();
+            room.peer_count()
+        };
+        if held > 0 {
+            store.busy();
+            return false;
+        }
+        store.idle(now);
+        if !store.reap(now, ttl) {
+            return false;
+        }
+        self.counters.ttl_removals.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Accept sockets until the listener stops. One thread per connection; the room's lock is
@@ -209,8 +286,9 @@ impl<A: Authenticator + Send + 'static> Server<A> {
 
     fn room_status(&self) -> Status {
         let room = self.lock_room();
-        let (records, bytes) = self.store.as_ref().map_or((0, 0), |store| (store.records() as u64, store.bytes()));
-        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed(), records, bytes }
+        let (records, bytes, image) =
+            self.store.as_ref().map_or((0, 0, 0), |store| (store.records() as u64, store.bytes(), store.image_version().unwrap_or(0)));
+        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed(), records, bytes, image }
     }
 
     /// The framed exchange: drain what the room wrote, read what the peer sent, dispatch. The
@@ -305,6 +383,11 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         };
         let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
         self.lock_sockets().insert(client_id.clone(), Socket { generation, out: out.clone() });
+        if let Some(store) = self.store.as_ref() {
+            // A joined peer stops the idle clock: a room is only a candidate for the sweep while
+            // nobody holds it.
+            store.busy();
+        }
         self.route(deliveries);
         Ok((client_id, generation))
     }
@@ -313,6 +396,10 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     /// peer never adopts a version the room would forget on restart. If the journal refuses, no
     /// peer adopts the set and the author is told to retry: the room's head has moved, a reconnect
     /// hands the room's image to every replica, and the author's resend is idempotent by id.
+    ///
+    /// After the answers are routed, a store that reached its thresholds writes an image or folds
+    /// the journal into it; both are accelerators of the same room, so a failure is counted and the
+    /// journal stays the truth.
     fn dispatch(&self, from: &str, deliveries: Vec<Delivery>) {
         let Some(store) = self.store.as_ref() else {
             self.route(deliveries);
@@ -320,7 +407,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         };
         let (durable, transient): (Vec<Delivery>, Vec<Delivery>) = deliveries.into_iter().partition(|delivery| delivery.durable);
         for delivery in &durable {
-            let kept = decode_apply(&delivery.bytes).and_then(|(version, set)| store.append(version, &set));
+            let kept = decode_apply(&delivery.bytes).and_then(|(version, set)| self.keep(store, version, &set));
             if let Err(error) = kept {
                 // Nothing is acknowledged: not the author's verdict and not a peer's copy.
                 self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
@@ -344,6 +431,22 @@ impl<A: Authenticator + Send + 'static> Server<A> {
                 }
             }
         }
+        if store.needs_compaction() {
+            // The fold only cuts records the image already covers; a failure keeps the journal.
+            let _ = self.compact();
+        }
+    }
+
+    /// Journal one accepted set. An idle sweep may have dropped the store of a room that never held
+    /// a set; the room is still live, so the anchor is written back before the first set lands.
+    fn keep(&self, store: &Store, version: u64, set: &deckcraft_collab_adapter::ChangeSet) -> Result<(), StoreError> {
+        if store.evicted() {
+            let room = self.lock_room();
+            let revived = store.revive(room.session());
+            drop(room);
+            revived?;
+        }
+        store.append(version, set)
     }
 
     fn route(&self, deliveries: Vec<Delivery>) {
@@ -374,6 +477,11 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         }
         if let Ok(deliveries) = self.lock_room().disconnect(client_id) {
             self.route(deliveries);
+        }
+        // The last socket of a one-room listener is the moment the room became empty; a sweep here
+        // is the only place the listener can know it without a background thread.
+        if let Some(ttl) = self.idle_ttl {
+            self.reap(now(), ttl);
         }
     }
 
