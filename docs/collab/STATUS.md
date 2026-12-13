@@ -1611,3 +1611,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **#2791** stays OPEN and `MERGEABLE` at `05f95c1e`; `.github` and pin `269f4327` untouched.
 - **Next.** The re-pin of `269f4327` after #8139/#8201/#345 merge; the shared-contract surface for
   grouping/z-order remains the only forward item.
+
+## 2026-12-13 — the grouping/z-order contract is open in craft-libs
+
+- **The gap.** The only forward item in the previous record was the shared-contract surface for
+  grouping/z-order; cutting it locally would fork the contract.
+- **The PR.** `storytold/craft-libs#8547`, branch `contract/live-structure`, one commit,
+  `MERGEABLE`: a dependency-free crate `craft-structure` with `ObjectId`/`GroupId` session keys,
+  back-to-front `ZOrder` anchors, atomic `Place { parent, order }`, `Move`/`Group`/`Ungroup` in an
+  ordered `ChangeSet`, and the deterministic `Tree` resolver (projection + `apply`).
+- **Conflict rules.** The later relay sequence wins a whole placement (parent and z together); a
+  moved anchor is `AnchorMoved` (retryable, never guessed); a group takes the topmost member's
+  slot; ungroup splices the children back; a dissolved id is a tombstone; a set is all-or-none;
+  deletion stays the app's structural command, so a later reference is `UnknownNode`.
+- **Why not `craft-live`.** Upstream `main` has no `crates/live` yet (#8139 open and untouched by
+  this pass). The crate is independent of the session contract and pairs with `Body::Command`
+  bytes after that merge; `craft-live` can re-export the types then.
+- **Gate — 14 tests.** `cargo metadata --locked`, `cargo fmt --check`, `cargo clippy -p
+  craft-structure --all-targets -- -D warnings`, `cargo test -p craft-structure` on `abb590bc0e`
+  (host `agents`, rustc 1.99.1; log
+  `../.craft/artifacts/20261213/deckcraft-craft-libs-structure-abb590bc0e.log`). The full-workspace
+  gate is the shared PR's CI; it reported no checks at the time of this record.
+- **Pin and board.** Adapter pin stays `copoka/craft-libs 269f4327`; re-pin waits on
+  #8139/#8201/#345. #2791 and `.github` untouched. `docs/collab/adapters.md` carries the contract
+  note.
+- **Next.** After #8139 merges, depend on `craft-structure` and re-pin; the app-side Arrangement
+  command surface (move/group/ungroup over slide keys) is the next local increment.

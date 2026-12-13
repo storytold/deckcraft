@@ -1181,3 +1181,35 @@ not fetch media; the page does. A payload whose id the document names but the ro
 stays a placeholder — the route cannot invent an asset.
 
 
+
+## The grouping and z-order contract in craft-libs (2026-12-13)
+
+The forward item in `STATUS.md` — the shared-contract surface for grouping and z-order, which
+could not be cut locally without forking the contract — is now a contract PR:
+`storytold/craft-libs#8547`, branch `contract/live-structure`, one commit on `0a9d1f48` (an
+ancestor of upstream `main`), `MERGEABLE`.
+
+**What it names.** `ObjectId`/`GroupId` session keys, back-to-front `ZOrder` anchors
+(`Before`/`After` a sibling, `Front`/`Back` an edge), `Place { parent, order }`,
+`StructureOp::{Move, Group, Ungroup}`, an ordered `ChangeSet`, and the deterministic `Tree`
+resolver with `new`/`fill_group` for projection at join.
+
+**Conflict rules.** A placement is atomic: parent and z travel in one value, so a concurrent
+reparent and reorder cannot mix and the later relay sequence wins the whole placement. An anchor
+that moved to another container is `AnchorMoved` — refused and retryable, never silently appended.
+A group takes the topmost member's slot and keeps the members' paint order; ungroup splices the
+children back; a dissolved group id is a tombstone. A change set applies every operation or none,
+and a node deleted by the app's own structural command is `UnknownNode`, never a resurrection.
+
+**Why a new crate.** craft-libs `main` still has no `crates/live` (#8139 is open and untouched by
+this pass). The vocabulary therefore lands as a dependency-free crate, independent of the session
+contract; after #8139 merges an app submits these sets as `Body::Command` bytes and `craft-live`
+can re-export the types. No app-local code was written in this pass.
+
+**Gate.** `cargo metadata --locked`, `cargo fmt --check`, `cargo clippy -p craft-structure
+--all-targets -- -D warnings`, `cargo test -p craft-structure` (14 passed) on `abb590bc0e`, host
+`agents`, rustc 1.99.1; log
+`../.craft/artifacts/20261213/deckcraft-craft-libs-structure-abb590bc0e.log`.
+
+**Pin.** The adapter's pin stays `copoka/craft-libs 269f4327`; there is no re-pin in this pass.
+#8139/#8201/#345 and `.github` are untouched.
