@@ -1798,3 +1798,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   untouched; `origin/main` `720c81d9` is an ancestor of truth.
 - **Next.** After #8139/#8201/#345/#8547 land, one re-pin of the four crates to the craft-libs
   merge commit; the adapter then adopts `Tree::with_retired` and drops the local wire mirror.
+
+## 2026-12-13 — dissolved group ids survive a join; craft-structure re-pinned
+
+- **The pin.** `craft-structure` `b257afb4` → `c87184c6` (head of storytold/craft-libs#8547;
+  `pin/structure-abb590bc` in the fork carries the same commit). `Cargo.lock` moves one source
+  line; the crate keeps no `craft-live` edge, so the three live pins at `83724dbd` are untouched.
+- **What the head adds.** A `Move` that takes a group's last child dissolves the group (as
+  `Ungroup` would), and `Tree::with_retired(root, retired)` projects a document together with its
+  dissolved ids, refusing an id the other replicas refuse.
+- **The adapter.** `Session` keeps the tombstone set: an accepted `Arrange::Ungroup` notes the id
+  once the whole set succeeded, `Snapshot` carries the sorted `retired` list (a compacted base has
+  no `Ungroup` in its journal to rebuild it from), a restore seeds it before the replay, and
+  `structure_index` projects through `Tree::with_retired`. A move whose `Place.parent` names a
+  dissolved id, and a group naming one as a member, answer `Dead` on the room and on the joined
+  replica alike; live work on the slide still converges.
+- **The boundary.** An undo restores a whole slide image, group node included, so a re-declared id
+  is live again and that restore drops its tombstone: the id is retired per dissolution, not for
+  the document's lifetime. Recorded in `adapters.md`.
+- **Checks.** Adapter **179 passed** (arrangement 9, conformance 114), `cargo metadata --locked`
+  clean. `cargo xtask ci` **8/8** on code head `7735a583` — test **2617 passed, 2 skipped** — log
+  `../.craft/artifacts/20261213/deckcraft-gate-retired-join.log`.
+- **Board.** Truth `collab/integration` carries this record; #2791 fast-forwarded to it and
+  `MERGEABLE`; `.github` untouched; the live pin `83724dbd` untouched.
+- **Next.** One re-pin of all four crates to the craft-libs merge commit when
+  #8139/#8201/#345/#8547 land; the wire and the resolver are already the contract's.

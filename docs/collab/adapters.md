@@ -1394,3 +1394,41 @@ every replica, and a second id space on the wire would be a protocol change for 
 **Numbers.** `craft-structure` on the host: 17 tests with `serde`, 15 without, fmt and clippy
 clean. Adapter **177 passed** (arrangement 7, conformance 114) with the re-pinned crate;
 `cargo metadata --locked` clean. The gate line is in `STATUS.md`.
+
+## Dissolved groups cross a join as tombstones (2026-12-13)
+
+**The pin.** `craft-structure` moves `b257afb4` → `c87184c6`, the head of storytold/craft-libs#8547
+(`contract/live-structure`, and `pin/structure-abb590bc` in the fork carries the same commit). The
+crate is still its own dependency with no `craft-live` edge, so the four live pins are untouched
+and `Cargo.lock` gains one source line, not a crate. The head adds two rules to the resolver: a
+`Move` that takes a group's last child dissolves the group (as `Ungroup` would), and
+`Tree::with_retired(root, retired)` projects a document together with the dissolved ids, refusing
+a retired id a live replica would refuse.
+
+**The adapter's tombstone.** A dissolved group leaves no node in the `.pptx` model, so the id has
+to live beside it. `Session` keeps the set: an accepted `Arrange::Ungroup` notes its group id once
+the whole set has succeeded (a refused set leaves nothing behind), and `structure_index` now
+projects the slide through `Tree::with_retired`, so the resolver sees the same tombstones on every
+replica.
+
+**The image carries them.** A compacted base has no `Ungroup` left in the journal, so
+`Snapshot` gains `retired` — the sorted ids, `#[serde(default)]` so an older image still decodes
+(and then rebuilds what its journal names). A join is a restore, so the joining replica starts
+with the room's set instead of an empty one. A `Move` whose `Place.parent` names a dissolved id,
+and a `Group` naming one as a member, answer `Dead` on both sides — the room and the join refuse
+with the same code and the same message, which is the conformance case in
+`tests/arrangement.rs`.
+
+**Where the app's document is richer than the tree.** An undo restores a whole slide image, group
+node included, so a group id can be live again after its dissolution. The contract refuses a
+retired id its root still names, and it is right to: a pure tree cannot resurrect. The adapter's
+document can, so a restore drops the tombstone of every group it re-declares; the id is retired
+per dissolution, not for the document's lifetime. This is the same boundary the wire has had since
+`Arrange` kept the id derived (the engine mints it), recorded above.
+
+**Checks.** Adapter **179 passed** (arrangement 9, conformance 114) on the re-pinned crate,
+`cargo metadata --locked` clean. The gate and its log are in `STATUS.md`; the gate ran on the code
+head, before the docs commits.
+
+**Board.** `.github` and the live pin `83724dbd` untouched; the truth branch and #2791 carry this
+record.
