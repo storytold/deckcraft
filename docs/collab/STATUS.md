@@ -1310,3 +1310,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
 - **Next.** The hosted window's own Ctrl+Z still travels the wire, so a client-requested history
   move needs the contract decision; the host seam here is the one call that decision will use.
+
+## 2026-12-13 — the hosted window's Ctrl+Z lands on the host seam
+
+- **Gap.** The room kept the per-actor history and the host seam existed, but a hosted window had
+  no path to it: `ClientMsg`/`HostFrame` had no history request, so the live path disabled
+  `room_history` and Ctrl+Z moved an engine stack every adopted document had cleared.
+- **The contract decision** (`docs/collab/adapters.md`, "A client-requested history move"): no
+  `craft-live` change. The shared contract has no history vocabulary (join/acquire/release/submit/
+  leave, `Body::{Command, Crdt, Frame}`), so history stays adapter-side and the prohibition on a
+  client-submitted restore set is untouched. The window sends `HostFrame::History { undo }`, which
+  names no operations or images; the relay carries it as an opaque `Body::Frame`; `RoomServer`
+  routes it to the same `Host::undo`/`redo` seam the cabinet calls, which still writes the restore
+  from the room's images and gates the role.
+- **The wire.** `HostFrame::History` is inbound only; `Host::receive` answers it like the host call.
+  `RoomServer::receive` adds the `Accepted` verdict for the requester, then the durable `Apply` for
+  every replica. `Client::history` travels only live and with nothing else pending, and is never
+  replayed after a reconnect — a replay would move the stack twice.
+- **The window.** `ui-egui` keeps `room_history` on while the socket owns the document; `Live::tick`
+  forwards `history_request` once the feed is idle, and the room's refusal is the status reason.
+- **Tests.** Two MockHub replicas: Ada's requested undo and redo reach both windows while Bo's later
+  notes stand; a spent stack is refused without moving the version; a window whose `edit.undo` goes
+  through the pump adopts the rollback; a host request frame answers like the cabinet's call.
+- **Gate — 8/8.** `eccea381`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2578 passed, 0 failed,
+  2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-history-eccea381.log`.
+- **Budget.** 282 lines in 6 code/test files plus the doc and this record, which sits above the
+  gated code head `eccea381`. #2791 untouched (`ff1e9ac5` on `720c81d9`, MERGEABLE); pin
+  `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** `craft-libs` #8139/#8201/#345 are still open, so the re-pin step is not runnable; no
+  TASK §8 item is open. The next slice is the first one that needs no contract merge.
