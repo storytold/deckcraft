@@ -643,11 +643,111 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
     slide.animations = folded;
 }
 
+const SVG_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+fn local_attr_name(name: &str) -> &str {
+    name.rsplit_once(':').map_or(name, |(_, l)| l)
+}
+
+fn svg_blip_rel(blip: &xml::El) -> Option<(String, String, Option<(String, String)>)> {
+    let svg_blip = blip
+        .children_named("extLst")
+        .flat_map(|x| x.children_named("ext"))
+        .filter(|ext| ext.attr("uri") == Some(SVG_EXT_URI))
+        .find_map(|ext| ext.child("svgBlip"))?;
+    let (k, v) = svg_blip.attrs.iter().find(|(k, v)| matches!(local_attr_name(k), "embed" | "link") && !v.is_empty())?;
+    let ns_decl = k.split_once(':').and_then(|(pfx, _)| {
+        let ns_key = format!("xmlns:{pfx}");
+        svg_blip.attrs.iter().find(|(ak, _)| ak == &ns_key).cloned()
+    });
+    Some((k.clone(), v.clone(), ns_decl))
+}
+
+fn patch_svg_only_blips_el(el: &mut xml::El, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let mut changed = false;
+    if el.is("blip")
+        && el.attr("embed").is_none()
+        && el.attr("link").is_none()
+        && let Some((k, v, ns)) = svg_blip_rel(el)
+    {
+        if let Some((nk, nv)) = ns
+            && !el.attrs.iter().any(|(ak, _)| ak == &nk)
+        {
+            el.attrs.push((nk, nv));
+        }
+        el.attrs.push((k, v));
+        changed = true;
+    }
+    for child in &mut el.children {
+        if let xml::Node::El(c) = child
+            && patch_svg_only_blips_el(c, depth + 1)
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Decks can write an SVG-only picture with `<a:blip>` carrying no `r:embed` or `r:link` of its
+/// own, naming the SVG only in `asvg:svgBlip`. Copy that relationship onto `<a:blip>` before
+/// `craft_pptx` reads the package so the picture imports with `media == svg`.
+fn normalize_svg_only_blips(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let Ok(mut lazy) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
+        return std::borrow::Cow::Borrowed(bytes);
+    };
+    let names: Vec<String> = lazy
+        .names()
+        .into_iter()
+        .filter(|n| n.ends_with(".xml") && !n.ends_with(".rels") && *n != "[content_types].xml")
+        .map(str::to_string)
+        .collect();
+    let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for norm_name in names {
+        let Ok(Some(part_bytes)) = lazy.read_optional_limited(&norm_name, craft_pptx::MAX_XML_PART as u64) else {
+            continue;
+        };
+        if !part_bytes.windows(7).any(|w| w == b"svgBlip") {
+            continue;
+        }
+        let Ok(mut doc) = xml::parse(&part_bytes) else {
+            continue;
+        };
+        if patch_svg_only_blips_el(&mut doc.root, 0)
+            && let Some(canon) = lazy.canonical(&norm_name)
+        {
+            let mut out = String::from(craft_xml::DECL_STANDALONE);
+            out.push_str(&doc.root.to_xml());
+            patches.insert(canon, out.into_bytes());
+        }
+    }
+    if patches.is_empty() {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let Ok(pkg) = craft_opc::Package::open(bytes, &craft_pptx::LIMITS) else {
+        return std::borrow::Cow::Borrowed(bytes);
+    };
+    let entries: Vec<(String, Vec<u8>)> = pkg
+        .names()
+        .filter_map(|name| {
+            let data = patches.remove(name).or_else(|| pkg.get(name).map(<[u8]>::to_vec))?;
+            Some((name.to_string(), data))
+        })
+        .collect();
+    match craft_opc::zip_entries(&entries) {
+        Ok(repacked) => std::borrow::Cow::Owned(repacked),
+        Err(_) => std::borrow::Cow::Borrowed(bytes),
+    }
+}
+
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = normalize_svg_only_blips(bytes);
+    let mut pres = craft_pptx::import(&bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 
@@ -663,10 +763,11 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let bytes = normalize_svg_only_blips(bytes);
+    let (p, lost, warnings) = craft_pptx::import_report(&bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
-    post_import_timing(bytes, &mut pres);
+    post_import_timing(&bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
 
@@ -675,14 +776,16 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
-    post_import_timing(bytes, &mut pres);
+    let bytes = normalize_svg_only_blips(bytes);
+    let mut pres = craft_pptx::import_with_chart_budget(&bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    post_import_timing(&bytes, &mut pres);
     Ok(pres)
 }
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
 pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<deckcraft_model::MediaItem>), PptxError> {
-    let (theme, media) = craft_pptx::import_theme(bytes)?;
+    let bytes = normalize_svg_only_blips(bytes);
+    let (theme, media) = craft_pptx::import_theme(&bytes)?;
     Ok((convert::theme_from_craft(theme), media.into_iter().map(convert::media_item_from_craft).collect()))
 }
 
@@ -971,11 +1074,120 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
     xml.into_bytes()
 }
 
-fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
+fn rewrite_ext_embed_to_link(el: &mut xml::El, ext_rids: &std::collections::HashSet<&str>) -> bool {
+    let mut changed = false;
+    for (k, v) in &mut el.attrs {
+        if local_attr_name(k) == "embed" && ext_rids.contains(v.as_str()) {
+            *k = match k.split_once(':') {
+                Some((pfx, _)) => format!("{pfx}:link"),
+                None => "link".into(),
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn patch_exported_blips_el(el: &mut xml::El, ext_rids: &std::collections::HashSet<&str>, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let mut changed = false;
+    if el.is("blip") {
+        let mut first_ext_lst: Option<usize> = None;
+        let mut extra_children: Vec<xml::Node> = Vec::new();
+        let mut i = 0;
+        while i < el.children.len() {
+            let is_ext_lst = matches!(&el.children[i], xml::Node::El(c) if c.is("extLst"));
+            if is_ext_lst {
+                if first_ext_lst.is_none() {
+                    first_ext_lst = Some(i);
+                    i += 1;
+                } else if let xml::Node::El(removed) = el.children.remove(i) {
+                    extra_children.extend(removed.children);
+                    changed = true;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if !extra_children.is_empty()
+            && let Some(idx) = first_ext_lst
+            && let Some(xml::Node::El(first)) = el.children.get_mut(idx)
+        {
+            first.children.extend(extra_children);
+        }
+        if !ext_rids.is_empty() {
+            for child in &mut el.children {
+                let xml::Node::El(ext_lst) = child else { continue };
+                if !ext_lst.is("extLst") {
+                    continue;
+                }
+                for ext_node in &mut ext_lst.children {
+                    let xml::Node::El(ext) = ext_node else { continue };
+                    if !ext.is("ext") {
+                        continue;
+                    }
+                    for inner_node in &mut ext.children {
+                        let xml::Node::El(inner) = inner_node else { continue };
+                        if inner.is("svgBlip") && rewrite_ext_embed_to_link(inner, ext_rids) {
+                            changed = true;
+                        } else if inner.is("imgProps") {
+                            for prop_node in &mut inner.children {
+                                if let xml::Node::El(layer) = prop_node
+                                    && layer.is("imgLayer")
+                                    && rewrite_ext_embed_to_link(layer, ext_rids)
+                                {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, svg_rid, _)) = svg_blip_rel(el)
+            && el.attrs.iter().any(|(k, v)| matches!(local_attr_name(k), "embed" | "link") && v == &svg_rid)
+        {
+            el.attrs.retain(|(k, _)| !matches!(local_attr_name(k), "embed" | "link"));
+            changed = true;
+        }
+    }
+    for child in &mut el.children {
+        if let xml::Node::El(c) = child
+            && patch_exported_blips_el(c, ext_rids, depth + 1)
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn patch_exported_blips_xml(xml_bytes: &[u8], rels: &craft_opc::Rels) -> Option<Vec<u8>> {
+    if !xml_bytes.windows(4).any(|w| w == b"blip") {
+        return None;
+    }
+    let ext_rids: std::collections::HashSet<&str> = rels.all("image").filter(|r| r.external).map(|r| r.id.as_str()).collect();
+    if ext_rids.is_empty() && !xml_bytes.windows(7).any(|w| w == b"svgBlip") {
+        return None;
+    }
+    let mut doc = xml::parse(xml_bytes).ok()?;
+    if !patch_exported_blips_el(&mut doc.root, &ext_rids, 0) {
+        return None;
+    }
+    let mut out = String::from(craft_xml::DECL_STANDALONE);
+    out.push_str(&doc.root.to_xml());
+    Some(out.into_bytes())
+}
+
+fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>, need_blips: bool) -> Result<Vec<u8>, PptxError> {
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
+    if slide_media.iter().all(Vec::is_empty)
+        && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
+        && slide_adjs.iter().all(Vec::is_empty)
+        && !need_blips
     {
         return Ok(bytes);
     }
@@ -1012,6 +1224,22 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             }
         }
     }
+    if need_blips {
+        let xml_names: Vec<String> = pkg
+            .names()
+            .filter(|n| n.ends_with(".xml") && !n.ends_with(".rels") && !n.eq_ignore_ascii_case("[content_types].xml"))
+            .map(str::to_string)
+            .collect();
+        for name in xml_names {
+            let rels = pkg.rels(&name);
+            let current = patches.get(&name).map(Vec::as_slice).or_else(|| pkg.get(&name));
+            if let Some(cur) = current
+                && let Some(patched) = patch_exported_blips_xml(cur, &rels)
+            {
+                patches.insert(name, patched);
+            }
+        }
+    }
     if patches.is_empty() {
         return Ok(bytes);
     }
@@ -1028,8 +1256,9 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
-    let bytes = craft_pptx::export(&convert::pres_to_craft(p), &DeckDefaults)?;
-    patch_exported_slides(p, bytes)
+    let (craft, need_blips) = convert::pres_to_craft(p);
+    let bytes = craft_pptx::export(&craft, &DeckDefaults)?;
+    patch_exported_slides(p, bytes, need_blips)
 }
 
 /// Write a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
@@ -1037,8 +1266,9 @@ pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
 pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
-    patch_exported_slides(p, bytes)
+    let (craft, need_blips) = convert::pres_to_craft(p);
+    let bytes = craft_pptx::export_as(&craft, &DeckDefaults, &ext)?;
+    patch_exported_slides(p, bytes, need_blips)
 }
 
 #[cfg(test)]
