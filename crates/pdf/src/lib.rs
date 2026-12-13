@@ -309,8 +309,9 @@ fn notes_master_or_default(pres: &Presentation) -> std::borrow::Cow<'_, deckcraf
 /// Slide `i`'s notes laid out for notes pages of `paper`, one entry per page (empty when the
 /// slide has no notes): the notes master's body placeholder with the notes in it, so the text
 /// takes its own formatting over the notes master's text styles. A notes box that shrinks text
-/// on overflow (the notes slide's own setting, else the notes master's) is fitted to the box;
-/// otherwise text past the box continues on extra pages, from the top of the page.
+/// on overflow (the notes slide's own setting, else the notes master's) is fitted to the box.
+/// Otherwise, or when even the smallest scale does not fit, text past the box continues on extra
+/// pages, from the top of the page.
 fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedText> {
     use deckcraft_model::text::{Anchor, AutoFit};
     use deckcraft_model::{PhType, Placeholder, Shape};
@@ -359,11 +360,14 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     };
     let first = lay(&shape, &body, h);
     let columns = first.lines.iter().any(|l| l.column > 0);
-    if shrink || !first.overflow || first.rotation != 0.0 || columns {
+    if !first.overflow || first.rotation != 0.0 || columns {
         return vec![PlacedText { transform: at(area.x0, area.y0, h, first.rotation), layout: first, body }];
     }
-    // Overflowing: set at the top of a box tall enough for all of it, then cut into pages.
+    // Overflowing: set at the top of a box tall enough for all of it, then cut into pages. Notes
+    // that overflow even at the smallest shrink continue too, at full size, rather than run off
+    // the page.
     body.body.anchor = Some(Anchor::Top);
+    body.body.autofit = Some(AutoFit::None);
     shape.text = Some(body.clone());
     let tall_h = first.content_height.max(h) + h;
     let tall = lay(&shape, &body, tall_h);
@@ -398,7 +402,8 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
         .enumerate()
         .map(|(p, &(_, dy))| {
             let y = if p == 0 { area.y0 } else { top };
-            PlacedText { transform: at(area.x0, y, tall_h, 0.0) * Affine::translate((0.0, -dy)), layout: empty.clone(), body: body.clone() }
+            let body = deckcraft_model::text::TextBody { body: body.body.clone(), list_style: body.list_style.clone(), paragraphs: Vec::new() };
+            PlacedText { transform: at(area.x0, y, tall_h, 0.0) * Affine::translate((0.0, -dy)), layout: empty.clone(), body }
         })
         .collect();
     for r in runs {
@@ -410,6 +415,18 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     for d in decos {
         if let Some(page) = out.get_mut(page_of((d.rect.y0 + d.rect.y1) / 2.0)) {
             page.layout.decos.push(d);
+        }
+    }
+    // Each page keeps only the paragraphs it draws, renumbered from its first, not the whole body.
+    for page in &mut out {
+        let paras = page.layout.runs.iter().map(|r| r.para).chain(page.layout.decos.iter().map(|d| d.para));
+        let (lo, hi) = paras.fold((usize::MAX, 0), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        page.body.paragraphs = body.paragraphs.get(lo..=hi).map(<[_]>::to_vec).unwrap_or_default();
+        for r in &mut page.layout.runs {
+            r.para -= lo;
+        }
+        for d in &mut page.layout.decos {
+            d.para -= lo;
         }
     }
     out

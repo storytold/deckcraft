@@ -889,6 +889,23 @@ fn long_notes_continue_on_extra_pages_or_shrink_as_their_box_says() {
     let mut own_none = notes_deck(900, Some(shrink));
     Arc::make_mut(&mut own_none.slides[0]).notes.body.autofit = Some(AutoFit::None);
     assert!(notes_pages(&own_none, 0, paper).len() > 1);
+    // Notes too long even at the smallest scale continue on pages instead of running off the page,
+    // and each page carries only the paragraphs it draws, not the whole notes.
+    let mut extreme = notes_deck(0, Some(shrink));
+    let many = 3000;
+    Arc::make_mut(&mut extreme.slides[0]).notes = TextBody::from_text(&vec!["A short line of notes."; many].join("\n"));
+    assert_eq!(extreme.slides[0].notes.paragraphs.len(), many);
+    let pages = notes_pages(&extreme, 0, paper);
+    assert!(pages.len() > 1, "notes that cannot shrink to fit continue");
+    for page in &pages {
+        assert!(run_tops(page).iter().all(|&y| y >= 0.0 && y < paper.1), "and stay on the page");
+    }
+    let mut fixed = extreme.clone();
+    Arc::make_mut(&mut fixed.slides[0]).notes.body.autofit = Some(AutoFit::None);
+    let pages = notes_pages(&fixed, 0, paper);
+    assert!(pages.len() > 1);
+    let carried: usize = pages.iter().map(|pg| pg.body.paragraphs.len()).sum();
+    assert!(carried <= many + pages.len(), "{carried} paragraphs carried for {many}");
 }
 
 /// Notes are drawn as the slide renderer draws text: list markers too, and a bold or italic the
@@ -904,16 +921,18 @@ fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
         p
     };
     let para = |text: &str, props: RunProps| Paragraph { runs: vec![Run::with(text, props)], ..Default::default() };
-    // Families with no bold, and no italic, face: their bold and italic are synthesized.
+    // Families with no bold, and no italic, face: their bold and italic are synthesized. The font
+    // database is shared, so a font another test adds that can't be embedded is passed over.
     let synthesized = |bold: bool| {
         FontDb::global()
             .families()
             .into_iter()
             .find(|f| {
                 let props = RunProps { font: Some(f.clone()), bold: Some(bold), italic: Some(!bold), ..Default::default() };
-                notes_pages(&with_notes(vec![para("Aa", props)]), 0, paper)
-                    .first()
-                    .is_some_and(|pg| pg.layout.runs.iter().any(|r| if bold { r.fake_bold } else { r.fake_italic }))
+                notes_pages(&with_notes(vec![para("Aa", props)]), 0, paper).first().is_some_and(|pg| {
+                    pg.layout.runs.iter().any(|r| if bold { r.fake_bold } else { r.fake_italic })
+                        && pg.layout.runs.iter().all(|r| craft_pdf::write::font(r.face.data(), r.face.index(), None).is_ok())
+                })
             })
             .expect("a family without that face")
     };
