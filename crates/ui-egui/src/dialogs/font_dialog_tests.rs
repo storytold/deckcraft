@@ -221,3 +221,38 @@ fn fill_of(h: &Harness<'_, SlideApp>) -> Option<deckcraft_model::Fill> {
         .and_then(|p| p.runs.first())
         .and_then(|r| r.props.fill.clone())
 }
+
+#[test]
+fn ok_without_changing_family_keeps_complex_script_typeface() {
+    let mut h = harness();
+    h.state_mut().session.execute("format.font", &json!({"family": "Lato", "complexScript": "Noto Sans Thai"})).unwrap();
+    h.get_by_label("Font…").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "bold", "value": true})).unwrap().unwrap();
+    h.run_steps(1);
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+    h.run_steps(3);
+    assert!(!font_open(&h), "status {:?}", h.state().status);
+    let after = props(&h);
+    assert_eq!(after.bold, Some(true));
+    assert_eq!(after.font.as_deref(), Some("Lato"));
+    assert_eq!(after.font_cs.as_deref(), Some("Noto Sans Thai"));
+}
+
+#[test]
+fn changing_family_in_dialog_mirrors_to_complex_script() {
+    let mut h = harness();
+    h.state_mut().session.execute("format.font", &json!({"family": "Lato", "complexScript": "Noto Sans Thai"})).unwrap();
+    h.get_by_label("Font…").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "family", "value": "Sarabun"})).unwrap().unwrap();
+    h.run_steps(1);
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+    h.run_steps(3);
+    assert!(!font_open(&h), "status {:?}", h.state().status);
+    let after = props(&h);
+    assert_eq!(after.font.as_deref(), Some("Sarabun"));
+    assert_eq!(after.font_cs.as_deref(), Some("Sarabun"));
+}
