@@ -10,9 +10,13 @@
 //!
 //! `/healthz` and `/metrics` answer a plain GET before any upgrade and behind no token. The
 //! connection count and the frame size are capped up front, and the authoritative room is one
-//! mutex the connection loops serialize on, so a slow socket cannot stall a submit. Durability is
-//! not here yet: the journal lives with the room, and snapshots, compaction, a TTL and media
-//! assets are the next increments.
+//! mutex the connection loops serialize on, so a slow socket cannot stall a submit.
+//!
+//! A room can be opened behind a [`Store`]: each accepted change set is appended to a journal on
+//! disk before it is fanned out, a snapshot is written every threshold, and [`Server::open`]
+//! rebuilds the room from `snapshot` plus the journal tail at startup. A torn tail is dropped (that
+//! record was never acknowledged) and a corrupt record is refused, never skipped. Compaction, a
+//! TTL and media assets are the next increments.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -20,8 +24,10 @@
 mod frame;
 mod health;
 mod http;
+mod store;
 
 pub use health::{Counters, Status};
+pub use store::{JOURNAL_FILE, JOURNAL_MAGIC, RECORD_LIMIT, SNAPSHOT_FILE, Store, StoreError};
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -32,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deckcraft_collab_adapter::{Audience, Authenticator, ClientMsg, Delivery, RoomServer, ServerMsg, WireError};
+use deckcraft_collab_adapter::{Audience, Authenticator, ClientMsg, Delivery, Host, HostFrame, LockTable, RoomServer, ServerMsg, Session, WireError};
 
 const READ_POLL: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,6 +73,9 @@ pub struct Server<A: Authenticator> {
     counters: Arc<Counters>,
     generations: Arc<AtomicU64>,
     limits: Limits,
+    /// The journal a durable accepted set is written to before it is fanned out, when the room is
+    /// opened behind one. Without it the room is in-memory only.
+    store: Option<Arc<Store>>,
 }
 
 impl<A: Authenticator> Clone for Server<A> {
@@ -77,6 +86,7 @@ impl<A: Authenticator> Clone for Server<A> {
             counters: Arc::clone(&self.counters),
             generations: Arc::clone(&self.generations),
             limits: self.limits.clone(),
+            store: self.store.as_ref().map(Arc::clone),
         }
     }
 }
@@ -89,7 +99,41 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             counters: Arc::new(Counters::default()),
             generations: Arc::new(AtomicU64::new(0)),
             limits,
+            store: None,
         }
+    }
+
+    /// Serve a room that survives a restart. The store is read first: a snapshot plus the journal
+    /// tail rebuild the room; a fresh store is anchored to `opening()` and its image written before
+    /// the first client joins. Every accepted set is then journaled before it reaches a peer.
+    ///
+    /// `opening` is only called when the store holds no room, so a restart never opens the source
+    /// document a second time.
+    pub fn open(
+        store: Store,
+        auth: A,
+        app: impl Into<String>,
+        doc: impl Into<String>,
+        limits: Limits,
+        opening: impl FnOnce() -> Session,
+    ) -> Result<Self, StoreError> {
+        let session = match store.load()? {
+            Some(session) => session,
+            None => {
+                let session = opening();
+                store.begin(&session)?;
+                session
+            }
+        };
+        let room = RoomServer::new(Host::new(session, LockTable::new(30)), auth, app, doc);
+        let mut server = Self::new(room, limits);
+        server.store = Some(Arc::new(store));
+        Ok(server)
+    }
+
+    /// The store the room is journaled to, when it is.
+    pub fn store(&self) -> Option<&Store> {
+        self.store.as_deref()
     }
 
     /// Accept sockets until the listener stops. One thread per connection; the room's lock is
@@ -165,7 +209,8 @@ impl<A: Authenticator + Send + 'static> Server<A> {
 
     fn room_status(&self) -> Status {
         let room = self.lock_room();
-        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed() }
+        let (records, bytes) = self.store.as_ref().map_or((0, 0), |store| (store.records() as u64, store.bytes()));
+        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed(), records, bytes }
     }
 
     /// The framed exchange: drain what the room wrote, read what the peer sent, dispatch. The
@@ -216,8 +261,11 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             self.counters.frames_in.fetch_add(1, Ordering::Relaxed);
             self.counters.bytes_in.fetch_add(payload.len() as u64, Ordering::Relaxed);
             if let Some(id) = client.clone() {
-                match self.lock_room().receive(&id, &payload, now()) {
-                    Ok(deliveries) => self.route(deliveries),
+                // The room's guard must be gone before the answers are journaled: dispatch takes
+                // the same room lock again to snapshot, and a guard held across it would deadlock.
+                let received = self.lock_room().receive(&id, &payload, now());
+                match received {
+                    Ok(deliveries) => self.dispatch(&id, deliveries),
                     Err(error) => {
                         let answer = error_answer(&error);
                         self.route(vec![Delivery { to: Audience::One(id), bytes: answer, durable: false }]);
@@ -261,6 +309,43 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         Ok((client_id, generation))
     }
 
+    /// Hand one peer's answers on. A durable accepted set is journaled before anyone sees it, so a
+    /// peer never adopts a version the room would forget on restart. If the journal refuses, no
+    /// peer adopts the set and the author is told to retry: the room's head has moved, a reconnect
+    /// hands the room's image to every replica, and the author's resend is idempotent by id.
+    fn dispatch(&self, from: &str, deliveries: Vec<Delivery>) {
+        let Some(store) = self.store.as_ref() else {
+            self.route(deliveries);
+            return;
+        };
+        let (durable, transient): (Vec<Delivery>, Vec<Delivery>) = deliveries.into_iter().partition(|delivery| delivery.durable);
+        for delivery in &durable {
+            let kept = decode_apply(&delivery.bytes).and_then(|(version, set)| store.append(version, &set));
+            if let Err(error) = kept {
+                // Nothing is acknowledged: not the author's verdict and not a peer's copy.
+                self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
+                self.route(vec![storage_answer(from, &error)]);
+                return;
+            }
+        }
+        self.route(transient);
+        self.route(durable);
+        if store.needs_snapshot() {
+            let room = self.lock_room();
+            let written = store.snapshot(room.session());
+            drop(room);
+            match written {
+                Ok(()) => {
+                    self.counters.snapshots.fetch_add(1, Ordering::Relaxed);
+                }
+                // The journal still holds every set; a snapshot is an accelerator, not the truth.
+                Err(_) => {
+                    self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
     fn route(&self, deliveries: Vec<Delivery>) {
         let sockets = self.lock_sockets();
         for delivery in deliveries {
@@ -299,6 +384,21 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     fn lock_sockets(&self) -> MutexGuard<'_, BTreeMap<String, Socket>> {
         self.sockets.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// The version and set one durable delivery carries, decoded from the frame the peer would adopt.
+fn decode_apply(bytes: &[u8]) -> Result<(u64, deckcraft_collab_adapter::ChangeSet), StoreError> {
+    match ServerMsg::decode(bytes) {
+        Ok(ServerMsg::Frame { frame: HostFrame::Apply { version, set } }) => Ok((version, set)),
+        _ => Err(StoreError::NotDurable),
+    }
+}
+
+/// What a peer is told when the journal refused: a code and a static message, no path and no byte
+/// of the set.
+fn storage_answer(from: &str, _error: &StoreError) -> Delivery {
+    let message = ServerMsg::Error { code: "storage".into(), message: "the room could not keep the change; retry".into(), retryable: true };
+    Delivery { to: Audience::One(from.to_string()), bytes: message.encode().unwrap_or_default(), durable: false }
 }
 
 /// A refusal as the peer reads it: the wire's `Error`, never a token or a document byte.

@@ -18,6 +18,10 @@ pub struct Counters {
     pub frames_out: AtomicU64,
     pub auth_failures: AtomicU64,
     pub bytes_in: AtomicU64,
+    /// Accepted sets the journal refused to keep.
+    pub store_failures: AtomicU64,
+    /// Threshold snapshots written.
+    pub snapshots: AtomicU64,
 }
 
 /// The room state a health answer reports.
@@ -25,12 +29,19 @@ pub struct Status {
     pub version: u64,
     pub peers: usize,
     pub closed: bool,
+    /// Complete records in the room's journal; zero for an in-memory room.
+    pub records: u64,
+    /// Durable bytes in the room's journal; zero for an in-memory room.
+    pub bytes: u64,
 }
 
 /// `/healthz`: `ok` while the room admits joins, `closed` once its owner ended it.
 pub fn health_json(status: &Status) -> String {
     let state = if status.closed { "closed" } else { "ok" };
-    format!("{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{}}}\n", status.version, status.peers, status.closed)
+    format!(
+        "{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{},\"journalRecords\":{},\"journalBytes\":{}}}\n",
+        status.version, status.peers, status.closed, status.records, status.bytes
+    )
 }
 
 /// `/metrics`: the Prometheus text format, one line per counter.
@@ -45,6 +56,12 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
     let _ = writeln!(out, "# HELP deckcraft_room_closed 1 once the owner ended the room.");
     let _ = writeln!(out, "# TYPE deckcraft_room_closed gauge");
     let _ = writeln!(out, "deckcraft_room_closed {}", u8::from(status.closed));
+    let _ = writeln!(out, "# HELP deckcraft_journal_records Complete records in the room's journal.");
+    let _ = writeln!(out, "# TYPE deckcraft_journal_records gauge");
+    let _ = writeln!(out, "deckcraft_journal_records {}", status.records);
+    let _ = writeln!(out, "# HELP deckcraft_journal_bytes Durable bytes in the room's journal.");
+    let _ = writeln!(out, "# TYPE deckcraft_journal_bytes gauge");
+    let _ = writeln!(out, "deckcraft_journal_bytes {}", status.bytes);
     for (name, help, counter) in [
         ("deckcraft_connections_active", "Sockets the listener serves right now.", &counters.active),
         ("deckcraft_connections_total", "Sockets the listener accepted.", &counters.total),
@@ -54,6 +71,8 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
         ("deckcraft_frames_out_total", "Room frames written to a socket.", &counters.frames_out),
         ("deckcraft_auth_failures_total", "Joins refused by the authenticator or the room.", &counters.auth_failures),
         ("deckcraft_bytes_in_total", "Client frame payload bytes read.", &counters.bytes_in),
+        ("deckcraft_store_failures_total", "Accepted sets the journal refused to keep.", &counters.store_failures),
+        ("deckcraft_snapshots_total", "Threshold snapshots written.", &counters.snapshots),
     ] {
         let _ = writeln!(out, "# HELP {name} {help}");
         let _ = writeln!(out, "# TYPE {name} counter");

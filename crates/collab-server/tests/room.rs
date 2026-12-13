@@ -158,7 +158,7 @@ fn two_clients_over_loopback_converge() {
     let room = Room::start();
     let exp = now() + 600;
     let mut alice = Peer::connect(&room, "alice", room.ticket("alice", Role::Editor, DOC, exp));
-    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", alice.events);
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
     let mut bob = Peer::connect(&room, "bob", room.ticket("bob", Role::Editor, DOC, exp));
     assert!(bob.settle(|peer| peer.client.status().is_live()), "bob joins: {:?}", bob.events);
 
@@ -232,7 +232,7 @@ fn health_and_metrics_answer_before_the_upgrade() {
     assert_eq!(status["peers"], 0);
 
     let mut alice = Peer::connect(&room, "alice", room.ticket("alice", Role::Editor, DOC, now() + 600));
-    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", alice.events);
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
 
     let health = get(&room.addr, "/healthz");
     let status: serde_json::Value = serde_json::from_str(body(&health).trim()).expect("a health body is JSON");
@@ -248,4 +248,212 @@ fn health_and_metrics_answer_before_the_upgrade() {
 
     let missing = get(&room.addr, "/nope");
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The durable store: a restart replays the journal, a snapshot plus its tail equals the full
+// replay, a torn tail does not stop the room, and no error quotes a record.
+// ---------------------------------------------------------------------------------------------
+
+use std::fs;
+use std::path::PathBuf;
+
+use deckcraft_collab_adapter::Snapshot;
+use deckcraft_collab_server::{JOURNAL_FILE, SNAPSHOT_FILE, Store};
+
+fn store_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("deckcraft-store-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A listening room whose journal is a directory on disk; `server` is a clone that shares the
+/// room and the store, so a test can read the journal without a second listener.
+struct DurableRoom {
+    room: Room,
+    server: Server<JwtAuthenticator>,
+}
+
+impl DurableRoom {
+    fn start(dir: PathBuf, snapshot_after: u64) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local address").to_string();
+        let auth = JwtAuthenticator::new(SECRET, APP, DOC);
+        let store = Store::open(&dir, snapshot_after).expect("the store opens");
+        let server = Server::open(store, auth.clone(), APP, DOC, Limits::default(), || Session::new(engine_with(&seed())).expect("a room opens"))
+            .expect("the room opens");
+        let probe = server.clone();
+        thread::spawn(move || {
+            let _ = server.serve(listener);
+        });
+        DurableRoom { room: Room { url: format!("ws://{addr}/ws"), addr, auth }, server: probe }
+    }
+
+    fn store(&self) -> &Store {
+        self.server.store().expect("the room is journaled")
+    }
+}
+
+/// Submit one whole-body text set and wait for the author's verdict, so the journal is durable
+/// before the test reads it.
+fn submit_text(peer: &mut Peer, actor: &str, document: &Presentation, id: &str, version: u64, text: &str) {
+    let set = ChangeSet::new(id, version, actor, vec![Op::TextSet { shape: key(document), text: text.into() }]);
+    let frame = peer.client.submit(set).expect("submit").expect("a frame while live");
+    peer.write(frame);
+    let expected = version + 1;
+    let accepted = peer.settle(|peer| peer.events.iter().any(|event| matches!(event, ClientEvent::Applied { version, .. } if *version == expected)));
+    assert!(accepted, "the room accepts version {expected}: {:?} status {:?}", event_kinds(&peer.events), peer.client.status());
+}
+
+/// Event names only: a `Welcome` carries the whole deck and must not flood a failure message.
+fn event_kinds(events: &[ClientEvent]) -> Vec<&'static str> {
+    events
+        .iter()
+        .map(|event| match event {
+            ClientEvent::Ready { .. } => "ready",
+            ClientEvent::Welcome { .. } => "welcome",
+            ClientEvent::Applied { .. } => "applied",
+            ClientEvent::Apply { .. } => "apply",
+            ClientEvent::Rejected { .. } => "rejected",
+            ClientEvent::HistoryRefused { .. } => "historyRefused",
+            ClientEvent::Presence { .. } => "presence",
+            ClientEvent::Locked { .. } => "locked",
+            ClientEvent::Unlocked { .. } => "unlocked",
+            ClientEvent::Left { .. } => "left",
+            ClientEvent::Error { .. } => "error",
+            ClientEvent::Closed { .. } => "closed",
+        })
+        .collect()
+}
+
+#[test]
+fn a_restarted_room_replays_its_journal() {
+    let dir = store_dir("restart");
+    let first = DurableRoom::start(dir.clone(), 0);
+    let document = seed();
+    let exp = now() + 600;
+
+    let mut alice = Peer::connect(&first.room, "alice", first.room.ticket("alice", Role::Editor, DOC, exp));
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
+    let set = ChangeSet::new("alice:restart", 0, "alice", vec![Op::TextSet { shape: key(&document), text: "Survives".into() }]);
+    let frame = alice.client.submit(set.clone()).expect("submit").expect("a frame while live");
+    alice.write(frame);
+    assert!(
+        alice.settle(|peer| peer.events.iter().any(|event| matches!(event, ClientEvent::Applied { version: 1, .. }))),
+        "the set is accepted: {:?}",
+        event_kinds(&alice.events)
+    );
+    assert_eq!(first.store().records(), 1, "the accepted set is one journal record");
+
+    // The store's own view after the write is the room a restart must rebuild.
+    let restored = first.store().load().expect("the journal replays").expect("the store holds a room");
+    assert_eq!(restored.version(), 1);
+    let mut expected = Session::new(engine_with(&document)).expect("replica");
+    expected.apply_remote(set).expect("the accepted set applies");
+    assert_eq!(
+        serde_json::to_value(restored.document()).expect("json"),
+        serde_json::to_value(expected.document()).expect("json"),
+        "the resumed room holds the deck the journal described"
+    );
+
+    // A second process on the same directory starts at the recorded head, not at the file.
+    let second = DurableRoom::start(dir, 0);
+    let health = get(&second.room.addr, "/healthz");
+    let status: serde_json::Value = serde_json::from_str(body(&health).trim()).expect("a health body is JSON");
+    assert_eq!(status["version"], 1, "{health}");
+    assert_eq!(status["journalRecords"], 1, "{health}");
+
+    // The author's next frame is written against the resumed head: version 2 proves the room came
+    // back at version 1 and the wire sees it.
+    let mut again = Peer::connect(&second.room, "alice", second.room.ticket("alice", Role::Editor, DOC, now() + 600));
+    assert!(again.settle(|peer| peer.client.status().is_live()), "alice rejoins the resumed room: {:?}", event_kinds(&again.events));
+    submit_text(&mut again, "alice", &document, "alice:restart:2", 1, "Still here");
+    assert_eq!(second.store().records(), 2, "the resumed room journals the next set");
+}
+
+#[test]
+fn a_snapshot_plus_its_tail_equals_the_full_replay() {
+    let dir = store_dir("snapshot");
+    let room = DurableRoom::start(dir.clone(), 2);
+    let document = seed();
+    let exp = now() + 600;
+    let mut alice = Peer::connect(&room.room, "alice", room.room.ticket("alice", Role::Editor, DOC, exp));
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
+
+    for (index, text) in ["one", "two", "three"].iter().enumerate() {
+        submit_text(&mut alice, "alice", &document, &format!("alice:snapshot:{}", index + 1), index as u64, text);
+    }
+
+    let image = fs::read(dir.join(SNAPSHOT_FILE)).expect("the threshold snapshot exists");
+    let snapshot = Snapshot::decode(&image).expect("the image decodes");
+    assert_eq!(snapshot.version, 2, "the snapshot was written after the second set");
+    assert_eq!(room.store().records(), 3, "the journal kept the tail after the snapshot");
+
+    let resumed = room.store().load().expect("snapshot and tail replay").expect("the store holds a room");
+    let mut full = Session::new(engine_with(&document)).expect("replica");
+    for (index, text) in ["one", "two", "three"].iter().enumerate() {
+        let set = ChangeSet::new(
+            format!("alice:snapshot:{}", index + 1),
+            index as u64,
+            "alice",
+            vec![Op::TextSet { shape: key(&document), text: (*text).into() }],
+        );
+        full.apply_remote(set).expect("the set applies to a replica");
+    }
+    assert_eq!(resumed.version(), full.version(), "snapshot plus tail reaches the full-replay head");
+    assert_eq!(
+        serde_json::to_value(resumed.document()).expect("json"),
+        serde_json::to_value(full.document()).expect("json"),
+        "snapshot plus tail rebuilds the same deck as the full replay"
+    );
+}
+
+#[test]
+fn a_torn_tail_does_not_stop_the_restart() {
+    let dir = store_dir("torn");
+    let first = DurableRoom::start(dir.clone(), 0);
+    let document = seed();
+    let mut alice = Peer::connect(&first.room, "alice", first.room.ticket("alice", Role::Editor, DOC, now() + 600));
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
+    submit_text(&mut alice, "alice", &document, "alice:torn:1", 0, "Durable");
+
+    // A write the process died in: a length header whose payload never landed. It was never
+    // acknowledged, so the room must start at the record before it.
+    {
+        let mut journal = fs::OpenOptions::new().append(true).open(dir.join(JOURNAL_FILE)).expect("the journal appends");
+        journal.write_all(&200u32.to_le_bytes()).expect("half a record header");
+        journal.sync_all().expect("the torn bytes are on disk");
+    }
+    let reopened = Store::open(&dir, 0).expect("a torn tail is dropped, not refused");
+    assert_eq!(reopened.records(), 1, "the complete record stays");
+    let resumed = reopened.load().expect("the journal replays").expect("the store holds a room");
+    assert_eq!(resumed.version(), 1, "the room starts at the last complete record");
+
+    let second = DurableRoom::start(dir, 0);
+    let mut bob = Peer::connect(&second.room, "bob", second.room.ticket("bob", Role::Editor, DOC, now() + 600));
+    assert!(bob.settle(|peer| peer.client.status().is_live()), "bob joins the resumed room: {:?}", event_kinds(&bob.events));
+    submit_text(&mut bob, "bob", &document, "bob:torn:2", 1, "After the tear");
+    assert_eq!(second.store().records(), 2, "the journal continues after the repaired tail");
+}
+
+#[test]
+fn a_store_error_never_quotes_a_record() {
+    let dir = store_dir("quiet");
+    fs::create_dir_all(&dir).expect("the directory exists");
+    let marker = "slide-text-marker-6d1f";
+    fs::write(dir.join("journal.bin"), marker.as_bytes()).expect("a foreign file");
+
+    let error = Store::open(&dir, 0).err().expect("a foreign journal is refused");
+    assert!(!error.to_string().contains(marker), "an error must not echo the file: {error}");
+    assert!(!format!("{error:?}").contains(marker), "a debug form must not echo the file: {error:?}");
+
+    // A zero length is corruption, not a torn tail: it is refused by position, not replayed.
+    let dir = store_dir("corrupt");
+    fs::create_dir_all(&dir).expect("the directory exists");
+    let mut bytes = b"DECKJRN1".to_vec();
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    fs::write(dir.join("journal.bin"), &bytes).expect("a corrupt journal");
+    let error = Store::open(&dir, 0).err().expect("a corrupt record is refused");
+    assert!(!error.to_string().contains(marker), "an error names a position, not bytes: {error}");
+    assert!(error.to_string().contains("byte"), "the refusal names where: {error}");
 }

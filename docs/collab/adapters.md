@@ -991,6 +991,42 @@ for another document and one signed with another key are each refused with their
 room stays empty; `/healthz` and `/metrics` answer before any upgrade, a joined peer shows in both,
 and an unknown path is a `404`.
 
-**Not here yet** (next increments): the disk journal, snapshots, compaction, a TTL and media
-assets — the room is in memory, as the in-process one is. A refusal or an error never carries a
-token or a document byte; the crate has no logging dependency at all.
+## The room on disk (2026-12-13)
+
+A restarting room must come back at the version it stopped at, so the server crate gained a
+`Store`: two files in one directory, `snapshot.json` (a `Snapshot` image) and `journal.bin` (one
+length-prefixed JSON record per accepted set, `{version, set}`). `Server::open` reads the store
+first — a snapshot plus the records newer than its version, applied through `Session::apply_remote`,
+which is the same path a joining replica follows — and only calls the opening closure when the
+store is fresh, so a restart never reopens the source document. A fresh store is anchored with the
+opening image before the first client joins.
+
+**Durability.** A durable delivery (an accepted set's `Apply`) is appended and flushed with
+`fsync` before it is routed to any socket; the author's `Accepted` follows it. If the journal
+refuses, no peer adopts the set and the author gets `Error { code: "storage", retryable: true }`
+instead of a verdict — its resend is idempotent by set id. A threshold snapshot is written every
+`snapshot_after` accepted sets, taken from the room under its lock; a failed snapshot is counted
+and ignored, because the journal, not the image, is the truth. The image is written to a temporary
+name, flushed and renamed, so a reader never sees half an image.
+
+**Torn tail.** A process that dies mid-write leaves a partial length header or a short payload at
+the end of the journal. That record was never acknowledged, so `Store::open` truncates the file to
+the last complete record and the room starts there. A zero or oversized length, a foreign header or
+a complete record that does not decode is refused: skipping a hole would move the version over it.
+A record at or below the snapshot's version is already inside the image and is skipped; a record
+that skips or repeats a version refuses the restore.
+
+**Operating surface.** `/healthz` and `/metrics` add `journalRecords`/`deckcraft_journal_records`
+and `journalBytes`/`deckcraft_journal_bytes`, plus `deckcraft_store_failures_total` and
+`deckcraft_snapshots_total`. Errors from the store name a path, an offset and a wire reject code —
+never a record's bytes — and the crate still has no logging dependency.
+
+**Tests** (`crates/collab-server/tests/room.rs`, loopback): a room restarted from its directory
+answers `/healthz` at the recorded head, the author's next set is accepted at `head + 1`, and the
+rebuilt document equals a replica that applied the same sets; with `snapshot_after = 2`, a
+snapshot at version 2 plus the third record equals the full three-set replay; a torn length header
+is dropped at open and the journal continues; a foreign journal and a zero-length record are
+refused with an error that does not quote the file.
+
+**Not here yet** (next increments): compaction (folding the journal into the snapshot's base and
+truncating it), a retention TTL and media assets by id.
