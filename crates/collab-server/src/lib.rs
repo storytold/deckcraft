@@ -21,9 +21,12 @@
 //! never dropped.
 //!
 //! Media assets travel by id: a payload is stored under `media/<id>.bin` in the room's directory,
-//! uploaded and fetched over `/rooms/<room>/media/<id>`, and never carried inside a change set or
-//! answered into a counter. [`Server::media_gc`] drops a blob the room's document no longer names,
-//! and an idle sweep takes the media with the files it removes.
+//! uploaded and fetched over `/rooms/<room>/media/<id>` behind the cabinet's ticket, and never
+//! carried inside a change set or answered into a counter. The media route resolves the ticket
+//! through the room's own [`Authenticator::identify`] — the same verifier the first socket frame
+//! reaches — so a viewer reads but does not upload and a foreign ticket is refused.
+//! [`Server::media_gc`] drops a blob the room's document no longer names, and an idle sweep takes
+//! the media with the files it removes.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -47,7 +50,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deckcraft_collab_adapter::{Audience, Authenticator, ClientMsg, Delivery, Host, HostFrame, LockTable, RoomServer, ServerMsg, Session, WireError};
+use deckcraft_collab_adapter::{
+    Audience, Authenticator, Claims, ClientMsg, Delivery, Host, HostFrame, LockTable, RoomServer, ServerMsg, Session, Token, WireError,
+};
 
 const READ_POLL: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -337,19 +342,39 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         self.socket(stream);
     }
 
+    /// Who a plain-HTTP request is: the bearer value verified by the room's own authenticator,
+    /// the same [`Authenticator::identify`] a socket's first frame uses. Any refused ticket is a
+    /// `401`; the token is never echoed into the answer.
+    fn media_identity(&self, request: &http::Request) -> Result<Claims, &'static str> {
+        let Some(bearer) = request.bearer() else {
+            return Err("401 Unauthorized");
+        };
+        self.lock_room().identify(&Token::new(bearer), now()).map_err(|_| "401 Unauthorized")
+    }
+
     /// One asset of the room this listener serves: `PUT` stores a payload with its type, `GET`
     /// answers the bytes. The room segment must name this listener's document, so an embedder that
     /// fronts several rooms cannot fetch one room's blob through another's path. Neither the
     /// payload, its type nor its id is logged or counted as content; the counters count blobs.
     ///
-    /// Like `/healthz` and `/metrics`, the route is on the listener's operating surface and carries
-    /// no cabinet ticket: the adapter resolves an identity only inside a joined socket, and a
-    /// deployment that exposes the listener beyond the cabinet fronts the route with the cabinet's
-    /// own authorization.
+    /// Unlike `/healthz` and `/metrics`, the route is not tokenless: an asset is room content, so
+    /// the request must carry `Authorization: Bearer <ticket>` and the room's own authenticator
+    /// resolves it through [`RoomServer::identify`] — the same verifier the first socket frame
+    /// reaches, with no wire or contract change. A refused ticket is `401`; a viewer may read but
+    /// not upload, so a viewer's `PUT` is `403`.
     fn media_route(&self, stream: &mut TcpStream, request: &mut http::Request, room: &str, id: u32) {
         let Some(media) = self.media.as_ref() else {
             let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such route\n");
             return;
+        };
+        // Identity first: the room name, an id and a payload are room content, not an operating
+        // answer, so an unauthenticated request learns nothing about them.
+        let claims = match self.media_identity(request) {
+            Ok(claims) => claims,
+            Err(status) => {
+                let _ = http::write_response(stream, status, "text/plain", "a valid cabinet ticket is required\n");
+                return;
+            }
         };
         if self.lock_room().doc() != room {
             let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such room\n");
@@ -357,6 +382,12 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         }
         match request.method.as_str() {
             "PUT" => {
+                // A viewer's ticket identifies the peer but carries no write: the same gate the
+                // room applies to a change set, checked before the body is read.
+                if !claims.role.may_write() {
+                    let _ = http::write_response(stream, "403 Forbidden", "text/plain", "this ticket may not upload media\n");
+                    return;
+                }
                 let Some(length) = request.content_length() else {
                     let _ = http::write_response(stream, "411 Length Required", "text/plain", "a content length is required\n");
                     return;

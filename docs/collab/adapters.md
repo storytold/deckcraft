@@ -1049,4 +1049,45 @@ full replay and accepts `head + 1`; a journal folded at the second set equals th
 idle room that never accepted a set is dropped after its TTL, the live room revives its store on the
 next set, and a room that holds a set keeps its files however idle.
 
-**Not here yet** (next increment): media assets by id.
+## Media by id and its identity (2026-12-13)
+
+TASK §7's last server item: a media asset is stored and served by its identifier, and its content is
+never logged. `crates/collab-server/src/media.rs` keeps the room's directory plus `media/`, with
+`<id>.bin` for the payload and `<id>.type` for the content type the uploader named. A write goes
+through a temporary name, `fsync` and a rename (the type first, the payload second), so a reader sees
+the old blob or the new one. A second PUT of the same id and bytes writes nothing; a restart serves
+what the previous process left, because a blob's truth is its file, not a manifest.
+
+**The route.** `PUT`/`GET /rooms/<room>/media/<id>`; the room segment must name this listener's
+document. A request body is read only for a route that takes one, against `Limits::media_bytes`
+(32 MiB): an announced length over the cap is refused with `413` before a byte is stored. A GET
+answers the bytes with their stored type and `Content-Length`. Neither payload, type nor id reaches
+a log or a counter; the counters count blobs. `Server::media_gc` drops a blob the document does not
+name, and an idle sweep (`Server::reap`) removes the media with the files it drops.
+
+**Identity.** An asset is room content, not an operating answer, so the media route is not tokenless
+like `/healthz` and `/metrics`. The request must carry `Authorization: Bearer <ticket>`;
+`RoomServer::identify` hands the value to the same `Authenticator::identify` the first socket frame
+uses, with the same closed-room and revoked-grant refusals. A missing, expired, foreign-application,
+foreign-document or foreign-key ticket is `401`; a valid viewer reads but a viewer's `PUT` is `403`;
+an editor or owner uploads. The token is never echoed, logged or counted, and the route resolves
+identity before it looks at the room segment, an id or a body.
+
+**Contract seam (2026-12-13).** The ADR-0016 pin `copoka/craft-libs 269f4327` carries no shared
+identity seam: `crates/live` exports `Live`/`Session`/`Presence`/`Invites`/`Conversations`/`Texts`
+and has no `Authenticator` or `identify`. The identify seam is therefore adapter-local and already
+public — `transport/wire.rs`'s `Authenticator`, implemented by `JwtAuthenticator` and re-exported by
+the adapter. This increment reuses it through a `RoomServer::identify` accessor; no wire frame and no
+contract type changed. **Contract item:** when craft-libs (#8139/#8201 or a new PR) gains a shared
+identity trait, move the trait there and let the adapter re-export it; the server's call site stays
+`RoomServer::identify`, and the media route needs no re-pin. Until then the pin is untouched and the
+workaround is the adapter-local trait.
+
+**Tests** (`crates/collab-server/tests/room.rs`, loopback): a PUT/GET round trip is byte for byte
+with the type and length; a second PUT is the same blob; an over-cap upload is `413` and leaves no
+file; a restart serves the blob; a reference sweep drops the unnamed id and keeps the named one; the
+idle TTL takes the media with the room; an unauthenticated upload or fetch is `401`; a ticket for
+another document and one signed by another key are `401` and write nothing; a viewer reads but its
+upload is `403`; an editor's upload is stored and read back by both roles. Unknown id, another
+room's path and a non-numeric id are `404`.
+

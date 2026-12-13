@@ -325,6 +325,12 @@ impl DurableRoom {
     fn store(&self) -> &Store {
         self.server.store().expect("the room is journaled")
     }
+
+    /// A cabinet ticket for this room's signer, valid for an hour. `doc` lets a test mint a ticket
+    /// for another document so the media route refuses it as a foreign identity.
+    fn ticket(&self, sub: &str, role: Role, doc: &str) -> Token {
+        self.room.ticket(sub, role, doc, now() + 3600)
+    }
 }
 
 /// Submit one whole-body text set and wait for the author's verdict, so the journal is durable
@@ -629,9 +635,14 @@ fn an_idle_empty_room_is_dropped_and_a_room_with_data_is_not() {
 // ---------------------------------------------------------------------------------------------
 
 /// One request with a body, read only as far as the response head: a refusal closes the socket
-/// without draining what the client sent, so reading to EOF could see a reset.
-fn response_head(addr: &str, method: &str, target: &str, content_type: &str, payload: &[u8]) -> String {
-    let head = format!("{method} {target} HTTP/1.1\r\nHost: deckcraft\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n", payload.len());
+/// without draining what the client sent, so reading to EOF could see a reset. `token` is the
+/// cabinet ticket the route now requires; `None` is the unauthenticated probe.
+fn response_head(addr: &str, method: &str, target: &str, content_type: &str, payload: &[u8], token: Option<&Token>) -> String {
+    let authorization = token.map(|token| format!("Authorization: Bearer {}\r\n", token.expose())).unwrap_or_default();
+    let head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: deckcraft\r\n{authorization}Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+        payload.len()
+    );
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
     stream.write_all(head.as_bytes()).expect("the head writes");
@@ -649,10 +660,11 @@ fn response_head(addr: &str, method: &str, target: &str, content_type: &str, pay
 }
 
 /// One GET, split into its head and its body bytes, so a blob can be compared unchanged.
-fn get_bytes(addr: &str, target: &str) -> (String, Vec<u8>) {
+fn get_bytes(addr: &str, target: &str, token: Option<&Token>) -> (String, Vec<u8>) {
+    let authorization = token.map(|token| format!("Authorization: Bearer {}\r\n", token.expose())).unwrap_or_default();
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
-    write!(stream, "GET {target} HTTP/1.1\r\nHost: deckcraft\r\n\r\n").expect("the probe writes");
+    write!(stream, "GET {target} HTTP/1.1\r\nHost: deckcraft\r\n{authorization}\r\n").expect("the probe writes");
     let mut response = Vec::new();
     stream.read_to_end(&mut response).expect("the answer reads");
     let end = response.windows(4).position(|window| window == b"\r\n\r\n").expect("a response head") + 4;
@@ -667,21 +679,22 @@ fn status_of(head: &str) -> &str {
 fn a_media_blob_round_trips_by_id() {
     let dir = store_dir("media");
     let room = DurableRoom::start(dir.clone(), 0);
+    let editor = room.ticket("alice", Role::Editor, DOC);
     let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
 
-    let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/7", "image/png", &payload);
+    let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/7", "image/png", &payload, Some(&editor));
     assert_eq!(status_of(&put), "200", "{put}");
 
-    let (head, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/7");
+    let (head, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/7", Some(&editor));
     assert_eq!(status_of(&head), "200", "{head}");
     assert!(head.to_ascii_lowercase().contains("content-type: image/png"), "{head}");
     assert!(head.contains(&format!("Content-Length: {}", payload.len())), "{head}");
     assert_eq!(bytes, payload, "the bytes come back unchanged, not re-encoded");
 
     // The same id with the same bytes is the same blob, not a second one.
-    let again = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/7", "image/png", &payload);
+    let again = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/7", "image/png", &payload, Some(&editor));
     assert_eq!(status_of(&again), "200", "{again}");
-    let (_, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/7");
+    let (_, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/7", Some(&editor));
     assert_eq!(bytes, payload);
     assert_eq!(room.server.media().expect("the room holds media").blobs(), 1, "one id is one blob");
 
@@ -701,9 +714,60 @@ fn a_media_blob_round_trips_by_id() {
 
     // An unknown id, another room's path and a non-numeric id are not assets.
     for target in ["/rooms/deck-1/media/8", "/rooms/deck-2/media/7", "/rooms/deck-1/media/x"] {
-        let (head, _) = get_bytes(&room.room.addr, target);
+        let (head, _) = get_bytes(&room.room.addr, target, Some(&editor));
         assert_eq!(status_of(&head), "404", "{target}: {head}");
     }
+}
+
+#[test]
+fn media_requires_a_cabinet_ticket_and_a_writing_role() {
+    let dir = store_dir("media-auth");
+    let room = DurableRoom::start(dir.clone(), 0);
+    let editor = room.ticket("alice", Role::Editor, DOC);
+    let viewer = room.ticket("bob", Role::Viewer, DOC);
+    let foreign = room.ticket("carol", Role::Editor, "deck-2");
+    let stranger = JwtAuthenticator::new(b"another-signing-key", APP, DOC)
+        .issue(&JwtClaims {
+            sub: "dave".into(),
+            app: APP.into(),
+            doc: DOC.into(),
+            role: Role::Editor,
+            sid: "sid-dave".into(),
+            iat: 0,
+            exp: now() + 3600,
+        })
+        .expect("a stranger's ticket signs");
+
+    // No ticket: neither route answers a payload or a blob.
+    let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/1", "image/png", b"", None);
+    assert_eq!(status_of(&put), "401", "an unauthenticated upload is refused: {put}");
+    let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/1", None);
+    assert_eq!(status_of(&head), "401", "an unauthenticated fetch is refused: {head}");
+
+    // A ticket for another document, and one signed by another key, are not this room's identity.
+    for token in [&foreign, &stranger] {
+        let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/1", "image/png", b"", Some(token));
+        assert_eq!(status_of(&put), "401", "a foreign ticket does not upload: {put}");
+        let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/1", Some(token));
+        assert_eq!(status_of(&head), "401", "a foreign ticket does not fetch: {head}");
+    }
+    assert_eq!(room.server.media().expect("the room holds media").blobs(), 0, "a refused ticket writes nothing");
+
+    // A viewer reads the room's assets but may not upload one.
+    let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/1", "image/png", b"", Some(&viewer));
+    assert_eq!(status_of(&put), "403", "a viewer's upload is forbidden: {put}");
+    assert_eq!(room.server.media().expect("the room holds media").blobs(), 0, "a viewer writes nothing");
+
+    // An editor uploads, and both roles read the blob back.
+    let put = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/1", "image/png", b"asset", Some(&editor));
+    assert_eq!(status_of(&put), "200", "{put}");
+    let (head, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/1", Some(&viewer));
+    assert_eq!(status_of(&head), "200", "a viewer may read: {head}");
+    assert_eq!(bytes, b"asset");
+    let (head, bytes) = get_bytes(&room.room.addr, "/rooms/deck-1/media/1", Some(&editor));
+    assert_eq!(status_of(&head), "200", "{head}");
+    assert_eq!(bytes, b"asset");
+    assert!(dir.join("media").join("1.bin").exists(), "the editor's upload reached the store");
 }
 
 #[test]
@@ -711,11 +775,12 @@ fn an_asset_over_the_cap_leaves_nothing_behind() {
     let limits = Limits { media_bytes: 64, ..Limits::default() };
     let dir = store_dir("media-cap");
     let room = DurableRoom::start_document(dir.clone(), &seed(), limits);
+    let editor = room.ticket("alice", Role::Editor, DOC);
     let payload = vec![7u8; 128];
 
-    let refused = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/3", "image/png", &payload);
+    let refused = response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/3", "image/png", &payload, Some(&editor));
     assert_eq!(status_of(&refused), "413", "{refused}");
-    let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/3");
+    let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/3", Some(&editor));
     assert_eq!(status_of(&head), "404", "a refused upload stores no blob: {head}");
     assert!(!dir.join("media").join("3.bin").exists(), "nothing was written");
     assert_eq!(room.server.media().expect("the room holds media").blobs(), 0);
@@ -727,13 +792,15 @@ fn a_media_blob_survives_a_restart() {
     let payload = b"RIFF-media-payload".to_vec();
     {
         let first = DurableRoom::start(dir.clone(), 0);
-        let put = response_head(&first.room.addr, "PUT", "/rooms/deck-1/media/9", "audio/wav", &payload);
+        let editor = first.ticket("alice", Role::Editor, DOC);
+        let put = response_head(&first.room.addr, "PUT", "/rooms/deck-1/media/9", "audio/wav", &payload, Some(&editor));
         assert_eq!(status_of(&put), "200", "{put}");
         assert_eq!(first.server.media().expect("media").blobs(), 1);
     }
 
     let second = DurableRoom::start(dir, 0);
-    let (head, bytes) = get_bytes(&second.room.addr, "/rooms/deck-1/media/9");
+    let editor = second.ticket("alice", Role::Editor, DOC);
+    let (head, bytes) = get_bytes(&second.room.addr, "/rooms/deck-1/media/9", Some(&editor));
     assert_eq!(status_of(&head), "200", "{head}");
     assert!(head.to_ascii_lowercase().contains("content-type: audio/wav"), "{head}");
     assert_eq!(bytes, payload, "the reopened room serves what the last one stored");
@@ -745,18 +812,25 @@ fn a_reference_sweep_drops_an_unnamed_blob_and_keeps_the_named_one() {
     let mut document = seed();
     let kept = document.add_media("logo.png", "image/png", vec![1, 2, 3]).expect("an asset id");
     let room = DurableRoom::start_document(dir, &document, Limits::default());
+    let editor = room.ticket("alice", Role::Editor, DOC);
     let named = kept.0;
     let stray = named + 1;
 
-    assert_eq!(status_of(&response_head(&room.room.addr, "PUT", &format!("/rooms/deck-1/media/{named}"), "image/png", b"logo")), "200");
-    assert_eq!(status_of(&response_head(&room.room.addr, "PUT", &format!("/rooms/deck-1/media/{stray}"), "image/png", b"stray")), "200");
+    assert_eq!(
+        status_of(&response_head(&room.room.addr, "PUT", &format!("/rooms/deck-1/media/{named}"), "image/png", b"logo", Some(&editor))),
+        "200"
+    );
+    assert_eq!(
+        status_of(&response_head(&room.room.addr, "PUT", &format!("/rooms/deck-1/media/{stray}"), "image/png", b"stray", Some(&editor))),
+        "200"
+    );
 
     let swept = room.server.media_gc().expect("the sweep runs");
     assert_eq!(swept.blobs, 1, "the document names one id, the room held two blobs");
-    let (head, bytes) = get_bytes(&room.room.addr, &format!("/rooms/deck-1/media/{named}"));
+    let (head, bytes) = get_bytes(&room.room.addr, &format!("/rooms/deck-1/media/{named}"), Some(&editor));
     assert_eq!(status_of(&head), "200", "a named asset is never swept: {head}");
     assert_eq!(bytes, b"logo");
-    let (head, _) = get_bytes(&room.room.addr, &format!("/rooms/deck-1/media/{stray}"));
+    let (head, _) = get_bytes(&room.room.addr, &format!("/rooms/deck-1/media/{stray}"), Some(&editor));
     assert_eq!(status_of(&head), "404", "the unnamed blob is gone: {head}");
     let metrics = get(&room.room.addr, "/metrics");
     assert!(metrics.contains("deckcraft_media_gc_total 1"), "{metrics}");
@@ -767,13 +841,14 @@ fn a_reference_sweep_drops_an_unnamed_blob_and_keeps_the_named_one() {
 fn an_idle_sweep_takes_the_media_with_the_room() {
     let dir = store_dir("media-idle");
     let room = DurableRoom::start(dir.clone(), 0);
-    assert_eq!(status_of(&response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/5", "image/png", b"idle")), "200");
+    let editor = room.ticket("alice", Role::Editor, DOC);
+    assert_eq!(status_of(&response_head(&room.room.addr, "PUT", "/rooms/deck-1/media/5", "image/png", b"idle", Some(&editor))), "200");
 
     let ttl = 60;
     let start = now();
     assert!(!room.server.reap(start, ttl), "the first sweep starts the clock");
     assert!(room.server.reap(start + ttl, ttl), "an idle room that never accepted a set is dropped");
-    let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/5");
+    let (head, _) = get_bytes(&room.room.addr, "/rooms/deck-1/media/5", Some(&editor));
     assert_eq!(status_of(&head), "404", "the blob went with the room's files: {head}");
     let left = fs::read_dir(dir.join("media")).map(|mut entries| entries.next().is_none()).unwrap_or(true);
     assert!(left, "the media directory holds nothing after the sweep");

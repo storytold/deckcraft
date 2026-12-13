@@ -99,12 +99,9 @@ impl<A: Authenticator> RoomServer<A> {
         if doc != self.doc {
             return Err(WireError::Auth(AuthError::wrong_doc()));
         }
-        let claims = self.authenticate(&token, now)?;
-        // A revoked grant is refused even though the signature still verifies: the ticket was
-        // valid when it was issued, and only a new one admits the account again.
-        if self.revoked.contains(&(claims.sub.clone(), claims.sid.clone())) {
-            return Err(WireError::Auth(AuthError::revoked()));
-        }
+        // Identity, a revoked grant and a closed room are the same checks the media route reaches
+        // without a socket, so both go through [`identify`](Self::identify).
+        let claims = self.identify(&token, now)?;
         if let Some(existing) = self.peers.get(&client_id) {
             // A client id belongs to the account that registered it (ADR WC-0005). The same
             // identity reconnecting retires the old connection; another account is refused.
@@ -128,8 +125,19 @@ impl<A: Authenticator> RoomServer<A> {
         ])
     }
 
-    fn authenticate(&self, token: &Token, now: u64) -> Result<Claims, WireError> {
-        self.auth.identify(token, now).map_err(WireError::Auth)
+    /// Resolve a ticket outside a socket. The media route has no auth frame, so it hands the
+    /// bearer value to the same [`Authenticator::identify`] the first socket frame uses; the
+    /// wire and the contract types are unchanged, only the host's own verifier is reached. A
+    /// revoked grant and a closed room are refused here exactly as a join is.
+    pub fn identify(&self, token: &Token, now: u64) -> Result<Claims, AuthError> {
+        if self.closed {
+            return Err(AuthError::closed());
+        }
+        let claims = self.auth.identify(token, now)?;
+        if self.revoked.contains(&(claims.sub.clone(), claims.sid.clone())) {
+            return Err(AuthError::revoked());
+        }
+        Ok(claims)
     }
 
     pub fn receive(&mut self, from: &str, bytes: &[u8], now: u64) -> Result<Vec<Delivery>, WireError> {

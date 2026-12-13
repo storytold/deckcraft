@@ -1,9 +1,10 @@
 //! The plain-HTTP half of the listener: one bounded request per connection, read before any
 //! upgrade.
 //!
-//! The routes are the deployment's operating surface and carry no token: `/healthz` answers the
-//! room's version, peer count and state, `/metrics` answers the counters in the Prometheus text
-//! format, and `/rooms/<room>/media/<id>` carries one asset by id for the upload and the fetch.
+//! `/healthz` answers the room's version, peer count and state and `/metrics` answers the counters
+//! in the Prometheus text format; both are the deployment's operating surface and carry no token.
+//! `/rooms/<room>/media/<id>` carries one asset by id for the upload and the fetch and does require
+//! the cabinet's ticket, because an asset is room content rather than an operating answer.
 //! Everything else is a WebSocket upgrade or a 404; a request head is capped before it is parsed,
 //! so a header flood cannot grow without bound, and a body is only read for a route that takes one,
 //! against the caller's cap.
@@ -41,6 +42,15 @@ impl Request {
     /// The media type the uploader named, or the blob default.
     pub fn content_type(&self) -> &str {
         self.header("content-type").unwrap_or(crate::media::DEFAULT_CONTENT_TYPE)
+    }
+
+    /// The bearer value on the `Authorization` header, when the request carries one. The value is
+    /// wrapped in the wire's redacted token type by the caller; it is never formatted into an
+    /// answer or a log.
+    pub fn bearer(&self) -> Option<String> {
+        let value = self.header("authorization")?;
+        let (scheme, token) = value.split_once(' ')?;
+        scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_string()).filter(|token| !token.is_empty())
     }
 
     /// The body bytes already read with the head.
