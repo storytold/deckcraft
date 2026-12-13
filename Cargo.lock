@@ -1918,6 +1918,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-structure"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=abb590bc0eb05c50c39efe3b598ecc5f79a64ba0#abb590bc0eb05c50c39efe3b598ecc5f79a64ba0"
+
+[[package]]
 name = "craft-svg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
@@ -2496,6 +2501,7 @@ dependencies = [
  "craft-crdt",
  "craft-live",
  "craft-live-relay",
+ "craft-structure",
  "deckcraft-engine",
  "deckcraft-model",
  "deckcraft-pptx",

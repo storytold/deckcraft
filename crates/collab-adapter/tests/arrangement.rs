@@ -1,6 +1,7 @@
 //! App-side Arrangement: move, group and ungroup over slide keys, applied as one ordered change
-//! set on the authoritative room and on a replica. The vocabulary mirrors `craft-structure`
-//! (craft-libs#8547) while that crate is unmerged; the assertions are about the document shape —
+//! set on the authoritative room and on a replica. The wire vocabulary keeps the contract's names
+//! from `craft-structure` (storytold/craft-libs#8547, pinned at `abb590bc0e`), and a move's
+//! placement is resolved by that crate's `Tree`; the assertions are about the document shape —
 //! the group tree, the topmost-member slot and the z-order — not about a transport message.
 
 use deckcraft_collab_adapter::{Arrange, ChangeSet, Op, Place, RejectCode, Role, Session, ShapeKey, SlideKey, ZOrder};
@@ -217,6 +218,51 @@ fn a_peer_edit_on_the_same_slide_makes_the_group_undo_a_crossing_edit() {
     let refused = server.undo(Role::Editor.into(), "alice").expect_err("undo would overwrite bob's edit");
     assert_eq!(refused.code, RejectCode::UndoConflict);
     assert!(shapes(server.document().expect("document"), slide).iter().any(|shape| shape.is_group()), "the group stays");
+}
+
+/// The order `craft_structure::Tree` (storytold/craft-libs#8547) gives the same wire move, built
+/// from the document independently of the adapter's projection. Comparing the room's ids with
+/// this is the conformance assertion: the engine's `arrange.reorder` and the contract's resolver
+/// agree on the placement.
+fn contract_order(document: &Presentation, slide: SlideKey, moved: ShapeKey, order: &ZOrder) -> Vec<u32> {
+    use craft_structure::{ChangeSet as StructureChanges, Node, ObjectId, Place as StructurePlace, StructureOp, Tree, ZOrder as StructureOrder};
+    let page = document.slides.iter().find(|page| page.id.0 == slide.0).expect("slide");
+    let node = |key: ShapeKey| Node::Object(ObjectId::new(key.shape.to_string()));
+    let mut tree = Tree::new(page.shapes.iter().map(|shape| Node::Object(ObjectId::new(shape.id.0.to_string()))).collect()).expect("tree");
+    let to = StructurePlace {
+        parent: None,
+        order: match order {
+            ZOrder::Back => StructureOrder::Back,
+            ZOrder::Front => StructureOrder::Front,
+            ZOrder::Before { shape } => StructureOrder::Before(node(*shape)),
+            ZOrder::After { shape } => StructureOrder::After(node(*shape)),
+        },
+    };
+    let set = StructureChanges { base: 0, ops: vec![StructureOp::Move { node: node(moved), to }] };
+    tree.apply(&set).expect("the contract resolves");
+    tree.root().iter().map(|node| node.key().parse::<u32>().expect("a shape id")).collect()
+}
+
+#[test]
+fn a_move_lands_where_the_contract_tree_places_it() {
+    let (document, slide, [a, b, c], _, _) = deck();
+    let cases =
+        [(b, ZOrder::Front), (a, ZOrder::Back), (c, ZOrder::Before { shape: a }), (a, ZOrder::After { shape: c }), (b, ZOrder::Before { shape: c })];
+    for (version, (shape, order)) in cases.into_iter().enumerate() {
+        let mut session = session_from(&document);
+        let set = ChangeSet::new(
+            format!("alice:contract-{version}"),
+            0,
+            "alice",
+            vec![Op::Arrange { change: Arrange::Move { shape, to: Place { parent: None, order: order.clone() } } }],
+        );
+        session.submit(Role::Editor.into(), set).expect("the room moves the shape");
+        assert_eq!(
+            ids(shapes(session.document().expect("document"), slide)),
+            contract_order(&document, slide, shape, &order),
+            "case {version} matches craft-structure"
+        );
+    }
 }
 
 #[test]

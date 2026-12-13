@@ -64,6 +64,14 @@ craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aa
 # `craft_live::Session`, a durable journal and the versioned `Command`/`Crdt`/`Frame`
 # envelope. Same rev as `craft-live`, so the contract types are one crate.
 craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
+# Grouping and z-order as ordered structure commands (storytold/craft-libs#8547,
+# `contract/live-structure`, head `abb590bc0e`). The crate has no `craft-live`
+# dependency, so its rev does not compete with the three above and cannot duplicate
+# a `craft_live` crate. ADR-0016 §3 fork pin: `copoka/craft-libs`
+# `pin/structure-abb590bc` carries the PR head unchanged; re-pin to the craft-libs
+# merge commit in its own change once #8547 lands. See `docs/collab/adapters.md`
+# for the one API gap that keeps the adapter's wire vocabulary local.
+craft-structure = { git = "https://github.com/copoka/craft-libs", rev = "abb590bc0eb05c50c39efe3b598ecc5f79a64ba0", version = "0.1.0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }

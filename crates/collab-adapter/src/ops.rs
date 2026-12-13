@@ -83,10 +83,12 @@ impl CellKey {
     }
 }
 
-/// Where a shape goes among its siblings, back to front. This mirrors `craft_structure::ZOrder`
-/// (craft-libs#8547) while the crate is unmerged: `Before`/`After` name a sibling, `Back`/`Front`
-/// an edge. The app resolves an anchor against the document both replicas hold, so the same
-/// ordered set picks the same index everywhere.
+/// Where a shape goes among its siblings, back to front. The vocabulary is `craft_structure::ZOrder`
+/// (storytold/craft-libs#8547, pinned at `abb590bc0e`): `Before`/`After` name a sibling, `Back`/`Front`
+/// an edge. The wire keeps this local shape because the contract's keys (`ObjectId`/`GroupId`) carry
+/// no slide and its types carry no serde; a move's resolution is still the contract's
+/// `craft_structure::Tree`, so both replicas pick the same index. A later contract revision with the
+/// same JSON names can re-export these types without a wire change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "anchor", rename_all = "camelCase")]
 pub enum ZOrder {
@@ -116,9 +118,12 @@ pub struct Place {
     pub order: ZOrder,
 }
 
-/// One arrangement change, mirroring `craft_structure::StructureOp`. A group id is not carried:
-/// the engine mints it from the document (`alloc_id`), so every replica that applies the same
-/// ordered set derives the same id and addresses the new group by key afterwards.
+/// One arrangement change, the app-side counterpart of `craft_structure::StructureOp`. A group id
+/// is not carried: the engine mints it from the document (`alloc_id`), so every replica that
+/// applies the same ordered set derives the same id and addresses the new group by key afterwards.
+/// The contract's `Group { group, members }` takes an author-minted id instead; adding one here
+/// would change the wire, so that gap stays open until the contract and the engine agree on who
+/// mints the id (see `docs/collab/adapters.md`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "camelCase")]
 pub enum Arrange {

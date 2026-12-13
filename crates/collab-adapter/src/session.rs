@@ -8,6 +8,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use craft_structure::{
+    ChangeSet as StructureChangeSet, GroupId, Node, ObjectId, Place as StructurePlace, StructureOp, Tree, ZOrder as StructureZOrder,
+};
 use deckcraft_engine::{EngineError, Session as Engine, Target};
 use deckcraft_model::style::{Compound, Dash, Gradient, GradientShape, Line, LineCap, LineJoin};
 use deckcraft_model::{ColorBase, ColorRef, Fill, Presentation, Rgba, ShapeId, ShapeKind, SlideId, TextBody, find_shape, find_shape_mut};
@@ -17,7 +20,7 @@ use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, Rej
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
-use crate::ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat, ZOrder};
+use crate::ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, ZOrder};
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Owner, TextDraft, TextStore, bodies_of, body_text_id, normalize, notes_text_id, offset_position};
@@ -1519,12 +1522,13 @@ impl Session {
         self.call("shape.effects", effects_args(id, effects)?)
     }
 
-    /// Grouping and z-order over slide keys. A move resolves its anchor against the document both
-    /// replicas hold and keeps the shape in the list that holds it — the engine has no reparent
-    /// command, so a `Place.parent` naming another container is refused (`AnchorMoved`, retryable
-    /// on the author's side) instead of being guessed. A group is the engine's one node
-    /// substitution: the members are top-level siblings of one slide and the group takes the
-    /// topmost member's slot. Ungroup splices the children back into the group's slot.
+    /// Grouping and z-order over slide keys. A move keeps the shape in the list that holds it —
+    /// the engine has no reparent command, so a `Place.parent` naming another container is
+    /// refused instead of guessed — and resolves its anchor through the shared
+    /// `craft_structure::Tree`, so the contract owns the placement arithmetic on every client.
+    /// A group is the engine's one node substitution: the members are top-level siblings of one
+    /// slide and the group takes the topmost member's slot. Ungroup splices the children back
+    /// into the group's slot.
     fn apply_arrange(&mut self, change: &Arrange) -> Result<(), Reject> {
         match change {
             Arrange::Move { shape, to } => {
@@ -1541,34 +1545,7 @@ impl Session {
                         return Err(Reject::invalid("the shape is not in that container; a reparent needs the engine's group/ungroup commands"));
                     }
                 }
-                let siblings: &[deckcraft_model::Shape] = match parent {
-                    None => &page.shapes,
-                    Some(group) => page.shapes.iter().find(|item| item.id == group).map(deckcraft_model::Shape::children).unwrap_or(&[]),
-                };
-                let from = siblings.iter().position(|item| item.id == id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
-                let len = siblings.len();
-                let to_index = match &to.order {
-                    ZOrder::Back => 0,
-                    ZOrder::Front => len.saturating_sub(1),
-                    ZOrder::Before { shape: anchor } | ZOrder::After { shape: anchor } => {
-                        if anchor.slide != shape.slide || anchor.shape == shape.shape {
-                            return Err(Reject::invalid("the z anchor is the moved shape or is on another slide"));
-                        }
-                        let at = siblings
-                            .iter()
-                            .position(|item| item.id.0 == anchor.shape)
-                            .ok_or_else(|| Reject::invalid("the z anchor is not a sibling in this container; the author re-reads and retries"))?;
-                        // The engine removes the shape and inserts it at `to` in the shortened
-                        // list; the final index is what the author named, so an anchor in front of
-                        // the shape has its index shifted by the removal.
-                        let before = matches!(&to.order, ZOrder::Before { .. });
-                        let mut index = if before { at } else { at + 1 };
-                        if at > from {
-                            index = index.saturating_sub(1);
-                        }
-                        index
-                    }
-                };
+                let to_index = structure_index(page, *shape, to)?;
                 self.select_slide(index)?;
                 self.call("arrange.reorder", json!({"id": id.0, "index": to_index}))
             }
@@ -1643,6 +1620,61 @@ impl Session {
     fn call(&mut self, command: &str, args: Value) -> Result<(), Reject> {
         self.engine.execute(command, &args).map(|_| ()).map_err(|e| Reject::invalid(format!("{command}: {e}")))
     }
+}
+
+/// The final sibling index of a move, resolved by the shared `craft_structure::Tree`
+/// (storytold/craft-libs#8547) over the slide both replicas hold. The adapter keeps its own
+/// `Place`/`ZOrder` on the wire for now: the contract's keys are `ObjectId`/`GroupId` without a
+/// slide and its types carry no serde, so using them as the wire vocabulary would change the
+/// bytes. What is shared today is the resolver, not the encoding; see
+/// `docs/collab/adapters.md`.
+fn structure_index(page: &deckcraft_model::Slide, shape: ShapeKey, to: &Place) -> Result<usize, Reject> {
+    let moved = find_shape(&page.shapes, shape.shape_id()).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+    let node = structure_node(moved);
+    let tree = structure_tree(page)?;
+    let parent = to.parent.map(|group| GroupId::new(group.shape.to_string()));
+    let order = match &to.order {
+        ZOrder::Back => StructureZOrder::Back,
+        ZOrder::Front => StructureZOrder::Front,
+        ZOrder::Before { shape: anchor } | ZOrder::After { shape: anchor } => {
+            if anchor.slide != shape.slide || anchor.shape == shape.shape {
+                return Err(Reject::invalid("the z anchor is the moved shape or is on another slide"));
+            }
+            let target = find_shape(&page.shapes, ShapeId(anchor.shape))
+                .ok_or_else(|| Reject::invalid("the z anchor is not a sibling in this container; the author re-reads and retries"))?;
+            let target = structure_node(target);
+            if matches!(&to.order, ZOrder::Before { .. }) { StructureZOrder::Before(target) } else { StructureZOrder::After(target) }
+        }
+    };
+    let mut tree = tree;
+    tree.apply(&StructureChangeSet { base: 0, ops: vec![StructureOp::Move { node: node.clone(), to: StructurePlace { parent, order } }] })
+        .map_err(|refused| Reject::invalid(format!("craft-structure: {refused}")))?;
+    let (_, index) = tree.find(&node).ok_or_else(|| Reject::invalid("craft-structure lost the moved shape"))?;
+    Ok(index)
+}
+
+/// Project one slide into the contract's stacking tree: the root in paint order, then every group,
+/// outermost first.
+fn structure_tree(page: &deckcraft_model::Slide) -> Result<Tree, Reject> {
+    let root = page.shapes.iter().map(structure_node).collect();
+    let mut tree = Tree::new(root).map_err(|conflict| Reject::invalid(format!("craft-structure: {conflict}")))?;
+    fill_structure_groups(&mut tree, &page.shapes)?;
+    Ok(tree)
+}
+
+fn fill_structure_groups(tree: &mut Tree, shapes: &[deckcraft_model::Shape]) -> Result<(), Reject> {
+    for shape in shapes.iter().filter(|shape| shape.is_group()) {
+        let group = GroupId::new(shape.id.0.to_string());
+        let children = shape.children().iter().map(structure_node).collect();
+        tree.fill_group(&group, children).map_err(|conflict| Reject::invalid(format!("craft-structure: {conflict}")))?;
+        fill_structure_groups(tree, shape.children())?;
+    }
+    Ok(())
+}
+
+fn structure_node(shape: &deckcraft_model::Shape) -> Node {
+    let id = shape.id.0.to_string();
+    if shape.is_group() { Node::Group(GroupId::new(id)) } else { Node::Object(ObjectId::new(id)) }
 }
 
 /// The engine's `gradient` parameter for a model gradient. The command reconstructs the value, so a

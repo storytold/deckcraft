@@ -34,9 +34,12 @@
 //! The shared `craft-live` contract now exists, so [`ContractSession`] presents the room through
 //! `craft_live::Session` and `craft_live::Presence`: a change set crosses the contract as the
 //! opaque body and reaches the same room, while the internal seam stays the compatibility layer
-//! for the calls the contract does not express yet. The pin is the ADR-0016 §3 fork rule
-//! (`copoka/craft-libs`): `craft-live` at `bd573ed6`'s content and the shared `craft-crdt` beside
-//! it (`269f4327`, storytold/craft-libs#8201 / #345) until #8139/#8201 land.
+//! for the calls the contract does not express yet. Grouping and z-order resolve through the
+//! shared `craft_structure::Tree` (`abb590bc0e`, storytold/craft-libs#8547); the wire's
+//! [`Place`]/[`ZOrder`] stay local because the contract keys carry no slide and its types carry
+//! no serde (see `docs/collab/adapters.md`). The pin is the ADR-0016 §3 fork rule
+//! (`copoka/craft-libs`): `craft-live`, `craft-crdt` and `craft-live-relay` at `83724dbd`, the
+//! union of #8139/#8201, and `craft-structure` at `abb590bc0e` until #8547 lands.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
