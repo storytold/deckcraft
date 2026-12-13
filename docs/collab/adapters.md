@@ -1317,3 +1317,48 @@ the adapter's 176 tests and the 8/8 gate are unchanged by the fold.
 
 **Next.** The re-pin to the craft-libs merge commit once #8139/#8201/#345 land; then
 `craft-structure` as a dependency instead of the local mirror.
+
+## The craft-structure pin and where its API stops at the wire (2026-12-13)
+
+**The pin.** `craft-structure` is a workspace dependency at `copoka/craft-libs`
+`pin/structure-abb590bc` `abb590bc0e`, the unchanged head of storytold/craft-libs#8547
+(ADR-0016 §3). The branch adds no commit: it carries the PR head so the fork URL can serve it.
+The crate has no `craft-live` dependency, so its rev does not compete with the three live crates
+on `83724dbd` and cannot put a second `craft_live` in the graph. `Cargo.lock` gains one package
+and one edge; the live pin is unchanged.
+
+**What is shared now.** A move's final index is resolved by `craft_structure::Tree`, not by local
+anchor arithmetic: the slide is projected into the contract's tree (root in paint order, then each
+group, outermost first, as `ObjectId`/`GroupId` nodes), the wire `Place` is mapped to the
+contract's `StructureOp::Move`, and the index after the apply is what `arrange.reorder` receives.
+`Group`/`Ungroup` still run the engine's own commands, so group frames, the topmost-member slot
+and refit stay in one place. The new `a_move_lands_where_the_contract_tree_places_it` conformance
+case builds the same tree independently and asserts that the room's ids equal the contract's
+back-to-front order for edges and anchors.
+
+**The wire did not move.** `Op::Arrange`, `Arrange`, `Place` and `ZOrder` keep their JSON —
+`{"op":"arrange","change":{"change":"move","shape":{"slide":7,"shape":9},"to":{"order":
+{"anchor":"after","shape":{"slide":7,"shape":11}}}}}` — and the round-trip case still checks it.
+
+**Why the mirror is still there — two API gaps.** Adopting the contract's types as the wire would
+shift bytes, so the pass stopped at the resolver instead:
+1. `craft_structure::{ZOrder, Place, Node, ChangeSet}` have no serde derives and their keys
+   (`ObjectId`/`GroupId`) carry no slide, while a `ShapeKey` needs one to resolve a replica's
+   object. Serialising `ZOrder::Before(Node)` would produce a different shape than the current
+   `{"anchor":"before","shape":{"slide":…,"shape":…}}`.
+2. `StructureOp::Group { group, members }` takes an author-minted `GroupId`, but the wire names no
+   id and the engine mints one on apply (`alloc_id`); adding an id to the wire is a protocol change,
+   not an adapter change. `Ungroup` takes a `GroupId` too, which maps cleanly but does not remove
+   the `Group` gap.
+Neither is an adapter bug to route around; both need the contract or the engine to agree on the
+minting rule and on a serde surface (a `serde` feature or an adapter-side conversion kept in the
+contract's vocabulary). Queue item `deckcraft-craft-structure-wire-20261213` records the ask.
+
+**Checks.** Code head `83c2a669`: `cargo test -p deckcraft-collab-adapter` — **177 passed**
+(`arrangement` 7, `conformance` 114), `cargo metadata --locked` clean, and `cargo xtask ci` 8/8
+on `agents` — fmt, pdf-deps, clippy, test **2615 passed, 2 skipped**, doctest, assets, layers,
+wasm — log `../.craft/artifacts/20261213/deckcraft-gate-structure-83c2a669.log`.
+
+**Next.** When #8547 lands with a serde surface and a minting rule, re-pin to the craft-libs merge
+commit and drop `ZOrder`/`Place` from `ops.rs` with no JSON change; until then the resolver is
+shared and the encoding stays app-local.
