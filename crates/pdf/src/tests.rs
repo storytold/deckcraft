@@ -976,17 +976,20 @@ fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
 }
 
 /// A line is cut onto a page whole: a subscript whose baseline sits below the line's bottom (large
-/// text, exact line spacing) stays on its line's page.
+/// text, exact line spacing) stays on its line's page, and so does its underline.
 #[test]
 fn long_notes_keep_each_line_whole_across_pages() {
     use deckcraft_model::text::{AutoFit, ParaProps, Paragraph, Run, RunProps, Spacing};
     let mut p = notes_deck(0, Some(AutoFit::None));
     let line = Paragraph {
         props: ParaProps { line_spacing: Some(Spacing::Pts(14.0)), ..Default::default() },
-        runs: vec![Run::with("A", RunProps::default()), Run::with("2", RunProps { size: Some(24.0), baseline: Some(-0.25), ..Default::default() })],
+        runs: vec![
+            Run::with("A", RunProps::default()),
+            Run::with("2", RunProps { size: Some(24.0), baseline: Some(-0.25), underline: Some("sng".into()), ..Default::default() }),
+        ],
         ..Default::default()
     };
-    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![line; 200], ..Default::default() };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![line.clone(); 200], ..Default::default() };
     let pages = notes_pages(&p, 0, (612.0, 792.0));
     assert!(pages.len() > 1);
     for (n, page) in pages.iter().enumerate() {
@@ -995,5 +998,29 @@ fn long_notes_keep_each_line_whole_across_pages() {
             *per_para.entry(r.para).or_default() += 1;
         }
         assert!(per_para.values().all(|&k| k == 2), "page {n}: a line split across pages: {per_para:?}");
+        let decorated: std::collections::HashSet<usize> = page.layout.decos.iter().map(|d| d.para).collect();
+        assert!(decorated.iter().all(|p| per_para.contains_key(p)), "page {n}: an underline left its line");
+        assert_eq!(decorated.len(), per_para.len(), "page {n}: every line keeps its underline");
+    }
+    // One paragraph wrapping over many such lines: each underline stays on the page of the run it
+    // underlines, though it hangs into the paragraph's next line.
+    let pair = [
+        Run::with("A ", RunProps::default()),
+        Run::with("2 ", RunProps { size: Some(24.0), baseline: Some(-0.25), underline: Some("sng".into()), ..Default::default() }),
+    ];
+    let long = Paragraph { props: line.props.clone(), runs: pair.iter().cycle().take(1200).cloned().collect(), ..Default::default() };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![long], ..Default::default() };
+    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    assert!(pages.len() > 1);
+    for (n, page) in pages.iter().enumerate() {
+        for d in &page.layout.decos {
+            let y = (d.rect.y0 + d.rect.y1) / 2.0;
+            let own = page
+                .layout
+                .runs
+                .iter()
+                .any(|r| r.glyphs.first().is_some_and(|g| (g.2 - y).abs() <= 0.3 * r.size && g.1 < d.rect.x1 && d.rect.x0 < g.1 + r.size));
+            assert!(own, "page {n}: an underline left the run it underlines");
+        }
     }
 }

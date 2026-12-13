@@ -397,15 +397,45 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     // The page a line starting at layout y goes on; None past the cap.
     let page_of = |y: f64| (y < end).then(|| cuts.iter().rposition(|c| c.0 <= y).unwrap_or(0));
     let (runs, decos) = (std::mem::take(&mut tall.runs), std::mem::take(&mut tall.decos));
-    // A paragraph's lines in the tall layout. A run or decoration goes on its line's page, wherever
-    // its own glyphs sit (a subscript can hang below its line's bottom).
-    let lines_of = |para: usize| tall.para_lines.get(para).and_then(|&(first, n)| tall.lines.get(first..first.saturating_add(n))).unwrap_or_default();
-    let run_line_top = |r: &deckcraft_text::GlyphRun| lines_of(r.para).iter().rev().find(|l| l.start <= r.chars.0).map(|l| l.top);
-    let deco_line_top = |d: &deckcraft_text::Deco| {
-        let y = (d.rect.y0 + d.rect.y1) / 2.0;
-        let gap = |l: &deckcraft_text::LineInfo| if y < l.top { l.top - y } else { (y - l.bottom).max(0.0) };
-        lines_of(d.para).iter().min_by(|a, b| gap(a).total_cmp(&gap(b))).map(|l| l.top)
+    // A run goes on the page of the line it belongs to, wherever its own glyphs sit (a subscript can
+    // hang below its line's bottom): the last of its paragraph's lines starting at or before it.
+    let line_of = |para: usize, at: usize| {
+        let &(first, n) = tall.para_lines.get(para)?;
+        let lines = tall.lines.get(first..first.saturating_add(n))?;
+        lines.partition_point(|l| l.start <= at).checked_sub(1).map(|k| first + k)
     };
+    let run_lines: Vec<Option<usize>> = runs.iter().map(|r| line_of(r.para, r.chars.0)).collect();
+    let mut runs_on: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, line) in run_lines.iter().enumerate() {
+        if let Some(line) = line {
+            runs_on.entry(*line).or_default().push(k);
+        }
+    }
+    // A decoration goes with the run it decorates: among the runs of its paragraph on the nearest
+    // line and the lines next to it, one it spans across, with the nearest baseline (an underline
+    // sits just under its own run's baseline, which may hang into the next line).
+    let deco_line = |d: &deckcraft_text::Deco| {
+        let y = (d.rect.y0 + d.rect.y1) / 2.0;
+        let &(first, n) = tall.para_lines.get(d.para)?;
+        let lines = tall.lines.get(first..first.saturating_add(n))?;
+        let near = first + lines.partition_point(|l| l.top <= y).saturating_sub(1);
+        let across = |r: &deckcraft_text::GlyphRun| {
+            let (Some(a), Some(b)) = (r.glyphs.first(), r.glyphs.last()) else { return false };
+            let end = b.1 + r.face.advance(b.0) * r.size / r.face.upem.max(1.0);
+            a.1.min(end) < d.rect.x1 && d.rect.x0 < a.1.max(end)
+        };
+        let baseline_gap = |k: &usize| runs.get(*k).and_then(|r| r.glyphs.first()).map_or(f64::INFINITY, |g| (g.2 - y).abs());
+        (near.saturating_sub(1)..=near + 1)
+            .filter(|l| (first..first + n).contains(l))
+            .flat_map(|l| runs_on.get(&l).into_iter().flatten())
+            .filter(|&&k| runs.get(k).is_some_and(|r| r.para == d.para && across(r)))
+            .min_by(|a, b| baseline_gap(a).total_cmp(&baseline_gap(b)))
+            .and_then(|&k| run_lines.get(k).copied().flatten())
+            .or(Some(near))
+    };
+    let line_top = |line: Option<usize>| line.and_then(|l| tall.lines.get(l)).map(|l| l.top);
+    let deco_tops: Vec<Option<f64>> = decos.iter().map(|d| line_top(deco_line(d))).collect();
+    let run_tops: Vec<Option<f64>> = run_lines.iter().map(|&l| line_top(l)).collect();
     // Each page gets the runs and decorations of its lines, handed out once.
     let empty = deckcraft_text::TextLayout {
         inner: tall.inner,
@@ -422,14 +452,14 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
             PlacedText { transform: at(area.x0, y, tall_h, 0.0) * Affine::translate((0.0, -dy)), layout: empty.clone(), body }
         })
         .collect();
-    for r in runs {
-        let y = run_line_top(&r).or_else(|| r.glyphs.first().map(|g| g.2));
+    for (r, top) in runs.into_iter().zip(run_tops) {
+        let y = top.or_else(|| r.glyphs.first().map(|g| g.2));
         if let Some(page) = y.map_or(Some(0), page_of).and_then(|p| out.get_mut(p)) {
             page.layout.runs.push(r);
         }
     }
-    for d in decos {
-        let y = deco_line_top(&d).unwrap_or((d.rect.y0 + d.rect.y1) / 2.0);
+    for (d, top) in decos.into_iter().zip(deco_tops) {
+        let y = top.unwrap_or((d.rect.y0 + d.rect.y1) / 2.0);
         if let Some(page) = page_of(y).and_then(|p| out.get_mut(p)) {
             page.layout.decos.push(d);
         }
