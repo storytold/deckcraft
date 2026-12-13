@@ -92,6 +92,13 @@ pub struct Snapshot {
     /// belong to the room's store, not to the image.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "media_ids")]
     pub media: Vec<u32>,
+    /// Group ids the room has dissolved, sorted. The document drops a dissolved group's node, and
+    /// a compacted base has no `Ungroup` left in the journal, so an image that omitted them would
+    /// hand a joining replica a projection without the tombstones: it would accept a stale
+    /// placement naming the id that the room refuses. `craft-structure` `c87184c6` names the rule
+    /// (`Tree::with_retired`); the adapter keeps the set beside the document, not inside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired: Vec<String>,
 }
 
 /// One entry of a stored image's media list: an id, or the `[id, bytes]` pair an earlier image

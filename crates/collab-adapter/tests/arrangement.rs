@@ -4,7 +4,7 @@
 //! placement is resolved by that crate's `Tree`; the assertions are about the document shape —
 //! the group tree, the topmost-member slot and the z-order — not about a transport message.
 
-use deckcraft_collab_adapter::{Arrange, ChangeSet, Op, Place, RejectCode, Role, Session, ShapeKey, SlideKey, ZOrder};
+use deckcraft_collab_adapter::{Arrange, ChangeSet, Op, Place, RejectCode, Role, Session, ShapeKey, SlideKey, Snapshot, ZOrder};
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::{Presentation, Shape, ShapeKind};
 use serde_json::json;
@@ -263,6 +263,94 @@ fn a_move_lands_where_the_contract_tree_places_it() {
             "case {version} matches craft-structure"
         );
     }
+}
+
+/// A dissolved group stays a tombstone across a join: the image is the only carrier, because a
+/// compacted base holds no `Ungroup` for the replay to rebuild the id from (`craft-structure`
+/// `c87184c6`, `Tree::with_retired`). The room and the joined replica refuse the stale container
+/// with the same code, and live work on the slide still goes through.
+#[test]
+fn a_dissolved_group_is_refused_after_a_join_from_a_compacted_image() {
+    let (document, slide, [a, b, c], _, _) = deck();
+    let mut room = session_from(&document);
+    room.submit(Role::Editor.into(), ChangeSet::new("alice:50", 0, "alice", vec![Op::Arrange { change: Arrange::Group { members: vec![a, b] } }]))
+        .expect("alice groups");
+    let dissolved = group_on(room.document().expect("document"), slide);
+    room.submit(Role::Editor.into(), ChangeSet::new("alice:51", 1, "alice", vec![Op::Arrange { change: Arrange::Ungroup { group: dissolved } }]))
+        .expect("alice ungroups");
+    room.compact().expect("the room folds its journal");
+    let retired: Vec<String> = room.retired().map(|group| group.as_str().to_string()).collect();
+    assert_eq!(retired, vec![dissolved.shape.to_string()], "the room keeps the tombstone");
+
+    // A join is the image: the compacted base has no ungroup op left, so the tombstone must ride in
+    // the snapshot itself.
+    let bytes = room.snapshot().encode().expect("encode");
+    let claimed: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(claimed["retired"], json!([dissolved.shape.to_string()]), "the image names the dissolved id");
+    let mut joined = Snapshot::decode(&bytes).expect("decode").restore().expect("the image replays");
+    assert_eq!(joined.retired().map(|group| group.as_str().to_string()).collect::<Vec<_>>(), retired, "the join carries the same set");
+    assert_eq!(json_of(joined.document()), json_of(room.document()), "the joined document is the room's");
+
+    let stale = ChangeSet::new(
+        "alice:52",
+        2,
+        "alice",
+        vec![Op::Arrange { change: Arrange::Move { shape: c, to: Place { parent: Some(dissolved), order: ZOrder::Front } } }],
+    );
+    let refused_room = room.submit(Role::Editor.into(), stale.clone()).expect_err("the room refuses a dissolved container");
+    let refused_join = joined.apply_remote(stale).expect_err("the joined replica refuses it too");
+    assert_eq!(refused_room.code, RejectCode::Dead, "a tombstone answers Dead, not Invalid");
+    assert_eq!(refused_join.code, refused_room.code, "room and join refuse identically");
+    assert_eq!(refused_join.message, refused_room.message);
+    assert_eq!(room.version(), 2, "a refused step moves nothing");
+
+    let member = ChangeSet::new("alice:53", 2, "alice", vec![Op::Arrange { change: Arrange::Group { members: vec![dissolved, c] } }]);
+    assert_eq!(joined.apply_remote(member).expect_err("a dissolved member is gone").code, RejectCode::Dead);
+
+    // The tombstone does not block the live slide: a move to the root still resolves the same way
+    // on both sides.
+    let live = ChangeSet::new(
+        "alice:54",
+        2,
+        "alice",
+        vec![Op::Arrange { change: Arrange::Move { shape: c, to: Place { parent: None, order: ZOrder::Front } } }],
+    );
+    room.submit(Role::Editor.into(), live.clone()).expect("the room still moves");
+    joined.apply_remote(live).expect("the join still moves");
+    assert_eq!(json_of(joined.document()), json_of(room.document()), "and both still converge");
+}
+
+/// A group an undo brings back is live again: its tombstone is dropped, so a later move inside the
+/// restored group resolves rather than tripping the contract's "a declared id cannot be retired".
+#[test]
+fn an_undone_ungroup_drops_the_tombstone_and_the_group_is_live_again() {
+    let (document, slide, [a, b, _], _, _) = deck();
+    let mut room = session_from(&document);
+    room.submit(Role::Editor.into(), ChangeSet::new("alice:60", 0, "alice", vec![Op::Arrange { change: Arrange::Group { members: vec![a, b] } }]))
+        .expect("alice groups");
+    let group_key = group_on(room.document().expect("document"), slide);
+    room.submit(Role::Editor.into(), ChangeSet::new("alice:61", 1, "alice", vec![Op::Arrange { change: Arrange::Ungroup { group: group_key } }]))
+        .expect("alice ungroups");
+    assert_eq!(room.retired().count(), 1, "the ungroup retires the id");
+
+    room.undo(Role::Editor.into(), "alice").expect("the ungroup is taken back");
+    assert_eq!(group_on(room.document().expect("document"), slide).shape, group_key.shape, "the same group id is restored");
+    assert_eq!(room.retired().count(), 0, "a live group node drops its tombstone");
+
+    room.submit(
+        Role::Editor.into(),
+        ChangeSet::new(
+            "alice:62",
+            3,
+            "alice",
+            vec![Op::Arrange { change: Arrange::Move { shape: a, to: Place { parent: Some(group_key), order: ZOrder::Front } } }],
+        ),
+    )
+    .expect("a move inside the restored group resolves");
+    let ShapeKind::Group { children, .. } = &shapes(room.document().expect("document"), slide)[0].kind else {
+        panic!("the first shape is the group")
+    };
+    assert_eq!(ids(children), vec![b.shape, a.shape], "the child moved within the restored group");
 }
 
 #[test]

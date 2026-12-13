@@ -5,7 +5,7 @@
 //! [`RoleGate`]) and on a replica ([`Session::apply_remote`]); both run [`Session::apply`], so the
 //! convergence of two replicas is a property of the code, not of the transport.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_structure::{
@@ -104,6 +104,12 @@ pub struct Session {
     history: Histories,
     /// The suffix that makes each undo and redo set's id unique in this session.
     history_seq: u64,
+    /// Group ids this room has dissolved. The document drops a dissolved group's node, so the id
+    /// is not in the model any more; the tombstones are what let a joining replica refuse a stale
+    /// placement naming it instead of guessing, the contract's `Tree::with_retired` rule
+    /// (`craft-structure` `c87184c6`). The image carries them, because a compacted base has no
+    /// `Ungroup` left in the journal to rebuild them from.
+    retired: BTreeSet<GroupId>,
     presence: Presence,
     commit: Commit,
 }
@@ -147,6 +153,7 @@ impl Session {
             texts,
             history: Histories::default(),
             history_seq: 0,
+            retired: BTreeSet::new(),
             presence: Presence::default(),
             commit: Commit::new(etag),
         })
@@ -180,6 +187,7 @@ impl Session {
             etag: self.commit.etag().map(str::to_string),
             applied,
             media,
+            retired: self.retired.iter().map(|group| group.as_str().to_string()).collect(),
         }
     }
 
@@ -198,7 +206,12 @@ impl Session {
     /// [`install_media`](Self::install_media) can fill it when the upload lands.
     pub fn restore_with_media(snapshot: Snapshot, media: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<Self, Reject> {
         let applied = snapshot.applied.clone();
+        let retired = snapshot.retired.clone();
         let mut session = Self::open(engine_from(&snapshot.base), snapshot.base_version, snapshot.etag)?;
+        // A dissolved group's id is not in the base document: the image is the only carrier of the
+        // tombstones, since the `Ungroup` that made them may have been folded into `base`. The
+        // replay below re-adds any the journal still names, which is the same set.
+        session.retired = retired.into_iter().map(GroupId::new).collect();
         for (id, bytes) in media {
             session.install_media(id, bytes);
         }
@@ -245,6 +258,33 @@ impl Session {
         self.history = Histories::default();
         self.texts = TextStore::seed_document(&self.base);
         Ok(())
+    }
+
+    /// Record the arrangement tombstones an accepted set leaves behind, and drop a tombstone the
+    /// document has brought back. An `Ungroup` removes the group node from the model, so the id
+    /// has to survive beside the document; an undo restores the whole slide image, group node
+    /// included, so the id is live again and can be dissolved a second time later.
+    fn note_arrangement(&mut self, set: &ChangeSet) {
+        for op in &set.ops {
+            if let Op::Arrange { change: Arrange::Ungroup { group } } = op {
+                self.retired.insert(GroupId::new(group.shape.to_string()));
+            }
+        }
+        // Only a restore can put a group node back: an edit cannot name a dissolved id, and the
+        // group and ungroup commands mint from the document's own counter.
+        if self.retired.is_empty() || !set.ops.iter().any(Op::is_restore) {
+            return;
+        }
+        let Some(document) = self.document() else { return };
+        let live: BTreeSet<GroupId> =
+            self.retired.iter().filter(|group| !document.slides.iter().any(|slide| declares_group(&slide.shapes, group))).cloned().collect();
+        self.retired = live;
+    }
+
+    /// The group ids this room has dissolved, sorted. A joining replica carries the same set
+    /// through the snapshot; see [`Snapshot::retired`](crate::snapshot::Snapshot::retired).
+    pub fn retired(&self) -> impl Iterator<Item = &GroupId> {
+        self.retired.iter()
     }
 
     pub fn document(&self) -> Option<&Presentation> {
@@ -430,6 +470,10 @@ impl Session {
         set.version = journal_version;
         self.version = accepted;
         self.applied.insert(set.id.clone(), AppliedRecord { id: set.id.clone(), actor: set.actor.clone(), request: request_digest(&set) });
+        // Tombstones are noted once the whole set has succeeded, so a refused set cannot leave a
+        // dissolution behind. A restore may bring a group back (undo of an ungroup replays the
+        // slide image), and then the id is live again and its tombstone is dropped.
+        self.note_arrangement(&set);
         // Only a user edit enters the actor's history; an undo or a redo moves it. A replica that
         // never saw the edit the move names applies the restores but has no stack to move.
         let step = if set.origin == Origin::Edit { Some(capture_step(&set.id, &set.actor, &touched, &before, self.document())) } else { None };
@@ -1533,6 +1577,14 @@ impl Session {
         match change {
             Arrange::Move { shape, to } => {
                 let (index, id) = self.shape(*shape)?;
+                // A container the room dissolved is gone for good, not merely "not this shape's
+                // parent": the tombstone is carried through a join, so every replica answers the
+                // same way instead of one of them treating the stale id as a live container.
+                if let Some(parent) = to.parent
+                    && self.retired.contains(&GroupId::new(parent.shape.to_string()))
+                {
+                    return Err(Reject::dead(format!("the container {} was dissolved", parent.shape)));
+                }
                 let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
                 let page = document.slides.get(index).ok_or_else(|| Reject::dead(format!("slide {} is gone", shape.slide)))?;
                 let parent = deckcraft_model::parent_of(&page.shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
@@ -1545,7 +1597,7 @@ impl Session {
                         return Err(Reject::invalid("the shape is not in that container; a reparent needs the engine's group/ungroup commands"));
                     }
                 }
-                let to_index = structure_index(page, *shape, to)?;
+                let to_index = structure_index(page, &self.retired, *shape, to)?;
                 self.select_slide(index)?;
                 self.call("arrange.reorder", json!({"id": id.0, "index": to_index}))
             }
@@ -1565,6 +1617,11 @@ impl Session {
                 for member in members {
                     if !seen.insert(member.shape) {
                         return Err(Reject::invalid("a shape appears twice in one group"));
+                    }
+                    // A dissolved group is a tombstone on every replica, so it is refused as gone
+                    // rather than as an id that never named a top-level sibling.
+                    if self.retired.contains(&GroupId::new(member.shape.to_string())) {
+                        return Err(Reject::dead(format!("the member {} was dissolved", member.shape)));
                     }
                     // A top-level sibling only: a nested member would be a reparent the engine
                     // does not name.
@@ -1626,10 +1683,10 @@ impl Session {
 /// (storytold/craft-libs#8547) over the slide both replicas hold. The wire `Place`/`ZOrder` are the
 /// contract's own types, instantiated with the slide-scoped [`ShapeKey`]; this function maps them to
 /// the contract's opaque `Node` keys for the resolver. See `docs/collab/adapters.md`.
-fn structure_index(page: &deckcraft_model::Slide, shape: ShapeKey, to: &Place) -> Result<usize, Reject> {
+fn structure_index(page: &deckcraft_model::Slide, retired: &BTreeSet<GroupId>, shape: ShapeKey, to: &Place) -> Result<usize, Reject> {
     let moved = find_shape(&page.shapes, shape.shape_id()).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
     let node = structure_node(moved);
-    let tree = structure_tree(page)?;
+    let tree = structure_tree(page, retired)?;
     let parent = to.parent.map(|group| GroupId::new(group.shape.to_string()));
     let order = match &to.order {
         ZOrder::Back => StructureZOrder::Back,
@@ -1656,10 +1713,11 @@ fn structure_index(page: &deckcraft_model::Slide, shape: ShapeKey, to: &Place) -
 }
 
 /// Project one slide into the contract's stacking tree: the root in paint order, then every group,
-/// outermost first.
-fn structure_tree(page: &deckcraft_model::Slide) -> Result<Tree, Reject> {
+/// outermost first. The dissolved ids the room carries travel into the projection, so the tree a
+/// joining replica builds refuses a retired id exactly as the room's does.
+fn structure_tree(page: &deckcraft_model::Slide, retired: &BTreeSet<GroupId>) -> Result<Tree, Reject> {
     let root = page.shapes.iter().map(structure_node).collect();
-    let mut tree = Tree::new(root).map_err(|conflict| Reject::invalid(format!("craft-structure: {conflict}")))?;
+    let mut tree = Tree::with_retired(root, retired.iter().cloned()).map_err(|conflict| Reject::invalid(format!("craft-structure: {conflict}")))?;
     fill_structure_groups(&mut tree, &page.shapes)?;
     Ok(tree)
 }
@@ -1677,6 +1735,16 @@ fn fill_structure_groups(tree: &mut Tree, shapes: &[deckcraft_model::Shape]) -> 
 fn structure_node(shape: &deckcraft_model::Shape) -> Node {
     let id = shape.id.0.to_string();
     if shape.is_group() { Node::Group(GroupId::new(id)) } else { Node::Object(ObjectId::new(id)) }
+}
+
+/// Whether the document still declares `group`, at any depth. A restore can put a dissolved group
+/// node back, and a tombstone must not outlive that: the contract refuses a retired id the root
+/// names, and the room would then be unable to project its own slide.
+fn declares_group(shapes: &[deckcraft_model::Shape], group: &GroupId) -> bool {
+    shapes
+        .iter()
+        .filter(|shape| shape.is_group())
+        .any(|shape| GroupId::new(shape.id.0.to_string()) == *group || declares_group(shape.children(), group))
 }
 
 /// The engine's `gradient` parameter for a model gradient. The command reconstructs the value, so a
