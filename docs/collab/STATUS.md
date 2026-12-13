@@ -1684,12 +1684,13 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `cargo test` for the same three — **42 passed, 0 failed**.
 - **Adapter checks.** `cargo test -p deckcraft-collab-adapter` — **176 passed**; `cargo xtask ci`
   on code head `04dfd87f` 8/8 — fmt, pdf-deps, clippy, test **2614 passed, 0 failed, 2 skipped**,
-  doctest, assets, layers, wasm. Log
-  `../.craft/artifacts/20261213/deckcraft-gate-repin-83724dbd.log`.
+  doctest, assets, layers, wasm (this record and the acceptance row are docs commits above it).
+  Log `../.craft/artifacts/20261213/deckcraft-gate-repin-83724dbd.log`.
 - **Docs.** `adapters.md` has the re-pin section: the ancestry result, why one rev, the merge
   branch, the checks and the next re-pin.
-- **Board.** #2791 stays OPEN and `MERGEABLE`, fast-forwarded to this head; #2790 stays closed;
-  `.github` untouched; `origin/main` `720c81d9`; branch is 158 ahead of it.
+- **Board.** #2791 stays OPEN and `MERGEABLE`, fast-forwarded onto the re-pin; #2790 stays
+  closed; `.github` untouched; `origin/main` `720c81d9`; the code head `04dfd87f` is 158 commits
+  ahead of it (it was 157 before this pass).
 - **Next.** Fold `83724dbd` into #8201's branch so the PR head is coherent; after #8139/#8201/#345
   (and #8547) land, re-pin to the craft-libs merge commit and take `craft-structure` as a
   dependency instead of the local mirror.
