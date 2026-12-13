@@ -954,3 +954,43 @@ enabled optimistically — the room, not the window, knows whether a step is lef
 is the status line's reason. Tests: two MockHub replicas take a client-requested undo and redo
 (the peer's later notes stand), a spent stack is refused without moving the version, and a window
 whose `edit.undo` travels the pump adopts the room's rollback.
+
+## The sync server over the wire (2026-12-13)
+
+TASK §7 asks for a separate server crate (or an app mode) and leaves the choice to the RFC. The
+choice is a **separate crate, `deckcraft-collab-server`**, because the room half already exists
+behind a seam: `RoomServer` takes a `ClientMsg`, dispatches a `HostFrame` into the authoritative
+`Host` and names the audience of every answer. The crate is the listening half and holds no
+document logic of its own — an RFC 6455 server over `std::net`, one room per listener, the JSON
+`ClientMsg`/`ServerMsg` envelope a browser and a desktop already speak, and the cabinet ticket
+checked by the room's own `JwtAuthenticator`. Signing and issuance stay with the cabinet.
+
+**The listener.** One thread per connection, the room behind one mutex, each socket with its own
+outbound queue so the room's lock is never held across a read or a write; a socket drains its
+queue between 100 ms poll windows, which is the native link's own loop. A delivery is routed by
+`Audience`; a `Close` answer is written and the socket retired; a reconnect with the same client id
+registers a newer outbox and the old socket retires without touching the room (its generation no
+longer matches). The first frame must be an auth: a refusal is one `ServerMsg::Error` (`expired`,
+`wrong_doc`, `signature`, `revoked`, `closed`) and no join. A token outliving its `exp` is retired
+by the room's own `Close { retryable: true }`, so an idle socket ages out without a timer here.
+
+**Before the upgrade.** `GET /healthz` answers the room's version, peer count and state, and
+`GET /metrics` the counters in the Prometheus text format; both are plain HTTP, behind no token,
+and carry no slide, actor or token. The health answer is `503` once the owner closed the room. The
+counters are atomics the socket loops bump: connections, refused, upgrades, frames and bytes in
+and out, auth failures.
+
+**Limits.** `Limits` caps concurrent connections (64 by default), an inbound frame (4 MiB) and a
+request head (16 KiB). The frame cap is checked against the declared length before the payload is
+allocated; a connection over the cap gets a `503` before it is spawned. Media does not travel in a
+frame — it goes by id — so the frame cap is a change set's size, not a deck's.
+
+**Tests** (`crates/collab-server/tests/room.rs`, loopback, the real client link and state machine):
+two clients join through the socket and converge on the accepted set; an expired ticket, a ticket
+for another document and one signed with another key are each refused with their wire code and the
+room stays empty; `/healthz` and `/metrics` answer before any upgrade, a joined peer shows in both,
+and an unknown path is a `404`.
+
+**Not here yet** (next increments): the disk journal, snapshots, compaction, a TTL and media
+assets — the room is in memory, as the in-process one is. A refusal or an error never carries a
+token or a document byte; the crate has no logging dependency at all.

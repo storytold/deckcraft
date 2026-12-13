@@ -1341,3 +1341,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
 - **Next.** `craft-libs` #8139/#8201/#345 are still open, so the re-pin step is not runnable; no
   TASK §8 item is open. The next slice is the first one that needs no contract merge.
+
+## 2026-12-13 — the room is served over a socket
+
+- **Gap.** TASK §7 asks for a separate server crate or an app mode and leaves the choice to the RFC.
+  The adapter had the room seam, the wire and the dispatch, and no listener: nothing outside the
+  test's in-memory pipes accepted a socket, so a hosted client had nothing to dial.
+- **The crate.** `deckcraft-collab-server` is the deployment's binary half: an RFC 6455 server over
+  `std::net` around the existing `RoomServer`, one room per listener, the same JSON
+  `ClientMsg`/`ServerMsg` frames, a cabinet ticket checked by the room's `JwtAuthenticator`. One
+  thread per socket, the room behind one mutex, a per-socket outbox drained between 100 ms poll
+  windows: one writer order, and no read or write holds the lock. A reconnect registers a newer
+  outbox and the old socket retires by generation. The first frame is an auth; a refusal is one
+  `ServerMsg::Error` with the wire code, never a token.
+- **Operating surface.** `/healthz` (version, peers, `503` once closed) and `/metrics` (Prometheus
+  counters) answer a plain GET before any upgrade and behind no token. `Limits` caps connections
+  (64), an inbound frame (4 MiB, checked before the payload is allocated) and a request head
+  (16 KiB). No logging dependency, so no slide, actor or token can reach a log by construction.
+- **Tests** (`crates/collab-server/tests/room.rs`, loopback, the real link and client): two clients
+  converge on the accepted set; an expired ticket, another document's ticket and one signed with
+  another key are refused with their code and the room stays empty; health and metrics answer
+  before the upgrade, count the joined peer, and an unknown path is a `404`.
+- **Gate — 8/8.** `45208451`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2584 passed, 0 failed,
+  2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-server-45208451.log`.
+- **Budget.** 593 lines of listener plus 251 of loopback tests; the accept-key helpers moved to
+  `transport/handshake.rs` (net +22), so client and server share one RFC 6455 implementation.
+  #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` =
+  `720c81d9`.
+- **Next.** The journal on disk, snapshots, compaction and a TTL, then media by id — the remaining
+  §7 items, each its own increment. The re-pin still waits on #8139/#8201/#345.
