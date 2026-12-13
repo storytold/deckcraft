@@ -151,7 +151,7 @@ pub fn lang_from_tag(tag: &str) -> Option<Lang> {
 }
 
 /// The first of the system's preferred languages DeckCraft has, in the user's order: someone
-/// who prefers French, then German, gets German rather than English.
+/// who prefers Italian (not offered), then French, gets French rather than English.
 pub fn first_supported<'a>(tags: impl IntoIterator<Item = &'a str>) -> Option<Lang> {
     tags.into_iter().find_map(lang_from_tag)
 }
