@@ -106,18 +106,23 @@ pub fn find_layout(doc: &Presentation, key: &Value, master: usize) -> Option<Lay
     m.layouts.iter().find(|l| norm(&l.name) == k).or_else(|| kind.and_then(|kd| m.layouts.iter().find(|l| l.kind == kd))).map(|l| l.id)
 }
 
-fn current_master(doc: &Presentation, sel: &crate::Selection) -> usize {
-    doc.slides.get(sel.slide).and_then(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0)
+/// The master whose layout the slide at `index` uses; the first when there is no such slide.
+fn master_of(doc: &Presentation, index: usize) -> usize {
+    doc.slides.get(index).and_then(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0)
 }
 
 fn new(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
-        let master = current_master(doc, sel);
+        let at = usize_param(p, "at").unwrap_or(if doc.slides.is_empty() { 0 } else { sel.slide + 1 }).min(doc.slides.len());
+        // The slide the new one follows (at the start, the one it precedes) gives its master and
+        // default layout, as it gives its section; without `at`, that is the current slide.
+        let near = at.checked_sub(1).unwrap_or(at);
+        let master = master_of(doc, near);
         let layout = match p.get("layout") {
             Some(k) => find_layout(doc, k, master).ok_or_else(|| bad("slide.new", format!("no layout {k}")))?,
             None => {
                 // PowerPoint picks Title and Content after a title slide, else the current layout.
-                let cur = doc.slides.get(sel.slide).map(|x| x.layout);
+                let cur = doc.slides.get(near).map(|x| x.layout);
                 let is_title = cur.and_then(|l| doc.layout(l)).is_some_and(|(_, l)| l.kind == LayoutType::Title);
                 match cur {
                     Some(l) if !is_title => l,
@@ -141,7 +146,6 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
             }
             sh.text = Some(body);
         }
-        let at = usize_param(p, "at").unwrap_or(if doc.slides.is_empty() { 0 } else { sel.slide + 1 }).min(doc.slides.len());
         let id = slide.id;
         // Inherit the section of the slide before.
         let section = at.checked_sub(1).and_then(|i| doc.slides.get(i)).and_then(|prev| doc.section_of(prev.id));
@@ -555,14 +559,17 @@ fn set_layout(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.edit(|doc, sel| {
-        let master = current_master(doc, sel);
-        let layout = find_layout(doc, &key, master).ok_or_else(|| bad("slide.layout", format!("no layout {key}")))?;
-        for i in &targets {
-            apply_layout(doc, *i, layout)?;
+        // Each slide finds the name among its own master's layouts, all before any changes.
+        let layouts = targets
+            .iter()
+            .map(|i| find_layout(doc, &key, master_of(doc, *i)).ok_or_else(|| bad("slide.layout", format!("no layout {key}"))))
+            .collect::<Result<Vec<_>>>()?;
+        for (i, layout) in targets.iter().zip(&layouts) {
+            apply_layout(doc, *i, *layout)?;
         }
         sel.shapes.clear();
         sel.text = None;
-        Ok(json!({"layout": layout}))
+        Ok(json!({"layout": layouts.first()}))
     })
 }
 
@@ -781,6 +788,9 @@ fn from_outline(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use deckcraft_model::{LayoutId, LayoutType, defaults};
     use serde_json::json;
 
     use crate::Session;
@@ -1197,5 +1207,48 @@ mod tests {
         let sel = &s.doc().expect("doc").selection;
         assert!(sel.cells.is_none());
         assert_eq!(sel.target, crate::Target::Slides);
+    }
+
+    /// Two slides: the first on the first master, the second on a copy of it whose layouts have
+    /// fresh ids and the same names. The first slide is current.
+    fn two_masters() -> Session {
+        let (mut s, _) = deck(1);
+        s.edit(|doc, sel| {
+            let mut m = (*doc.masters[0]).clone();
+            m.id = deckcraft_model::MasterId(doc.alloc_id().expect("id"));
+            for l in &mut m.layouts {
+                l.id = LayoutId(doc.alloc_id().expect("id"));
+            }
+            let layout = m.layouts.iter().find(|l| l.kind == LayoutType::TitleAndContent).expect("layout").id;
+            doc.masters.push(Arc::new(m));
+            let slide = defaults::new_slide(doc, layout).expect("slide");
+            doc.slides.push(Arc::new(slide));
+            sel.slide = 0;
+            Ok(())
+        })
+        .expect("second master");
+        assert_ne!(master_at(&s, 0), master_at(&s, 1), "the slides use different masters");
+        s
+    }
+
+    /// The master the slide at `i` uses.
+    fn master_at(s: &Session, i: usize) -> Option<usize> {
+        let doc = &s.doc().expect("doc").doc;
+        doc.masters.iter().position(|m| m.layout(doc.slides[i].layout).is_some())
+    }
+
+    #[test]
+    fn a_slide_new_at_an_index_takes_the_layout_from_the_master_of_the_slide_before() {
+        let mut s = two_masters();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "at": 2})).expect("new slide");
+        assert_eq!(master_at(&s, 2), master_at(&s, 1));
+    }
+
+    #[test]
+    fn slide_layout_on_another_slide_takes_the_layout_from_that_slides_master() {
+        let mut s = two_masters();
+        let before = master_at(&s, 1);
+        s.execute("slide.layout", &json!({"layout": "blank", "index": 1})).expect("layout");
+        assert_eq!(master_at(&s, 1), before);
     }
 }
