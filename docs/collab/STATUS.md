@@ -1713,3 +1713,30 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** #2791 untouched; `.github` untouched.
 - **Next.** The re-pin to the craft-libs merge commit after #8139/#8201/#345; then
   `craft-structure` as a dependency instead of the local mirror.
+
+## 2026-12-13 — moves resolve through craft-structure; its types stop at the wire
+
+- **The pin.** `craft-structure` is a workspace dependency at `copoka/craft-libs`
+  `pin/structure-abb590bc` `abb590bc0e`, the unchanged head of storytold/craft-libs#8547
+  (ADR-0016 §3). The crate has no `craft-live` dependency, so its rev cannot duplicate
+  `craft_live`; `Cargo.lock` gains one package and one edge.
+- **What moved.** A move's final index now comes from `craft_structure::Tree`: the slide is
+  projected into the contract's tree (root, then groups outermost first), the wire `Place` maps
+  to `StructureOp::Move`, and the engine's `arrange.reorder` receives the resolved index. Group
+  and ungroup stay engine commands, so group frames and refit stay in one place.
+- **The wire did not.** `Op::Arrange`/`Arrange`/`Place`/`ZOrder` keep their JSON; the
+  round-trip case is unchanged, and a new case asserts the room's order equals the contract
+  tree's back-to-front order for edges and anchors.
+- **Why the mirror stays (two API gaps).** The contract's `ZOrder`/`Place`/`Node` have no serde
+  and carry no slide in their keys, so using them as the wire would change bytes; and
+  `StructureOp::Group { group, members }` wants an author-minted `GroupId` while the wire names
+  no id and the engine mints it on apply. Both need a contract or engine decision, not an
+  adapter workaround — recorded in `adapters.md` and queue item
+  `deckcraft-craft-structure-wire-20261213`.
+- **Checks.** Adapter **177 passed** (arrangement 7, conformance 114), `cargo metadata
+  --locked`; `cargo xtask ci` 8/8 on `83c2a669` — test **2615 passed, 2 skipped** — log
+  `../.craft/artifacts/20261213/deckcraft-gate-structure-83c2a669.log`.
+- **Boundaries.** `.github`, #2791 and the live pin `83724dbd` untouched; queue item
+  `deckcraft-craft-structure-adopt-20261213` closed with this record.
+- **Next.** Re-pin and drop the mirror when #8547 ships serde and an id-minting rule; until then
+  the resolver is shared and the encoding stays app-local.
