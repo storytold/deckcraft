@@ -275,9 +275,6 @@ pub struct ToolState {
     pub path_closing: bool,
     /// Whether the last freeform press added a vertex (it adds none at the point cap).
     pub press_added_vertex: bool,
-    /// A smaller cap for tests that exercise freeform presses.
-    #[cfg(test)]
-    pub(crate) freeform_press_point_cap: Option<usize>,
     /// The shape in Edit Points: its vertices are handles instead of the box's.
     pub edit_points: Option<ShapeId>,
     /// The vertex (path, index) whose control handles show in Edit Points.
@@ -314,15 +311,18 @@ impl ToolState {
     pub fn drawing_freeform(&self) -> bool {
         matches!(self.drag, Some(Drag::Freeform { .. }))
     }
+}
 
-    /// Most vertices freeform presses place: [`MAX_GESTURE_POINTS`], or a smaller cap a test sets.
-    pub(crate) fn press_point_cap(&self) -> usize {
-        #[cfg(test)]
-        if let Some(cap) = self.freeform_press_point_cap {
-            return cap;
-        }
-        MAX_GESTURE_POINTS
-    }
+#[cfg(test)]
+pub(crate) fn seed_freeform_below_point_cap(tool: &mut ToolState, last: Point) {
+    let Some(Drag::Freeform { points, .. }) = &mut tool.drag else { panic!("start drawing before seeding the freeform") };
+    assert_eq!(points.len(), 1, "keep the point from the initial press");
+    // Seed the long prefix directly. Replaying each press would repeatedly copy the growing path.
+    let prefix_len = MAX_GESTURE_POINTS - points.len() - 2;
+    points.reserve(prefix_len + 1);
+    points.extend((0..prefix_len).map(|i| Point::new((i % 500) as f64, (i / 500) as f64)));
+    points.push(last);
+    tool.path_preview.clone_from(points);
 }
 
 /// Handle positions in slide coordinates for a box (8 resize + rotate).
