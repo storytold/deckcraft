@@ -46,20 +46,24 @@ deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }
 
-# RFC-0020 live-session contracts. Not merged into storytold/craft-libs yet
-# (storytold/craft-libs#8139, head `bd573ed6`; the shared `craft-crdt` backend is
-# storytold/craft-libs#8201, head `269f4327`), so this is the ADR-0016 §3 fork pin
-# (`copoka/craft-libs` `feat/live-relay-crdt`). The `crates/live` tree is byte-identical
-# to `bd573ed6`; the newer rev adds the shared CRDT crate beside it. Re-pin to the
-# merge commit in its own change once #8139/#8201 land; see `docs/collab/adapters.md`.
-craft-live = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+# RFC-0020 live-session contracts. Not merged into storytold/craft-libs yet: #8139
+# (`feat/live-session-contracts`, head `a2dacd5e`) carries `crates/live`, and #8201
+# (`feat/live-relay-crdt`, head `410d71b4`) adds `craft-crdt` and `craft-live-relay`.
+# The two heads diverged after `bd573ed6` (neither is an ancestor of the other), and
+# `craft-crdt`/`craft-live-relay` take `craft-live` by path, so pinning them at two
+# revs would put two `craft_live` crates in the graph and break the `Session` types.
+# ADR-0016 §3 fork pin: `copoka/craft-libs` `repin/live-8139-8201` `83724dbd`, the
+# merge of both heads (chunked text state + the review-round contract additions).
+# Re-pin to the merge commit in its own change once #8139/#8201 land; see
+# `docs/collab/adapters.md`.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # RGA text behind `craft_live::Texts` (storytold/craft-libs#345/#8201): the replicated
 # sequence the adapter keeps behind an offset address.
-craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # The relay's shared half (storytold/craft-libs#8201): one document's relay over
 # `craft_live::Session`, a durable journal and the versioned `Command`/`Crdt`/`Frame`
 # envelope. Same rev as `craft-live`, so the contract types are one crate.
-craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
