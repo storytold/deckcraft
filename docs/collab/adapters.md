@@ -1131,5 +1131,44 @@ the document.
 so a hosted window shows a picture the room names only after a later increment teaches the client
 `GET /rooms/<room>/media/<id>` with its own ticket. The server side is complete and the route is
 already authenticated. The contract note about `Snapshot` stands: the type is the adapter's, not
-`craft-live`'s, so no re-pin is involved.
+`craft-live`'s, so no re-pin is involved. (The client half below closes this boundary.)
+
+## The client fetches the room's picture by id (2026-12-13)
+
+A replica restored from a welcome image holds a placeholder where the room named a payload, so a
+hosted window drew a blank over a picture the room had. The client now fetches the id and installs
+the bytes into the replica it restored.
+
+**The route.** `MediaUrl::from_sync` derives the asset address from the session's own sync endpoint:
+the scheme follows the socket (`ws` → `http`, `wss` → `https`), the socket's path and query are
+dropped, and the room is one path segment (`/rooms/<room>/media/<id>`). A room id that is empty or
+not one segment names no route, and the feed then simply has no pictures.
+
+**The transport.** `MediaFetch` is the side-effect seam: `request(id)` starts one fetch, `poll()`
+takes the answers that arrived since the last call, so the pump stays time-free. The desktop build
+speaks plain HTTP/1.1 over `std::net` on a thread per asset, capped at the room's 32 MiB
+`MAX_MEDIA_BYTES`; a `wss://` room behind TLS is fetched by the page, where `web_sys` `fetch` owns
+the TLS stack, and the native fetch says so instead of pretending the address is reachable. Every
+request carries `Authorization: Bearer` with the session's ticket; the ticket is never formatted into
+a message, a log line or an error.
+
+**The pump.** On `Welcome`, `ClientFeed` restores with the payloads it already holds and asks for the
+ids the image names that it does not; an answer installs into the replica (`install_media`) and marks
+it moved, so the caller adopts the deck with its picture. Held payloads survive a reconnect and seed
+the next restore; an id in flight or already held is not asked for twice; a refused id is reported
+once (the status bar says `Not shown: …`) and not retried inside the session, and the room itself
+keeps working, because a missing asset is not a broken session.
+
+**Tests.** `media.rs`: the route follows the socket scheme and drops the socket's path, and an
+address with no host or a room that is not one segment is refused. `live.rs`: a welcome that names a
+payload makes the replica ask for it and hold the fetched bytes; a held payload is not asked for
+again; a `404` is reported once and leaves the replica on its placeholder with the session `Synced`.
+`collab-server/tests/room.rs`: the adapter's fetch gets the stored blob and its type back over
+loopback behind an editor's ticket, `401`s a foreign document's and an unsigned token, `404`s an
+unknown id, and a replica restored from the room's image with the fetched payload holds the picture.
+
+**Boundary.** The native build has no TLS client, so a desktop whose sync endpoint is `wss://` does
+not fetch media; the page does. A payload whose id the document names but the room does not hold
+stays a placeholder — the route cannot invent an asset.
+
 

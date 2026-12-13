@@ -30,7 +30,8 @@ use super::HostSession;
 use crate::SlideApp;
 use crate::presence::{LinkState, Participant, ParticipantRole, PresenceView, RemoteMark};
 use deckcraft_collab_adapter::{
-    ChangeSet, Client, ClientEvent, Endpoint, Link, LinkEvent, Op, PresenceFrame, PresenceKind, Role, Scope, Session as CollabSession, Status, Token,
+    ChangeSet, Client, ClientEvent, Endpoint, Link, LinkEvent, MediaFetch, MediaUrl, Op, PresenceFrame, PresenceKind, Role, Scope,
+    Session as CollabSession, Status, Token, media_fetch,
 };
 use deckcraft_engine::{DocState, Target};
 use deckcraft_geom::Point;
@@ -136,6 +137,12 @@ pub trait RoomFeed {
     fn take_history_error(&mut self) -> Option<String> {
         None
     }
+
+    /// The room's picture that did not arrive, once, so the caller says the slide is missing it
+    /// rather than silently drawing a blank where the asset should be.
+    fn take_media_error(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// What one tick did.
@@ -222,6 +229,75 @@ struct Outgoing {
     need: BTreeSet<Scope>,
 }
 
+/// The room's pictures by id: the route, the transport that fetches one and the payloads this feed
+/// already holds. A welcome snapshot names an asset and never carries its bytes, so a joining
+/// replica asks for each id once and installs the answer into the document it restored. The held
+/// payloads survive a reconnect and seed the next restore, and a failed id is not retried inside
+/// the same session, so a room whose store is down cannot turn the pump into a request loop.
+struct MediaSide {
+    fetch: Option<Box<dyn MediaFetch>>,
+    /// Payloads by id, kept for the replica's next restore.
+    held: BTreeMap<u32, Vec<u8>>,
+    /// Ids requested and not answered yet.
+    asking: BTreeSet<u32>,
+    /// Ids the room refused or the transport failed, until the next reconnect.
+    failed: BTreeSet<u32>,
+    /// The last failed id and why, until the caller shows it.
+    error: Option<String>,
+}
+
+impl MediaSide {
+    fn new(session: &HostSession) -> Self {
+        let fetch = MediaUrl::from_sync(&session.ws_url, &session.session_id).ok().map(|url| media_fetch(url, Token::new(&session.token)));
+        Self { fetch, held: BTreeMap::new(), asking: BTreeSet::new(), failed: BTreeSet::new(), error: None }
+    }
+
+    /// Ask for every id the snapshot names that this side does not hold and is not already asking
+    /// for. A feed without a route (an address that names no asset) simply has no pictures.
+    fn want(&mut self, ids: impl IntoIterator<Item = u32>) {
+        let Some(fetch) = self.fetch.as_mut() else { return };
+        for id in ids {
+            if self.held.contains_key(&id) || self.failed.contains(&id) || !self.asking.insert(id) {
+                continue;
+            }
+            fetch.request(id);
+        }
+    }
+
+    /// A new room session may serve what the last one did not: the refusals are forgotten, the
+    /// payloads this side holds are kept.
+    fn reconnect(&mut self) {
+        self.failed.clear();
+    }
+
+    /// Take the answers that arrived since the last tick and install them into `replica`. Returns
+    /// whether a payload reached the document, so the caller adopts it.
+    fn drain(&mut self, replica: &mut Option<CollabSession>) -> bool {
+        let Some(fetch) = self.fetch.as_mut() else { return false };
+        let mut installed = false;
+        for (id, answer) in fetch.poll() {
+            self.asking.remove(&id);
+            match answer {
+                Ok(blob) => {
+                    self.held.insert(id, blob.bytes.clone());
+                    if let Some(replica) = replica.as_mut() {
+                        installed |= replica.install_media(id, blob.bytes);
+                    }
+                }
+                Err(error) => {
+                    self.failed.insert(id);
+                    self.error = Some(format!("the room's picture {id} did not arrive: {error}"));
+                }
+            }
+        }
+        installed
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+}
+
 /// The socket half of the feed: the adapter's client and the link it writes to.
 pub struct ClientFeed {
     client: Client,
@@ -250,6 +326,8 @@ pub struct ClientFeed {
     refused: Option<String>,
     /// Why the room refused the last history move, until the caller shows it.
     history_error: Option<String>,
+    /// The room's pictures, fetched by id behind the session's own ticket.
+    media: MediaSide,
 }
 
 impl ClientFeed {
@@ -275,7 +353,16 @@ impl ClientFeed {
             changed: false,
             refused: None,
             history_error: None,
+            media: MediaSide::new(session),
         }
+    }
+
+    /// The same feed over a fetch the caller supplies, for the tests that need no listener.
+    #[cfg(test)]
+    fn connect_with(session: &HostSession, link: Box<dyn Link>, fetch: Box<dyn MediaFetch>) -> Self {
+        let mut feed = Self::connect(session, link);
+        feed.media.fetch = Some(fetch);
+        feed
     }
 
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
@@ -410,7 +497,12 @@ impl ClientFeed {
                     self.version = version.max(self.version);
                 }
                 ClientEvent::Welcome { version, snapshot } => {
-                    match CollabSession::restore(snapshot) {
+                    // The image names the embedded payloads and carries no bytes, so the restore
+                    // seeds what this side already holds and the rest is fetched by id behind this
+                    // session's own ticket.
+                    let wanted = snapshot.media.clone();
+                    let held: Vec<(u32, Vec<u8>)> = self.media.held.iter().map(|(id, bytes)| (*id, bytes.clone())).collect();
+                    match CollabSession::restore_with_media(snapshot, held) {
                         Ok(replica) => {
                             self.applied = replica.version();
                             self.replica = Some(replica);
@@ -418,6 +510,8 @@ impl ClientFeed {
                         }
                         Err(reject) => self.refused = Some(reject.message),
                     }
+                    self.media.reconnect();
+                    self.media.want(wanted);
                     self.version = version.max(self.version);
                 }
                 ClientEvent::Apply { version, set } => {
@@ -482,6 +576,9 @@ impl RoomFeed for ClientFeed {
             }
         }
         self.drain_events();
+        if self.media.drain(&mut self.replica) {
+            self.changed = true;
+        }
         Ok(())
     }
 
@@ -556,6 +653,10 @@ impl RoomFeed for ClientFeed {
 
     fn take_history_error(&mut self) -> Option<String> {
         self.history_error.take()
+    }
+
+    fn take_media_error(&mut self) -> Option<String> {
+        self.media.take_error()
     }
 }
 
@@ -648,6 +749,9 @@ impl Live {
         }
         if let Some(reason) = self.pump.feed_mut().take_history_error() {
             app.set_status(format!("Not undone: {reason}"));
+        }
+        if let Some(reason) = self.pump.feed_mut().take_media_error() {
+            app.set_status(format!("Not shown: {reason}"));
         }
         step
     }
@@ -978,9 +1082,11 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, VecDeque};
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use deckcraft_collab_adapter::{
-        APP, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, RoomServer, Session as CollabSession, Token, WireError,
+        APP, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch, RoomServer,
+        Session as CollabSession, Token, WireError,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -1015,6 +1121,11 @@ mod tests {
         fn new() -> Hub {
             let mut engine = Engine::with_new();
             engine.execute("file.new", &json!({})).expect("a presentation");
+            Self::with_engine(engine)
+        }
+
+        /// A room over a document the test prepared, so a welcome can name an asset it holds.
+        fn with_engine(engine: Engine) -> Hub {
             let session = CollabSession::new(engine).expect("the room session");
             let hub = MockHub { server: RoomServer::new(Host::new(session, LockTable::new(30)), Tokens, APP, DOC), queues: BTreeMap::new(), now: 0 };
             Rc::new(RefCell::new(hub))
@@ -1081,6 +1192,96 @@ mod tests {
 
     fn still(slide: u64) -> State {
         State { slide, shapes: Vec::new(), cursor: None }
+    }
+
+    /// The room's asset route as a fetch the test answers directly: it records the ids asked for
+    /// and hands back the answers it was given, so no socket or thread is involved.
+    struct FakeFetch {
+        answers: Rc<RefCell<Vec<(u32, Result<MediaBlob, MediaError>)>>>,
+        asked: Rc<RefCell<Vec<u32>>>,
+    }
+
+    impl FakeFetch {
+        fn new(answers: Vec<(u32, Result<MediaBlob, MediaError>)>) -> Self {
+            Self { answers: Rc::new(RefCell::new(answers)), asked: Rc::new(RefCell::new(Vec::new())) }
+        }
+    }
+
+    impl MediaFetch for FakeFetch {
+        fn request(&mut self, id: u32) {
+            self.asked.borrow_mut().push(id);
+        }
+
+        fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)> {
+            std::mem::take(&mut *self.answers.borrow_mut())
+        }
+    }
+
+    /// A room whose document embeds one picture. The bytes stay in the room: the welcome snapshot
+    /// names the id and carries none of them, exactly as a room over a media store does.
+    fn room_with_picture() -> (Hub, u32) {
+        let mut engine = Engine::with_new();
+        engine.execute("file.new", &json!({})).expect("a presentation");
+        let id = {
+            let state = engine.doc_mut().expect("doc");
+            let document = Arc::make_mut(&mut state.doc);
+            document.add_media("logo.png", "image/png", b"room-held".to_vec()).expect("the room holds the picture").0
+        };
+        (MockHub::with_engine(engine), id)
+    }
+
+    #[test]
+    fn a_welcome_snapshot_fetches_the_room_picture_by_id_and_the_replica_holds_it() {
+        let (hub, id) = room_with_picture();
+        let served = b"fetched-over-the-route".to_vec();
+        let answer = MediaBlob { bytes: served.clone(), content_type: "image/png".into() };
+        let fetch = FakeFetch::new(vec![(id, Ok(answer))]);
+        let asked = Rc::clone(&fetch.asked);
+        let session = session("ada-token", "ada@example.com", "Ada");
+        let link = ChannelLink { id: "ada@example.com".into(), hub: Rc::clone(&hub) };
+        let mut feed = ClientFeed::connect_with(&session, Box::new(link), Box::new(fetch));
+
+        feed.drive(0).expect("the feed joins");
+        assert_eq!(*asked.borrow(), vec![id], "the image names the payload and the replica asks for it by id");
+        let document = feed.take_changed().expect("the replica moved");
+        let item = document.media.iter().find(|item| item.id.0 == id).expect("the deck names the picture");
+        assert_eq!(&*item.data, &served, "the bytes came from the room's route, not from the snapshot");
+        assert!(feed.take_media_error().is_none());
+    }
+
+    #[test]
+    fn a_held_picture_is_not_asked_for_twice() {
+        let mut side = MediaSide::new(&session("ada-token", "ada@example.com", "Ada"));
+        let fetch = FakeFetch::new(vec![(7, Ok(MediaBlob { bytes: b"once".to_vec(), content_type: "image/png".into() }))]);
+        let asked = Rc::clone(&fetch.asked);
+        side.fetch = Some(Box::new(fetch));
+
+        side.want([7]);
+        side.want([7]);
+        assert_eq!(*asked.borrow(), vec![7], "an id in flight is not requested again");
+        let mut replica = None;
+        side.drain(&mut replica);
+        assert!(side.held.contains_key(&7), "the answer is kept by id");
+        side.want([7]);
+        assert_eq!(*asked.borrow(), vec![7], "a payload this side holds is not fetched again");
+    }
+
+    #[test]
+    fn a_picture_the_room_does_not_serve_is_reported_once_and_the_room_still_works() {
+        let (hub, id) = room_with_picture();
+        let fetch = FakeFetch::new(vec![(id, Err(MediaError::Status(404)))]);
+        let session = session("ada-token", "ada@example.com", "Ada");
+        let link = ChannelLink { id: "ada@example.com".into(), hub: Rc::clone(&hub) };
+        let mut feed = ClientFeed::connect_with(&session, Box::new(link), Box::new(fetch));
+
+        feed.drive(0).expect("the feed joins");
+        let reason = feed.take_media_error().expect("the failure is reported");
+        assert!(reason.contains("404"), "{reason}");
+        assert!(feed.take_media_error().is_none(), "a failure is reported once");
+        let document = feed.document().expect("the room still has its replica");
+        let item = document.media.iter().find(|item| item.id.0 == id).expect("the deck names the picture");
+        assert!(item.data.is_empty(), "a refused payload stays a placeholder");
+        assert!(matches!(feed.status(), Status::Synced), "the room itself still works");
     }
 
     #[test]

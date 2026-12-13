@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckcraft_collab_adapter::{
-    APP, ChangeSet, Client, ClientEvent, Endpoint, Host, JwtAuthenticator, JwtClaims, Link, LinkEvent, LockTable, Op, Role, RoomServer, Session,
-    ShapeKey, Token, WsLink,
+    APP, ChangeSet, Client, ClientEvent, Endpoint, Host, JwtAuthenticator, JwtClaims, Link, LinkEvent, LockTable, MediaBlob, MediaError, MediaFetch,
+    MediaUrl, Op, Role, RoomServer, Session, ShapeKey, Token, WsLink, media_fetch,
 };
 use deckcraft_collab_server::{Limits, Server};
 use deckcraft_engine::Session as Engine;
@@ -887,4 +887,69 @@ fn an_idle_sweep_takes_the_media_with_the_room() {
     assert!(left, "the media directory holds nothing after the sweep");
     let metrics = get(&room.room.addr, "/metrics");
     assert!(metrics.contains("deckcraft_media_gc_total 1"), "{metrics}");
+}
+
+/// One fetch of an asset through the adapter's own client, polled until the answer arrives.
+fn fetch_once(mut fetch: Box<dyn MediaFetch>, id: u32) -> Result<MediaBlob, MediaError> {
+    fetch.request(id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some((answered, answer)) = fetch.poll().into_iter().next() {
+            assert_eq!(answered, id, "the answer belongs to the id that was asked for");
+            return answer;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the fetch of {id} did not answer before the deadline");
+}
+
+#[test]
+fn the_adapter_fetches_a_room_picture_by_id_behind_the_ticket() {
+    let dir = store_dir("media-client");
+    let mut document = seed();
+    let id = document.add_media("logo.png", "image/png", b"original".to_vec()).expect("an asset id").0;
+    let room = DurableRoom::start_document(dir.clone(), &document, Limits::default());
+    let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+
+    // The room's store holds the picture; the image only names it.
+    let put = response_head(
+        &room.room.addr,
+        "PUT",
+        &format!("/rooms/deck-1/media/{id}"),
+        "image/png",
+        &payload,
+        Some(&room.ticket("alice", Role::Editor, DOC)),
+    );
+    assert_eq!(status_of(&put), "200", "{put}");
+
+    // The adapter derives the asset route from the socket's own address and fetches with the same
+    // cabinet ticket the session carries.
+    let url = MediaUrl::from_sync(&room.room.url, DOC).expect("the room's asset route");
+    let fetched = fetch_once(media_fetch(url.clone(), room.ticket("alice", Role::Editor, DOC)), id).expect("the picture arrives");
+    assert_eq!(fetched.bytes, payload, "the bytes come back unchanged, not re-encoded");
+    assert_eq!(fetched.content_type, "image/png", "the uploader's type travels with the bytes");
+
+    // A ticket for another document, a token the room never signed and an id the room does not
+    // hold are statuses, not assets; the route never answers a payload it may not serve.
+    let foreign = fetch_once(media_fetch(url.clone(), room.ticket("mallory", Role::Editor, "deck-2")), id);
+    assert!(matches!(foreign, Err(MediaError::Status(401))), "a foreign ticket: {foreign:?}");
+    let stranger = fetch_once(media_fetch(url.clone(), Token::new("not-a-ticket")), id);
+    assert!(matches!(stranger, Err(MediaError::Status(401))), "an unsigned token: {stranger:?}");
+    let unknown = fetch_once(media_fetch(url, room.ticket("alice", Role::Editor, DOC)), id.wrapping_add(1000));
+    assert!(matches!(unknown, Err(MediaError::Status(404))), "an unknown id: {unknown:?}");
+
+    // A joining replica restores the image — which names the payload and carries no byte of it —
+    // and installs the payload it fetched, so the deck that crossed the wire holds the picture.
+    let image = room
+        .server
+        .store()
+        .expect("the room is journaled")
+        .load_with_media(room.server.media())
+        .expect("the store replays")
+        .expect("the store holds a room");
+    let snapshot = image.snapshot();
+    assert_eq!(snapshot.media, vec![id], "the snapshot names exactly the payload the deck embeds");
+    let replica = snapshot.restore_with(vec![(id, fetched.bytes)]).expect("the replica restores");
+    let item = replica.document().expect("a deck").media.iter().find(|item| item.id.0 == id).expect("the picture");
+    assert_eq!(item.data.as_slice(), payload.as_slice(), "the fetch the replica made is the picture it holds");
 }
