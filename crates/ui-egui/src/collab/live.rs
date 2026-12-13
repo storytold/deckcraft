@@ -28,11 +28,12 @@ use std::time::Duration;
 
 use super::HostSession;
 use crate::SlideApp;
-use crate::presence::{LinkState, Participant, ParticipantRole, PresenceView};
+use crate::presence::{LinkState, Participant, ParticipantRole, PresenceView, RemoteMark};
 use deckcraft_collab_adapter::{
     ChangeSet, Client, ClientEvent, Endpoint, Link, LinkEvent, Op, PresenceFrame, PresenceKind, Role, Scope, Session as CollabSession, Status, Token,
 };
 use deckcraft_engine::{DocState, Target};
+use deckcraft_geom::Point;
 use deckcraft_model::Presentation;
 use egui::Color32;
 use serde_json::{Value, json};
@@ -710,7 +711,10 @@ impl SessionPump {
             let link = link_state(status);
             app.set_collab_link(link);
             match &step.room {
-                Some(Ok(room)) => app.presence = view(&session, room, link),
+                Some(Ok(room)) => {
+                    let document = app.session.active();
+                    app.presence = view(&session, room, link, document);
+                }
                 Some(Err(reason)) => app.set_status(format!("Collaboration: {reason}")),
                 None => {}
             }
@@ -787,7 +791,12 @@ fn with_local_state(mut room: RoomSnapshot, state: &State) -> RoomSnapshot {
 }
 
 /// The participants pane's projection of a transport room. Adapter-free, like the pane itself.
-pub fn view(session: &HostSession, room: &RoomSnapshot, status: LinkState) -> PresenceView {
+///
+/// `document` is the document in front of the user: the marks are resolved against it, so a peer's
+/// selection and caret only appear over the slide this side is actually looking at, exactly like
+/// the in-process room's projection. A document that is not in the slide view (a text or a table
+/// edit elsewhere) or no document at all draws no marks.
+pub fn view(session: &HostSession, room: &RoomSnapshot, status: LinkState, document: Option<&DocState>) -> PresenceView {
     let mut participants = Vec::with_capacity(1 + room.peers.len());
     participants.push(participant_of(&room.me, true));
     for peer in &room.peers {
@@ -800,8 +809,47 @@ pub fn view(session: &HostSession, room: &RoomSnapshot, status: LinkState) -> Pr
         may_write: session.role != ParticipantRole::Viewer,
         me: Some(session.local_actor()),
         participants,
-        marks: Vec::new(),
+        marks: marks_on(document, room),
     }
+}
+
+/// The remote selections and carets over the slide the local user is looking at. A mark is only
+/// meaningful on that slide: a peer's page turn moves its mark with it, and a selection over a
+/// shape the local replica does not have (a set still in flight) draws nothing rather than a frame
+/// at the wrong place.
+fn marks_on(document: Option<&DocState>, room: &RoomSnapshot) -> Vec<RemoteMark> {
+    let Some(d) = document else { return Vec::new() };
+    if d.selection.target != Target::Slides {
+        return Vec::new();
+    }
+    let slide = d.selection.slide;
+    let slide_number = slide as u64;
+    room.peers
+        .iter()
+        .filter(|peer| peer.slide == Some(slide_number))
+        .filter_map(|peer| {
+            let bounds = peer.shapes.iter().find_map(|id| shape_bounds(d, slide, *id));
+            let caret = peer
+                .cursor
+                .filter(|cursor| cursor.slide == slide_number)
+                .map(|cursor| (Point::new(cursor.x, cursor.y0), Point::new(cursor.x, cursor.y1)));
+            let corners =
+                bounds.map(|b| [Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)]).or_else(|| {
+                    caret.map(|(top, bottom)| {
+                        let x = top.x;
+                        [Point::new(x - 1.0, top.y), Point::new(x + 1.0, top.y), Point::new(x + 1.0, bottom.y), Point::new(x - 1.0, bottom.y)]
+                    })
+                });
+            corners.map(|corners| RemoteMark { actor: peer.actor.clone(), name: peer.name.clone(), color: color_for(&peer.actor), corners, caret })
+        })
+        .collect()
+}
+
+/// The box of one top-level shape on a slide, groups included. The rotation is folded into the
+/// axis-aligned bounds, which is what the frame draws.
+fn shape_bounds(d: &DocState, slide: usize, id: u32) -> Option<deckcraft_geom::Rect> {
+    let shapes = &d.doc.slides.get(slide)?.shapes;
+    deckcraft_model::find_shape(shapes, deckcraft_model::ShapeId(id))?.xfrm.map(|xfrm| xfrm.bounds())
 }
 
 fn participant_of(row: &RoomRow, me: bool) -> Participant {
@@ -1310,6 +1358,53 @@ mod tests {
         assert!(
             app.presence.participants.iter().any(|peer| peer.name == "bo@example.com" && peer.slide == Some(3)),
             "Bo's row and page reached the pane"
+        );
+    }
+
+    #[test]
+    fn a_peer_selection_and_caret_reach_the_slide_as_marks() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.apply_collab_session(session("ada-token", "ada@example.com", "Ada"));
+        let uid = app.session.active().expect("a document").uid;
+        let hub = MockHub::new();
+        let mut bo = feed(&hub, "bo-token", "bo@example.com", "Bo");
+        bo.drive(0).expect("bo connects");
+        let slide = bo.document().expect("bo's replica").slides[0].id.0;
+        bo.submit(vec![Op::ShapeInsert {
+            slide: deckcraft_collab_adapter::SlideKey(slide),
+            preset: "rect".into(),
+            rect: [80.0, 80.0, 520.0, 90.0],
+            text: Some("Shared".into()),
+        }])
+        .expect("the shape is queued");
+        bo.drive(0).expect("the lock is granted and the set travels");
+        bo.drive(0).expect("bo drains the answer");
+        assert_eq!(bo.applied(), 1, "the shape landed in the room");
+        let document = bo.document().expect("bo's replica");
+        let shape = document.slides[0]
+            .shapes
+            .iter()
+            .rev()
+            .find(|shape| shape.text.as_ref().is_some_and(|text| text.text().contains("Shared")))
+            .expect("the inserted shape");
+        let id = shape.id.0;
+        let bounds = shape.xfrm.expect("the inserted shape has a box").bounds();
+
+        bo.publish(&State { slide: 0, shapes: vec![id], cursor: Some(Cursor { slide: 0, x: 90.0, y0: 100.0, y1: 120.0 }) })
+            .expect("bo's selection and caret publish");
+        bo.drive(0).expect("bo's presence travels");
+
+        let mut pump = SessionPump::with_live(Live::with(uid, Box::new(feed(&hub, "ada-token", "ada@example.com", "Ada"))));
+        let step = pump.tick(&mut app, &ctx, Duration::ZERO).expect("the app has a session");
+        assert!(step.adopted, "the welcome snapshot brings the shared shape");
+        assert!(step.room.is_some(), "the first tick reads the room");
+        let mark = app.presence.marks.iter().find(|mark| mark.actor == "bo@example.com").expect("bo's selection is a mark on the slide");
+        assert_eq!(mark.caret, Some((Point::new(90.0, 100.0), Point::new(90.0, 120.0))), "the caret is in slide coordinates");
+        assert_eq!(
+            mark.corners,
+            [Point::new(bounds.x0, bounds.y0), Point::new(bounds.x1, bounds.y0), Point::new(bounds.x1, bounds.y1), Point::new(bounds.x0, bounds.y1)],
+            "the frame follows the selected shape"
         );
     }
 
