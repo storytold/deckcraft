@@ -261,24 +261,44 @@ fn french_catalog_lookups_and_plurals() {
     assert_eq!(count(2), "2 éléments");
 }
 
-/// The Spanish catalogs reach the strings the UI draws: shared `common.tsv` rows, a two-line ribbon
-/// label, a placeholder status line, and the tags of Spain and Latin America. Skipped without
-/// `CRAFT_I18N_DIR`.
+/// A Spanish catalog for the tests, in craft-i18n's format; exact wording and plurals are checked
+/// against it, not against the real catalog.
+const ES: &str = "@id\tlanguage.name\tEspañol
+\tInsert\tInsertar
+\tCancel\tCancelar
+\tNew\\nSlide\tNueva\\ndiapositiva
+\tSlide {n} of {total}\tDiapositiva {n} de {total}
+@plural\t{n} item|{n} items\t{n} elemento|{n} elementos
+";
+
+/// A catalog-backed build must embed and offer Spanish, and use its rows (not their wording).
+/// Skipped without `CRAFT_I18N_DIR`, which is English only.
 #[test]
-fn the_spanish_catalog_translates_core_labels() {
-    let Some(spanish) = Lang::from_code("es") else {
-        eprintln!("skipped: the es catalogs are not embedded");
+fn an_embedded_spanish_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
         return;
-    };
-    assert_eq!(spanish.name(), "Español");
-    assert_eq!(tr(spanish, "Insert"), "Insertar");
-    assert_eq!(tr(spanish, "Cancel"), "Cancelar");
-    assert_eq!(tr(spanish, "New\nSlide"), "Nueva\ndiapositiva");
-    assert_eq!(fmt(tr(spanish, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositiva 1 de 8");
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "es"), "craft-i18n has no es/deckcraft.tsv: Spanish would be dropped");
+    let spanish = Lang::from_code("es").expect("es is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(spanish, key), "the Spanish catalog has no row for {key:?}");
+        assert_ne!(tr(spanish, key), key, "{key:?} is not translated");
+    }
     for tag in ["es-ES", "es-MX", "es-419", "es_AR.UTF-8"] {
         assert_eq!(lang_from_tag(tag), Some(spanish), "{tag}");
     }
-    // Spanish, like English and unlike French, puts 0 in the plural.
+}
+
+/// Spanish wording, a two-line ribbon label, a placeholder line and the plural rule that, like
+/// English and unlike French, puts 0 in the plural, from a fixture.
+#[test]
+fn spanish_catalog_lookups_and_plurals() {
+    let spanish = fixture_lang("es", ES);
+    assert_eq!(spanish.name(), "Español");
+    assert_eq!(tr(spanish, "Insert"), "Insertar");
+    assert_eq!(tr(spanish, "New\nSlide"), "Nueva\ndiapositiva");
+    assert_eq!(fmt(tr(spanish, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositiva 1 de 8");
     let count = |n| spanish.i18n().trn(spanish.lang, n, "{n} item", "{n} items");
     assert_eq!(count(0), "0 elementos");
     assert_eq!(count(1), "1 elemento");

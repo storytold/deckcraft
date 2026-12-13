@@ -6,7 +6,8 @@ DeckCraft's interface is shown in English, German, French or Spanish. Strings st
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
 UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from the checkout in
 `CRAFT_I18N_DIR` as it is (CI and releases check out the commit in `craft-i18n.rev`; a local
-build has to check out that commit itself), and a build without it is English only. The interface follows the
+build has to check out that commit itself; the optional macOS nightly job checks out craft-i18n at
+its default branch and sets no `CRAFT_I18N_DIR`, so that build is English only), and a build without it is English only. The interface follows the
 system language (#15), or Preferences › Interface language and `app.language` (`auto`, `en`,
 `de`, `fr`, `es`). A catalog craft-i18n has for a language DeckCraft doesn't offer yet is embedded but
 not shown. Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
