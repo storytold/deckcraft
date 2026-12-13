@@ -3,9 +3,10 @@
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration`.
 Line numbers are the ones at the audited head; the last green gate is the code head
-`866d2160` (8/8: fmt, pdf-deps, clippy, test **2606 passed, 0 failed, 2 skipped**,
-doctest, assets, layers, wasm; log
-`../.craft/artifacts/20261213/deckcraft-gate-media-fetch-866d2160.log`). This file is a
+`ca88764b` — a docs-only comment fix moved it past `7735a583`, so both that and the older
+`866d2160` citation are superseded (8/8: fmt, pdf-deps, clippy, test **2617 passed, 0
+failed, 2 skipped**, doctest, assets, layers, wasm; log
+`../.craft/artifacts/20261213/deckcraft-gate-inc19-ca88764b.log`). This file is a
 docs commit above that head and changes no code.
 
 | # | Criterion | Evidence (test → file) | Verdict |
@@ -17,8 +18,8 @@ docs commit above that head and changes no code.
 | 5 | Per-user undo/redo | `undo_reverses_an_actors_text_insert_and_redo_replays_it` (conformance.rs:786); per-actor parity across cells (:815); a peer edit in the same body refuses the undo (:842); window takes back only its own step (apps/deckcraft/src/collab.rs:665); host/room history moves reach every replica but only the actor's stack (live.rs:1676, 1719); history survives a join/reconnect (big_deck.rs:283) | met |
 | 6 | A viewer cannot edit | `a_viewer_is_refused_at_the_session_and_still_receives` (conformance.rs:194); `a_viewer_is_refused_on_the_wire_but_reads` (transport.rs:304); `a_viewer_is_refused_over_the_relay_and_an_editor_takes_the_lock` (relay.rs:412); `a_viewer_is_read_only_through_the_contract` (conformance.rs:2739); media `PUT` is `403` for a viewer (room.rs:723); a demoted editor's next frame is refused (transport.rs:321) | met |
 | 7 | Commit creates a new version, the original survives | `Session::commit` builds the package with `deckcraft_pptx::export` and applies the etag compare-and-set (session.rs:1418, contract.rs:195–240); `a_commit_conflict_keeps_the_original` (conformance.rs:213) — a `409` accepts no etag and writes nothing; the built `.pptx` re-imports and opens in a reader (`a_room_of_two_clients_commits_a_pptx_a_reader_opens`, open_in_reader.rs:118); the sink seam round-trips (`a_snapshot_travels_through_the_commit_sink`, conformance.rs:1182). The cabinet's version store is the host's `CommitSink` (adapters.md, "Commit and the cabinet") | met at the seam; the cabinet callback is outside this repository |
-| 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:14–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<Session>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:1823), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2116), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` exists only so `cargo xtask ci` compiles and tests the feature; behaviour without a session is single-user | met, with the flag nuance below |
-| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`; 8/8 gate at `866d2160` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
+| 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:14–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<Session>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:1823), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2116), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` turns the feature on so `cargo xtask ci` compiles and tests it; behaviour without a session is single-user | met, with the flag nuance below |
+| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`; 8/8 gate at `ca88764b` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
 | 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE` (live read 2026-12-13; read the head, don't carry it). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
 
 ## Boundaries and the next increment
@@ -42,15 +43,17 @@ docs commit above that head and changes no code.
 - **Media over `wss`.** The native build has no TLS client, so a desktop `wss://`
   session does not fetch a media blob; the web page does. Named ids the store does not
   hold stay placeholders.
-- **Flag nuance (docs).** `apps/deckcraft/Cargo.toml` turns `collab` on by default for
-  the gate, while `apps/deckcraft/src/collab.rs:11` still says "off by default". The
-  runtime is still single-user without a session; the comment is stale and is worth a
-  one-line docs fix in a later pass (no code change here).
+- **Flag nuance (docs).** `apps/deckcraft/Cargo.toml` turns `collab` on by default so
+  the gate builds and tests it; `apps/deckcraft/src/collab.rs` now says the feature
+  gates the room rather than that it is off by default. The runtime is still
+  single-user without a session.
 
 ## Next
 
-The re-pin of `copoka/craft-libs 269f4327` waits on #8139/#8201/#345; no TASK §9 item
-is open, no TASK §7/§8 item is open, and the app-side Arrangement landed on 2026-12-13.
-After the re-pin the adapter can depend on `craft-structure` and drop its local mirror of
-the `ZOrder`/`Place` vocabulary without a wire change. The rest of the §2 content above
-(table structure, charts, SmartArt, animation, transitions) still has no shared contract.
+The one re-pin of all four crates (`craft-live`, `craft-crdt`, `craft-live-relay`,
+`craft-structure`) to the craft-libs merge commit waits on #8139/#8201/#345/#8547; no TASK
+§9 item is open, no TASK §7/§8 item is open, and the app-side Arrangement landed on
+2026-12-13. The wire vocabulary and the move resolver are already the contract's (the
+local mirror is gone), so the re-pin is a lockfile move with no wire change. The rest of
+the §2 content above (table structure, charts, SmartArt, animation, transitions) still
+has no shared contract.

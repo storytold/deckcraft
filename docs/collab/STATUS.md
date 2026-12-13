@@ -1823,3 +1823,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `MERGEABLE`; `.github` untouched; the live pin `83724dbd` untouched.
 - **Next.** One re-pin of all four crates to the craft-libs merge commit when
   #8139/#8201/#345/#8547 land; the wire and the resolver are already the contract's.
+
+## 2026-12-13 — increment 19 (docs): the §9 trace re-anchors, the stale flag note goes
+
+- **The trace.** `docs/collab/acceptance.md` still cited the gate at `866d2160` (2606 passed).
+  The tree then advanced through `7735a583` (2617 passed), and this pass moves it once more by a
+  docs-only comment fix. The §9 header, criterion 8 and criterion 9 now point at the code head
+  `ca88764b` and the log
+  `../.craft/artifacts/20261213/deckcraft-gate-inc19-ca88764b.log`; the `866d2160`/`7735a583`
+  citations are explicitly superseded, and the "Next" section names the one four-crate re-pin.
+- **The stale note.** `apps/deckcraft/src/collab.rs` said "the feature is off by default" while
+  `apps/deckcraft/Cargo.toml` sets `default = ["collab"]`. The module doc now says the `collab`
+  feature gates the room and a build without it is the single-user editor; no behaviour changes.
+- **Checks.** `cargo xtask ci` on `agents` (gate env, `umask 022`, host fonts/i18n, no debug info)
+  **8/8** on code head `ca88764b` — fmt, pdf-deps, clippy, test **2617 passed, 0 failed, 2
+  skipped**, doctest, assets, layers, wasm — log above.
+- **Board.** Truth `collab/integration` carries this record; #2791 fast-forwarded to it and
+  `MERGEABLE`; `.github` untouched; the four `craft-*` pins untouched.
+- **Next.** One re-pin of `craft-live`/`craft-crdt`/`craft-live-relay`/`craft-structure` to the
+  craft-libs merge commit when #8139/#8201/#345/#8547 land; no TASK item is open.
