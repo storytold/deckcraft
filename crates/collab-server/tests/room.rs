@@ -807,6 +807,39 @@ fn a_media_blob_survives_a_restart() {
 }
 
 #[test]
+fn a_picture_comes_back_from_the_media_store_not_the_image() {
+    let dir = store_dir("media-picture");
+    let mut document = seed();
+    let payload = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 4, 3, 2, 1];
+    let id = document.add_media("logo.png", "image/png", payload.clone()).expect("an asset id");
+    {
+        let first = DurableRoom::start_document(dir.clone(), &document, Limits::default());
+        // The anchor image names the payload and never carries it: the bytes live in the store.
+        let image = fs::read(dir.join(SNAPSHOT_FILE)).expect("the anchor image");
+        let named = Snapshot::decode(&image).expect("the image decodes");
+        assert_eq!(named.media, vec![id.0], "the image names the embedded payload");
+        assert!(!image.windows(payload.len()).any(|window| window == payload.as_slice()), "the bytes are not in the image");
+
+        let editor = first.ticket("alice", Role::Editor, DOC);
+        let put = response_head(&first.room.addr, "PUT", &format!("/rooms/deck-1/media/{}", id.0), "image/png", &payload, Some(&editor));
+        assert_eq!(status_of(&put), "200", "{put}");
+        assert_eq!(first.server.media().expect("the room holds media").blobs(), 1);
+    }
+
+    // A restart rebuilds the document from the store: the image names the id, the blob is the payload.
+    let second = DurableRoom::start_document(dir, &document, Limits::default());
+    let session = second
+        .server
+        .store()
+        .expect("the room is journaled")
+        .load_with_media(second.server.media())
+        .expect("the room loads")
+        .expect("the store holds a room");
+    let item = session.document().expect("the document").media.iter().find(|item| item.id == id).expect("the embedded asset");
+    assert_eq!(item.data.as_slice(), payload.as_slice(), "the store's blob is back in the restored document");
+}
+
+#[test]
 fn a_reference_sweep_drops_an_unnamed_blob_and_keeps_the_named_one() {
     let dir = store_dir("media-gc");
     let mut document = seed();

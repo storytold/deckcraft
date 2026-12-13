@@ -38,6 +38,8 @@ use std::sync::{Mutex, MutexGuard};
 use deckcraft_collab_adapter::{ChangeSet, RejectCode, Session, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::media::{self, MediaStore};
+
 /// The bytes `journal.bin` starts with. A file that does not begin with them is not this store.
 pub const JOURNAL_MAGIC: &[u8; 8] = b"DECKJRN1";
 
@@ -146,6 +148,14 @@ pub enum StoreError {
     Restore {
         /// The snapshot file.
         path: PathBuf,
+    },
+    /// A blob the image names could not be read back from the room's media directory.
+    #[error("store {path}: media {id} could not be read")]
+    Media {
+        /// The media directory.
+        path: PathBuf,
+        /// The id the image names.
+        id: u32,
     },
     /// A delivery marked durable did not carry an accepted change set.
     #[error("the durable delivery does not carry an accepted change set")]
@@ -278,13 +288,21 @@ impl Store {
         self.snapshot_after != 0 && self.lock().since_snapshot >= self.snapshot_after
     }
 
-    /// Rebuild the room the store holds, or `None` when the store is fresh.
+    /// Rebuild the room the store holds, or `None` when the store is fresh. Media payloads are
+    /// restored from the store's directory when one is handed in; see [`load_with_media`](Self::load_with_media).
     ///
     /// The snapshot is restored first, then every record newer than its version is applied in
     /// order. A record at or below the snapshot's version is already inside the image and is
     /// skipped; a record that skips or repeats a version refuses the restore instead of moving the
     /// head over a hole.
     pub fn load(&self) -> Result<Option<Session>, StoreError> {
+        self.load_with_media(None)
+    }
+
+    /// The same restore with the room's media store, so a payload the image names by id is read
+    /// from the store before the journal replays. A blob the store does not hold stays a
+    /// placeholder: the upload may land later, and the live room installs it when it does.
+    pub fn load_with_media(&self, media: Option<&MediaStore>) -> Result<Option<Session>, StoreError> {
         let entries = self.read_all()?;
         let image = self.read_snapshot()?;
         let Some(snapshot) = image else {
@@ -296,7 +314,21 @@ impl Store {
         };
         let snapshot_version = snapshot.version;
         self.lock().image = Some(snapshot_version);
-        let mut session = snapshot.restore().map_err(|_| StoreError::Restore { path: self.snapshot_path() })?;
+        let payloads = match media {
+            Some(store) => {
+                let mut payloads = Vec::with_capacity(snapshot.media.len());
+                for id in &snapshot.media {
+                    match store.read(*id) {
+                        Ok(Some(bytes)) => payloads.push((*id, bytes)),
+                        Ok(None) => {}
+                        Err(_) => return Err(StoreError::Media { path: self.dir.join(media::MEDIA_DIR), id: *id }),
+                    }
+                }
+                payloads
+            }
+            None => Vec::new(),
+        };
+        let mut session = snapshot.restore_with(payloads).map_err(|_| StoreError::Restore { path: self.snapshot_path() })?;
         let mut since = 0;
         for (index, entry) in entries.iter().enumerate() {
             let record: Record = serde_json::from_slice(&entry.1).map_err(|_| StoreError::Record { path: self.journal_path(), offset: entry.0 })?;

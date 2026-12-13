@@ -144,7 +144,9 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         limits: Limits,
         opening: impl FnOnce() -> Session,
     ) -> Result<Self, StoreError> {
-        let session = match store.load()? {
+        let media_dir = store.dir().join(media::MEDIA_DIR);
+        let media = MediaStore::open(&media_dir).map_err(|source| StoreError::Io { path: media_dir, step: "open the media directory", source })?;
+        let session = match store.load_with_media(Some(&media))? {
             Some(session) => session,
             None => {
                 let session = opening();
@@ -154,8 +156,6 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         };
         let room = RoomServer::new(Host::new(session, LockTable::new(30)), auth, app, doc);
         let mut server = Self::new(room, limits);
-        let media_dir = store.dir().join(media::MEDIA_DIR);
-        let media = MediaStore::open(&media_dir).map_err(|source| StoreError::Io { path: media_dir, step: "open the media directory", source })?;
         server.store = Some(Arc::new(store));
         server.media = Some(Arc::new(media));
         Ok(server)
@@ -410,6 +410,10 @@ impl<A: Authenticator + Send + 'static> Server<A> {
                 }
                 match media.put(id, &content_type, &body) {
                     Ok(()) => {
+                        // A payload is not in the document's JSON and never in a change set, so the
+                        // room installs the bytes into its own document: a commit or export after
+                        // the upload carries the picture, not the placeholder a restart restored.
+                        self.lock_room().install_media(id, body);
                         self.counters.media_puts.fetch_add(1, Ordering::Relaxed);
                         let _ = http::write_response(stream, "200 OK", "text/plain", "stored\n");
                     }

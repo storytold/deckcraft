@@ -221,9 +221,12 @@ On top of the sixth, still one crate and no wire byte the host owns:
   rebuilds the room by replaying the journal onto the stored base through the same `apply_remote`
   path a live replica uses, so the replicated `Texts` sequence and the per-actor undo stacks are
   rebuilt, not trusted from bytes. A restored head that does not match the image is refused as
-  `Invalid`. `Session::compact` folds the journal into the base at the current version and re-seeds
-  the character sequence from the head; applied ids are kept so an in-flight resend stays
-  idempotent, while the per-actor history is dropped (documented loss).
+  `Invalid`. Media payloads are named by id, never carried: the model's `MediaItem.data` is
+  `#[serde(skip)]` and the room's media store serves the bytes (`PUT`/`GET /rooms/<room>/media/<id>`);
+  `restore_with`/`Session::restore_with_media` installs them, `Session::install_media` fills a
+  payload that lands after the image. `Session::compact` folds the journal into the base at the
+  current version and re-seeds the character sequence from the head; applied ids are kept so an
+  in-flight resend stays idempotent, while the per-actor history is dropped (documented loss).
 - **The sink (`snapshot.rs`).** The adapter never touches the file system. `CommitSink` is the
   host's durable store (`load`/`save` of one current image); `save_session`/`load_session` and
   `Snapshot::save_to`/`load_from` put the encoded bytes behind it. `SnapshotError` carries the
@@ -263,9 +266,9 @@ On top of the sixth, still one crate and no wire byte the host owns:
    started from and hands it to the host, which turns it into a change set (below).
 5. **Commit and the cabinet.** `Session::commit` builds the package with `deckcraft_pptx::export`
    and applies the etag compare-and-set; `Conflict` keeps the previous version. A snapshot carries
-   the base document, journal and etag behind a `CommitSink`, and `Session::compact` bounds the
-   journal. The cabinet callback and the desktop "save to cabinet" command remain outside this
-   repository; the sink is the seam they plug into.
+   the base document, journal and etag behind a `CommitSink` (media by id, not bytes in the image),
+   and `Session::compact` bounds the journal. The cabinet callback and the desktop "save to cabinet"
+   command remain outside this repository; the sink is the seam they plug into.
 6. **Roles.** The viewer is refused at the session and still receives. A role change on the live
    room gates the next frame (`Host::grant`), a revocation closes the participant and blocks its
    ticket (`Host::revoke`, `RoomServer::revoke`), and the owner ends the session through
@@ -1090,4 +1093,43 @@ idle TTL takes the media with the room; an unauthenticated upload or fetch is `4
 another document and one signed by another key are `401` and write nothing; a viewer reads but its
 upload is `403`; an editor's upload is stored and read back by both roles. Unknown id, another
 room's path and a non-numeric id are `404`.
+
+## The room's picture by id, not in the image (2026-12-13)
+
+The adapter's `Snapshot` still carried every embedded payload as an `[id, bytes]` pair
+(`snapshot.rs:90`), so a room image grew with its deck and a card photograph travelled inside JSON.
+The bytes belong to the room's media store, which already serves them by id behind a cabinet
+ticket; the image now names them and nothing else.
+
+**The image.** `Snapshot.media` is a sorted `Vec<u32>` of the ids whose payload the base document
+embeds (an id with an empty payload, a link-only asset, is not one). `Session::snapshot` takes
+them; `Snapshot::encode` is the same JSON, smaller by every byte of media. An image written by an
+earlier version — a list of `[id, bytes]` pairs — still decodes: the pair's payload is dropped and
+its id kept, because the store is where the bytes live now. A decode never needs the store; only a
+restore does.
+
+**The restore.** `Snapshot::restore` (and `Session::restore`) rebuilds the document with
+placeholders, which is what a host without a store can do. `Snapshot::restore_with` /
+`Session::restore_with_media` install the payloads the caller holds for the named ids before the
+journal replays. The listener's `Store::load_with_media` reads each id from the room's media
+directory first, so `Server::open` on an existing room gets its pictures back without a byte in the
+image; a blob that is not there yet stays a placeholder. A payload that lands afterwards — the
+usual case when a client uploads an asset and then writes the change set that references it —
+is installed into the live document by the media route (`RoomServer::install_media`), because a
+payload is not in the document's JSON and never in a change set, so a commit or export after the
+upload carries the picture.
+
+**Tests.** `conformance.rs`: the image names the id and does not contain the payload bytes, an
+image alone restores a placeholder, `restore_with` puts the payload back, an older `[id, bytes]`
+image decodes to the id alone, and `install_media` fills a payload that lands after the restore.
+`big_deck.rs`: the welcome frame names every embedded payload, carries no payload bytes and replays
+with the store's payloads. `collab-server/tests/room.rs`: the anchor image names the picture and
+holds no bytes of it, and a restart through `Store::load_with_media` puts the stored blob back into
+the document.
+
+**Boundary.** A joining replica receives ids, not bytes: the adapter's client has no media fetch,
+so a hosted window shows a picture the room names only after a later increment teaches the client
+`GET /rooms/<room>/media/<id>` with its own ticket. The server side is complete and the route is
+already authenticated. The contract note about `Snapshot` stands: the type is the adapter's, not
+`craft-live`'s, so no re-pin is involved.
 

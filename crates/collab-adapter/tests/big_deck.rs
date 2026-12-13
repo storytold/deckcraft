@@ -3,8 +3,8 @@
 //! The cases run headless against `deckcraft-engine`, like `conformance.rs`, and are about the
 //! document, the version and the cost of the room's three expensive paths:
 //!
-//! - a newcomer joins from a snapshot (the host's welcome frame), carrying the journal, the
-//!   accepted set ids and the embedded media bytes once;
+//! - a newcomer joins from a snapshot (the host's welcome frame), carrying the journal and the
+//!   accepted set ids while the media payloads travel by id from the room's store;
 //! - ten-plus accepted edits then a long per-actor undo — the undo is a new ordered set, so the
 //!   history is as long as the journal;
 //! - two clients author structure (slide insert, move, delete) and text against the same base at
@@ -159,7 +159,7 @@ fn session_from(document: &Presentation) -> Session {
 
 /// The host's answer to a join: a welcome carrying the head, the presence handoff and a snapshot
 /// the newcomer replays. The host is opened from the room's own image, so the frame is the real
-/// join payload, journal and media included.
+/// join payload — journal and ids; media payloads travel by id from the room's store.
 fn welcome_of(session: &Session) -> HostFrame {
     let host = Host::from_snapshot(session.snapshot(), LockTable::new(30)).expect("the room image opens");
     host.welcome()
@@ -247,7 +247,15 @@ fn a_big_deck_joins_from_a_snapshot_with_its_media_and_history() {
     let bytes = welcome.encode().expect("the welcome frame encodes");
     let frame = HostFrame::decode(&bytes).expect("the welcome frame decodes");
     let HostFrame::Welcome { version: joined_version, snapshot, .. } = frame else { panic!("a join is answered with a welcome") };
-    let joined = snapshot.restore().expect("the image replays");
+    // The image names the payloads; the bytes are the room's store, not the welcome.
+    let stored: Vec<(u32, Vec<u8>)> =
+        document.media.iter().filter(|item| !item.data.is_empty()).map(|item| (item.id.0, (*item.data).clone())).collect();
+    assert!(!stored.is_empty(), "the fixture embeds a picture");
+    assert_eq!(snapshot.media.len(), stored.len(), "the image names every embedded payload");
+    assert!(stored.iter().all(|(id, _)| snapshot.media.contains(id)), "the image names the ids, not the bytes: {:?}", snapshot.media);
+    let photo = &stored[0].1;
+    assert!(!bytes.windows(photo.len()).any(|window| window == photo.as_slice()), "the payload bytes are not in the join frame");
+    let joined = snapshot.restore_with(stored.clone()).expect("the image replays with the store's payloads");
     let join_ms = started.elapsed().as_millis();
     let rss_after = rss_kb();
 
@@ -265,8 +273,8 @@ fn a_big_deck_joins_from_a_snapshot_with_its_media_and_history() {
         rss_after.map_or_else(|| "?".into(), |kb| kb.to_string()),
     );
 
-    // A media payload is in the image exactly once — no change set carried it, and the replay
-    // puts it back into the model whose JSON skips `MediaItem.data`.
+    // A media payload is restored from the store once — no change set carries it, and the image
+    // only names it; the replay puts it back into the model whose JSON skips `MediaItem.data`.
     let embedded = joined.document().expect("document").media.iter().filter(|item| !item.data.is_empty()).count();
     assert_eq!(embedded, 1, "the ten pictures share one deduplicated payload");
 }

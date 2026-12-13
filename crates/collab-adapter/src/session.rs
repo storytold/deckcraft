@@ -160,9 +160,15 @@ impl Session {
         // Sorted so the image is deterministic; the map is only membership, not order.
         let mut applied: Vec<AppliedRecord> = self.applied.values().cloned().collect();
         applied.sort_by(|left, right| left.id.cmp(&right.id));
-        // The payloads live in the live document; `base` may be a decoded Arc whose media bytes
-        // were restored into the engine after `open`.
-        let media = self.document().map(|document| document.media.iter().map(|item| (item.id.0, (*item.data).clone())).collect()).unwrap_or_default();
+        // The ids of the payloads live in the live document; `base` may be a decoded Arc whose
+        // media bytes were restored into the engine after `open`. The image names them sorted so
+        // it is deterministic; the bytes stay in the room's store.
+        let mut media: Vec<u32> = self
+            .document()
+            .map(|document| document.media.iter().filter(|item| !item.data.is_empty()).map(|item| item.id.0).collect())
+            .unwrap_or_default();
+        media.sort_unstable();
+        media.dedup();
         Snapshot {
             base: self.base.clone(),
             base_version: self.base_version,
@@ -174,16 +180,25 @@ impl Session {
         }
     }
 
-    /// Rebuild the room an image was taken from. The journal is replayed onto the stored base, so
-    /// the derived state — the replicated `Texts` sequence and the per-actor undo stacks — is
-    /// rebuilt by the same path a live room follows, not trusted from bytes. The restored head must
-    /// match the image's, or the image is refused rather than silently mis-based.
+    /// Rebuild the room an image was taken from, without its media payloads. The journal is
+    /// replayed onto the stored base, so the derived state — the replicated `Texts` sequence and
+    /// the per-actor undo stacks — is rebuilt by the same path a live room follows, not trusted
+    /// from bytes. The restored head must match the image's, or the image is refused rather than
+    /// silently mis-based.
     pub fn restore(snapshot: Snapshot) -> Result<Self, Reject> {
+        Self::restore_with_media(snapshot, Vec::new())
+    }
+
+    /// The same restore with the payloads a media store holds for the ids the image names. A
+    /// payload is written into the model before the journal replays, because `MediaItem.data` is
+    /// not in the model's JSON; an id the store does not hold stays a placeholder and
+    /// [`install_media`](Self::install_media) can fill it when the upload lands.
+    pub fn restore_with_media(snapshot: Snapshot, media: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<Self, Reject> {
         let applied = snapshot.applied.clone();
         let mut session = Self::open(engine_from(&snapshot.base), snapshot.base_version, snapshot.etag)?;
-        // `MediaItem.data` is not in the model's JSON, so the payloads are written back before the
-        // journal replays; a restore that skipped this would export every image as a placeholder.
-        session.install_media(snapshot.media);
+        for (id, bytes) in media {
+            session.install_media(id, bytes);
+        }
         for set in snapshot.journal {
             session.apply_remote(set)?;
         }
@@ -199,21 +214,19 @@ impl Session {
         Ok(session)
     }
 
-    /// Write embedded media payloads back into the model. The model's JSON skips `MediaItem.data`,
-    /// so a snapshot carries the bytes separately and this restores them before a replay or a
-    /// `.pptx` export reads the document.
-    fn install_media(&mut self, media: Vec<(u32, Vec<u8>)>) {
-        if media.is_empty() {
-            return;
+    /// Write one embedded payload into the model when the document names its id. The payload is
+    /// not in the document's JSON, so a store fills it by id — at a restore, or when an upload
+    /// lands after a restart. Returns whether the document named the id; an id it does not name is
+    /// ignored, because an upload may arrive ahead of the change set that references it.
+    pub fn install_media(&mut self, id: u32, bytes: Vec<u8>) -> bool {
+        if !self.document().is_some_and(|document| document.media.iter().any(|item| item.id.0 == id)) {
+            return false;
         }
-        if let Ok(state) = self.engine.doc_mut() {
-            let document = Arc::make_mut(&mut state.doc);
-            for (id, bytes) in media {
-                if let Some(item) = document.media.iter_mut().find(|item| item.id.0 == id) {
-                    item.data = Arc::new(bytes);
-                }
-            }
-        }
+        let Ok(state) = self.engine.doc_mut() else { return false };
+        let document = Arc::make_mut(&mut state.doc);
+        let Some(item) = document.media.iter_mut().find(|item| item.id.0 == id) else { return false };
+        item.data = Arc::new(bytes);
+        true
     }
 
     /// Fold the journal into the base: the current document becomes the new base at the current

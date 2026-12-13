@@ -11,12 +11,13 @@
 //! The adapter never touches the file system. A [`CommitSink`] is the host's durable store (the
 //! cabinet, or the desktop "save" path); the room hands it encoded bytes and reads them back. That
 //! keeps the seam transport-neutral: the same bytes travel to the cabinet, sit on disk, or are
-//! handed to a joining peer by the web host bridge.
+//! handed to a joining peer by the web host bridge. Media payloads are the one exception to the
+//! image: a [`Snapshot`] names them by id and the room's own store serves the bytes.
 
 use std::fmt;
 
 use deckcraft_model::Presentation;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
 
 use crate::contract::Reject;
@@ -83,11 +84,39 @@ pub struct Snapshot {
     /// bypasses both the structural and the offset staleness checks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<AppliedRecord>,
-    /// Embedded media payloads, keyed by `MediaId`, carried beside the model because
-    /// `MediaItem.data` is `#[serde(skip)]`; without them a restored image would export as a
-    /// placeholder.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub media: Vec<(u32, Vec<u8>)>,
+    /// Ids of the embedded media payloads the base document names, sorted. The bytes are not part
+    /// of the image: `MediaItem.data` is `#[serde(skip)]`, and a room serves a payload from its
+    /// media store by id (`PUT`/`GET /rooms/<room>/media/<id>`). A host without a store restores
+    /// the document with placeholders; see [`restore_with`](Self::restore_with). An image written
+    /// by an earlier version carried `[id, bytes]` pairs, which decode to the id alone — the bytes
+    /// belong to the room's store, not to the image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "media_ids")]
+    pub media: Vec<u32>,
+}
+
+/// One entry of a stored image's media list: an id, or the `[id, bytes]` pair an earlier image
+/// wrote beside it. The payload of the older form is dropped on decode: an id is what an image has
+/// to carry, and the bytes are the store's.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MediaName {
+    Id(u32),
+    Legacy((u32, Vec<u8>)),
+}
+
+fn media_ids<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u32>, D::Error> {
+    let names = Vec::<MediaName>::deserialize(deserializer)?;
+    Ok(names
+        .into_iter()
+        .map(|name| match name {
+            MediaName::Id(id) => id,
+            MediaName::Legacy((id, payload)) => {
+                // The payload stays with the room's store; the image keeps only the id.
+                let _ = payload.len();
+                id
+            }
+        })
+        .collect())
 }
 
 impl Snapshot {
@@ -106,9 +135,16 @@ impl Snapshot {
         self.journal.len()
     }
 
-    /// Rebuild the room this image was taken from. See [`Session::restore`].
+    /// Rebuild the room this image was taken from, with a placeholder for every payload the image
+    /// names. A host that keeps media in a store restores through [`restore_with`](Self::restore_with).
     pub fn restore(self) -> Result<Session, Reject> {
         Session::restore(self)
+    }
+
+    /// Rebuild the room and install the payloads `media` holds for the ids the image names. An id
+    /// the source does not hold stays a placeholder, because an upload may land after the image.
+    pub fn restore_with(self, media: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<Session, Reject> {
+        Session::restore_with_media(self, media)
     }
 
     /// Persist the image through the host's sink.

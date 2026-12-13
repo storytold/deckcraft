@@ -336,6 +336,13 @@ impl<A: Authenticator> RoomServer<A> {
         self.host.session()
     }
 
+    /// Install a media payload into the live document when it names the id. A payload travels
+    /// outside the journal, so the room writes it into its own document directly; returns whether
+    /// the document named it.
+    pub fn install_media(&mut self, id: u32, bytes: Vec<u8>) -> bool {
+        self.host.session_mut().install_media(id, bytes)
+    }
+
     pub fn has_peer(&self, client_id: &str) -> bool {
         self.peers.contains_key(client_id)
     }

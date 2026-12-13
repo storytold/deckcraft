@@ -1913,16 +1913,51 @@ fn a_shape_delete_with_an_animation_is_a_barrier() {
 }
 
 #[test]
-fn a_snapshot_carries_embedded_media_bytes() {
+fn a_snapshot_names_embedded_media_by_id() {
     let mut document = seed();
     let bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
     let id = document.add_media("pic.png", "image/png", bytes.clone()).expect("media id");
     let server = Session::new(engine_with(&document)).expect("session");
 
-    let decoded = Snapshot::decode(&server.snapshot().encode().expect("encode")).expect("decode");
-    let restored = decoded.restore().expect("the image replays");
+    let image = server.snapshot().encode().expect("encode");
+    let decoded = Snapshot::decode(&image).expect("decode");
+    assert_eq!(decoded.media, vec![id.0], "the image names the payload instead of carrying it");
+    assert!(!image.windows(bytes.len()).any(|window| window == bytes.as_slice()), "the bytes are not in the image");
+
+    let alone = decoded.clone().restore().expect("the image replays without a store");
+    let placeholder = alone.document().expect("document").media.iter().find(|item| item.id == id).expect("the media item");
+    assert!(placeholder.data.is_empty(), "an image alone restores the id, not the payload");
+
+    let restored = decoded.restore_with([(id.0, bytes.clone())]).expect("the image replays with the store's payload");
     let media = restored.document().expect("document").media.iter().find(|item| item.id == id).expect("the media item");
-    assert_eq!(media.data.as_slice(), bytes.as_slice(), "the payload survives the snapshot even though the model JSON skips it");
+    assert_eq!(media.data.as_slice(), bytes.as_slice(), "the room's store gave the payload back by id");
+}
+
+#[test]
+fn an_image_written_with_media_bytes_decodes_to_its_ids() {
+    let mut document = seed();
+    let bytes = vec![9u8, 8, 7, 6];
+    let id = document.add_media("old.png", "image/png", bytes.clone()).expect("media id");
+    let server = Session::new(engine_with(&document)).expect("session");
+
+    let mut image: serde_json::Value = serde_json::from_slice(&server.snapshot().encode().expect("encode")).expect("json");
+    image["media"] = json!([[id.0, bytes]]);
+    let legacy = Snapshot::decode(&serde_json::to_vec(&image).expect("json")).expect("an older image decodes");
+    assert_eq!(legacy.media, vec![id.0], "the pair an older image wrote decodes to the id alone");
+}
+
+#[test]
+fn a_payload_that_lands_after_the_image_fills_the_document() {
+    let mut document = seed();
+    let bytes = vec![5u8, 4, 3, 2, 1];
+    let id = document.add_media("late.png", "image/png", bytes.clone()).expect("media id");
+    let server = Session::new(engine_with(&document)).expect("session");
+
+    let mut room = server.snapshot().restore().expect("the image replays without a store");
+    assert!(!room.install_media(id.0 + 1000, bytes.clone()), "an id the document does not name is ignored");
+    assert!(room.install_media(id.0, bytes.clone()), "the document names the id");
+    let media = room.document().expect("document").media.iter().find(|item| item.id == id).expect("the media item");
+    assert_eq!(media.data.as_slice(), bytes.as_slice(), "an upload after the restore fills the payload");
 }
 
 // --- Second review round (13 CodeRabbit threads on #2791) -------------------------------------
