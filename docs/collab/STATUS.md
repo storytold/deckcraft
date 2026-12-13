@@ -1259,3 +1259,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   same cause).
 - **Plan.** `craft-libs` #8139/#8201/#345 are still open, so the re-pin step is not runnable;
   TASK §8 has no open item. Docs only: no product code, no gate.
+
+## 2026-12-13 — the live room's participants show on the slide
+
+- **Gap.** TASK's "cursors/selections/participants visible" held in the in-process room only:
+  `ui-egui`'s live `view()` projected the participant list and page but set `marks: Vec::new()`,
+  so in the cabinet's hosted window a peer's selection and caret never reached the canvas.
+- **The marks.** `view()` now takes the document in front of the user and builds one `RemoteMark`
+  per peer on this side's slide: the frame follows the selected top-level shape's bounds (groups
+  included, rotation folded in), the caret is the published line in slide coordinates, and a
+  selection over a shape not yet in this replica draws nothing rather than a misplaced frame.
+  The rule is the in-process room's: no marks off the slide view, none on another page.
+- **Test.** `a_peer_selection_and_caret_reach_the_slide_as_marks` over the MockHub channel: Bo
+  inserts a shape, selects it and publishes a caret; Ada's pump adopts the set and reads the room,
+  and her `PresenceView` carries Bo's mark with his frame and caret. It fails on the previous head
+  (`marks: Vec::new()`).
+- **Gate — 8/8.** `3d1eb50e`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2572 passed, 0 failed,
+  2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-live-marks-3d1eb50e.log`.
+- **Budget.** 99 lines in one file plus this record, which sits above the gated
+  code head `3d1eb50e`. #2791 untouched (`ff1e9ac5` on `720c81d9`); pin `copoka/craft-libs 269f4327`;
+  `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** Per-user undo in the hosted window: the adapter keeps the per-actor history, but a
+  client-submitted history move is refused by the wire by design, so the live path needs a
+  contract-side decision rather than an adapter change here; the in-process room can expose
+  `Session::undo`/`redo` through the host without touching the contract.

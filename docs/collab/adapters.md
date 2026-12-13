@@ -884,3 +884,20 @@ returns the same four slides and both clients' text, and, with `CRAFT_SOFFICE=1`
 converts it to a PDF (exit 0, non-empty, `%PDF`). The conversion is opt-in because only the build host
 carries LibreOffice; `cargo xtask ci` without the variable still runs the import half. Measured on
 `agents`: 24 326 pptx bytes → 14 291 PDF bytes in 2 425 ms (LibreOffice 24.2.7.2).
+
+## A peer's selection and caret on the live slide (2026-12-13)
+
+The participants pane of the hosted window listed a peer, its role and its page, but the canvas
+had nothing to draw: `ui-egui`'s live `view()` set `marks: Vec::new()`, so the socket path
+projected presence without the marks the in-process room already built. That left TASK's
+"cursors/selections/participants visible" true only for the in-process surface.
+
+`view()` now takes the document in front of the user and resolves one `RemoteMark` per peer on
+this side's slide: the frame is the selected top-level shape's bounds (groups included, rotation
+folded into the axis-aligned box), the caret is the published line in slide coordinates, and a
+selection over a shape this replica does not have yet draws nothing instead of a frame at the
+wrong place. The rule matches the in-process room: no marks outside the slide view and none on
+another page. The test over the MockHub channel (`a_peer_selection_and_caret_reach_the_slide_as_marks`)
+has Bo insert and select a shape and publish a caret; Ada's pump adopts the set, reads the room and
+her `PresenceView` carries Bo's frame and caret. The projection is adapter-free; nothing on the
+wire or in the adapter changed.
