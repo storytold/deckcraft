@@ -294,6 +294,42 @@ mod tests {
     }
 
     #[test]
+    fn browser_recent_keeps_a_picker_save_after_the_source_closes() {
+        let recents = MemoryRecents::default();
+        let (mut h, files) = setup(&recents);
+        let app = h.state_mut();
+        let other = app.session.active().unwrap();
+        let other_uid = other.uid;
+        let bytes = save_bytes(&other.doc, "deckcraft").unwrap();
+        app.pick_and_open();
+        answer(app, &files, Picked::Contents(vec![("Talk.deckcraft".into(), bytes)]));
+        let previous = recents.entries().remove(0);
+        let source = app.session.active().unwrap();
+        let source_uid = source.uid;
+        assert!(!source.is_dirty());
+
+        app.save_as_dialog("pptx");
+        let request_name = files.requests().last().unwrap().file_name.clone().unwrap();
+        app.close_presentation();
+        assert!(app.session.documents().iter().all(|doc| doc.uid != source_uid));
+        let target = std::path::Path::new(&request_name);
+        answer(app, &files, Picked::Saved { path: target.into(), file_type: None });
+
+        assert!(app.fresh_status().is_some_and(|status| status.starts_with("Saved ")));
+        let active = app.session.active().unwrap();
+        assert_eq!(active.uid, other_uid);
+        assert!(active.path.is_none());
+        assert!(!app.open_browser_recent(&previous.id));
+        let stored = recents.0.borrow();
+        assert_eq!(stored.rows.len(), 1);
+        let (entry, bytes) = &stored.rows[0];
+        assert_eq!(entry.id, previous.id);
+        assert_ne!(entry.revision, previous.revision);
+        assert_eq!(entry.name, request_name);
+        assert_eq!(files.file(target).as_ref(), Some(bytes));
+    }
+
+    #[test]
     fn browser_recent_stores_reopenable_exports_as_separate_copies() {
         let recents = MemoryRecents::default();
         let (mut h, files) = setup(&recents);

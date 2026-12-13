@@ -1082,7 +1082,11 @@ impl SlideApp {
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
-                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
+                    // The browser already wrote the file. A closed document has no snapshot to update.
+                    if records
+                        && let Some(snapshot) = transfer.source.document_snapshot()
+                        && (transfer.write_on_answer || self.session.documents().iter().any(|doc| doc.uid == uid))
+                    {
                         mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
                             .map_err(|e| e.to_string())?;
                         let path = path.to_string_lossy().to_string();
