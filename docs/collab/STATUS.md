@@ -1432,3 +1432,42 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   head `47fcb382`). #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github` untouched;
   `origin/main` = `720c81d9`.
 - **Next.** Media by id is the last §7 server item; the re-pin still waits on #8139/#8201/#345.
+
+## 2026-12-13 — the room keeps its media by id
+
+- **Gap.** TASK §7's last server item: a media asset is stored and served by its identifier, and its
+  content is never logged. The listener had no media at all, while the adapter still carried bytes
+  inside a snapshot, so a hosted room had nowhere to put an uploaded picture.
+- **The store.** `crates/collab-server/src/media.rs`: the room's directory plus `media/`, with
+  `<id>.bin` for the payload and `<id>.type` for the content type the uploader named. A write goes
+  through a temporary name, `fsync` and a rename (the type first, the payload second), so a reader
+  sees the old blob or the new one. A second PUT of the same id and bytes writes nothing; a restart
+  serves what the previous process left, because a blob's truth is its file, not a manifest.
+- **The route.** `PUT`/`GET /rooms/<room>/media/<id>`; the room segment must name this listener's
+  document. A request body is read only for a route that takes one, against `Limits::media_bytes`
+  (32 MiB): an announced length over the cap is refused with `413` before a byte is stored (the
+  client's remaining body is drained only up to the cap, so the answer is not lost to a reset). A
+  GET answers the bytes with their stored type and `Content-Length`. Neither payload, type nor id
+  reaches a log or a counter; the counters count blobs.
+- **The sweep.** `Server::media_gc` reads the room document's media inventory and drops every blob
+  it does not name; an idle sweep (`Server::reap`) removes the media with the files it drops. New
+  surface: `deckcraft_media_blobs`, `deckcraft_media_bytes`, `deckcraft_media_puts_total`,
+  `deckcraft_media_gc_total`, and `mediaBlobs`/`mediaBytes` in `/healthz`.
+- **Tests.** Six in `tests/room.rs`: a PUT/GET round trip byte for byte with the type and length; a
+  second PUT is the same blob; an over-cap upload is `413` and leaves no file; a restart serves the
+  blob; a reference sweep drops the unnamed id and keeps the named one; the idle TTL takes the
+  media with the room. Unknown id, another room's path and a non-numeric id are `404`.
+- **Boundary.** The media route is on the listener's tokenless operating surface, like `/healthz`
+  and `/metrics`: the adapter resolves an identity only inside a joined socket, and authenticating
+  media needs a public identify seam — an adapter change, so it stays out of this increment. A
+  deployment that exposes the listener beyond the cabinet fronts the route.
+- **Gate — 8/8.** `b721c7c5`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test
+  (**2596 passed, 0 failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-media-b721c7c5.log`.
+- **Budget.** 742 lines (290 in `media.rs`, 452 in five files) plus this record, which sits above
+  the gated head `b721c7c5`. #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github`
+  untouched; `origin/main` = `720c81d9`.
+- **Next.** No TASK §7 server item is open. The adapter's `Snapshot` still carries media bytes
+  (`snapshot.rs:90`); moving it to ids and serving them through this store is its own increment and
+  a contract change. The re-pin still waits on #8139/#8201/#345.
