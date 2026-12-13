@@ -1668,3 +1668,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   52 docs); #2791, #2790, pin `269f4327`, `.github` untouched; `origin/main` `720c81d9`.
 - **Next.** The re-pin waits on #8139/#8201/#345; then depend on `craft-structure`. The rest of
   TASK §2 (table structure, charts, SmartArt, animation, transitions) has no shared contract.
+
+## 2026-12-13 — the re-pin to the craft-libs #8139/#8201 heads
+
+- **The pin.** `craft-live`, `craft-crdt` and `craft-live-relay` move from `copoka/craft-libs
+  269f4327` to `83724dbd`, on the fork branch `repin/live-8139-8201` (ADR-0016 §3). `Cargo.lock`
+  moves all three sources to that rev; `cargo metadata --locked` passes.
+- **Ancestry.** #8139 head `a2dacd5e`, #8201 head `410d71b4`: neither contains the other (6 and 2
+  commits over the shared base `bd573ed6`). `craft-crdt`/`craft-live-relay` take `craft-live` by
+  `path`, so two revs would put two `craft_live` crates in the graph and break the relay's
+  `Session` types. `83724dbd` is one merge commit over `410d71b4` with `a2dacd5e`, conflicts only
+  in `texts.rs` and its conformance test, resolved as a union (chunked state + `from_ops`/`ops`).
+- **The pinned rev's own checks (host `agents`, rustc 1.99.1).** `cargo fmt --all --check`,
+  `cargo clippy -p craft-live -p craft-crdt -p craft-live-relay --all-targets -- -D warnings`,
+  `cargo test` for the same three — **42 passed, 0 failed**.
+- **Adapter checks.** `cargo test -p deckcraft-collab-adapter` — **176 passed**; `cargo xtask ci`
+  on code head `04dfd87f` 8/8 — fmt, pdf-deps, clippy, test **2614 passed, 0 failed, 2 skipped**,
+  doctest, assets, layers, wasm. Log
+  `../.craft/artifacts/20261213/deckcraft-gate-repin-83724dbd.log`.
+- **Docs.** `adapters.md` has the re-pin section: the ancestry result, why one rev, the merge
+  branch, the checks and the next re-pin.
+- **Board.** #2791 stays OPEN and `MERGEABLE`, fast-forwarded to this head; #2790 stays closed;
+  `.github` untouched; `origin/main` `720c81d9`; branch is 158 ahead of it.
+- **Next.** Fold `83724dbd` into #8201's branch so the PR head is coherent; after #8139/#8201/#345
+  (and #8547) land, re-pin to the craft-libs merge commit and take `craft-structure` as a
+  dependency instead of the local mirror.

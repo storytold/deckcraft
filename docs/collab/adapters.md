@@ -1257,3 +1257,40 @@ refuses the undo; the wire round-trips the vocabulary. The in-process room test 
 `ui-egui/src/collab/live.rs` (`a_group_travels_to_the_peer_and_an_undo_keeps_the_peers_edit`) drives
 the same path over `MockHub`: Ada groups, Bo sees the nesting and z-order, the room moves Ada's
 history, Bo's edit on the other slide stands, and Bo follows Ada's later move to the back.
+
+## The re-pin to the #8139/#8201 heads (2026-12-13)
+
+The adapter now pins `copoka/craft-libs` `83724dbd` instead of `269f4327`, for `craft-live`,
+`craft-crdt` and `craft-live-relay` alike.
+
+**Ancestry check.** #8139 (`feat/live-session-contracts`) is at `a2dacd5e` and #8201
+(`feat/live-relay-crdt`) at `410d71b4`. Neither head contains the other: both descend from
+`bd573ed6`, #8201 adds the six commits that carry `craft-crdt`/`craft-live-relay`, and #8139's
+review round adds `a5c027bc`/`a2dacd5e` on top of the same base. The two PRs are stacked by
+documentation only; the branches diverged.
+
+**Why one rev and not two.** `craft-crdt` and `craft-live-relay` name `craft-live` by
+`path = "../live"`, so a pin at two revs puts two `craft_live` crates in the graph and the
+relay's `Session` types stop matching the room's. Pinning all three at `410d71b4` would compile
+but drop #8139's review round (`TextState::from_ops`/`ops`, the iterative renderer, the
+per-round replica comparison). Instead the pin is a fork branch that merges both heads:
+`copoka/craft-libs` `repin/live-8139-8201` `83724dbd`, one merge commit whose only conflicts were
+`crates/live/src/texts.rs` and its conformance test, resolved by keeping the chunked state from
+#8201 and adding the review round's `from_ops`/`ops` (through the same `append`) and tests. No
+app-local contract change.
+
+**Checks on the pinned rev.** On `agents` (rustc 1.99.1), in a fresh clone of the branch:
+`cargo fmt --all --check`, `cargo clippy -p craft-live -p craft-crdt -p craft-live-relay
+--all-targets -- -D warnings`, `cargo test` for the same three crates — **42 passed, 0 failed**.
+
+**Checks in the adapter.** `cargo metadata --locked` (the lock removes `269f4327` and adds
+`83724dbd` for all three sources), `cargo test -p deckcraft-collab-adapter` — **176 passed**, and
+`cargo xtask ci` 8/8 (fmt, pdf-deps, clippy, test **2614 passed, 2 skipped**, doctest, assets,
+layers, wasm) on the re-pin head, host `agents`, log
+`../.craft/artifacts/20261213/deckcraft-gate-repin-83724dbd.log`.
+
+**Boundaries and the next re-pin.** #8139/#8201/#345 stay unchanged upstream; the merge branch is
+the ADR-0016 §3 pin, not a new contract. The upstream follow-up is to fold `83724dbd`'s content
+into #8201's branch so the PR head itself is coherent; when #8139/#8201 (and #345, #8547) land,
+the pin moves to the craft-libs merge commit in its own change. `craft-structure`
+(`craft-libs#8547`) is still a separate crate and is not part of this pin.
