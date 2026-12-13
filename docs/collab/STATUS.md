@@ -1372,3 +1372,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `720c81d9`.
 - **Next.** The journal on disk, snapshots, compaction and a TTL, then media by id — the remaining
   §7 items, each its own increment. The re-pin still waits on #8139/#8201/#345.
+
+## 2026-12-13 — the room on disk
+
+- **Gap.** The listener served an authoritative room, but a restart began at the opened file and
+  the accepted version was gone. TASK §7's second server item is a journal on disk with snapshots.
+- **The store.** `crates/collab-server/src/store.rs`: `snapshot.json` (a `Snapshot` image) and
+  `journal.bin` (magic `DECKJRN1`, one `{version, set}` record per accepted set, `fsync` before the
+  append answers). `Server::open` reads it first and calls the opening closure only on a fresh
+  store, which is anchored with the opening image before the first client joins.
+- **Restore.** `Snapshot` plus every record newer than its version, applied through
+  `Session::apply_remote` as a joining replica does. A threshold snapshot is written every
+  `snapshot_after` sets through a temp file and a rename; a failed snapshot is counted and ignored,
+  the journal being the truth. A durable apply is journaled before it is routed; a refused append
+  leaves the author unacknowledged with `Error { code: "storage", retryable: true }`.
+- **Torn tail.** A partial header or a short payload is a record that was never acknowledged:
+  `Store::open` truncates to the last complete record. A zero or oversized length, a foreign header
+  or an undecodable record is refused; a record at or below the snapshot version is skipped. Errors
+  carry a path, an offset and a wire code, never a record's bytes; still no logging dependency.
+- **Surface.** `/healthz` and `/metrics` add `journalRecords`/`journalBytes`, `deckcraft_store_failures_total`, `deckcraft_snapshots_total`.
+- **Tests.** A restarted room answers at the recorded head, accepts `head + 1`, and its document
+  equals a replica of the same sets; snapshot 2 plus record 3 equals the three-set replay; a torn
+  header is dropped and the journal continues; a foreign journal and a zero-length record are
+  refused without echoing the file.
+- **Gate — 8/8.** `acad8795`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2588 passed, 0 failed,
+  2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-store-acad8795.log`.
+- **Budget.** 595 code lines (store 468, lib 107, health 20) plus 210 of tests; no compaction yet. #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** Compaction, a retention TTL, then media by id — one increment each; the re-pin waits on
+  #8139/#8201/#345.
