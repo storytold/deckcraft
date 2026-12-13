@@ -26,6 +26,10 @@ pub struct Counters {
     pub compactions: AtomicU64,
     /// Empty rooms whose files an idle sweep removed.
     pub ttl_removals: AtomicU64,
+    /// Media payloads stored by an upload.
+    pub media_puts: AtomicU64,
+    /// Media blobs a reference sweep or an idle sweep removed.
+    pub media_gc: AtomicU64,
 }
 
 /// The room state a health answer reports.
@@ -39,14 +43,18 @@ pub struct Status {
     pub bytes: u64,
     /// The version the image on disk sits at; zero when there is none yet.
     pub image: u64,
+    /// Media blobs the room holds.
+    pub media_blobs: u64,
+    /// Their byte length.
+    pub media_bytes: u64,
 }
 
 /// `/healthz`: `ok` while the room admits joins, `closed` once its owner ended it.
 pub fn health_json(status: &Status) -> String {
     let state = if status.closed { "closed" } else { "ok" };
     format!(
-        "{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{},\"journalRecords\":{},\"journalBytes\":{},\"imageVersion\":{}}}\n",
-        status.version, status.peers, status.closed, status.records, status.bytes, status.image
+        "{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{},\"journalRecords\":{},\"journalBytes\":{},\"imageVersion\":{},\"mediaBlobs\":{},\"mediaBytes\":{}}}\n",
+        status.version, status.peers, status.closed, status.records, status.bytes, status.image, status.media_blobs, status.media_bytes
     )
 }
 
@@ -71,6 +79,12 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
     let _ = writeln!(out, "# HELP deckcraft_image_version The version the room's image on disk sits at.");
     let _ = writeln!(out, "# TYPE deckcraft_image_version gauge");
     let _ = writeln!(out, "deckcraft_image_version {}", status.image);
+    let _ = writeln!(out, "# HELP deckcraft_media_blobs Media payloads the room holds.");
+    let _ = writeln!(out, "# TYPE deckcraft_media_blobs gauge");
+    let _ = writeln!(out, "deckcraft_media_blobs {}", status.media_blobs);
+    let _ = writeln!(out, "# HELP deckcraft_media_bytes Bytes those payloads occupy.");
+    let _ = writeln!(out, "# TYPE deckcraft_media_bytes gauge");
+    let _ = writeln!(out, "deckcraft_media_bytes {}", status.media_bytes);
     for (name, help, counter) in [
         ("deckcraft_connections_active", "Sockets the listener serves right now.", &counters.active),
         ("deckcraft_connections_total", "Sockets the listener accepted.", &counters.total),
@@ -84,6 +98,8 @@ pub fn metrics_text(status: &Status, counters: &Counters) -> String {
         ("deckcraft_snapshots_total", "Threshold snapshots written.", &counters.snapshots),
         ("deckcraft_compactions_total", "Journals folded into their image.", &counters.compactions),
         ("deckcraft_ttl_removals_total", "Empty rooms an idle sweep removed from disk.", &counters.ttl_removals),
+        ("deckcraft_media_puts_total", "Media payloads stored by an upload.", &counters.media_puts),
+        ("deckcraft_media_gc_total", "Media blobs a reference sweep or an idle sweep removed.", &counters.media_gc),
     ] {
         let _ = writeln!(out, "# HELP {name} {help}");
         let _ = writeln!(out, "# TYPE {name} counter");

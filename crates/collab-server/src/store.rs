@@ -229,6 +229,11 @@ impl Store {
         })
     }
 
+    /// The store's directory. The media directory lives beside the journal and the image.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The store that folds its journal into the image once `compact_after` accepted sets follow
     /// the last one. Zero leaves compaction to an explicit [`compact`](Self::compact) call.
     pub fn with_compaction(mut self, compact_after: u64) -> Self {

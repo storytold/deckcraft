@@ -18,7 +18,12 @@
 //! record was never acknowledged) and a corrupt record is refused, never skipped. The journal is
 //! folded into the image at a threshold ([`Server::compact`]) and a room that never accepted a set
 //! is dropped from disk after an idle TTL ([`Server::reap`]); a room that holds an accepted set is
-//! never dropped. Media assets are the next increment.
+//! never dropped.
+//!
+//! Media assets travel by id: a payload is stored under `media/<id>.bin` in the room's directory,
+//! uploaded and fetched over `/rooms/<room>/media/<id>`, and never carried inside a change set or
+//! answered into a counter. [`Server::media_gc`] drops a blob the room's document no longer names,
+//! and an idle sweep takes the media with the files it removes.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -26,12 +31,14 @@
 mod frame;
 mod health;
 mod http;
+mod media;
 mod store;
 
 pub use health::{Counters, Status};
+pub use media::{DEFAULT_CONTENT_TYPE, MEDIA_DIR, MEDIA_SUFFIX, MEDIA_TYPE_SUFFIX, MediaError, MediaStore, Sweep};
 pub use store::{JOURNAL_FILE, JOURNAL_MAGIC, RECORD_LIMIT, SNAPSHOT_FILE, Store, StoreError};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,17 +53,20 @@ const READ_POLL: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What one listener admits. A room is a handful of people, not a fan-out service; a frame that
-/// carries a change set is bounded by the deck, not by a media blob (media travels by id).
+/// carries a change set is bounded by the deck, not by a media blob (media travels by id, and a
+/// blob has its own [`media_bytes`](Limits::media_bytes) cap).
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub connections: usize,
     pub frame_bytes: usize,
     pub header_bytes: usize,
+    /// The largest media payload one upload may carry.
+    pub media_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { connections: 64, frame_bytes: 4 * 1024 * 1024, header_bytes: http::MAX_HEADER }
+        Limits { connections: 64, frame_bytes: 4 * 1024 * 1024, header_bytes: http::MAX_HEADER, media_bytes: 32 * 1024 * 1024 }
     }
 }
 
@@ -81,6 +91,9 @@ pub struct Server<A: Authenticator> {
     /// How long a durable room that never accepted a set may sit without a peer before its files
     /// are dropped. `None` never sweeps on its own.
     idle_ttl: Option<u64>,
+    /// The room's media blobs, when the room is opened with a store. A room without one has no
+    /// directory to keep bytes in, so its media route does not exist.
+    media: Option<Arc<MediaStore>>,
 }
 
 impl<A: Authenticator> Clone for Server<A> {
@@ -93,6 +106,7 @@ impl<A: Authenticator> Clone for Server<A> {
             limits: self.limits.clone(),
             store: self.store.as_ref().map(Arc::clone),
             idle_ttl: self.idle_ttl,
+            media: self.media.as_ref().map(Arc::clone),
         }
     }
 }
@@ -107,6 +121,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             limits,
             store: None,
             idle_ttl: None,
+            media: None,
         }
     }
 
@@ -134,13 +149,21 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         };
         let room = RoomServer::new(Host::new(session, LockTable::new(30)), auth, app, doc);
         let mut server = Self::new(room, limits);
+        let media_dir = store.dir().join(media::MEDIA_DIR);
+        let media = MediaStore::open(&media_dir).map_err(|source| StoreError::Io { path: media_dir, step: "open the media directory", source })?;
         server.store = Some(Arc::new(store));
+        server.media = Some(Arc::new(media));
         Ok(server)
     }
 
     /// The store the room is journaled to, when it is.
     pub fn store(&self) -> Option<&Store> {
         self.store.as_deref()
+    }
+
+    /// The room's media store, when it has a directory to keep blobs in.
+    pub fn media(&self) -> Option<&MediaStore> {
+        self.media.as_deref()
     }
 
     /// Drop a durable room's files once no peer has held it for `seconds`. Zero (the default)
@@ -210,7 +233,38 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             return false;
         }
         self.counters.ttl_removals.fetch_add(1, Ordering::Relaxed);
+        // The room's files are gone, so its media goes with them: no document is left to name a
+        // blob, and the live room outlives both.
+        if let Some(media) = self.media.as_ref() {
+            match media.remove_all() {
+                Ok(swept) => {
+                    self.counters.media_gc.fetch_add(swept.blobs, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
         true
+    }
+
+    /// Drop every media blob the room's current document does not name, and report what was
+    /// removed. The reference set is the document's own media inventory: an id outside it is a
+    /// leftover of a deck that lost its asset, not something a reader can reach.
+    ///
+    /// The room lock is held only to read the inventory, so a slow sweep never blocks a submit.
+    /// An in-memory room has no media directory and sweeps nothing.
+    pub fn media_gc(&self) -> Result<Sweep, MediaError> {
+        let Some(media) = self.media.as_ref() else {
+            return Ok(Sweep::default());
+        };
+        let referenced: BTreeSet<u32> = {
+            let room = self.lock_room();
+            room.session().document().map(|document| document.media.iter().map(|item| item.id.0).collect()).unwrap_or_default()
+        };
+        let swept = media.retain(&referenced)?;
+        self.counters.media_gc.fetch_add(swept.blobs, Ordering::Relaxed);
+        Ok(swept)
     }
 
     /// Accept sockets until the listener stops. One thread per connection; the room's lock is
@@ -244,13 +298,17 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     }
 
     fn route_request(&self, mut stream: TcpStream) {
-        let request = match http::read_request(&mut stream, self.limits.header_bytes) {
+        let mut request = match http::read_request(&mut stream, self.limits.header_bytes) {
             Ok(request) => request,
             Err(_) => {
                 let _ = http::write_response(&mut stream, "400 Bad Request", "text/plain", "bad request\n");
                 return;
             }
         };
+        if let Some((room, id)) = media_target(&request.target).map(|(room, id)| (room.to_string(), id)) {
+            self.media_route(&mut stream, &mut request, &room, id);
+            return;
+        }
         if request.method != "GET" {
             let _ = http::write_response(&mut stream, "405 Method Not Allowed", "text/plain", "only GET is served\n");
             return;
@@ -279,6 +337,84 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         self.socket(stream);
     }
 
+    /// One asset of the room this listener serves: `PUT` stores a payload with its type, `GET`
+    /// answers the bytes. The room segment must name this listener's document, so an embedder that
+    /// fronts several rooms cannot fetch one room's blob through another's path. Neither the
+    /// payload, its type nor its id is logged or counted as content; the counters count blobs.
+    ///
+    /// Like `/healthz` and `/metrics`, the route is on the listener's operating surface and carries
+    /// no cabinet ticket: the adapter resolves an identity only inside a joined socket, and a
+    /// deployment that exposes the listener beyond the cabinet fronts the route with the cabinet's
+    /// own authorization.
+    fn media_route(&self, stream: &mut TcpStream, request: &mut http::Request, room: &str, id: u32) {
+        let Some(media) = self.media.as_ref() else {
+            let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such route\n");
+            return;
+        };
+        if self.lock_room().doc() != room {
+            let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such room\n");
+            return;
+        }
+        match request.method.as_str() {
+            "PUT" => {
+                let Some(length) = request.content_length() else {
+                    let _ = http::write_response(stream, "411 Length Required", "text/plain", "a content length is required\n");
+                    return;
+                };
+                if length > self.limits.media_bytes {
+                    self.refuse_media(stream, "413 Payload Too Large", "the asset is larger than this room accepts\n");
+                    return;
+                }
+                let content_type = request.content_type().to_string();
+                let body = match http::read_body(stream, request.body_prefix(), length) {
+                    Ok(body) => body,
+                    Err(_) => {
+                        let _ = http::write_response(stream, "400 Bad Request", "text/plain", "the body did not arrive\n");
+                        return;
+                    }
+                };
+                if body.len() > self.limits.media_bytes {
+                    self.refuse_media(stream, "413 Payload Too Large", "the asset is larger than this room accepts\n");
+                    return;
+                }
+                match media.put(id, &content_type, &body) {
+                    Ok(()) => {
+                        self.counters.media_puts.fetch_add(1, Ordering::Relaxed);
+                        let _ = http::write_response(stream, "200 OK", "text/plain", "stored\n");
+                    }
+                    Err(_) => {
+                        self.counters.store_failures.fetch_add(1, Ordering::Relaxed);
+                        let _ = http::write_response(stream, "500 Internal Server Error", "text/plain", "the room could not keep the asset\n");
+                    }
+                }
+            }
+            "GET" => match media.read(id) {
+                Ok(Some(bytes)) => {
+                    let content_type = media.content_type(id);
+                    let _ = http::write_bytes(stream, "200 OK", &content_type, &bytes);
+                }
+                Ok(None) => {
+                    let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such asset\n");
+                }
+                Err(_) => {
+                    let _ = http::write_response(stream, "500 Internal Server Error", "text/plain", "the room could not read the asset\n");
+                }
+            },
+            _ => {
+                let _ = http::write_response(stream, "405 Method Not Allowed", "text/plain", "media is served by PUT and GET\n");
+            }
+        }
+    }
+
+    /// Answer an upload the room will not take. The body is never read into memory: the announced
+    /// length is already over the cap, so the refusal is written first and what the client may
+    /// still be sending is drained up to the cap, so the answer is read instead of lost to a reset
+    /// when the socket closes over unread data.
+    fn refuse_media(&self, stream: &mut TcpStream, status: &str, body: &str) {
+        let _ = http::write_response(stream, status, "text/plain", body);
+        let _ = http::drain(stream, self.limits.media_bytes);
+    }
+
     fn health(&self) -> (&'static str, String) {
         let status = self.room_status();
         (if status.closed { "503 Service Unavailable" } else { "200 OK" }, health::health_json(&status))
@@ -288,7 +424,8 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         let room = self.lock_room();
         let (records, bytes, image) =
             self.store.as_ref().map_or((0, 0, 0), |store| (store.records() as u64, store.bytes(), store.image_version().unwrap_or(0)));
-        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed(), records, bytes, image }
+        let (blobs, media_bytes) = self.media.as_ref().map_or((0, 0), |media| (media.blobs(), media.bytes()));
+        Status { version: room.version(), peers: room.peer_count(), closed: room.is_closed(), records, bytes, image, media_blobs: blobs, media_bytes }
     }
 
     /// The framed exchange: drain what the room wrote, read what the peer sent, dispatch. The
@@ -492,6 +629,22 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     fn lock_sockets(&self) -> MutexGuard<'_, BTreeMap<String, Socket>> {
         self.sockets.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// `/rooms/<room>/media/<id>`: which room an asset belongs to and its id. Zero is not an allocated
+/// id, and an extra segment is not this route.
+fn media_target(target: &str) -> Option<(&str, u32)> {
+    let rest = target.strip_prefix("/rooms/")?;
+    let mut parts = rest.split('/');
+    let room = parts.next()?;
+    if room.is_empty() || parts.next()? != "media" {
+        return None;
+    }
+    let id: u32 = parts.next()?.parse().ok()?;
+    if id == 0 || parts.next().is_some() {
+        return None;
+    }
+    Some((room, id))
 }
 
 /// The version and set one durable delivery carries, decoded from the frame the peer would adopt.
