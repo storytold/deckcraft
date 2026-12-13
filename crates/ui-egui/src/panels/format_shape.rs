@@ -160,7 +160,7 @@ fn choice_buttons(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'s
         let mut row = Row::new().wrap(true).show(ui, |ui, _| {
             let mut picked = None;
             for (name, value) in items {
-                if Button::new(Word::plain(name)).id_salt(value).show(ui).clicked() {
+                if Button::new(Word::plain(crate::i18n::t(name))).id_salt(value).show(ui).clicked() {
                     picked = Some((*value).to_owned());
                 }
             }

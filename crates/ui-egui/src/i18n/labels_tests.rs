@@ -31,6 +31,8 @@ const DE: &str = "@id\tlanguage.name\tDeutsch
 dash style\tDash\tStrich
 \tSolid\tDurchgehend
 \tFrom\tVon
+\tAutofit\tAnpassen
+\tResize shape to fit text\tFormgröße an Text anpassen
 @plural\t{n} Column|{n} Columns\t{n} Spalte|{n} Spalten
 @plural\t{name} ({n} slide)|{name} ({n} slides)\t{name} ({n} Folie)|{name} ({n} Folien)
 ";
@@ -167,4 +169,25 @@ fn glow_radii_in_the_effects_menu_are_translated() {
     h.run_steps(3);
     let glow = h.state().session.active().unwrap().selected_shapes()[0].effects.as_ref().and_then(|e| e.glow.as_ref()).map(|g| g.radius);
     assert!(glow.is_some_and(|r| r > 0.0), "the command ran: {glow:?}");
+}
+
+/// The Autofit and Vertical alignment buttons in the Text tab are looked up like the other pane
+/// choices, and picking a translated one runs the command with the English value (#2113 review).
+#[test]
+fn text_tab_choice_buttons_are_translated() {
+    use_fixture("de", DE);
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("format".into());
+    h.state_mut().ui.format_tab = "text".into();
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Resize shape to fit text").is_none(), "no English button");
+    h.get_by_label("Formgröße an Text anpassen").click();
+    h.run_steps(3);
+    let fit = h.state().session.active().unwrap().selected_shapes()[0].text.as_ref().and_then(|t| t.body.autofit);
+    assert!(matches!(fit, Some(deckcraft_model::text::AutoFit::Shape)), "the command got the English value: {fit:?}");
 }
