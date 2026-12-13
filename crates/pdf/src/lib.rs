@@ -731,7 +731,8 @@ impl Exporter<'_> {
         Ok(())
     }
 
-    /// Invisible glyphs exactly over the rasterised text.
+    /// `pt`'s glyphs: invisible ones exactly over the rasterised text, or `visible` text drawn as
+    /// the slide renderer draws it (list markers, synthetic bold and italic included).
     fn text_layer(&mut self, s: &mut Surface, pt: &PlacedText, view: Affine, visible: bool) -> Result<()> {
         // Each paragraph's characters, gathered once: a long paragraph wraps into many runs.
         let mut para_chars: HashMap<usize, Vec<char>> = HashMap::new();
@@ -744,25 +745,33 @@ impl Exporter<'_> {
             });
             let (a, b) = (run.chars.0.min(chars.len()), run.chars.1.min(chars.len()));
             let text: String = chars.get(a..b.max(a)).unwrap_or_default().iter().collect();
-            if text.trim().is_empty() {
+            // A list marker covers no characters of its paragraph: drawn, but not part of the text.
+            let marker = run.chars == (0, 0) && run.cells.is_empty();
+            if text.trim().is_empty() && !(visible && marker) {
                 continue;
             }
             let font = self.font(&run.face)?;
             let (x0, y0) = (run.glyphs[0].1, run.glyphs[0].2);
             let glyphs = text_layer_glyphs(run, &text, y0);
-            s.push_transform(&tf(view * pt.transform * Affine::translate((x0, y0))));
-            s.set_fill(Some(if visible {
-                let c = run.color;
-                Fill {
-                    paint: krilla::color::rgb::Color::new(c.r, c.g, c.b).into(),
-                    opacity: NormalizedF32::new((f64::from(c.a) / 255.0 * run.alpha) as f32).unwrap_or(NormalizedF32::ONE),
+            // Slanted about the baseline, as the renderer draws a face without an italic.
+            let skew = if visible && run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+            s.push_transform(&tf(view * pt.transform * Affine::translate((x0, y0)) * skew));
+            let paint = |c: deckcraft_model::Rgba| -> krilla::paint::Paint { krilla::color::rgb::Color::new(c.r, c.g, c.b).into() };
+            let opacity = NormalizedF32::new((f64::from(run.color.a) / 255.0 * run.alpha) as f32).unwrap_or(NormalizedF32::ONE);
+            s.set_fill(Some(if visible { Fill { paint: paint(run.color), opacity, ..Default::default() } } else { grey(0, 0.0) }));
+            if visible && run.fake_bold {
+                // Thickened by an outline, as the renderer draws a face without a bold.
+                s.set_stroke(Some(krilla::paint::Stroke {
+                    paint: paint(run.color),
+                    opacity,
+                    width: (run.size * 0.025) as f32,
+                    line_join: krilla::paint::LineJoin::Round,
                     ..Default::default()
-                }
-            } else {
-                grey(0, 0.0)
-            }));
+                }));
+            }
             s.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, &text, run.size as f32, false);
             s.set_fill(None);
+            s.set_stroke(None);
             s.pop();
         }
         Ok(())

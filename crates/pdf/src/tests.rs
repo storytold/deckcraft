@@ -890,3 +890,61 @@ fn long_notes_continue_on_extra_pages_or_shrink_as_their_box_says() {
     Arc::make_mut(&mut own_none.slides[0]).notes.body.autofit = Some(AutoFit::None);
     assert!(notes_pages(&own_none, 0, paper).len() > 1);
 }
+
+/// Notes are drawn as the slide renderer draws text: list markers too, and a bold or italic the
+/// font has no face for, synthesized (an outline thickens, a shear slants).
+#[test]
+fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
+    use deckcraft_model::text::{Bullet, ParaProps, Paragraph, Run, RunProps};
+    use hayro_syntax::content::ops::TypedInstruction;
+    let paper = (612.0, 792.0);
+    let with_notes = |paragraphs: Vec<Paragraph>| {
+        let mut p = notes_deck(0, None);
+        Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs, ..Default::default() };
+        p
+    };
+    let para = |text: &str, props: RunProps| Paragraph { runs: vec![Run::with(text, props)], ..Default::default() };
+    // Families with no bold, and no italic, face: their bold and italic are synthesized.
+    let synthesized = |bold: bool| {
+        FontDb::global()
+            .families()
+            .into_iter()
+            .find(|f| {
+                let props = RunProps { font: Some(f.clone()), bold: Some(bold), italic: Some(!bold), ..Default::default() };
+                notes_pages(&with_notes(vec![para("Aa", props)]), 0, paper)
+                    .first()
+                    .is_some_and(|pg| pg.layout.runs.iter().any(|r| if bold { r.fake_bold } else { r.fake_italic }))
+            })
+            .expect("a family without that face")
+    };
+    let (no_bold, no_italic) = (synthesized(true), synthesized(false));
+    let deck = |bullet: Option<Bullet>| {
+        with_notes(vec![
+            Paragraph { props: ParaProps { bullet: bullet.clone(), ..Default::default() }, ..para("first", RunProps::default()) },
+            Paragraph { props: ParaProps { bullet, ..Default::default() }, ..para("second", RunProps::default()) },
+            para("bold", RunProps { font: Some(no_bold.clone()), bold: Some(true), ..Default::default() }),
+            para("italic", RunProps { font: Some(no_italic.clone()), italic: Some(true), ..Default::default() }),
+        ])
+    };
+    // Per page: text-showing operators, whether text is filled and stroked, and whether a shear is set.
+    let ops = |p: &Presentation| {
+        let bytes = export(p, &opts(PageLayout::Notes)).unwrap();
+        let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+        let (mut shows, mut stroked, mut sheared) = (0, false, false);
+        let mut it = pdf.pages()[0].typed_operations();
+        while let Some(op) = it.next() {
+            match op {
+                TypedInstruction::ShowText(_) | TypedInstruction::ShowTexts(_) => shows += 1,
+                TypedInstruction::TextRenderingMode(m) => stroked |= m.0.as_i64() == 2,
+                TypedInstruction::Transform(t) => sheared |= t.1.as_f64().abs() < 1e-6 && t.2.as_f64().abs() > 0.01,
+                _ => {}
+            }
+        }
+        (shows, stroked, sheared)
+    };
+    let (plain, _, _) = ops(&deck(None));
+    let (bulleted, stroked, sheared) = ops(&deck(Some(Bullet::Char { char: "•".into() })));
+    assert!(bulleted > plain, "list markers are drawn: {bulleted} text operators vs {plain} without");
+    assert!(stroked, "synthetic bold thickens the glyphs");
+    assert!(sheared, "synthetic italic slants them");
+}
