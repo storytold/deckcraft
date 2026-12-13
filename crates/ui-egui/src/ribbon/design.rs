@@ -12,6 +12,8 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, DocRun, DocText, FacePaint, PaintShape};
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::{CaptionPlace, PictureEdge, Tile, TileGrid, TileGroup};
+use deckcraft_color::ColorScheme;
+use deckcraft_engine::DocState;
 use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -80,7 +82,7 @@ fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 }
 
 fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    if let Some(th) = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.theme.clone())) {
+    if let Some(th) = app.session.active().and_then(DocState::design_master).map(|m| m.theme.clone()) {
         let variants = deckcraft_model::theme::theme_variants(&th);
         let tiles: Vec<_> = variants.iter().map(|c| deckcraft_model::Theme { colors: c.clone(), ..th.clone() }).collect();
         let current = variants.iter().position(|c| c.colors == th.colors.colors);
@@ -110,16 +112,21 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ui.horizontal(|ui| {
             let button = Button::new(tl!("Colors")).icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
             Menu::new(tl!("Colors")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+                let active = app.session.active();
+                let current = active.and_then(DocState::design_master);
+                let opened = active.and_then(DocState::opened_design_schemes).map(|(colors, _)| colors);
+                let opened_current = opened.is_some_and(|colors| current.is_some_and(|master| &master.theme.colors == colors));
+                if let Some(colors) = opened
+                    && MenuItem::new(opened_scheme_label(&colors.name))
+                        .check(opened_current)
+                        .sample(ThumbAspect::new(48, 10), color_scheme_sample(u64::MAX, colors))
+                        .show(ui)
+                        .ran
+                {
+                    let _ = app.run("design.colors", json!({"opened": true}));
+                }
                 for (i, cs) in deckcraft_model::theme::builtin_color_schemes().into_iter().enumerate() {
-                    let colors = cs.colors;
-                    let sample = FacePaint::new(i as u64, move |cx, r| {
-                        cx.with_draw(|draw| {
-                            for (k, color) in colors.iter().take(10).skip(2).enumerate() {
-                                let rect = Rect::from_min_size(r.min + vec2(k as f32 * 12.0, 3.0), vec2(11.0, 14.0));
-                                draw.data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), DataColor::new(theme::to_color32(*color)));
-                            }
-                        })
-                    });
+                    let sample = color_scheme_sample(i as u64, &cs);
                     // PLAN: plan error: the widget MenuItem::new takes a label; the two-argument signature belongs to cloud-ui.
                     if MenuItem::new(cs.name.clone()).sample(ThumbAspect::new(48, 10), sample).show(ui).ran {
                         let _ = app.run("design.colors", json!({"name": cs.name}));
@@ -131,6 +138,19 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
             let button = Button::new(tl!("Fonts")).icon(Icon::Fonts.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
             Menu::new(tl!("Fonts")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+                let active = app.session.active();
+                let current = active.and_then(DocState::design_master);
+                let opened = active.and_then(DocState::opened_design_schemes).map(|(_, fonts)| fonts);
+                let opened_current = opened.is_some_and(|fonts| current.is_some_and(|master| &master.theme.fonts == fonts));
+                if let Some(fonts) = opened
+                    && MenuItem::new(opened_scheme_label(&fonts.name))
+                        .check(opened_current)
+                        .detail(format!("{} / {}", fonts.major.latin, fonts.minor.latin))
+                        .show(ui)
+                        .ran
+                {
+                    let _ = app.run("design.fonts", json!({"opened": true}));
+                }
                 for fs in deckcraft_model::theme::builtin_font_schemes() {
                     if MenuItem::new(fs.name.clone()).detail(format!("{} / {}", fs.major.latin, fs.minor.latin)).show(ui).ran {
                         let _ = app.run("design.fonts", json!({"name": fs.name}));
@@ -216,6 +236,26 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+}
+
+fn opened_scheme_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        tl!("Opened presentation").to_string()
+    } else {
+        crate::i18n::fmt(tl!("{name} (opened presentation)"), &[("name", name)])
+    }
+}
+
+fn color_scheme_sample(key: u64, scheme: &ColorScheme) -> FacePaint {
+    let colors = scheme.colors;
+    FacePaint::new(key, move |cx, r| {
+        cx.with_draw(|draw| {
+            for (k, color) in colors.iter().take(10).skip(2).enumerate() {
+                let rect = Rect::from_min_size(r.min + vec2(k as f32 * 12.0, 3.0), vec2(11.0, 14.0));
+                draw.data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), DataColor::new(theme::to_color32(*color)));
+            }
+        })
+    })
 }
 
 /// Paints the document colours of a theme, with the interface's border role.

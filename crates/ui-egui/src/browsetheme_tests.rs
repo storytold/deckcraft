@@ -109,3 +109,42 @@ fn opened_theme_can_be_restored_from_design_gallery() {
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.active().unwrap().doc.masters, switched.masters);
 }
+
+#[test]
+fn opened_color_and_font_schemes_can_be_restored_independently_from_design() {
+    let mut source = Session::with_new();
+    source.execute("design.colors", &json!({"name": "Moss Signal Accents", "colors": {"accent1": "#17866B"}})).unwrap();
+    source.execute("design.fonts", &json!({"name": "Moss Signal Text", "major": "Lato", "minor": "Liberation Serif"})).unwrap();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&source.active().unwrap().doc, "pptx").unwrap();
+    let mut session = Session::new();
+    session.execute("file.openBytes", &json!({"name": "Moss Signal.pptx", "data": deckcraft_engine::cmd::base64_encode(&bytes)})).unwrap();
+    let opened = session.active().unwrap().design_master().unwrap().theme.clone();
+
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.state_mut().ui.tab = "Design".into();
+    h.run_steps(4);
+    pick_design_scheme(&mut h, "Colors", "Ocean");
+    pick_design_scheme(&mut h, "Fonts", "Inter");
+    let switched = h.state().session.active().unwrap().design_master().unwrap().theme.clone();
+    assert_ne!(switched.colors, opened.colors);
+    assert_ne!(switched.fonts, opened.fonts);
+
+    pick_design_scheme(&mut h, "Colors", "Moss Signal Accents (opened presentation)");
+    let theme = &h.state().session.active().unwrap().design_master().unwrap().theme;
+    assert_eq!(theme.colors, opened.colors);
+    assert_eq!(theme.fonts, switched.fonts);
+
+    pick_design_scheme(&mut h, "Fonts", "Moss Signal Text (opened presentation)");
+    assert_eq!(h.state().session.active().unwrap().design_master().unwrap().theme, opened);
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    let theme = &h.state().session.active().unwrap().design_master().unwrap().theme;
+    assert_eq!(theme.fonts, switched.fonts);
+    assert_eq!(theme.colors, opened.colors);
+}
+
+fn pick_design_scheme(h: &mut Harness<'_, SlideApp>, menu: &str, scheme: &str) {
+    h.get_by_label(menu).click();
+    h.run_steps(2);
+    h.get_by_label(scheme).click();
+    h.run_steps(4);
+}

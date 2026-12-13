@@ -4,9 +4,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use deckcraft_color::ColorScheme;
 use deckcraft_geom::Size;
 use deckcraft_model::text::{Run, RunKind, TextBody};
-use deckcraft_model::theme::{Theme, builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, builtin_themes};
+use deckcraft_model::theme::{FontScheme, Theme, builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, builtin_themes};
 use deckcraft_model::{Background, Fill, Master, MasterId, MediaItem, PhType, Presentation, Shape, ShapeId, defaults};
 use serde_json::{Value, json};
 
@@ -44,19 +45,35 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             browse_theme
         ),
-        cmd!(query "design.themes", "Theme Gallery", [], None, "{} → themes, colour schemes, font schemes and effect schemes", always, themes),
+        cmd!(
+            query "design.themes",
+            "Theme Gallery",
+            [],
+            None,
+            "{} → built-in themes and schemes, and opened colour and font schemes for the current master, if any",
+            always,
+            themes
+        ),
         cmd!(
             "design.colors",
             "Colors",
             ["Design", "Variants"],
             None,
-            "{} opens Create New Theme Colors | {name} | {colors: {dk1|lt1|dk2|lt2|accent1..6|hlink|folHlink: #RRGGBB}}",
+            "{} opens Create New Theme Colors | {name} | {opened: true} | {colors: {dk1|lt1|dk2|lt2|accent1..6|hlink|folHlink: #RRGGBB}}",
             has_doc,
             colors
         ),
         cmd!("design.variant", "Variants", ["Design", "Variants"], None, "{index: 0..3} (see design.variants)", has_doc, variant),
         cmd!(query "design.variants", "Variant Gallery", [], None, "{} → the current theme's four colour variants and which is applied", has_doc, variants),
-        cmd!("design.fonts", "Fonts", ["Design", "Variants"], None, "{} opens Create New Theme Fonts | {name} | {major, minor}", has_doc, fonts),
+        cmd!(
+            "design.fonts",
+            "Fonts",
+            ["Design", "Variants"],
+            None,
+            "{} opens Create New Theme Fonts | {name} | {opened: true} | {major, minor}",
+            has_doc,
+            fonts
+        ),
         cmd!("design.effects", "Effects", ["Design", "Variants"], None, "{name} (see design.themes)", has_doc, effects),
         cmd!(
             "design.background",
@@ -157,6 +174,7 @@ pub(crate) struct OpenedTheme {
     theme: Theme,
     color_map: Vec<(String, String)>,
     media: Vec<MediaItem>,
+    show_in_theme_gallery: bool,
 }
 
 impl OpenedTheme {
@@ -174,8 +192,14 @@ impl DocState {
     /// The opened theme for the current master, and whether it is already applied.
     pub fn opened_design_theme(&self) -> Option<(&Theme, bool)> {
         let master = self.design_master()?;
-        let opened = self.opened_theme(master.id)?;
+        let opened = self.opened_theme(master.id).filter(|opened| opened.show_in_theme_gallery)?;
         Some((&opened.theme, opened.is_current(master)))
+    }
+
+    /// The palette and font scheme captured when the current master was opened.
+    pub fn opened_design_schemes(&self) -> Option<(&ColorScheme, &FontScheme)> {
+        let opened = self.opened_theme(self.design_master()?.id)?;
+        Some((&opened.theme.colors, &opened.theme.fonts))
     }
 
     fn opened_theme(&self, master: MasterId) -> Option<&OpenedTheme> {
@@ -189,7 +213,6 @@ pub(super) fn remember_opened_themes(st: &mut DocState) {
         .doc
         .masters
         .iter()
-        .filter(|m| !m.color_map.is_empty() || !builtins.contains(&m.theme))
         .map(|m| {
             let mut ids = BTreeSet::new();
             media_refs::visit::theme(&m.theme, &mut |id| {
@@ -201,6 +224,7 @@ pub(super) fn remember_opened_themes(st: &mut DocState) {
                 theme: m.theme.clone(),
                 color_map: m.color_map.clone(),
                 media: ids.into_iter().filter_map(|id| st.doc.media(id).cloned()).collect(),
+                show_in_theme_gallery: !m.color_map.is_empty() || !builtins.contains(&m.theme),
             }
         })
         .collect();
@@ -209,7 +233,10 @@ pub(super) fn remember_opened_themes(st: &mut DocState) {
 fn apply_opened_theme(s: &mut Session) -> Result<Value> {
     let st = s.active().ok_or_else(|| bad("design.theme", "no presentation"))?;
     let master = st.design_master().ok_or_else(|| bad("design.theme", "no master"))?;
-    let opened = st.opened_theme(master.id).ok_or_else(|| bad("design.theme", "no opened theme for this master"))?;
+    let opened = st
+        .opened_theme(master.id)
+        .filter(|opened| opened.show_in_theme_gallery)
+        .ok_or_else(|| bad("design.theme", "no opened theme for this master"))?;
     let response = json!({"theme": opened.theme.name});
     if !opened.is_current(master) {
         let opened = opened.clone();
@@ -382,12 +409,16 @@ fn master_index(doc: &Presentation, sel: &crate::Selection) -> usize {
     }
 }
 
-fn themes(_s: &mut Session, _p: &Value) -> Result<Value> {
+fn themes(s: &mut Session, _p: &Value) -> Result<Value> {
+    let opened = s.active().and_then(DocState::opened_design_schemes).map(|(colors, fonts)| {
+        json!({"colorScheme": colors.name, "fontScheme": {"name": fonts.name, "major": fonts.major.latin, "minor": fonts.minor.latin}})
+    });
     Ok(json!({
         "themes": builtin_themes().iter().map(|t| json!({"name": t.name, "major": t.fonts.major.latin, "minor": t.fonts.minor.latin, "colors": t.colors.colors.iter().map(|c| format!("#{}", c.hex())).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "colorSchemes": builtin_color_schemes().iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
         "fontSchemes": builtin_font_schemes().iter().map(|f| json!({"name": f.name, "major": f.major.latin, "minor": f.minor.latin})).collect::<Vec<_>>(),
         "effectSchemes": builtin_format_schemes().iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+        "opened": opened,
     }))
 }
 
@@ -476,5 +507,46 @@ mod opened_theme_tests {
         assert!(session.execute("design.theme", &json!({"opened": true})).is_err());
         session.set_active(index);
         assert_eq!(session.active().unwrap().opened_design_theme(), Some((&opened, true)));
+    }
+
+    #[test]
+    fn restoring_an_opened_scheme_uses_the_current_master_and_leaves_the_other_scheme_alone() {
+        let mut session = Session::new();
+        let mut doc = deckcraft_model::defaults::new_presentation(None);
+        let original = doc.clone();
+        let first = &original.masters[0].theme;
+        let mut second =
+            super::super::reuse::import_master("test", &mut doc, &original, &original.masters[0], &mut Default::default(), &mut Default::default())
+                .unwrap();
+        second.theme.colors.name = "Imported palette".into();
+        second.theme.fonts.name = "Imported fonts".into();
+        second.theme.fonts.major.scripts.push(deckcraft_model::theme::ScriptFont { script: "Arab".into(), typeface: "Test Arabic".into() });
+        let saved_fonts = second.theme.fonts.clone();
+        doc.masters.push(Arc::new(second));
+        super::super::file::add_opened(&mut session, "Schemes.pptx", None, doc);
+
+        // A built-in theme needs no extra Themes tile, but its opened font scheme is still available.
+        assert!(session.active().unwrap().opened_design_theme().is_none());
+        assert_eq!(session.active().unwrap().opened_design_schemes(), Some((&first.colors, &first.fonts)));
+        session.execute("view.slideMaster", &json!({"master": 1})).unwrap();
+        session.execute("design.colors", &json!({"name": "Ocean"})).unwrap();
+        session.execute("design.fonts", &json!({"name": "Inter"})).unwrap();
+        let before = session.active().unwrap().design_master().unwrap().theme.clone();
+        let choices = session.execute("design.themes", &json!({})).unwrap();
+        assert_eq!(choices["opened"]["colorScheme"], "Imported palette");
+        assert_eq!(choices["opened"]["fontScheme"]["name"], "Imported fonts");
+
+        session.execute("design.fonts", &json!({"opened": true})).unwrap();
+        let state = session.active().unwrap();
+        let theme = &state.design_master().unwrap().theme;
+        assert_eq!(theme.fonts, saved_fonts);
+        assert_eq!(theme.colors, before.colors);
+        assert_eq!(state.doc.masters[0].theme, *first);
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.active().unwrap().design_master().unwrap().theme, before);
+
+        session.execute("file.new", &json!({})).unwrap();
+        assert!(session.execute("design.fonts", &json!({"opened": true})).is_err());
+        assert!(session.execute("design.colors", &json!({"opened": true})).is_err());
     }
 }
