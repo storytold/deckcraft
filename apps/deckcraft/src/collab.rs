@@ -8,7 +8,7 @@
 //!
 //! The panel and the canvas themselves stay adapter-free (`deckcraft_ui_egui::presence`): this
 //! module only keeps the [`PresenceView`] projection up to date, and the host slides it into the
-//! application. The feature is off by default, so a build without `collab` is the single-user
+//! application. The `collab` feature gates the room, so a build without it is the single-user
 //! editor unchanged: no room, no presence, the participants pane refused.
 
 use std::collections::BTreeMap;
