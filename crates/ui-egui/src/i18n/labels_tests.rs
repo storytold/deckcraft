@@ -72,7 +72,7 @@ fn strings_from_the_german_smoke_check_are_looked_up() {
         "@id\tlanguage.name\tDeutsch
 \tAll slides\tAlle Folien
 \tSource on GitHub\tQuellcode auf GitHub
-\t(dictionary)\t(Wörterbuch)
+\t{name}  (dictionary)\t{name}  (Wörterbuch)
 \tSpelling is checked for languages marked (dictionary).\tDie Rechtschreibung wird für Sprachen geprüft, die mit (Wörterbuch) markiert sind.
 \tMissing slide title\tFolientitel fehlt
 \tAccessibility issues\tProbleme mit der Barrierefreiheit

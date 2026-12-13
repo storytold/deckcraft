@@ -82,11 +82,13 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                     &source,
                     &mut |tag, _| {
                         let row = rows.iter().find(|row| &row.1 == tag);
-                        let mut item = ListRow::new(row.map_or_else(|| tag.clone(), |row| row.0.clone()));
+                        let name = row.map_or_else(|| tag.clone(), |row| row.0.clone());
+                        // The catalog's `{name}  (dictionary)` row words the whole entry.
                         if row.is_some_and(|row| row.2) {
-                            item = item.detail(tl!("(dictionary)"));
+                            ListRow::new(crate::i18n::fmt(tl!("{name}  (dictionary)"), &[("name", &name)]))
+                        } else {
+                            ListRow::new(name)
                         }
-                        item
                     },
                 );
                 if selection.items.first() != current.as_ref() {
