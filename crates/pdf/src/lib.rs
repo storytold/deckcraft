@@ -379,16 +379,23 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     // Per page: the layout y where it starts and how far its text moves up.
     let mut cuts = vec![(f64::NEG_INFINITY, 0.0)];
     let (mut page_top, mut limit) = (inner.y0, inner.y1);
+    // Where the notes stop when they would need more pages than the cap allows.
+    let mut end = f64::INFINITY;
     for l in &tall.lines {
         if l.bottom > limit + 0.01 && l.top > page_top + 0.01 {
             if cuts.len() >= MAX_NOTES_PAGES {
+                end = l.top;
                 break;
             }
             (page_top, limit) = (l.top, l.top + more_h);
             cuts.push((l.top, l.top - inner.y0));
         }
     }
-    let page_of = |y: f64| cuts.iter().rposition(|c| c.0 <= y).unwrap_or(0);
+    if end.is_finite() {
+        log::warn!("pdf: slide {}'s notes need more than {MAX_NOTES_PAGES} pages; the rest is left out", i + 1);
+    }
+    // The page a run or decoration at layout y goes on; None past the cap.
+    let page_of = |y: f64| (y < end).then(|| cuts.iter().rposition(|c| c.0 <= y).unwrap_or(0));
     // Each page gets the runs and decorations that start on it, handed out once.
     let deckcraft_text::TextLayout { runs, decos, .. } = tall;
     let empty = deckcraft_text::TextLayout {
@@ -407,13 +414,12 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
         })
         .collect();
     for r in runs {
-        let p = r.glyphs.first().map_or(0, |g| page_of(g.2));
-        if let Some(page) = out.get_mut(p) {
+        if let Some(page) = r.glyphs.first().map_or(Some(0), |g| page_of(g.2)).and_then(|p| out.get_mut(p)) {
             page.layout.runs.push(r);
         }
     }
     for d in decos {
-        if let Some(page) = out.get_mut(page_of((d.rect.y0 + d.rect.y1) / 2.0)) {
+        if let Some(page) = page_of((d.rect.y0 + d.rect.y1) / 2.0).and_then(|p| out.get_mut(p)) {
             page.layout.decos.push(d);
         }
     }

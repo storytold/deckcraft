@@ -906,6 +906,13 @@ fn long_notes_continue_on_extra_pages_or_shrink_as_their_box_says() {
     assert!(pages.len() > 1);
     let carried: usize = pages.iter().map(|pg| pg.body.paragraphs.len()).sum();
     assert!(carried <= many + pages.len(), "{carried} paragraphs carried for {many}");
+    // Notes past the page cap are left out, not drawn below the last page.
+    Arc::make_mut(&mut fixed.slides[0]).notes = TextBody::from_text(&vec!["A short line of notes."; many * 3].join("\n"));
+    let pages = notes_pages(&fixed, 0, paper);
+    assert_eq!(pages.len(), super::MAX_NOTES_PAGES);
+    for page in &pages {
+        assert!(run_tops(page).iter().all(|&y| y >= 0.0 && y < paper.1), "capped notes stay on their pages");
+    }
 }
 
 /// Notes are drawn as the slide renderer draws text: list markers too, and a bold or italic the
