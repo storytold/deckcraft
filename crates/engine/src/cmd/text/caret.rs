@@ -371,16 +371,48 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let id = match id_param(p, "id", "text.get")? {
-        Some(i) => i,
-        None => match &st.selection.text {
-            Some(t) => t.shape,
-            None => st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?,
-        },
+    let id = id_param(p, "id", "text.get")?;
+    let notes = bool_or(p, "notes", false);
+    if notes && id.is_some() {
+        return Err(bad("text.get", "give `id` or `notes`, not both"));
+    }
+    // The current slide's notes: asked for, or the text being edited when no shape is named.
+    let t = if notes || (id.is_none() && st.selection.text.as_ref().is_some_and(|t| t.notes)) {
+        st.current_slide().map(|x| x.notes.clone()).ok_or_else(|| bad("text.get", "no slide"))?
+    } else {
+        let id = match id {
+            Some(i) => i,
+            None => match &st.selection.text {
+                Some(t) => t.shape,
+                None => st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?,
+            },
+        };
+        st.shape(id).ok_or_else(|| bad("text.get", "no such shape"))?.text.clone().unwrap_or_default()
     };
-    let sh = st.shape(id).ok_or_else(|| bad("text.get", "no such shape"))?;
-    let t = sh.text.clone().unwrap_or_default();
     Ok(json!({"text": t.text(), "paragraphs": t.paragraphs.iter().map(|p| json!({"level": p.level, "text": p.text()})).collect::<Vec<_>>()}))
+}
+
+#[cfg(test)]
+mod get_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn text_get_reads_the_notes_asked_for_and_while_they_are_edited() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "B"})).unwrap();
+        s.execute("slide.notes", &json!({"text": "One\nTwo\nThree"})).unwrap();
+        let inspected = s.execute("slide.inspect", &json!({})).unwrap()["notes"].clone();
+
+        let asked = s.execute("text.get", &json!({"notes": true})).unwrap();
+        assert_eq!(asked["text"], inspected);
+        assert_eq!(asked["paragraphs"].as_array().map(Vec::len), Some(3), "{asked}");
+
+        // While the notes are being edited, the text selection names no shape.
+        s.execute("text.edit", &json!({"notes": true})).unwrap();
+        assert_eq!(s.execute("text.get", &json!({})).unwrap(), asked);
+    }
 }
 
 #[cfg(test)]
