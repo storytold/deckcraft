@@ -1085,8 +1085,8 @@ mod tests {
     use std::sync::Arc;
 
     use deckcraft_collab_adapter::{
-        APP, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch, RoomServer,
-        Session as CollabSession, Token, WireError,
+        APP, Arrange, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch,
+        RoomServer, Session as CollabSession, ShapeKey, Token, WireError, ZOrder,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -1571,6 +1571,45 @@ mod tests {
     }
 
     #[test]
+    fn a_group_and_an_ungroup_are_captured_as_arrangement_steps() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        // The two shapes are seeded outside the capture: the steps under test are the group and
+        // the ungroup that follows.
+        app.capture_local_edits = false;
+        let first = app.run("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 100.0, 60.0]})).expect("first shape");
+        let second = app.run("shape.insert", json!({"preset": "ellipse", "rect": [200.0, 80.0, 100.0, 60.0]})).expect("second shape");
+        let ids = [first["id"].as_u64().expect("id"), second["id"].as_u64().expect("id")];
+        app.session.execute("edit.select", &json!({"ids": ids})).expect("both shapes are selected");
+        app.capture_local_edits = true;
+        app.run("arrange.group", json!({})).expect("the group command runs");
+
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the group is shared");
+        assert_eq!(feed.submitted.len(), 1, "one set travels");
+        let [Op::Arrange { change: Arrange::Group { members } }] = feed.submitted[0].as_slice() else {
+            panic!("a group is one arrangement step");
+        };
+        assert_eq!(members.len(), 2, "both shapes are members");
+        assert!(ids.contains(&(members[0].shape as u64)) && ids.contains(&(members[1].shape as u64)), "the members are the selected shapes");
+
+        let group = {
+            let document = app.session.active().expect("a document").doc.clone();
+            document.slides[0].shapes.iter().find(|shape| shape.is_group()).expect("the group").id.0
+        };
+        app.session.execute("edit.select", &json!({"ids": [group]})).expect("the group is selected");
+        app.run("arrange.ungroup", json!({})).expect("the ungroup command runs");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the ungroup is shared");
+        let [Op::Arrange { change: Arrange::Ungroup { group: removed } }] = feed.submitted[0].as_slice() else {
+            panic!("an ungroup is one arrangement step over the group key");
+        };
+        assert_eq!(removed.shape, group, "the step names the group that was ungrouped");
+    }
+
+    #[test]
     fn an_edit_the_adapter_cannot_carry_is_refused_and_the_room_document_comes_back() {
         let ctx = egui::Context::default();
         let mut app = test_app(&ctx);
@@ -1765,6 +1804,93 @@ mod tests {
             document.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|text| text.text().contains("Ada"))),
             "the redo replays ada's step"
         );
+    }
+
+    #[test]
+    fn a_group_travels_to_the_peer_and_an_undo_keeps_the_peers_edit() {
+        // Three shapes on the first slide and a text body on the second, so the peer's later edit
+        // is away from the slide an arrangement step touches.
+        let mut engine = Engine::with_new();
+        engine.execute("file.new", &json!({})).expect("a presentation");
+        let title = engine.doc().expect("doc").doc.slides[0].id;
+        engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("a blank slide");
+        engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+        for (index, preset) in ["rect", "ellipse", "rect"].iter().enumerate() {
+            let x = 100 + 60 * index;
+            engine.execute("shape.insert", &json!({"preset": preset, "rect": [x, 100, 50, 50]})).expect("a shape");
+        }
+        engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("a second slide");
+        engine.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50], "text": "peer"})).expect("the peer body");
+        let hub = MockHub::with_engine(engine);
+
+        let mut ada = feed(&hub, "ada-token", "ada@example.com", "Ada");
+        ada.drive(0).expect("ada connects");
+        let mut bo = feed(&hub, "bo-token", "bo@example.com", "Bo");
+        bo.drive(0).expect("bo connects");
+        let [a, b, c] = {
+            let document = ada.document().expect("ada's replica");
+            let slide = document.slides[0].id.0;
+            let keys: Vec<ShapeKey> = document.slides[0].shapes.iter().map(|shape| ShapeKey { slide, shape: shape.id.0 }).collect();
+            [keys[0], keys[1], keys[2]]
+        };
+
+        // Ada groups the two lower shapes; the peer adopts the same tree.
+        ada.submit(vec![Op::Arrange { change: Arrange::Group { members: vec![a, b] } }]).expect("ada's group is queued");
+        ada.drive(0).expect("the lock is granted and the set travels");
+        ada.drive(0).expect("ada drains her answer");
+        assert_eq!(ada.applied(), 1, "the group landed in the room");
+        bo.drive(0).expect("bo adopts ada's group");
+
+        for (name, replica) in [("ada", &ada), ("bo", &bo)] {
+            let document = replica.document().expect("a replica");
+            assert_eq!(document.slides[0].shapes.len(), 2, "{name} sees one node where two shapes were");
+            let group = &document.slides[0].shapes[0];
+            assert!(group.is_group(), "{name} sees the group");
+            let deckcraft_model::ShapeKind::Group { children, .. } = &group.kind else { panic!("the first shape is the group") };
+            assert_eq!(
+                children.iter().map(|shape| shape.id.0).collect::<Vec<_>>(),
+                vec![a.shape, b.shape],
+                "{name} sees the nesting and paint order"
+            );
+            assert_eq!(document.slides[0].shapes[1].id.0, c.shape, "{name} keeps c above the group at the topmost member's slot");
+        }
+
+        // Bo edits the second slide; Ada's undo of her group must leave it standing.
+        let peer = {
+            let document = bo.document().expect("bo's replica");
+            ShapeKey { slide: document.slides[1].id.0, shape: document.slides[1].shapes[0].id.0 }
+        };
+        bo.submit(vec![Op::TextSet { shape: peer, text: "bo's".into() }]).expect("bo's edit is queued");
+        bo.drive(0).expect("bo drains his answer");
+        assert_eq!(bo.applied(), 2);
+        ada.drive(0).expect("ada adopts bo's edit");
+
+        // The room moves Ada's history, not a client's: both replicas see the group taken back
+        // while Bo's edit on the other slide stays.
+        let deliveries = hub.borrow_mut().server.undo("ada@example.com").expect("the host moves ada's history");
+        hub.borrow_mut().route(deliveries);
+        ada.drive(0).expect("ada applies her own rollback");
+        bo.drive(0).expect("bo applies ada's rollback");
+        assert_eq!(ada.applied(), 3, "the undo is a set of its own");
+        assert_eq!(bo.applied(), 3);
+        for (name, replica) in [("ada", &ada), ("bo", &bo)] {
+            let document = replica.document().expect("a replica");
+            assert_eq!(document.slides[0].shapes.len(), 3, "{name} has the pre-group tree back");
+            assert!(document.slides[0].shapes.iter().all(|shape| !shape.is_group()), "{name} sees no group");
+            let text = document.slides[1].shapes[0].text.as_ref().map(deckcraft_model::TextBody::text).unwrap_or_default();
+            assert_eq!(text, "bo's", "{name} keeps the peer's edit away from the slide");
+        }
+
+        // A move is an ordered set too: the peer follows the z-order it names.
+        ada.submit(vec![Op::Arrange {
+            change: Arrange::Move { shape: c, to: deckcraft_collab_adapter::Place { parent: None, order: ZOrder::Back } },
+        }])
+        .expect("ada moves c to the back");
+        ada.drive(0).expect("the lock is granted");
+        ada.drive(0).expect("ada drains her answer");
+        bo.drive(0).expect("bo adopts the move");
+        let document = bo.document().expect("bo's replica");
+        assert_eq!(document.slides[0].shapes[0].id.0, c.shape, "bo sees c at the back");
     }
 
     #[test]

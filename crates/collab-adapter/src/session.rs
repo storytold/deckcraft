@@ -17,7 +17,7 @@ use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, Rej
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
-use crate::ops::{CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat};
+use crate::ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, RunFormat, ZOrder};
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Owner, TextDraft, TextStore, bodies_of, body_text_id, normalize, notes_text_id, offset_position};
@@ -837,6 +837,11 @@ impl Session {
                 self.select_slide(index)?;
                 self.call("edit.delete", json!({"ids": [id.0]}))
             }
+            // Grouping and z-order run the engine's own `arrange.*` commands, so the group frame,
+            // the topmost-member slot, refit and the child coordinate space are derived on each
+            // replica from the same document. The selection is set to the addressed shapes because
+            // `arrange.group`/`arrange.ungroup` read their members from it.
+            Op::Arrange { change } => self.apply_arrange(change),
             // A move or a resize is one absolute box: the engine's own `shape.setBounds` clamps
             // and keeps the rotation-centre rule, so both replicas derive the same value.
             Op::ShapeGeometry { shape, rect } => {
@@ -1380,6 +1385,15 @@ impl Session {
                 }
             }
             Op::ShapeDelete { shape } => touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape }),
+            // A group, an ungroup and a reorder rewrite the slide's shape tree (the group itself,
+            // its children and their paint order), so the whole slide is the imaged object. An
+            // undo of such a step is a slide restore; a peer edit on the same slide afterwards
+            // makes it a crossing edit instead of being overwritten.
+            Op::Arrange { change } => {
+                if let Some(slide) = change.slide() {
+                    touched.push(Touch::Slide(slide.0));
+                }
+            }
             Op::ShapeGeometry { shape, .. }
             | Op::ShapeFill { shape, .. }
             | Op::ShapeRotation { shape, .. }
@@ -1505,6 +1519,103 @@ impl Session {
         self.call("shape.effects", effects_args(id, effects)?)
     }
 
+    /// Grouping and z-order over slide keys. A move resolves its anchor against the document both
+    /// replicas hold and keeps the shape in the list that holds it — the engine has no reparent
+    /// command, so a `Place.parent` naming another container is refused (`AnchorMoved`, retryable
+    /// on the author's side) instead of being guessed. A group is the engine's one node
+    /// substitution: the members are top-level siblings of one slide and the group takes the
+    /// topmost member's slot. Ungroup splices the children back into the group's slot.
+    fn apply_arrange(&mut self, change: &Arrange) -> Result<(), Reject> {
+        match change {
+            Arrange::Move { shape, to } => {
+                let (index, id) = self.shape(*shape)?;
+                let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+                let page = document.slides.get(index).ok_or_else(|| Reject::dead(format!("slide {} is gone", shape.slide)))?;
+                let parent = deckcraft_model::parent_of(&page.shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+                // Parent and position are one value. The engine cannot move a shape between
+                // containers; the contract's reparent is refused, never guessed or appended.
+                match (to.parent, parent) {
+                    (None, None) => {}
+                    (Some(wanted), Some(held)) if held.0 == wanted.shape => {}
+                    _ => {
+                        return Err(Reject::invalid("the shape is not in that container; a reparent needs the engine's group/ungroup commands"));
+                    }
+                }
+                let siblings: &[deckcraft_model::Shape] = match parent {
+                    None => &page.shapes,
+                    Some(group) => page.shapes.iter().find(|item| item.id == group).map(deckcraft_model::Shape::children).unwrap_or(&[]),
+                };
+                let from = siblings.iter().position(|item| item.id == id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+                let len = siblings.len();
+                let to_index = match &to.order {
+                    ZOrder::Back => 0,
+                    ZOrder::Front => len.saturating_sub(1),
+                    ZOrder::Before { shape: anchor } | ZOrder::After { shape: anchor } => {
+                        if anchor.slide != shape.slide || anchor.shape == shape.shape {
+                            return Err(Reject::invalid("the z anchor is the moved shape or is on another slide"));
+                        }
+                        let at = siblings
+                            .iter()
+                            .position(|item| item.id.0 == anchor.shape)
+                            .ok_or_else(|| Reject::invalid("the z anchor is not a sibling in this container; the author re-reads and retries"))?;
+                        // The engine removes the shape and inserts it at `to` in the shortened
+                        // list; the final index is what the author named, so an anchor in front of
+                        // the shape has its index shifted by the removal.
+                        let before = matches!(&to.order, ZOrder::Before { .. });
+                        let mut index = if before { at } else { at + 1 };
+                        if at > from {
+                            index = index.saturating_sub(1);
+                        }
+                        index
+                    }
+                };
+                self.select_slide(index)?;
+                self.call("arrange.reorder", json!({"id": id.0, "index": to_index}))
+            }
+            Arrange::Group { members } => {
+                let first = members.first().ok_or_else(|| Reject::invalid("a group needs at least two members"))?;
+                if members.len() < 2 {
+                    return Err(Reject::invalid("a group needs at least two members"));
+                }
+                if members.iter().any(|member| member.slide != first.slide) {
+                    return Err(Reject::invalid("a group's members must be on one slide"));
+                }
+                let (index, _) = self.shape(*first)?;
+                let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+                let page = document.slides.get(index).ok_or_else(|| Reject::dead(format!("slide {} is gone", first.slide)))?;
+                let mut ids = Vec::with_capacity(members.len());
+                let mut seen = HashSet::with_capacity(members.len());
+                for member in members {
+                    if !seen.insert(member.shape) {
+                        return Err(Reject::invalid("a shape appears twice in one group"));
+                    }
+                    // A top-level sibling only: a nested member would be a reparent the engine
+                    // does not name.
+                    let id = page
+                        .shapes
+                        .iter()
+                        .find(|item| item.id.0 == member.shape)
+                        .map(|item| item.id)
+                        .ok_or_else(|| Reject::invalid("a group's members must be top-level siblings of one slide"))?;
+                    ids.push(id);
+                }
+                self.select_shapes(index, &ids)?;
+                self.call("arrange.group", json!({"ids": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+            }
+            Arrange::Ungroup { group } => {
+                let (index, id) = self.shape(*group)?;
+                let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+                let page = document.slides.get(index).ok_or_else(|| Reject::dead(format!("slide {} is gone", group.slide)))?;
+                let item = page.shapes.iter().find(|item| item.id == id).ok_or_else(|| Reject::dead(format!("shape {} is gone", group.shape)))?;
+                if !item.is_group() {
+                    return Err(Reject::invalid("the shape is not a group"));
+                }
+                self.select_shapes(index, &[id])?;
+                self.call("arrange.ungroup", json!({"ids": [id.0]}))
+            }
+        }
+    }
+
     /// The engine's commands act on the selection unless they name an id; putting the selection on
     /// the addressed slide is what makes an operation on slide 5 apply identically on a replica
     /// whose own active slide is 0.
@@ -1516,6 +1627,16 @@ impl Session {
         state.selection.shapes.clear();
         state.selection.cells = None;
         state.selection.text = None;
+        Ok(())
+    }
+
+    /// Put the selection on the addressed shapes of `index`'s slide: `arrange.group` and
+    /// `arrange.ungroup` take their members from the selection (their `enabled` predicate counts
+    /// it), while every replica sets the same ids from the same document.
+    fn select_shapes(&mut self, index: usize, ids: &[ShapeId]) -> Result<(), Reject> {
+        self.select_slide(index)?;
+        let state = self.engine.doc_mut().map_err(|e| Reject::invalid(e.to_string()))?;
+        state.selection.shapes = ids.to_vec();
         Ok(())
     }
 

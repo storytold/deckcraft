@@ -10,7 +10,8 @@
 //!
 //! The vocabulary is what the adapter models today: slides (insert, delete, move), the slide canvas
 //! size, top-level preset shapes (insert, delete, box, rotation and flips, fill — solid, gradient or
-//! pattern — outline and effects), speaker notes, body text (insert, delete, replace) both of a
+//! pattern — outline and effects), grouping and z-order (group, ungroup and stacking moves as the
+//! adapter's `Arrange` step), speaker notes, body text (insert, delete, replace) both of a
 //! shape and of a table cell, and run formatting over a character span (`TextFormat`/`CellFormat`).
 //! The shape properties outside those steps — a picture fill (its media is local to one document), a
 //! reflection, a fill overlay, a 3-D camera or material, a custom dash or an arrowhead size — fail
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 
 use crate::LocalEdit;
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, Op, RunFormat, Session as CollabSession, ShapeKey, SlideKey,
+    Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat, Session as CollabSession, ShapeKey, SlideKey, ZOrder,
 };
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::style::Shadow;
@@ -36,7 +37,8 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     slide_ops(edit, before, after, &mut ops)?;
     slide_size_op(edit, before, after, &mut ops)?;
     let common = common_slides(before, after);
-    shape_ops(before, after, &common, &mut ops)?;
+    let covered = arrange_ops(before, after, &common, &mut ops);
+    shape_ops(before, after, &common, &covered, &mut ops)?;
     geometry_ops(before, after, &common, &mut ops)?;
     transform_ops(before, after, &common, &mut ops)?;
     fill_ops(before, after, &common, &mut ops)?;
@@ -144,19 +146,114 @@ fn slide_size_op(edit: &LocalEdit, before: &Presentation, after: &Presentation, 
     Ok(())
 }
 
-fn shape_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+/// The shapes one arrangement step already accounted for, so the plain shape diff does not delete
+/// or reinsert them as unrelated shapes.
+#[derive(Default)]
+struct Cover {
+    added: Vec<u32>,
+    removed: Vec<u32>,
+}
+
+/// A grouping, an ungrouping or a stacking move, as the adapter's `Arrange` change. The step is
+/// derived from the tree difference: a group is the one added top-level shape whose children are
+/// exactly the siblings that left the top level; an ungroup is a removed top-level group whose
+/// children appeared there; a reorder is a same-set order change and becomes the moves that reach
+/// the new order, each anchored on an already-fixed sibling. A nested change is not visible at the
+/// top level, so it emits nothing and the proof refuses the edit instead of sharing half of it.
+fn arrange_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> BTreeMap<u32, Cover> {
+    let mut covered = BTreeMap::new();
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        let old_ids: Vec<u32> = old.shapes.iter().map(|shape| shape.id.0).collect();
+        let new_ids: Vec<u32> = new.shapes.iter().map(|shape| shape.id.0).collect();
+        if old_ids == new_ids {
+            continue;
+        }
+        let removed: Vec<u32> = old_ids.iter().copied().filter(|id| !new_ids.contains(id)).collect();
+        let added: Vec<u32> = new_ids.iter().copied().filter(|id| !old_ids.contains(id)).collect();
+
+        // A group replaces its members: one added top-level group whose children are exactly the
+        // siblings that left the top level.
+        if added.len() == 1
+            && !removed.is_empty()
+            && let Some(group) = new.shapes.iter().find(|shape| shape.id.0 == added[0])
+            && let ShapeKind::Group { children, .. } = &group.kind
+        {
+            let child_ids: Vec<u32> = children.iter().map(|shape| shape.id.0).collect();
+            if child_ids.len() == removed.len() && removed.iter().all(|id| child_ids.contains(id)) {
+                ops.push(Op::Arrange {
+                    change: Arrange::Group { members: removed.iter().map(|id| ShapeKey { slide: *slide_id, shape: *id }).collect() },
+                });
+                covered.insert(*slide_id, Cover { added, removed });
+                continue;
+            }
+        }
+
+        // An ungroup splices a group's children into its slot: one removed top-level group whose
+        // children appeared at the top level.
+        if removed.len() == 1
+            && !added.is_empty()
+            && let Some(group) = old.shapes.iter().find(|shape| shape.id.0 == removed[0])
+            && let ShapeKind::Group { children, .. } = &group.kind
+        {
+            let child_ids: Vec<u32> = children.iter().map(|shape| shape.id.0).collect();
+            if child_ids.len() == added.len() && added.iter().all(|id| child_ids.contains(id)) {
+                ops.push(Op::Arrange { change: Arrange::Ungroup { group: ShapeKey { slide: *slide_id, shape: removed[0] } } });
+                covered.insert(*slide_id, Cover { added, removed });
+                continue;
+            }
+        }
+
+        // A pure reorder keeps the same set: emit the moves that reach the new order, each anchored
+        // on a sibling already in place.
+        if removed.is_empty() && added.is_empty() {
+            for (shape, to) in moves_between(*slide_id, &old_ids, &new_ids) {
+                ops.push(Op::Arrange { change: Arrange::Move { shape: ShapeKey { slide: *slide_id, shape }, to } });
+            }
+        }
+    }
+    covered
+}
+
+/// The moves that turn `old` into `new`, in the order they are applied. Each fixed prefix position
+/// anchors the next move on its left neighbour (`Back` at the bottom), so the step resolves against
+/// the same sibling list on every replica.
+fn moves_between(slide: u32, old: &[u32], new: &[u32]) -> Vec<(u32, Place)> {
+    let mut live = old.to_vec();
+    let mut moves = Vec::new();
+    for (target, id) in new.iter().enumerate() {
+        let Some(current) = live.iter().position(|held| held == id) else { continue };
+        if current == target {
+            continue;
+        }
+        let order = match target.checked_sub(1).and_then(|left| new.get(left)) {
+            Some(left) => ZOrder::After { shape: ShapeKey { slide, shape: *left } },
+            None => ZOrder::Back,
+        };
+        moves.push((*id, Place { parent: None, order }));
+        live.remove(current);
+        live.insert(target.min(live.len()), *id);
+    }
+    moves
+}
+
+fn shape_ops(before: &Presentation, after: &Presentation, common: &[u32], covered: &BTreeMap<u32, Cover>, ops: &mut Vec<Op>) -> Result<(), String> {
     for slide_id in common {
         let Some(old) = before.slides.iter().find(|slide| slide.id.0 == *slide_id) else { continue };
         let Some(new) = after.slides.iter().find(|slide| slide.id.0 == *slide_id) else { continue };
+        let cover = covered.get(slide_id);
         let new_ids: Vec<u32> = new.shapes.iter().map(|shape| shape.id.0).collect();
         for shape in &old.shapes {
+            if cover.is_some_and(|cover| cover.removed.contains(&shape.id.0)) {
+                continue;
+            }
             if !new_ids.contains(&shape.id.0) {
                 ops.push(Op::ShapeDelete { shape: ShapeKey::new(slide_id_from(*slide_id), shape.id) });
             }
         }
         let old_ids: Vec<u32> = old.shapes.iter().map(|shape| shape.id.0).collect();
         for shape in &new.shapes {
-            if old_ids.contains(&shape.id.0) {
+            if old_ids.contains(&shape.id.0) || cover.is_some_and(|cover| cover.added.contains(&shape.id.0)) {
                 continue;
             }
             ops.push(insert_op(*slide_id, shape)?);

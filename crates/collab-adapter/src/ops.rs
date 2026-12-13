@@ -83,6 +83,65 @@ impl CellKey {
     }
 }
 
+/// Where a shape goes among its siblings, back to front. This mirrors `craft_structure::ZOrder`
+/// (craft-libs#8547) while the crate is unmerged: `Before`/`After` name a sibling, `Back`/`Front`
+/// an edge. The app resolves an anchor against the document both replicas hold, so the same
+/// ordered set picks the same index everywhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "anchor", rename_all = "camelCase")]
+pub enum ZOrder {
+    /// The first child, painted below every sibling.
+    Back,
+    /// The last child, painted above every sibling.
+    Front,
+    /// Immediately behind this sibling.
+    Before { shape: ShapeKey },
+    /// Immediately in front of this sibling.
+    After { shape: ShapeKey },
+}
+
+/// A whole placement: the container and the position among its children. Parent and z travel in
+/// one value, so two concurrent placements of one shape cannot mix a parent from one with a z
+/// from the other (the contract's atomic `Place`).
+///
+/// The engine has no reparent command: a shape is moved within the list that holds it, and a
+/// `parent` other than its current container is refused instead of guessed. A reparent is the
+/// engine's own `arrange.group`/`arrange.ungroup` pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    /// `None` is the slide's top level; `Some` names the group that holds the shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ShapeKey>,
+    pub order: ZOrder,
+}
+
+/// One arrangement change, mirroring `craft_structure::StructureOp`. A group id is not carried:
+/// the engine mints it from the document (`alloc_id`), so every replica that applies the same
+/// ordered set derives the same id and addresses the new group by key afterwards.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase")]
+pub enum Arrange {
+    /// Put one shape at a whole placement inside the container it already lives in.
+    Move { shape: ShapeKey, to: Place },
+    /// Replace two or more top-level siblings of one slide with a group at the topmost member's
+    /// slot, keeping their relative paint order (the contract's one node substitution).
+    Group { members: Vec<ShapeKey> },
+    /// Dissolve a group and splice its children back into the group's slot.
+    Ungroup { group: ShapeKey },
+}
+
+impl Arrange {
+    /// The slide a change is applied on, once its keys agree on one.
+    pub fn slide(&self) -> Option<SlideKey> {
+        match self {
+            Arrange::Move { shape, .. } => Some(shape.slide_id().into()),
+            Arrange::Group { members } => members.first().map(|member| member.slide_id().into()),
+            Arrange::Ungroup { group } => Some(group.slide_id().into()),
+        }
+    }
+}
+
 /// Final run properties a formatting step writes, one `Option` per property it names. Values are
 /// absolute, never relative: a replica that applies the step twice or applies it after a
 /// concurrent one still reaches the same runs. `underline`/`strike`/`caps` carry the engine's own
@@ -217,6 +276,12 @@ pub enum Op {
     },
     ShapeDelete {
         shape: ShapeKey,
+    },
+    /// Grouping and z-order as one ordered structural step over slide keys. See [`Arrange`] and
+    /// [`Place`]; every replica runs the engine's own `arrange.*` command, so group frames, the
+    /// topmost-member slot and refit stay in the engine on both sides.
+    Arrange {
+        change: Arrange,
     },
     /// The box of one top-level shape in points, `[x, y, w, h]`. A move and a resize are one step;
     /// the replica applies the engine's `shape.setBounds`, so clamping and the rotation-centre rule
@@ -409,6 +474,7 @@ impl Op {
         match self {
             Op::SlideInsert { .. } => Scope::presentation(),
             Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
+            Op::Arrange { change } => change.slide().map_or_else(Scope::presentation, Scope::slide),
             Op::ShapeDelete { shape }
             | Op::ShapeGeometry { shape, .. }
             | Op::ShapeFill { shape, .. }

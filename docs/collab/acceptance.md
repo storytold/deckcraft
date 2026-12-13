@@ -23,18 +23,18 @@ docs commit above that head and changes no code.
 
 ## Boundaries and the next increment
 
-- **Grouping and z-order editing.** They travel as document content and an untouched
-  grouped/restacked slide is byte-identical after join and convergence
-  (`big_deck.rs:402–405`). An engine command that would change them is refused by the
-  capture (`changes content the adapter cannot send yet`, live.rs:781) and the room
-  document is restored, so nothing is silently lost — but the edit does not
-  synchronize. This is the one TASK §2 item still outside the adapter. It needs the
-  shared contract to name the step (adapters.md, "Deliberately not here"); it is not a
-  local wire change.
+- **Grouping and z-order editing.** Now an operation (2026-12-13): `Op::Arrange` carries
+  `Move`/`Group`/`Ungroup` over slide keys on the authority and every replica, with an atomic
+  `Place` and the contract's `ZOrder` anchors (`adapters.md`, "The app-side Arrangement";
+  `arrangement.rs`, and the `MockHub` two-client case in `live.rs`). An untouched
+  grouped/restacked slide is still byte-identical after join and convergence
+  (`big_deck.rs:402–405`); an engine command outside the adapter's vocabulary is refused
+  by the capture (`changes content the adapter cannot send yet`, live.rs:781) and the room
+  document is restored, so nothing is silently lost. A reparent through a move is refused
+  until the engine names that command; group/ungroup are the reparent path.
 - **Other §2 items not modelled as operations.** Table structure beyond cell text
   (rows, columns, merges, fills), charts, SmartArt, object animation and slide
-  transitions remain document content, like groups/z-order. They are recorded, not
-  claimed.
+  transitions remain document content. They are recorded, not claimed.
 - **Commit and the cabinet.** `Session::commit` returns the built `.pptx` and enforces
   the etag; a `409` keeps the original. The cabinet callback that stores a new version
   and the desktop "save to cabinet" command are host-side and outside this repository
@@ -50,6 +50,7 @@ docs commit above that head and changes no code.
 ## Next
 
 The re-pin of `copoka/craft-libs 269f4327` waits on #8139/#8201/#345; no TASK §9 item
-is open and no TASK §7/§8 item is open. The only forward item this audit leaves is the
-shared-contract surface for grouping/z-order (and the other §2 content above), which
-cannot be cut locally without forking the contract.
+is open, no TASK §7/§8 item is open, and the app-side Arrangement landed on 2026-12-13.
+After the re-pin the adapter can depend on `craft-structure` and drop its local mirror of
+the `ZOrder`/`Place` vocabulary without a wire change. The rest of the §2 content above
+(table structure, charts, SmartArt, animation, transitions) still has no shared contract.

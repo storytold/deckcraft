@@ -583,9 +583,8 @@ not a local fork; the next increments above are the order.
 
 **Corrected 2026-12-13.** That list is the 2026-12-08 state, not the current one: run formatting,
 notes, media by id, the shared `craft-crdt` backend, the relay link and per-user undo landed in the
-sections above. What actually remains outside the adapter at the TASK §9 audit is grouping/z-order
-**as operations** (they travel as document content; an edit the adapter cannot carry is refused and
-the room document is restored, so nothing is dropped silently), table structure beyond cell text
+sections above, and grouping/z-order as operations landed as `Op::Arrange` (the section at the end
+of this file). What actually remains outside the adapter is table structure beyond cell text
 (rows, columns, merges, fills), charts, SmartArt, object animation and slide transitions, and the
 cabinet's commit callback/desktop save command (`Session::commit` and `CommitSink` are the seam).
 Evidence per acceptance criterion: `acceptance.md`.
@@ -1213,3 +1212,48 @@ can re-export the types. No app-local code was written in this pass.
 
 **Pin.** The adapter's pin stays `copoka/craft-libs 269f4327`; there is no re-pin in this pass.
 #8139/#8201/#345 and `.github` are untouched.
+
+## The app-side Arrangement (2026-12-13)
+
+The shared vocabulary from `craft-libs#8547` now has an app-side half: `Op::Arrange` carries one
+`Arrange` change per ordered set, and the session runs the engine's own `arrange.*` command on the
+authority and on every replica, so the group frame, the topmost-member slot and refit stay in the
+engine rather than being re-derived in the adapter.
+
+**The vocabulary.** `ZOrder` is the contract's anchor set (`Back`, `Front`, `Before(shape)`,
+`After(shape)`); `Place { parent, order }` is its atomic placement, parent and z in one value.
+`Arrange` mirrors `StructureOp`: `Move { shape, to }`, `Group { members }`, `Ungroup { group }`.
+Shape and slide keys are the app's own `ShapeKey`/`SlideKey`, so a reorder never retargets a step.
+The types are a local mirror, not a dependency: the pin `269f4327` predates the crate, and #8547 is
+open. After the re-pin the adapter can re-export or replace them without a wire change, because the
+JSON names are the same.
+
+**What each change does.** A move resolves its anchor against the document both replicas hold and
+calls `arrange.reorder` with the final sibling index (`Front`/`Back` are the edges, `Before`/`After`
+shift by the removal when the anchor is in front). A group takes two or more top-level siblings of
+one slide, sets the selection to them and calls `arrange.group`; the engine substitutes the group at
+the topmost member's slot and the members keep their paint order. An ungroup calls
+`arrange.ungroup` on a group key and the engine splices the children into its slot.
+
+**Boundaries named.** The engine has no reparent command, so `Place.parent` is checked against the
+shape's current container and a different one is refused as `Invalid` (the author re-reads and
+resubmits — the contract's `AnchorMoved`, retryable) instead of being guessed or appended. A move
+inside a group is still supported, because the engine's `arrange.reorder` works on the list that
+holds the shape. A group's id is minted by the engine (`alloc_id`) rather than carried in the
+operation — the same ordered set on the same document derives the same id — so `Group` names no
+`group` field; a caller addresses the new group by key after the step. A step is classified
+structural (head base and a slide lock, like the other structural commands).
+
+**Undo.** An arrangement step images the whole slide it rewrites (`Touch::Slide`), so an undo is a
+slide restore and a redo puts the exact group tree back, group id included. A peer edit on the same
+slide after the step makes the undo a crossing edit (`UndoConflict`) rather than overwriting it; an
+edit on another slide does not stand in the way.
+
+**Tests.** `tests/arrangement.rs`: a group is one node substitution at the topmost member's slot and
+a replica sees the nesting and paint order; an ungroup splices the children back; four edge/anchor
+moves converge; a child moves inside its own group while a foreign parent is refused; an undo of a
+group restores it while a peer's edit on another slide survives, and a peer edit on the same slide
+refuses the undo; the wire round-trips the vocabulary. The in-process room test in
+`ui-egui/src/collab/live.rs` (`a_group_travels_to_the_peer_and_an_undo_keeps_the_peers_edit`) drives
+the same path over `MockHub`: Ada groups, Bo sees the nesting and z-order, the room moves Ada's
+history, Bo's edit on the other slide stands, and Bo follows Ada's later move to the back.
