@@ -584,8 +584,9 @@ mod grammar_tests {
         h.run_steps(6);
         let canvas = h.get_by_role_and_label(Role::Canvas, "Slide canvas");
         let status = canvas.get_by_role_and_label(Role::Status, summary);
-        assert!(!status.accesskit_node().supports_action(Action::Focus));
-        assert!(!status.accesskit_node().supports_action(Action::Click));
+        let node = status.accesskit_node();
+        assert!(!node.data().supports_action(Action::Focus));
+        assert!(!node.data().supports_action(Action::Click));
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(focus));
 
         // A wrapped range can contribute more than one painted segment to the same issue.
