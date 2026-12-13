@@ -1,0 +1,63 @@
+//! The operating surface: the room's state and the listener's counters, without a document byte.
+//!
+//! Neither answer carries a slide, a token or an actor name: a health probe learns the room's
+//! version, its peer count and whether its owner ended it, and a scraper reads numbers. The
+//! counters are atomics the socket loops bump; reading them needs no room lock.
+
+use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What one listener has done since it started.
+#[derive(Debug, Default)]
+pub struct Counters {
+    pub active: AtomicU64,
+    pub total: AtomicU64,
+    pub refused: AtomicU64,
+    pub upgrades: AtomicU64,
+    pub frames_in: AtomicU64,
+    pub frames_out: AtomicU64,
+    pub auth_failures: AtomicU64,
+    pub bytes_in: AtomicU64,
+}
+
+/// The room state a health answer reports.
+pub struct Status {
+    pub version: u64,
+    pub peers: usize,
+    pub closed: bool,
+}
+
+/// `/healthz`: `ok` while the room admits joins, `closed` once its owner ended it.
+pub fn health_json(status: &Status) -> String {
+    let state = if status.closed { "closed" } else { "ok" };
+    format!("{{\"status\":\"{state}\",\"version\":{},\"peers\":{},\"closed\":{}}}\n", status.version, status.peers, status.closed)
+}
+
+/// `/metrics`: the Prometheus text format, one line per counter.
+pub fn metrics_text(status: &Status, counters: &Counters) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# HELP deckcraft_room_version The accepted change-set version of the room.");
+    let _ = writeln!(out, "# TYPE deckcraft_room_version gauge");
+    let _ = writeln!(out, "deckcraft_room_version {}", status.version);
+    let _ = writeln!(out, "# HELP deckcraft_room_peers Authenticated sockets in the room.");
+    let _ = writeln!(out, "# TYPE deckcraft_room_peers gauge");
+    let _ = writeln!(out, "deckcraft_room_peers {}", status.peers);
+    let _ = writeln!(out, "# HELP deckcraft_room_closed 1 once the owner ended the room.");
+    let _ = writeln!(out, "# TYPE deckcraft_room_closed gauge");
+    let _ = writeln!(out, "deckcraft_room_closed {}", u8::from(status.closed));
+    for (name, help, counter) in [
+        ("deckcraft_connections_active", "Sockets the listener serves right now.", &counters.active),
+        ("deckcraft_connections_total", "Sockets the listener accepted.", &counters.total),
+        ("deckcraft_connections_refused_total", "Sockets refused by the connection limit.", &counters.refused),
+        ("deckcraft_upgrades_total", "WebSocket upgrades completed.", &counters.upgrades),
+        ("deckcraft_frames_in_total", "Client frames dispatched to the room.", &counters.frames_in),
+        ("deckcraft_frames_out_total", "Room frames written to a socket.", &counters.frames_out),
+        ("deckcraft_auth_failures_total", "Joins refused by the authenticator or the room.", &counters.auth_failures),
+        ("deckcraft_bytes_in_total", "Client frame payload bytes read.", &counters.bytes_in),
+    ] {
+        let _ = writeln!(out, "# HELP {name} {help}");
+        let _ = writeln!(out, "# TYPE {name} counter");
+        let _ = writeln!(out, "{name} {}", counter.load(Ordering::Relaxed));
+    }
+    out
+}

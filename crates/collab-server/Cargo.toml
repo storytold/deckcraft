@@ -1,0 +1,18 @@
+[package]
+name = "deckcraft-collab-server"
+description = "DeckCraft's live room over a network listener: one authoritative room behind WebSocket/JWT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+deckcraft-collab-adapter = { workspace = true }
+
+[dev-dependencies]
+deckcraft-engine = { workspace = true }
+deckcraft-model = { workspace = true }
+serde_json = { workspace = true }

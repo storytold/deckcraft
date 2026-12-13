@@ -2508,6 +2508,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckcraft-collab-server"
+version = "0.20.0"
+dependencies = [
+ "deckcraft-collab-adapter",
+]
+
+[[package]]
 name = "deckcraft-color"
 version = "0.20.0"
 dependencies = [

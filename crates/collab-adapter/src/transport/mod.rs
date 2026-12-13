@@ -11,10 +11,16 @@ mod relay_service;
 mod server;
 mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod handshake;
+
 #[cfg(all(feature = "ws", target_arch = "wasm32"))]
 mod web;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 mod ws;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use handshake::accept_key;
 
 pub use client::{Client, ClientEvent, Endpoint, RETRY_BASE_MS, RETRY_CAP_MS, Status, retry_delay};
 pub use jwt::{JwtAuthenticator, JwtClaims, MAX_TOKEN_LEN};

@@ -41,6 +41,7 @@ deckcraft-format = { path = "crates/format" }
 deckcraft-anim = { path = "crates/anim" }
 deckcraft-engine = { path = "crates/engine" }
 deckcraft-collab-adapter = { path = "crates/collab-adapter" }
+deckcraft-collab-server = { path = "crates/collab-server" }
 deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }

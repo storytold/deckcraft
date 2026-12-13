@@ -50,6 +50,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("engine", Class::Layer(5)),
     // The RFC-0020 adapter: above the engine, not wired into the app yet.
     ("collab-adapter", Class::Layer(6)),
+    // The deployment's binary: one room behind a listener, a user of the adapter and of nothing
+    // above the engine.
+    ("collab-server", Class::Exempt),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),
