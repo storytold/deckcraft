@@ -312,10 +312,11 @@ pub fn tile_origin(bounds: Rect, align: &str, tile: (f64, f64), offset: (f64, f6
     Point::new(bounds.x0 + ax * (bounds.width() - tile.0) + ox, bounds.y0 + ay * (bounds.height() - tile.1) + oy)
 }
 
-pub(crate) fn picture_bullet(ctx: &mut RenderContext, marker: &deckcraft_text::PictureBullet, m: Affine, alpha: f64, desaturation: f64) {
+/// Paint the marker and report whether its image decoded.
+pub(crate) fn picture_bullet(ctx: &mut RenderContext, marker: &deckcraft_text::PictureBullet, m: Affine, alpha: f64, desaturation: f64) -> bool {
     let bounds = marker.bounds;
     let want = (bounds.width().max(bounds.height()) * crate::scale_of(m)).max(1.0);
-    let Some(mut pm) = images::decode_for(&marker.data, want, &Default::default()) else { return };
+    let Some(mut pm) = images::decode_for(&marker.data, want, &Default::default()) else { return false };
     if desaturation > 0.0 {
         // This linear colour mix works on premultiplied channels as well. Keep the original
         // alpha and cached pixels, without retaining a separate image for each animation frame.
@@ -330,6 +331,7 @@ pub(crate) fn picture_bullet(ctx: &mut RenderContext, marker: &deckcraft_text::P
         sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
     };
     draw_image(ctx, &image, w, h, bounds, m, alpha.clamp(0.0, 1.0));
+    true
 }
 
 fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f64, dest: Rect, m: Affine, alpha: f64) {

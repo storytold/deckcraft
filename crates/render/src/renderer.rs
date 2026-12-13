@@ -1103,7 +1103,9 @@ impl Renderer {
                 }
                 match text_warp(rctx, s, tr).filter(|_| l.rotation == 0.0) {
                     Some(w) => warp::draw(ctx, &l, tr, m, &st.paras, &w),
-                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation),
+                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation, |transform, bounds| {
+                        self.track(transform, bounds);
+                    }),
                 }
             } else if f.opts.edit && s.ph.is_some() {
                 let kind = s.ph_type().unwrap_or(PhType::Body);

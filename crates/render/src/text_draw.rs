@@ -147,7 +147,7 @@ fn combined_desaturation(shape: f64, paragraph: f64) -> f64 {
 
 /// Draw a laid-out text block with per-paragraph animation states.
 pub fn draw_layout_with(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout, tr: Rect, m: Affine, paras: &[(usize, ParaState)]) {
-    draw_animated_layout(ctx, l, tr, m, paras, 0.0);
+    draw_animated_layout(ctx, l, tr, m, paras, 0.0, |_, _| {});
 }
 
 /// The layout already carries animated text colours; pass the same amount to any glyph's own palette.
@@ -158,6 +158,7 @@ pub(crate) fn draw_animated_layout(
     m: Affine,
     paras: &[(usize, ParaState)],
     text_desaturation: f64,
+    mut track_picture_bullet: impl FnMut(Affine, Rect),
 ) {
     let para = |i: usize| paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
     let m = text_transform(m, tr, l.rotation);
@@ -178,7 +179,10 @@ pub(crate) fn draw_animated_layout(
         let ps = para(marker.para);
         if ps.visible && ps.opacity > 0.001 {
             let amount = combined_desaturation(text_desaturation, ps.text_desaturation);
-            paint::picture_bullet(ctx, marker, m * Affine::translate(ps.offset), ps.opacity, amount);
+            let transform = m * Affine::translate(ps.offset);
+            if paint::picture_bullet(ctx, marker, transform, ps.opacity, amount) {
+                track_picture_bullet(transform, marker.bounds);
+            }
         }
     }
     // Text shadows, then glows, under all the text.

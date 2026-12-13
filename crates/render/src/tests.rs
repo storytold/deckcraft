@@ -1976,6 +1976,64 @@ fn the_editor_pasteboard_draws_shapes_off_the_slide() {
 }
 
 #[test]
+fn picture_bullets_extend_the_pasteboard_to_their_painted_bounds() {
+    use crate::ParaState;
+    use deckcraft_model::text::{Anchor, BodyProps, Bullet, Spacing};
+    use kurbo::{Affine, Vec2};
+
+    let mut deck = Presentation::default();
+    let color = [230, 16, 160];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(12, 12, image::Rgb(color)))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("marker PNG");
+    let media = deck.add_media("marker.png", "image/png", png.into_inner()).expect("marker media");
+    let mut shape = text_shape(2704, "Large picture bullet", 100.0, 0.0);
+    let text = shape.text.as_mut().expect("the text box has text");
+    text.body = BodyProps { inset_l: Some(0.0), inset_t: Some(0.0), anchor: Some(Anchor::Top), ..Default::default() };
+    let para = &mut text.paragraphs[0];
+    para.props.bullet = Some(Bullet::Picture { media });
+    para.props.bullet_size = Some(2.0);
+    para.props.margin_left = Some(64.0);
+    para.props.indent = Some(-64.0);
+    para.props.line_spacing = Some(Spacing::Pts(20.0));
+    para.runs[0].props.size = Some(28.0);
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![shape];
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the placed text has a picture bullet");
+    let para = ParaState { offset: Vec2::new(12.0, -20.0), ..Default::default() };
+    let bounds = (placed.transform * Affine::translate(para.offset)).transform_rect_bbox(marker.bounds);
+    let scale = 0.5;
+    let visible = Region { x: -80, y: -80, w: 640, h: 430 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    assert!(f64::from(first.y) > bounds.center().y * scale, "marker must spill past the initial raster: {bounds:?}, {first:?}");
+    let render = |region: Region, para| {
+        let state = |_| ShapeState { paras: vec![(0, para)], ..Default::default() };
+        let opts = RenderOpts { scale, edit: true, state: Some(&state), offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(&deck, 0, &opts)
+    };
+    let (_, drawn) = render(first, para);
+    assert!((drawn.y0 - bounds.y0).abs() < 1e-6, "drawn extent {drawn:?} must reach the offset marker {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (image, _) = render(expanded, para);
+    let pixel = |value: f64, origin: i32| (value * scale - f64::from(origin)).round() as u32;
+    let center = bounds.center();
+    assert_eq!(image.pixel(pixel(center.x, expanded.x), pixel(center.y, expanded.y))[..3], color);
+
+    for hidden in [ParaState { visible: false, ..para }, ParaState { opacity: 0.0, ..para }] {
+        let (_, drawn) = render(first, hidden);
+        assert!(drawn.y0 > center.y, "an invisible marker must not extend the pasteboard: {drawn:?}");
+    }
+}
+
+#[test]
 fn animation_state_skips_layout_and_master_shapes_sharing_a_slide_shape_id() {
     let mut p = Presentation::default();
     let bar = |x| Shape {
