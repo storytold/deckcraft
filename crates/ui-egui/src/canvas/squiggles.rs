@@ -3,16 +3,18 @@
 //! the queue runs on the UI thread within a bounded budget per pass. Marks appear only when all
 //! paragraphs of the current text are checked. The word the caret is in isn't marked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use craft::behavior::PartKey;
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::host::{Jobs, Wake};
 use craft::theme::variant::Tone;
 use craft::ui::canvas_controls::SpellingMarks;
-use craft::ui::contract::Show;
+use craft::ui::contract::{Role, Show, SubNode};
 use craft::ui::primitives::FlagMark;
+use craft::ui::runtime::access::{SubDecl, report_sub};
 use craft::ui::runtime::env::with_env;
 use deckcraft_engine::DocState;
 use deckcraft_geom::Point;
@@ -88,6 +90,12 @@ fn default_lang(st: &DocState) -> String {
 type Mark = (Tag, usize, usize);
 type SlideKey = (usize, u64, usize, u64);
 type Underline = (Mark, Point, Point);
+
+#[derive(Default)]
+struct GrammarMarks {
+    segments: Vec<(Point, Point)>,
+    count: usize,
+}
 
 #[derive(Clone, Copy, Hash)]
 enum Check {
@@ -304,9 +312,9 @@ impl Squiggles {
             .collect()
     }
 
-    fn grammar_marks(&mut self, st: &DocState, enabled: bool, budget: &mut InlineBudget) -> Vec<(Point, Point)> {
+    fn grammar_marks(&mut self, st: &DocState, enabled: bool, budget: &mut InlineBudget) -> GrammarMarks {
         if self.disabled || !enabled || st.selection.target != deckcraft_engine::Target::Slides {
-            return vec![];
+            return GrammarMarks::default();
         }
         let user = self.prepare();
         let key = (Arc::as_ptr(&st.doc) as usize, st.revision, st.selection.slide, user);
@@ -315,7 +323,7 @@ impl Squiggles {
             self.grammar_lines_for = None;
             let lang = default_lang(st);
             let paras = grammar::paragraphs(st, &lang);
-            let Some(ranges) = self.check(paras, &lang, Check::Grammar, budget) else { return vec![] };
+            let Some(ranges) = self.check(paras, &lang, Check::Grammar, budget) else { return GrammarMarks::default() };
             for (tag, a, b) in ranges {
                 let Tag::Shape { id, para } = tag else { continue };
                 let lines = deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]);
@@ -323,7 +331,17 @@ impl Squiggles {
             }
             self.grammar_lines_for = Some(key);
         }
-        self.grammar_lines.iter().filter(|((tag, a, b), _, _)| !under_caret(st, *tag, *a, *b)).map(|(_, a, b)| (*a, *b)).collect()
+        let mut visible = HashSet::new();
+        let segments = self
+            .grammar_lines
+            .iter()
+            .filter(|((tag, start, end), _, _)| !under_caret(st, *tag, *start, *end))
+            .map(|(mark, a, b)| {
+                visible.insert(*mark);
+                (*a, *b)
+            })
+            .collect();
+        GrammarMarks { segments, count: visible.len() }
     }
 
     /// The misspelt character ranges of the notes text being shown (`caret` is the cursor's
@@ -430,23 +448,44 @@ fn word_of(st: &DocState, tag: Tag, a: usize, b: usize) -> Option<String> {
     Some(paragraph_of(st, tag)?.text().chars().skip(a).take(b - a).collect())
 }
 
-/// Shows spelling marks over the slide picture through the canvas environment's flag style.
-pub(crate) fn show_marks(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace) {
+/// Shows spelling and grammar marks over the slide picture.
+pub(crate) fn show_marks(app: &mut crate::SlideApp, ui: &mut egui::Ui, space: &craft::ui::canvas::CanvasSpace, canvas: egui::Id) {
     if app.anim_preview_active() {
         return;
     }
     let Some(st) = app.session.active() else { return };
     let mut budget = InlineBudget::frame();
-    let lines = app.squiggles.update(st, &mut budget);
-    let _ = SpellingMarks::new(&lines).show_at(ui, space.view.rect);
+    let spelling = app.squiggles.update(st, &mut budget);
+    let _ = SpellingMarks::new(&spelling).show_at(ui, space.view.rect);
     let grammar = app.squiggles.grammar_marks(st, app.session.prefs.check_english_grammar, &mut budget);
-    if !grammar.is_empty() {
+    if !grammar.segments.is_empty() {
         let _ = with_env(
             ui,
             |env| {
                 env.values.set(FlagMark::Straight);
             },
-            |ui| SpellingMarks::new(&grammar).tone(Tone::Accent).show_at(ui, space.view.rect),
+            |ui| SpellingMarks::new(&grammar.segments).tone(Tone::Accent).show_at(ui, space.view.rect),
+        );
+        if craft::ui::runtime::measure::active(ui.ctx()) {
+            return;
+        }
+        let label = crate::i18n::tn(grammar.count as u64, "{n} grammar issue on this slide", "{n} grammar issues on this slide");
+        let node = SubNode::new(PartKey::new("grammar summary").into(), Role::STATUS);
+        report_sub(
+            ui.ctx(),
+            &SubDecl {
+                owner: canvas,
+                component: "Canvas",
+                node: &node,
+                rect: space.view.rect,
+                enabled: true,
+                focusable: false,
+                clickable: false,
+                active: false,
+                face: None,
+                label: &label,
+                parent: canvas,
+            },
         );
     }
 }
@@ -478,10 +517,12 @@ impl Squiggles {
 mod grammar_tests {
     use super::{Check, InlineBudget, Squiggles, Tag};
     use crate::Services;
-    use crate::test_harness::harness_framed;
+    use crate::test_harness::{Framed, harness_framed};
     use craft::host::{AppInfo, Host, Wake};
     use deckcraft_engine::{Session, spell};
     use deckcraft_model::text::{Paragraph, RunProps, TextBody};
+    use egui::accesskit::{Action, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -506,6 +547,64 @@ mod grammar_tests {
         let mut next = InlineBudget::new(f64::NEG_INFINITY);
         let marks = squiggles.check(paragraphs(), "en-US", Check::Grammar, &mut next).expect("both jobs finished over two passes");
         assert_eq!(marks.len(), 2);
+    }
+
+    #[test]
+    fn the_canvas_exposes_each_visible_grammar_issue_once_without_taking_focus() {
+        let locale = "en-x-deck-grammar-summary";
+        spell::install(locale, spell::Dictionary::parse(b"SET UTF-8\n", b"2\nOne\ntwo\n"));
+        let mut session = Session::with_new();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("insert.textBox", &json!({"text": "One , two.", "rect": [100, 100, 400, 120]})).unwrap();
+        let st = session.active_mut().unwrap();
+        let shape = Arc::make_mut(&mut Arc::make_mut(&mut st.doc).slides[0]).shapes.last_mut().unwrap();
+        shape.text.as_mut().unwrap().paragraphs[0].runs[0].props.lang = Some(locale.into());
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        session.execute("slide.go", &json!({"index": 0})).unwrap();
+
+        let mut h = harness_framed(
+            session,
+            Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |app, ui| {
+                app.squiggles.force_inline = true;
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+        );
+        let summary = "1 grammar issue on this slide";
+        let has_summary = |h: &egui_kittest::Harness<'_, Framed>| h.query_by_role_and_label(Role::Status, summary).is_some();
+        h.run_steps(3);
+        assert!(!has_summary(&h), "grammar checking starts off");
+        h.get_by_role_and_label(Role::Button, "Zoom In").focus();
+        h.run_steps(2);
+        let focus = h.ctx.memory(|m| m.focused()).expect("the zoom button has focus");
+
+        h.state_mut().session.prefs.check_english_grammar = true;
+        h.run_steps(6);
+        let canvas = h.get_by_role_and_label(Role::Canvas, "Slide canvas");
+        let status = canvas.get_by_role_and_label(Role::Status, summary);
+        assert!(!status.accesskit_node().supports_action(Action::Focus));
+        assert!(!status.accesskit_node().supports_action(Action::Click));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(focus));
+
+        // A wrapped range can contribute more than one painted segment to the same issue.
+        let segment = h.state().squiggles.grammar_lines[0];
+        h.state_mut().squiggles.grammar_lines.push(segment);
+        h.run_steps(2);
+        assert!(has_summary(&h));
+        assert!(h.query_by_role_and_label(Role::Status, "2 grammar issues on this slide").is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(focus));
+
+        h.state_mut().session.execute("slide.go", &json!({"index": 1})).unwrap();
+        h.run_steps(3);
+        assert!(!has_summary(&h), "an empty slide has no grammar summary");
+        h.state_mut().session.execute("slide.go", &json!({"index": 0})).unwrap();
+        h.run_steps(5);
+        assert!(has_summary(&h));
+        h.state_mut().session.prefs.check_english_grammar = false;
+        h.run_steps(2);
+        assert!(!has_summary(&h));
     }
 
     #[test]
@@ -552,22 +651,22 @@ mod grammar_tests {
             app.squiggles.lines.iter().filter_map(|((tag, _, _), a, b)| (*tag == Tag::Shape { id, para: 0 }).then_some((*a, *b))).collect();
         assert_eq!(first_spelling, spelling);
         assert!(!app.session.prefs.check_english_grammar);
-        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).is_empty());
+        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).segments.is_empty());
         assert!(app.squiggles.grammar_lines_for.is_none());
 
         app.session.prefs.check_english_grammar = true;
-        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()), grammar);
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()).segments, grammar);
         app.session.prefs.check_english_grammar = false;
-        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).is_empty());
+        assert!(app.squiggles.grammar_marks(&snapshot, false, &mut inline()).segments.is_empty());
         assert_eq!(app.squiggles.settle(&snapshot), typing_marks);
-        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()), grammar);
+        assert_eq!(app.squiggles.grammar_marks(&snapshot, true, &mut inline()).segments, grammar);
 
         // A newer document cannot reuse the previous grammar range.
         let mut edited = snapshot.clone();
         let shape = Arc::make_mut(&mut Arc::make_mut(&mut edited.doc).slides[0]).shapes.last_mut().unwrap();
         shape.text.as_mut().unwrap().paragraphs[0].runs[0].text = "Résumé, sldie.".into();
         edited.revision += 1;
-        assert!(app.squiggles.grammar_marks(&edited, true, &mut inline()).is_empty());
+        assert!(app.squiggles.grammar_marks(&edited, true, &mut inline()).segments.is_empty());
 
         let after = app.session.active().unwrap();
         assert!(Arc::ptr_eq(&after.doc, &snapshot.doc));
