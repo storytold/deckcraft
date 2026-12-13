@@ -145,9 +145,10 @@ fn plan_pages(pres: &Presentation, opts: &PdfOptions, slides: &[usize], sw: f64,
     }
 }
 
-fn build_outline(pres: &Presentation, pages: &[Vec<(usize, Rect)>]) -> Outline {
+/// Bookmarks for the planned `pages`, each opening at its first PDF page `starts[p]`.
+fn build_outline(pres: &Presentation, pages: &[Vec<(usize, Rect)>], starts: &[usize]) -> Outline {
     let mut outline = Outline::new();
-    for (p, v) in pages.iter().enumerate() {
+    for (v, &p) in pages.iter().zip(starts) {
         for (i, _) in v {
             let t = pres.slides[*i].title();
             let t = t.lines().next().unwrap_or("").trim().to_string();
@@ -181,18 +182,37 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
     let mut ex = Exporter { pres, opts, fonts: HashMap::new(), backdrops: Backdrops::default() };
     // Page plan: per page, the slides on it with their boxes (page points).
     let pages = plan_pages(pres, opts, &slides, sw, sh);
+    // A notes page's notes, laid out first: long notes continue on extra pages, which move the
+    // pages after them.
+    let notes: Vec<Vec<PlacedText>> = match opts.layout {
+        PageLayout::Notes => pages.iter().map(|v| v.first().map(|(i, _)| notes_pages(pres, *i, opts.paper)).unwrap_or_default()).collect(),
+        _ => Vec::new(),
+    };
+    let starts: Vec<usize> = (0..pages.len())
+        .scan(0, |next, p| {
+            let at = *next;
+            *next += notes.get(p).map_or(1, |n| n.len().max(1));
+            Some(at)
+        })
+        .collect();
     // Bookmarks and slide → page lookup for internal links.
-    let page_of: HashMap<usize, usize> = pages.iter().enumerate().flat_map(|(p, v)| v.iter().map(move |(i, _)| (*i, p))).collect();
-    pdf.set_outline(build_outline(pres, &pages));
+    let page_of: HashMap<usize, usize> = pages.iter().zip(&starts).flat_map(|(v, &p)| v.iter().map(move |(i, _)| (*i, p))).collect();
+    pdf.set_outline(build_outline(pres, &pages, &starts));
+    let (pw, ph) = match opts.layout {
+        PageLayout::Slides => (sw, sh),
+        _ => opts.paper,
+    };
+    let size = Size::from_wh(pw as f32, ph as f32).ok_or(PdfError::NoPages)?;
+    // The notes master with only its page number, for the pages notes continue onto.
+    let number_only = pres.notes_master.as_deref().map(|m| deckcraft_model::Master {
+        shapes: m.shapes.iter().filter(|s| s.ph_type() == Some(deckcraft_model::PhType::SlideNum)).cloned().collect(),
+        ..m.clone()
+    });
 
-    for v in &pages {
-        let (pw, ph) = match opts.layout {
-            PageLayout::Slides => (sw, sh),
-            _ => opts.paper,
-        };
-        let size = Size::from_wh(pw as f32, ph as f32).ok_or(PdfError::NoPages)?;
+    for (p, v) in pages.iter().enumerate() {
         let mut page = pdf.start_page_with(PageSettings::new(size));
         let mut annots = Vec::new();
+        let n = v.first().map(|x| x.0 + 1).unwrap_or(1);
         {
             let mut s = page.surface();
             for (i, b) in v {
@@ -201,11 +221,10 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
             }
             match opts.layout {
                 PageLayout::Notes => {
-                    if let Some((i, _)) = v.first() {
-                        let notes = pres.slides[*i].notes_text();
-                        ex.paragraphs(&mut s, &notes, notes_frames(pres, opts.paper).1, 12.0)?;
+                    if let Some(first) = notes.get(p).and_then(|n| n.first()) {
+                        ex.notes(&mut s, first)?;
                     }
-                    ex.page_texts(&mut s, pres.notes_master.as_deref(), pw, ph, v.first().map(|x| x.0 + 1).unwrap_or(1))?;
+                    ex.page_texts(&mut s, pres.notes_master.as_deref(), pw, ph, n)?;
                 }
                 PageLayout::Handouts { per_page } => {
                     if per_page == 3 {
@@ -223,6 +242,16 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
             page.add_annotation(a);
         }
         page.finish();
+        // Notes that didn't fit: no slide image, the text from the top of the page, and the
+        // same page number as the page they continue.
+        for more in notes.get(p).map(|n| n.get(1..).unwrap_or_default()).unwrap_or_default() {
+            let mut page = pdf.start_page_with(PageSettings::new(size));
+            let mut s = page.surface();
+            ex.notes(&mut s, more)?;
+            ex.page_texts(&mut s, number_only.as_ref(), pw, ph, n)?;
+            s.finish();
+            page.finish();
+        }
     }
     writer.finish().map_err(Into::into)
 }
@@ -253,6 +282,137 @@ pub fn notes_frames(pres: &Presentation, paper: (f64, f64)) -> (Rect, Rect) {
         .and_then(|m| master_rect(pres, m, deckcraft_model::PhType::Body, paper))
         .unwrap_or_else(|| Rect::new(72.0, slide.y1 + 36.0, pw - 72.0, ph - 54.0));
     (slide, notes)
+}
+
+/// Most pages one slide's notes continue onto, so a hostile deck can't ask for millions.
+const MAX_NOTES_PAGES: usize = 200;
+
+/// The notes master to lay notes out under: the deck's, or for a deck without one a master with
+/// the first slide master's theme and colours and 12 pt notes text.
+fn notes_master_or_default(pres: &Presentation) -> std::borrow::Cow<'_, deckcraft_model::Master> {
+    use deckcraft_model::text::{LevelStyle, RunProps};
+    if let Some(m) = pres.notes_master.as_deref() {
+        return std::borrow::Cow::Borrowed(m);
+    }
+    let mut m = deckcraft_model::Master {
+        name: "Notes Master".into(),
+        theme: pres.masters.first().map(|m| m.theme.clone()).unwrap_or_default(),
+        color_map: pres.masters.first().map(|m| m.color_map.clone()).unwrap_or_default(),
+        ..Default::default()
+    };
+    for level in 0..9 {
+        m.body_style.set(level, LevelStyle { run: RunProps { size: Some(12.0), ..Default::default() }, ..Default::default() });
+    }
+    std::borrow::Cow::Owned(m)
+}
+
+/// Slide `i`'s notes laid out for notes pages of `paper`, one entry per page (empty when the
+/// slide has no notes): the notes master's body placeholder with the notes in it, so the text
+/// takes its own formatting over the notes master's text styles. A notes box that shrinks text
+/// on overflow (the notes slide's own setting, else the notes master's) is fitted to the box;
+/// otherwise text past the box continues on extra pages, from the top of the page.
+fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedText> {
+    use deckcraft_model::text::{Anchor, AutoFit};
+    use deckcraft_model::{PhType, Placeholder, Shape};
+    let Some(slide) = pres.slides.get(i).filter(|s| !s.notes.is_empty()) else { return vec![] };
+    let master = notes_master_or_default(pres);
+    let ctx = deckcraft_model::resolve::Ctx::for_master(pres, &master);
+    let (slide_box, area) = notes_frames(pres, paper);
+    // Laid out in notes-page units and scaled to the paper as the master's page texts are, so
+    // font sizes follow the page; the box fills the notes area.
+    let k = paper.1 / pres.notes_size.height.max(1.0);
+    let (w, h) = (area.width() / k, area.height() / k);
+    let mut shape = master
+        .shapes
+        .iter()
+        .find(|s| s.ph_type() == Some(PhType::Body))
+        .cloned()
+        .unwrap_or_else(|| Shape { ph: Some(Placeholder { kind: PhType::Body, ..Default::default() }), ..Default::default() });
+    let from_master = shape.text.take().unwrap_or_default();
+    let mut body = slide.notes.clone();
+    body.body.inherit(&from_master.body);
+    for level in 0..9 {
+        if let Some(m) = from_master.list_style.level(level) {
+            let mut own = body.list_style.level(level).cloned().unwrap_or_default();
+            own.para.inherit(&m.para);
+            own.run.inherit(&m.run);
+            body.list_style.set(level, own);
+        }
+    }
+    let shrink = matches!(body.body.autofit, Some(AutoFit::Shrink { .. }));
+    if shrink {
+        // Printed notes are fitted to the box afresh: a scale saved with the file, or none at all
+        // when the setting comes from the notes master, need not match these notes.
+        body.body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+    } else {
+        // A page's edge stops a notes box that grows with its text, so it lays out as a fixed box.
+        body.body.autofit = Some(AutoFit::None);
+    }
+    shape.text = Some(body.clone());
+    let lay = |shape: &Shape, body: &deckcraft_model::text::TextBody, height: f64| {
+        let opts =
+            deckcraft_text::Opts { rect: Rect::new(0.0, 0.0, w, height), fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false };
+        deckcraft_text::layout(&ctx, shape, body, &opts)
+    };
+    let at = |x: f64, y: f64, rect_h: f64, rotation: f64| {
+        deckcraft_render::text_transform(Affine::translate((x, y)) * Affine::scale(k), Rect::new(0.0, 0.0, w, rect_h), rotation)
+    };
+    let first = lay(&shape, &body, h);
+    let columns = first.lines.iter().any(|l| l.column > 0);
+    if shrink || !first.overflow || first.rotation != 0.0 || columns {
+        return vec![PlacedText { transform: at(area.x0, area.y0, h, first.rotation), layout: first, body }];
+    }
+    // Overflowing: set at the top of a box tall enough for all of it, then cut into pages.
+    body.body.anchor = Some(Anchor::Top);
+    shape.text = Some(body.clone());
+    let tall_h = first.content_height.max(h) + h;
+    let tall = lay(&shape, &body, tall_h);
+    let inner = first.inner;
+    // An extra page's text runs from the top of the page (where the slide image starts) to the
+    // bottom of the notes box.
+    let top = slide_box.y0.min(area.y0);
+    let more_h = ((area.y1 - top) / k - (h - inner.height())).max(1.0);
+    // Per page: the layout y where it starts and how far its text moves up.
+    let mut cuts = vec![(f64::NEG_INFINITY, 0.0)];
+    let (mut page_top, mut limit) = (inner.y0, inner.y1);
+    for l in &tall.lines {
+        if l.bottom > limit + 0.01 && l.top > page_top + 0.01 {
+            if cuts.len() >= MAX_NOTES_PAGES {
+                break;
+            }
+            (page_top, limit) = (l.top, l.top + more_h);
+            cuts.push((l.top, l.top - inner.y0));
+        }
+    }
+    let page_of = |y: f64| cuts.iter().rposition(|c| c.0 <= y).unwrap_or(0);
+    // Each page gets the runs and decorations that start on it, handed out once.
+    let deckcraft_text::TextLayout { runs, decos, .. } = tall;
+    let empty = deckcraft_text::TextLayout {
+        inner: tall.inner,
+        content_height: tall.content_height,
+        content_width: tall.content_width,
+        ..Default::default()
+    };
+    let mut out: Vec<PlacedText> = cuts
+        .iter()
+        .enumerate()
+        .map(|(p, &(_, dy))| {
+            let y = if p == 0 { area.y0 } else { top };
+            PlacedText { transform: at(area.x0, y, tall_h, 0.0) * Affine::translate((0.0, -dy)), layout: empty.clone(), body: body.clone() }
+        })
+        .collect();
+    for r in runs {
+        let p = r.glyphs.first().map_or(0, |g| page_of(g.2));
+        if let Some(page) = out.get_mut(p) {
+            page.layout.runs.push(r);
+        }
+    }
+    for d in decos {
+        if let Some(page) = out.get_mut(page_of((d.rect.y0 + d.rect.y1) / 2.0)) {
+            page.layout.decos.push(d);
+        }
+    }
+    out
 }
 
 /// How a master's header, date, footer or page number is printed: its own resolved formatting.
@@ -644,48 +804,32 @@ impl Exporter<'_> {
         Ok((f, face))
     }
 
-    /// Wrapped plain text (notes).
-    fn paragraphs(&mut self, s: &mut Surface, text: &str, area: Rect, size: f64) -> Result<()> {
-        let (font, face) = self.ui_font()?;
-        let k = size / face.upem.max(1.0);
-        let width = |w: &str| w.chars().map(|c| face.advance(face.glyph_for(c)) * k).sum::<f64>();
-        let lh = size * 1.3;
-        let mut y = area.y0 + size;
-        s.set_fill(Some(grey(0x20, 1.0)));
-        let space = width(" ");
-        'outer: for para in text.split('\n') {
-            // The line's width is kept as words are added, not measured again for each word.
-            let mut line = String::new();
-            let mut line_w = 0.0;
-            for word in para.split(' ') {
-                let word_w = width(word);
-                let cand_w = if line.is_empty() { word_w } else { line_w + space + word_w };
-                if cand_w > area.width() && !line.is_empty() {
-                    if y > area.y1 {
-                        break 'outer;
-                    }
-                    s.draw_text(Point::from_xy(area.x0 as f32, y as f32), font.clone(), size as f32, &line, false, TextDirection::Auto);
-                    y += lh;
-                    line = word.to_string();
-                    line_w = word_w;
-                } else {
-                    if !line.is_empty() {
-                        line.push(' ');
-                    }
-                    line.push_str(word);
-                    line_w = cand_w;
+    /// A notes page's notes as laid out: highlights, the text in its own fonts and colours, then
+    /// underlines and strikethroughs.
+    fn notes(&mut self, s: &mut Surface, pt: &PlacedText) -> Result<()> {
+        self.decos(s, pt, true);
+        self.text_layer(s, pt, Affine::IDENTITY, true)?;
+        self.decos(s, pt, false);
+        Ok(())
+    }
+
+    /// `pt`'s highlights (`behind`) or its underlines and strikethroughs, as filled boxes.
+    fn decos(&self, s: &mut Surface, pt: &PlacedText, behind: bool) {
+        for d in pt.layout.decos.iter().filter(|d| d.behind == behind) {
+            let c = d.color;
+            s.set_fill(Some(Fill {
+                paint: krilla::color::rgb::Color::new(c.r, c.g, c.b).into(),
+                opacity: NormalizedF32::new(f32::from(c.a) / 255.0).unwrap_or(NormalizedF32::ONE),
+                ..Default::default()
+            }));
+            for r in d.pieces() {
+                let path = pt.transform * kurbo::Shape::to_path(&r, 0.1);
+                if let Some(path) = to_path(&path) {
+                    s.draw_path(&path);
                 }
             }
-            if y > area.y1 {
-                break;
-            }
-            if !line.is_empty() {
-                s.draw_text(Point::from_xy(area.x0 as f32, y as f32), font.clone(), size as f32, &line, false, TextDirection::Auto);
-            }
-            y += lh;
         }
         s.set_fill(None);
-        Ok(())
     }
 
     /// Ruled lines for handwritten notes (3-per-page handouts).

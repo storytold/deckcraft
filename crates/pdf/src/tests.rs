@@ -8,7 +8,7 @@ use kurbo::Rect;
 
 use super::{
     MAX_RASTER_PIXELS, PAPERS, PageLayout, PdfError, PdfOptions, Presentation, export, fill_clear, glyph_text_ranges, handout_boxes,
-    master_text_pieces, master_texts, notes_frames, notes_slide_box, opaque, paper_size, raster_scale, straight,
+    master_text_pieces, master_texts, notes_frames, notes_pages, notes_slide_box, opaque, paper_size, raster_scale, straight,
 };
 use deckcraft_model::text::TextBody;
 
@@ -784,4 +784,109 @@ fn huge_paper_and_long_notes_export_in_bounded_work() {
     Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"ab ".repeat(20_000));
     let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
     assert!(bytes.starts_with(b"%PDF-"));
+}
+
+/// A deck whose first slide has `words` words of notes, under a notes master whose notes box
+/// has autofit `master`.
+fn notes_deck(words: usize, master: Option<deckcraft_model::text::AutoFit>) -> Presentation {
+    use deckcraft_model::PhType;
+    let mut p = deck(2);
+    p.notes_size = deckcraft_model::Size::new(612.0, 792.0);
+    let mut body = ph(PhType::Body, 72.0, 420.0, 468.0, 300.0, "");
+    if let Some(t) = body.text.as_mut() {
+        t.body.autofit = master;
+    }
+    p.notes_master = Some(Arc::new(deckcraft_model::Master {
+        shapes: vec![ph(PhType::SlideImage, 72.0, 54.0, 468.0, 320.0, ""), body, ph(PhType::SlideNum, 312.0, 750.0, 228.0, 30.0, "<#>")],
+        ..Default::default()
+    }));
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"Notes that run long enough to need room. ".repeat(words / 8));
+    p
+}
+
+/// The page-space top of every glyph run laid out on a notes page.
+fn run_tops(page: &deckcraft_render::PlacedText) -> Vec<f64> {
+    page.layout.runs.iter().filter_map(|r| r.glyphs.first().map(|g| (page.transform * kurbo::Point::new(g.1, g.2 - r.size)).y)).collect()
+}
+
+/// Notes are drawn with their own formatting over the notes master's text styles: family, weight,
+/// slant, size and strikethrough, not one plain size in the app's own font (issues 4 and 8).
+#[test]
+fn notes_pages_draw_notes_with_their_own_formatting() {
+    use deckcraft_model::text::{Paragraph, Run, RunProps, Strike};
+    let families = FontDb::global().families();
+    let (a, b) = (families[0].clone(), families[families.len() - 1].clone());
+    let mut p = notes_deck(0, None);
+    let props = |f: &str| RunProps { font: Some(f.to_string()), ..Default::default() };
+    let para = Paragraph {
+        runs: vec![
+            Run::with("plain ", props(&a)),
+            Run::with("other family ", props(&b)),
+            Run::with("bold ", RunProps { bold: Some(true), ..props(&a) }),
+            Run::with("italic ", RunProps { italic: Some(true), ..props(&a) }),
+            Run::with("small ", RunProps { size: Some(7.0), ..props(&a) }),
+            Run::with("struck", RunProps { strike: Some(Strike::Single), ..props(&a) }),
+        ],
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![para], ..Default::default() };
+    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    assert_eq!(pages.len(), 1);
+    let runs = &pages[0].layout.runs;
+    let run = |word: &str| {
+        let at = [("plain", 0), ("other", 6), ("bold", 19), ("italic", 24), ("small", 31), ("struck", 37)].iter().find(|w| w.0 == word).unwrap().1;
+        runs.iter().find(|r| r.chars.0 <= at && at < r.chars.1).unwrap_or_else(|| panic!("no run for {word}"))
+    };
+    let plain = run("plain");
+    assert_ne!(run("other").face.family, plain.face.family, "the run's own font family");
+    assert!(run("bold").fake_bold || run("bold").face.weight > plain.face.weight);
+    assert!(run("italic").fake_italic || run("italic").face.italic);
+    assert!(run("small").size < plain.size);
+    assert!(!pages[0].layout.decos.is_empty(), "the strikethrough is drawn");
+    // The notes master's text style sizes text that sets none.
+    let mut m = (**p.notes_master.as_ref().unwrap()).clone();
+    m.body_style.set(0, deckcraft_model::text::LevelStyle { run: RunProps { size: Some(30.0), ..Default::default() }, ..Default::default() });
+    p.notes_master = Some(Arc::new(m));
+    let bigger = notes_pages(&p, 0, (612.0, 792.0));
+    assert!(bigger[0].layout.runs.iter().find(|r| r.chars.0 == 0).unwrap().size > plain.size);
+}
+
+/// Notes that don't fit their box continue on extra pages without the slide, from the top of the
+/// page, unless the notes box shrinks text on overflow: the notes slide's own setting first,
+/// then the notes master's.
+#[test]
+fn long_notes_continue_on_extra_pages_or_shrink_as_their_box_says() {
+    use deckcraft_model::text::AutoFit;
+    let paper = (612.0, 792.0);
+    let shrink = AutoFit::Shrink { font_scale: None, line_reduction: 0.0 };
+    let p = notes_deck(900, None);
+    let (slide, area) = notes_frames(&p, paper);
+    let pages = notes_pages(&p, 0, paper);
+    assert!(pages.len() > 1, "long notes continue");
+    let first = run_tops(&pages[0]);
+    assert!(first.iter().all(|&y| y >= area.y0 - 1.0 && y < area.y1), "the first page's notes stay in the notes box");
+    for more in &pages[1..] {
+        let tops = run_tops(more);
+        assert!(!tops.is_empty());
+        assert!(tops.iter().cloned().fold(f64::INFINITY, f64::min) < slide.y1, "an extra page starts at the top, where the slide was");
+        assert!(tops.iter().all(|&y| y >= 0.0 && y < area.y1), "and stays on the page");
+    }
+    assert_eq!(notes_pages(&p, 1, paper).len(), 1, "short notes take one page");
+    // The extra pages are in the PDF, and the next slide's bookmark moves past them.
+    let bytes = export(&p, &opts(PageLayout::Notes)).unwrap();
+    let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+    assert_eq!(pdf.pages().len(), pages.len() + 1);
+
+    // Shrink on overflow, from the notes master: one page, text smaller than at full size.
+    let shrunk = notes_pages(&notes_deck(900, Some(shrink)), 0, paper);
+    assert_eq!(shrunk.len(), 1);
+    assert!(!shrunk[0].layout.overflow);
+    assert!(shrunk[0].layout.font_scale < 1.0);
+    // The notes slide's own setting wins over the notes master's, either way.
+    let mut own_shrink = notes_deck(900, None);
+    Arc::make_mut(&mut own_shrink.slides[0]).notes.body.autofit = Some(shrink);
+    assert_eq!(notes_pages(&own_shrink, 0, paper).len(), 1);
+    let mut own_none = notes_deck(900, Some(shrink));
+    Arc::make_mut(&mut own_none.slides[0]).notes.body.autofit = Some(AutoFit::None);
+    assert!(notes_pages(&own_none, 0, paper).len() > 1);
 }
