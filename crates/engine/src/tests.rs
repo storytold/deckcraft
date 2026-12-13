@@ -5931,6 +5931,28 @@ fn find_and_replace_across_shapes_and_notes() {
     assert_eq!(s.execute("text.find", &q).unwrap().as_array().unwrap().len(), n - 1);
 }
 
+#[test]
+fn find_and_replace_whole_words_respects_unicode_combining_marks() {
+    let mut s = session();
+    s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 80], "text": "cafe\u{301}ine cafe!"})).unwrap();
+
+    let found = s.execute("text.find", &json!({"text": "cafe", "wholeWords": true})).unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["start"].as_u64(), Some(9));
+    assert_eq!(found[0]["end"].as_u64(), Some(13));
+
+    let replaced = s.execute("text.replace", &json!({"text": "cafe", "with": "tea", "wholeWords": true})).unwrap();
+    assert_eq!(replaced["replaced"].as_u64(), Some(1));
+    let text = s.doc().unwrap().doc.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|shape| shape.text.as_ref())
+        .map(|body| body.text())
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
+    assert_eq!(text, "cafe\u{301}ine tea!");
+}
+
 /// Find and Replace count a line break as one character, so offsets agree with the editor and no
 /// match spans the break.
 #[test]
@@ -8132,6 +8154,85 @@ fn extensionless_export_with_an_explicit_format_still_writes() {
     let path = dir.join("out").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": path, "format": "png", "slide": 0})).unwrap();
     assert!(std::path::Path::new(&path).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explicit_export_format_must_match_the_path() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-mismatch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+    for (name, format) in [("a.pptm", "pptx"), ("a.pptm", "deckcraft"), ("a.pptx", "deckcraft")] {
+        let path = dir.join(name).to_string_lossy().to_string();
+        std::fs::write(&path, b"sentinel").unwrap();
+        let err = s.execute("file.export", &json!({"path": path, "format": format})).unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{name} as {format}: {err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"sentinel", "{name}: the existing file is untouched");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mismatched_export_leaves_the_destination_untouched() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-mismatch-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+
+    // A writable extension that names a different writer.
+    let png = dir.join("slide.png").to_string_lossy().to_string();
+    std::fs::write(&png, b"sentinel").unwrap();
+    let err = s.execute("file.export", &json!({"path": png, "format": "jpeg", "slide": 0})).unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    assert_eq!(std::fs::read(&png).unwrap(), b"sentinel", "no JPEG bytes under the PNG name");
+
+    // A concrete extension with no writer of its own.
+    let svg = dir.join("x.svg").to_string_lossy().to_string();
+    std::fs::write(&svg, b"sentinel").unwrap();
+    let err = s.execute("file.export", &json!({"path": svg, "format": "png", "slide": 0})).unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    assert_eq!(std::fs::read(&svg).unwrap(), b"sentinel", "no PNG bytes under the SVG name");
+
+    // An extension DeckCraft does not write, and no file to replace.
+    let odp = dir.join("deck.odp").to_string_lossy().to_string();
+    let err = s.execute("file.export", &json!({"path": odp, "format": "pptx"})).unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    assert!(!std::path::Path::new(&odp).exists(), "a refused export creates nothing");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extensionless_and_alias_export_formats_still_write() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    sample::open_sample(&mut s).unwrap();
+
+    let out = dir.join("out").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": out, "format": "png", "slide": 0})).unwrap();
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "an extensionless png export writes PNG bytes");
+
+    let jpg = dir.join("photo.jpeg").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": jpg, "format": "jpg", "slide": 0})).unwrap();
+    assert!(std::fs::read(&jpg).unwrap().starts_with(b"\xFF\xD8\xFF"), "the jpg alias writes JPEG bytes");
+
+    let txt = dir.join("outline.txt").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": txt, "format": "outline"})).unwrap();
+    assert!(std::fs::read(&txt).unwrap().windows(2).any(|w| w == b"\r\n"), "the outline alias writes CRLF to .txt");
+
+    let pptx = dir.join("deck.pptx").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": pptx, "format": "pptx"})).unwrap();
+    assert!(std::fs::read(&pptx).unwrap().starts_with(b"PK"), "a matching extension still writes");
+
+    let pdf = dir.join("out-pdf").to_string_lossy().to_string();
+    s.execute("file.export", &json!({"path": pdf, "format": "pdf"})).unwrap();
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"), "an extensionless pdf export writes PDF bytes");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
