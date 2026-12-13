@@ -414,7 +414,7 @@ impl SlideApp {
             updates_ui::tick(self, ctx);
             self.take_file_answers();
             self.poll_browser_recent();
-            self.notify_browser_recent_save_warning();
+            self.notify_browser_recent_warnings();
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));

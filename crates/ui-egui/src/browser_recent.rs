@@ -34,6 +34,10 @@ pub trait BrowserRecents {
         MAX_BROWSER_RECENT_BYTES
     }
     fn take_save_warning(&self) -> Option<BrowserRecentSaveWarning>;
+    /// Reports a requested removal or clear that the browser could not complete.
+    fn take_delete_warning(&self) -> bool {
+        false
+    }
     fn open(&self, id: &str);
     fn touch(&self, id: &str);
     fn take_open(&self) -> Option<BrowserRecentOpen>;
@@ -79,14 +83,19 @@ impl SlideApp {
         }
     }
 
-    pub(crate) fn notify_browser_recent_save_warning(&mut self) {
-        let warning = self.browser_recents.as_ref().and_then(|recents| recents.take_save_warning());
-        match warning {
+    pub(crate) fn notify_browser_recent_warnings(&mut self) {
+        let Some(recents) = &self.browser_recents else { return };
+        let save_warning = recents.take_save_warning();
+        let delete_warning = recents.take_delete_warning();
+        match save_warning {
             Some(BrowserRecentSaveWarning::CopyUnavailable) => self.notify(tl!("The browser could not keep this save in Recent.")),
             Some(BrowserRecentSaveWarning::OlderCopyMayRemain) => {
                 self.notify(tl!("The browser could not replace or remove the older Recent copy. It may reappear when you reload."));
             }
             None => {}
+        }
+        if delete_warning {
+            self.notify(tl!("The browser could not remove the requested copies from Recent. Try again."));
         }
     }
 }
@@ -118,6 +127,7 @@ mod tests {
         reject_writes: bool,
         limit: Option<usize>,
         warning: Option<BrowserRecentSaveWarning>,
+        delete_warning: bool,
         next: usize,
         opened: Option<BrowserRecentOpen>,
     }
@@ -163,6 +173,10 @@ mod tests {
 
         fn take_save_warning(&self) -> Option<BrowserRecentSaveWarning> {
             self.0.borrow_mut().warning.take()
+        }
+
+        fn take_delete_warning(&self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().delete_warning)
         }
 
         fn open(&self, id: &str) {
@@ -493,5 +507,18 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Clear Browser Recent").click();
         h.run_steps(3);
         assert!(recents.0.borrow().rows.is_empty());
+    }
+
+    #[test]
+    fn browser_recent_delete_warning_is_exposed_in_the_notice_tree() {
+        let recents = MemoryRecents::default();
+        let (mut h, _) = setup(&recents);
+        h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
+        h.run_steps(3);
+
+        recents.0.borrow_mut().delete_warning = true;
+        h.run_steps(3);
+        let notice = "The browser could not remove the requested copies from Recent. Try again.";
+        assert!(h.query_all_by_label_contains(notice).next().is_some());
     }
 }
