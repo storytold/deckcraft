@@ -126,7 +126,14 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
                 let is_title = cur.and_then(|l| doc.layout(l)).is_some_and(|(_, l)| l.kind == LayoutType::Title);
                 match cur {
                     Some(l) if !is_title => l,
-                    _ => defaults::layout_of_kind(doc, LayoutType::TitleAndContent).or(cur).unwrap_or_default(),
+                    // Title and Content from the same master, so the new slide stays on it.
+                    _ => doc
+                        .masters
+                        .get(master)
+                        .and_then(|m| m.layouts.iter().find(|l| l.kind == LayoutType::TitleAndContent))
+                        .map(|l| l.id)
+                        .or(cur)
+                        .unwrap_or_default(),
                 }
             }
         };
@@ -1241,6 +1248,14 @@ mod tests {
     fn a_slide_new_at_an_index_takes_the_layout_from_the_master_of_the_slide_before() {
         let mut s = two_masters();
         s.execute("slide.new", &json!({"layout": "titleAndContent", "at": 2})).expect("new slide");
+        assert_eq!(master_at(&s, 2), master_at(&s, 1));
+    }
+
+    #[test]
+    fn a_slide_new_after_a_title_slide_on_another_master_stays_on_that_master() {
+        let mut s = two_masters();
+        s.execute("slide.layout", &json!({"layout": "title", "index": 1})).expect("title layout");
+        s.execute("slide.new", &json!({"at": 2})).expect("new slide");
         assert_eq!(master_at(&s, 2), master_at(&s, 1));
     }
 
