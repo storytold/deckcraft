@@ -1920,7 +1920,10 @@ dependencies = [
 [[package]]
 name = "craft-structure"
 version = "0.1.0"
-source = "git+https://github.com/copoka/craft-libs?rev=abb590bc0eb05c50c39efe3b598ecc5f79a64ba0#abb590bc0eb05c50c39efe3b598ecc5f79a64ba0"
+source = "git+https://github.com/copoka/craft-libs?rev=b257afb48d9894762d9cada3c1540eda94d05c3b#b257afb48d9894762d9cada3c1540eda94d05c3b"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "craft-svg"

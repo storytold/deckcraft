@@ -1623,11 +1623,9 @@ impl Session {
 }
 
 /// The final sibling index of a move, resolved by the shared `craft_structure::Tree`
-/// (storytold/craft-libs#8547) over the slide both replicas hold. The adapter keeps its own
-/// `Place`/`ZOrder` on the wire for now: the contract's keys are `ObjectId`/`GroupId` without a
-/// slide and its types carry no serde, so using them as the wire vocabulary would change the
-/// bytes. What is shared today is the resolver, not the encoding; see
-/// `docs/collab/adapters.md`.
+/// (storytold/craft-libs#8547) over the slide both replicas hold. The wire `Place`/`ZOrder` are the
+/// contract's own types, instantiated with the slide-scoped [`ShapeKey`]; this function maps them to
+/// the contract's opaque `Node` keys for the resolver. See `docs/collab/adapters.md`.
 fn structure_index(page: &deckcraft_model::Slide, shape: ShapeKey, to: &Place) -> Result<usize, Reject> {
     let moved = find_shape(&page.shapes, shape.shape_id()).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
     let node = structure_node(moved);
@@ -1643,7 +1641,11 @@ fn structure_index(page: &deckcraft_model::Slide, shape: ShapeKey, to: &Place) -
             let target = find_shape(&page.shapes, ShapeId(anchor.shape))
                 .ok_or_else(|| Reject::invalid("the z anchor is not a sibling in this container; the author re-reads and retries"))?;
             let target = structure_node(target);
-            if matches!(&to.order, ZOrder::Before { .. }) { StructureZOrder::Before(target) } else { StructureZOrder::After(target) }
+            if matches!(&to.order, ZOrder::Before { .. }) {
+                StructureZOrder::Before { shape: target }
+            } else {
+                StructureZOrder::After { shape: target }
+            }
         }
     };
     let mut tree = tree;

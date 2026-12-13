@@ -234,8 +234,8 @@ fn contract_order(document: &Presentation, slide: SlideKey, moved: ShapeKey, ord
         order: match order {
             ZOrder::Back => StructureOrder::Back,
             ZOrder::Front => StructureOrder::Front,
-            ZOrder::Before { shape } => StructureOrder::Before(node(*shape)),
-            ZOrder::After { shape } => StructureOrder::After(node(*shape)),
+            ZOrder::Before { shape } => StructureOrder::Before { shape: node(*shape) },
+            ZOrder::After { shape } => StructureOrder::After { shape: node(*shape) },
         },
     };
     let set = StructureChanges { base: 0, ops: vec![StructureOp::Move { node: node(moved), to }] };

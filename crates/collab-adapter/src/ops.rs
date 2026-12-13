@@ -83,47 +83,29 @@ impl CellKey {
     }
 }
 
-/// Where a shape goes among its siblings, back to front. The vocabulary is `craft_structure::ZOrder`
-/// (storytold/craft-libs#8547, pinned at `abb590bc0e`): `Before`/`After` name a sibling, `Back`/`Front`
-/// an edge. The wire keeps this local shape because the contract's keys (`ObjectId`/`GroupId`) carry
-/// no slide and its types carry no serde; a move's resolution is still the contract's
-/// `craft_structure::Tree`, so both replicas pick the same index. A later contract revision with the
-/// same JSON names can re-export these types without a wire change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "anchor", rename_all = "camelCase")]
-pub enum ZOrder {
-    /// The first child, painted below every sibling.
-    Back,
-    /// The last child, painted above every sibling.
-    Front,
-    /// Immediately behind this sibling.
-    Before { shape: ShapeKey },
-    /// Immediately in front of this sibling.
-    After { shape: ShapeKey },
-}
+/// Where a shape goes among its siblings, back to front: the contract's `ZOrder` (storytold/craft-libs#8547,
+/// head `b257afb4`) instantiated with the wire's [`ShapeKey`]. `Before`/`After` name a sibling, `Back`/`Front`
+/// an edge. The contract's own key (`ObjectId`/`GroupId`) is an opaque string with no slide, while a shape id
+/// repeats across slides, so the wire keeps the slide in the key; the contract's `serde` feature carries the
+/// key type, so this is an instantiation, not a second vocabulary. The JSON is pinned by
+/// `the_arrangement_vocabulary_round_trips_the_wire`.
+pub type ZOrder = craft_structure::ZOrder<ShapeKey>;
 
-/// A whole placement: the container and the position among its children. Parent and z travel in
-/// one value, so two concurrent placements of one shape cannot mix a parent from one with a z
-/// from the other (the contract's atomic `Place`).
+/// A whole placement: the container and the position among its children, the contract's `Place` with the
+/// app's key for the sibling and the parent. Parent and z travel in one value, so two concurrent placements
+/// of one shape cannot mix a parent from one with a z from the other.
 ///
 /// The engine has no reparent command: a shape is moved within the list that holds it, and a
 /// `parent` other than its current container is refused instead of guessed. A reparent is the
 /// engine's own `arrange.group`/`arrange.ungroup` pair.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Place {
-    /// `None` is the slide's top level; `Some` names the group that holds the shape.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<ShapeKey>,
-    pub order: ZOrder,
-}
+pub type Place = craft_structure::Place<ShapeKey, ShapeKey>;
 
 /// One arrangement change, the app-side counterpart of `craft_structure::StructureOp`. A group id
-/// is not carried: the engine mints it from the document (`alloc_id`), so every replica that
-/// applies the same ordered set derives the same id and addresses the new group by key afterwards.
-/// The contract's `Group { group, members }` takes an author-minted id instead; adding one here
-/// would change the wire, so that gap stays open until the contract and the engine agree on who
-/// mints the id (see `docs/collab/adapters.md`).
+/// is not carried: the contract's rule is that the authoring session mints it, and this engine's
+/// `alloc_id` is a pure counter over the document it applies, so the author names the id the
+/// engine will mint and every replica derives the same one; the wire would have to carry a second
+/// key space to share the contract's `GroupId`, so the id stays derived (see
+/// `docs/collab/adapters.md`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "camelCase")]
 pub enum Arrange {
