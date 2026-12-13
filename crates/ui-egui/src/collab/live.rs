@@ -124,6 +124,18 @@ pub trait RoomFeed {
     fn take_refusal(&mut self) -> Option<String> {
         None
     }
+
+    /// Ask the room to move this side's history. The host moves the stack it keeps for the
+    /// authenticated actor and answers with the journaled rollback every replica adopts; the
+    /// caller hands in no operations, so a feed without a room refuses.
+    fn history(&mut self, _undo: bool) -> Result<(), String> {
+        Err("this feed carries no room history".into())
+    }
+
+    /// The room's refusal of the last history move, once, so the caller says why nothing moved.
+    fn take_history_error(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// What one tick did.
@@ -236,6 +248,8 @@ pub struct ClientFeed {
     changed: bool,
     /// Why the room refused the last set, until the caller shows it.
     refused: Option<String>,
+    /// Why the room refused the last history move, until the caller shows it.
+    history_error: Option<String>,
 }
 
 impl ClientFeed {
@@ -260,6 +274,7 @@ impl ClientFeed {
             seq: 0,
             changed: false,
             refused: None,
+            history_error: None,
         }
     }
 
@@ -422,6 +437,7 @@ impl ClientFeed {
                     self.refused = Some(reject.message);
                     self.changed = true;
                 }
+                ClientEvent::HistoryRefused { reject } => self.history_error = Some(reject.message),
                 ClientEvent::Locked { scope, holder, .. } => self.locked(scope, holder),
                 _ => {}
             }
@@ -516,7 +532,7 @@ impl RoomFeed for ClientFeed {
     }
 
     fn idle(&self) -> bool {
-        self.outbox.is_empty() && self.inflight.is_empty()
+        self.outbox.is_empty() && self.inflight.is_empty() && !self.client.awaiting_history()
     }
 
     fn submit(&mut self, ops: Vec<Op>) -> Result<(), String> {
@@ -528,6 +544,18 @@ impl RoomFeed for ClientFeed {
 
     fn take_refusal(&mut self) -> Option<String> {
         self.refused.take()
+    }
+
+    fn history(&mut self, undo: bool) -> Result<(), String> {
+        match self.client.history(undo) {
+            Ok(Some(bytes)) => self.send(bytes),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn take_history_error(&mut self) -> Option<String> {
+        self.history_error.take()
     }
 }
 
@@ -562,6 +590,14 @@ impl Live {
     /// announce `state` when it changed, and put the room's document back when the replica moved.
     pub fn tick(&mut self, app: &mut SlideApp, elapsed: Duration) -> Step {
         let mut step = Step::default();
+        // The room keeps the per-actor history, so Undo/Redo ask it through the host seam instead
+        // of moving the engine's stacks, which every adopted document clears. The rows are enabled
+        // optimistically: the room, not the window, knows whether a step is left, and its refusal
+        // is the status line's reason. Set here rather than at open so a reopened room after a
+        // reconnect keeps the same answer.
+        app.room_history = true;
+        app.room_undo = true;
+        app.room_redo = true;
         // Only a replica means the welcome snapshot arrived; before it there is nothing to prove a
         // local edit against. And only an idle feed means no set of this side is unanswered: one
         // set travels at a time, so the room's answers stay in the order the edits were made.
@@ -582,6 +618,19 @@ impl Live {
         }
         let Some(state) = state_of(app) else { return step };
         step = self.pump.tick(elapsed, state);
+        // The window's undo/redo is a request to the authoritative room, not a set: the host moves
+        // the stack it keeps for this actor and answers with the journaled rollback every replica
+        // adopts. It travels once no set of this side is in flight, because the room answers in
+        // order and a history request is never replayed on a reconnect.
+        if let Some(undo) = app.history_request
+            && self.pump.feed().document().is_some()
+            && self.pump.feed().idle()
+        {
+            app.history_request = None;
+            if let Err(reason) = self.pump.feed_mut().history(undo) {
+                app.set_status(format!("Not undone: {reason}"));
+            }
+        }
         let document = self.pump.feed_mut().take_changed();
         if let Some(document) = document {
             // The room's document is the document: a peer's accepted set, a welcome snapshot or a
@@ -596,6 +645,9 @@ impl Live {
         if let Some(reason) = self.pump.feed_mut().take_refusal() {
             app.set_status(format!("Not shared: {reason}. The document was restored."));
             step.restored = true;
+        }
+        if let Some(reason) = self.pump.feed_mut().take_history_error() {
+            app.set_status(format!("Not undone: {reason}"));
         }
         step
     }
@@ -694,6 +746,7 @@ impl SessionPump {
                     // runs is captured and travels the socket.
                     app.capture_local_edits = true;
                     app.local_edits.clear();
+                    app.history_request = None;
                 }
                 Err(error) => {
                     log::warn!("collab: could not open the live room: {error}");
@@ -735,6 +788,11 @@ impl SessionPump {
         self.live = None;
         app.capture_local_edits = false;
         app.local_edits.clear();
+        // The engine's own stacks are the document's history again.
+        app.room_history = false;
+        app.room_undo = false;
+        app.room_redo = false;
+        app.history_request = None;
     }
 }
 
@@ -1454,6 +1512,97 @@ mod tests {
             assert!(!has_ada, "{name} sees ada's shape gone");
             assert_eq!(notes_text(&json!(&*document)), "Bo's notes", "{name} keeps the peer's later edit");
         }
+    }
+
+    #[test]
+    fn a_windows_history_request_moves_the_room_stack_and_reaches_every_replica() {
+        let hub = MockHub::new();
+        let mut ada = feed(&hub, "ada-token", "ada@example.com", "Ada");
+        ada.drive(0).expect("ada connects");
+        let mut bo = feed(&hub, "bo-token", "bo@example.com", "Bo");
+        bo.drive(0).expect("bo connects");
+        let slide = ada.document().expect("the replica's document").slides[0].id.0;
+
+        ada.submit(vec![Op::ShapeInsert {
+            slide: deckcraft_collab_adapter::SlideKey(slide),
+            preset: "rect".into(),
+            rect: [80.0, 80.0, 200.0, 120.0],
+            text: Some("Ada".into()),
+        }])
+        .expect("ada's shape is queued");
+        ada.drive(0).expect("the lock is granted and the set travels");
+        ada.drive(0).expect("ada drains her answer");
+        bo.drive(0).expect("bo adopts ada's shape");
+
+        bo.submit(vec![Op::Notes { slide: deckcraft_collab_adapter::SlideKey(slide), text: "Bo's notes".into() }]).expect("bo's notes are queued");
+        bo.drive(0).expect("bo drains his answer");
+        ada.drive(0).expect("ada adopts bo's notes");
+        assert_eq!(ada.applied(), 2);
+
+        // The window asks the room instead of moving a stack of its own: the frame names no set,
+        // the room moves the stack it keeps for Ada, and both replicas adopt the journaled
+        // rollback. Bo's later edit stands.
+        ada.history(true).expect("ada's undo request travels");
+        ada.drive(0).expect("the room answers the request with the rollback");
+        bo.drive(0).expect("bo adopts ada's rollback");
+        assert_eq!(ada.applied(), 3, "the undo is a set of its own");
+        assert_eq!(bo.applied(), 3);
+        for (name, replica) in [("ada", &ada), ("bo", &bo)] {
+            let document = replica.document().expect("a replica");
+            let has_ada = document.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|text| text.text().contains("Ada")));
+            assert!(!has_ada, "{name} sees ada's shape gone");
+            assert_eq!(notes_text(&json!(&*document)), "Bo's notes", "{name} keeps the peer's later edit");
+        }
+
+        // The same request replays the step: a redo travels like an undo and names no set either.
+        ada.history(false).expect("ada's redo request travels");
+        ada.drive(0).expect("the room answers the redo");
+        bo.drive(0).expect("bo adopts ada's redo");
+        assert_eq!(ada.applied(), 4);
+        let document = ada.document().expect("a replica");
+        assert!(
+            document.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|text| text.text().contains("Ada"))),
+            "the redo replays ada's step"
+        );
+    }
+
+    #[test]
+    fn a_spent_stack_is_refused_as_a_history_move_not_a_set() {
+        let hub = MockHub::new();
+        let mut ada = feed(&hub, "ada-token", "ada@example.com", "Ada");
+        ada.drive(0).expect("ada connects");
+
+        // Nothing was authored, so the room has no step to take back. The refusal answers the
+        // request; the client's pending set queue and the replica's version stay where they are.
+        ada.history(true).expect("the request travels");
+        ada.drive(0).expect("the answer arrives");
+        assert_eq!(ada.applied(), 0, "a refused history move changes no version");
+        assert!(ada.take_history_error().is_some_and(|error| !error.is_empty()), "the refusal is shown");
+        assert!(ada.idle(), "a refused request leaves nothing in flight");
+    }
+
+    #[test]
+    fn a_windows_undo_asks_the_room_through_the_host_seam() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.apply_collab_session(session("ada-token", "ada@example.com", "Ada"));
+        let uid = app.session.active().expect("a document").uid;
+        let hub = MockHub::new();
+        let mut pump = SessionPump::with_live(Live::with(uid, Box::new(feed(&hub, "ada-token", "ada@example.com", "Ada"))));
+        pump.tick(&mut app, &ctx, Duration::ZERO).expect("the app has a session");
+        assert!(app.room_history && app.room_undo && app.room_redo, "the live room owns the history rows");
+
+        app.run("slide.notes", json!({"index": 0, "text": "Agenda"})).expect("the notes command runs");
+        for _ in 0..4 {
+            pump.tick(&mut app, &ctx, Duration::ZERO).expect("the app has a session");
+        }
+        assert_eq!(notes_text(&json!(&*app.session.active().expect("a document").doc)), "Agenda", "the room took the step");
+
+        app.run("edit.undo", json!({})).expect("the window asks the room");
+        for _ in 0..4 {
+            pump.tick(&mut app, &ctx, Duration::ZERO).expect("the app has a session");
+        }
+        assert_eq!(notes_text(&json!(&*app.session.active().expect("a document").doc)), "", "the room's rollback is the document");
     }
 
     #[test]

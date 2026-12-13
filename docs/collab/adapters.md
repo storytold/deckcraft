@@ -922,3 +922,35 @@ notes, then `edit.undo` takes back only the local step and redo restores it; the
 two socket replicas, and the host's undo reaches both — ada's shape goes, bo's notes stay. The
 hosted window's own Ctrl+Z still travels the wire, so it stays on the contract decision; nothing
 here changes a frame, the adapter pin or `.github`.
+
+## A client-requested history move (2026-12-13)
+
+The hosted window's Ctrl+Z had no path: the room keeps the per-actor stack, the wire refused a
+client-submitted restore set, and nothing let a window ask the host to move its own stack. The
+contract decision is that **no `craft-live` change is needed**. The shared `craft-live::Session`
+vocabulary has no history move at all — `join`, `acquire`, `refresh`, `release`, `submit`,
+`leave`, and `Body::{Command, Crdt, Frame}`, where the relay carries a frame's payload unparsed —
+so history is a layer above the contract, and the prohibition lives in the adapter
+(`Session::submit` refuses `Origin::Undo`/`Redo` and a set carrying `history`). A history request
+does not touch that rule: it names no operations, no images and no stack, only a direction.
+
+**What the window sends.** `HostFrame::History { undo: true|false }` inside the same
+`ClientMsg::Frame` envelope as every other frame, so the relay meets it as `Body::Frame` and does
+not parse it. The room resolves the actor from the token, never from the payload.
+
+**How it lands on the host seam.** `RoomServer::receive` routes the frame to
+`history_move(client_id, undo, ack = true)`, the same `Host::undo`/`redo` path the cabinet's own
+call uses: the acting peer's stack on the authoritative session moves, and the journaled set goes
+out as a durable `Apply` to **every** replica, the author's included. The author also gets an
+`Accepted` first, because its one-request counter has a request to clear and a history move is
+answered without one; the client never queues or replays a history request after a reconnect —
+a replay would move the same stack twice. A viewer, a spent stack or a step a later change
+crossed answers `Rejected`; the client maps it to `HistoryRefused` and nothing moves.
+
+**In the window.** While the socket owns the document, `ui-egui` keeps `room_history` on, so
+`edit.undo`/`edit.redo` still become `history_request` rather than an engine move; `Live::tick`
+forwards the pending request once the feed has no set of its own in flight. The ribbon rows are
+enabled optimistically — the room, not the window, knows whether a step is left — and its refusal
+is the status line's reason. Tests: two MockHub replicas take a client-requested undo and redo
+(the peer's later notes stand), a spent stack is refused without moving the version, and a window
+whose `edit.undo` travels the pump adopts the room's rollback.

@@ -71,6 +71,11 @@ pub enum ClientEvent {
     Rejected {
         reject: Reject,
     },
+    /// The room refused a history move: a viewer, a spent stack, or a step a later change
+    /// crossed. Nothing moved; the document stays where the room has it.
+    HistoryRefused {
+        reject: Reject,
+    },
     Apply {
         version: u64,
         set: ChangeSet,
@@ -124,6 +129,9 @@ pub struct Client {
     held: BTreeSet<Scope>,
     events: Vec<ClientEvent>,
     attempt: u32,
+    /// A history move this side asked for and the room has not answered yet. It is not replayed
+    /// after a reconnect: the answer already moved the room, so a resend would move it twice.
+    history: bool,
 }
 
 impl fmt::Debug for Client {
@@ -150,6 +158,7 @@ impl Client {
             held: BTreeSet::new(),
             events: Vec::new(),
             attempt: 0,
+            history: false,
         }
     }
 
@@ -230,7 +239,11 @@ impl Client {
             }
             HostFrame::Accepted { version, replayed } => {
                 self.version = version;
-                self.pending.pop_front();
+                // A history request is answered with the verdict too, and it names no set: there
+                // is nothing to pop, and its rollback arrives as the next `Apply`.
+                if !std::mem::take(&mut self.history) {
+                    self.pending.pop_front();
+                }
                 self.status = Status::Synced;
                 self.events.push(ClientEvent::Applied { version, replayed });
             }
@@ -239,11 +252,16 @@ impl Client {
                 self.events.push(ClientEvent::Apply { version, set });
             }
             HostFrame::Rejected { reject } => {
-                // The room answers in order, so the refusal belongs to the oldest request: a set
-                // (Stale/Invalid/…) or, for a viewer, the lock it was never allowed to take.
-                self.pending.pop_front();
-                self.status = Status::Synced;
-                self.events.push(ClientEvent::Rejected { reject });
+                if std::mem::take(&mut self.history) {
+                    self.status = Status::Synced;
+                    self.events.push(ClientEvent::HistoryRefused { reject });
+                } else {
+                    // The room answers in order, so the refusal belongs to the oldest request: a
+                    // set (Stale/Invalid/…) or, for a viewer, the lock it was never allowed to take.
+                    self.pending.pop_front();
+                    self.status = Status::Synced;
+                    self.events.push(ClientEvent::Rejected { reject });
+                }
             }
             HostFrame::Locked { scope, holder, expires_at } => {
                 self.pending.retain(|request| !matches!(request, Request::Lock(held) if held == &scope));
@@ -259,9 +277,38 @@ impl Client {
                 self.presence.merge(frame.clone());
                 self.events.push(ClientEvent::Presence { frame });
             }
-            HostFrame::Join | HostFrame::Submit { .. } | HostFrame::Leave | HostFrame::Lock { .. } | HostFrame::Unlock { .. } => {}
+            HostFrame::Join
+            | HostFrame::Submit { .. }
+            | HostFrame::Leave
+            | HostFrame::Lock { .. }
+            | HostFrame::Unlock { .. }
+            | HostFrame::History { .. } => {}
         }
         Ok(())
+    }
+
+    /// Ask the room to move this peer's history. A history move belongs to the room: the caller
+    /// never hands in a set or a stack, so the request only asks the host to move the stack it
+    /// holds for this identity. It is not queued for a reconnect — a replay after an answer was
+    /// lost would move the same stack twice — and it travels only when the socket is live and
+    /// nothing else of this side waits for an answer, so the room's answers stay in order.
+    pub fn history(&mut self, undo: bool) -> Result<Option<Vec<u8>>, WireError> {
+        if self.history {
+            return Err(WireError::State("a history move is already in flight"));
+        }
+        if !self.status.is_live() {
+            return Err(WireError::State("the room is not reachable"));
+        }
+        if !self.pending.is_empty() {
+            return Err(WireError::State("a request is still in flight"));
+        }
+        self.history = true;
+        Ok(Some(ClientMsg::Frame { frame: HostFrame::History { undo } }.encode()?))
+    }
+
+    /// Whether this side waits for the room's answer to a history move.
+    pub fn awaiting_history(&self) -> bool {
+        self.history
     }
 
     pub fn submit(&mut self, set: ChangeSet) -> Result<Option<Vec<u8>>, WireError> {
@@ -322,6 +369,9 @@ impl Client {
         if self.status == Status::Closed {
             return;
         }
+        // An answer the closed socket carried is gone; the request is not replayed, because the
+        // room may already have moved the stack it named.
+        self.history = false;
         let attempt = self.attempt.saturating_add(1);
         self.schedule_retry(reason.into(), attempt, now);
     }

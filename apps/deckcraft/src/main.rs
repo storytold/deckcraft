@@ -118,11 +118,9 @@ impl App {
         // in-process room would take the same captured edits, so it stays closed.
         if self.pump.tick(&mut self.app, ctx, elapsed).is_some() {
             self.room = None;
-            // The socket owns the history path; the in-process room's rows and request go with it.
-            self.app.room_history = false;
-            self.app.room_undo = false;
-            self.app.room_redo = false;
-            self.app.history_request = None;
+            // The socket owns the document, the history and the presence: the pump sets the
+            // history flags with the room it opens and clears them when it closes, so the
+            // in-process room's rows and request do not touch this path.
             self.drain_presence_focus();
             return;
         }

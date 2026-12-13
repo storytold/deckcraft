@@ -152,6 +152,10 @@ impl<A: Authenticator> RoomServer<A> {
                 // The token's subject is the only actor the room accepts from this socket. A set
                 // under another name is refused before it can reach the session or a lock.
                 let frame = match frame {
+                    // The peer asks the room to move its own stack. The room answers the verdict
+                    // to the author and the durable rollback to every replica, the author's
+                    // included, exactly like the cabinet's host call.
+                    HostFrame::History { undo } => return self.history_move(from, undo, true),
                     HostFrame::Submit { set } if set.actor != peer.actor => {
                         let reject = Reject::forbidden("a change set must be authored by the authenticated peer");
                         return Ok(vec![Delivery::one(from, &ServerMsg::Frame { frame: HostFrame::Rejected { reject } })?]);
@@ -217,26 +221,32 @@ impl<A: Authenticator> RoomServer<A> {
     }
 
     /// Move one participant's history on the authoritative room. A history move is not a
-    /// client-submitted frame — the wire refuses one by design — so the cabinet's host calls this
-    /// for the actor its socket authenticated. The journaled set fans out to every replica, the
-    /// actor's too: a host-side undo is an [`Audience::All`] apply, so both windows adopt the same
-    /// rollback and a peer's later edit stands.
+    /// client-submitted set — the wire refuses one by design — so the cabinet's host calls this
+    /// for the actor its socket authenticated; a peer asks the same seam with
+    /// [`HostFrame::History`]. The journaled set fans out to every replica, the actor's too: a
+    /// host-side undo is an [`Audience::All`] apply, so both windows adopt the same rollback and a
+    /// peer's later edit stands.
     pub fn undo(&mut self, client_id: &str) -> Result<Vec<Delivery>, WireError> {
-        self.history_move(client_id, true)
+        self.history_move(client_id, true, false)
     }
 
     /// Replay the step that participant's latest undo took back.
     pub fn redo(&mut self, client_id: &str) -> Result<Vec<Delivery>, WireError> {
-        self.history_move(client_id, false)
+        self.history_move(client_id, false, false)
     }
 
-    fn history_move(&mut self, client_id: &str, undo: bool) -> Result<Vec<Delivery>, WireError> {
+    /// `ack` names the requester: the answer starts with the verdict, so a client that asked with
+    /// a frame clears its pending request before the rollback it also adopts arrives.
+    fn history_move(&mut self, client_id: &str, undo: bool, ack: bool) -> Result<Vec<Delivery>, WireError> {
         let Some(connection) = self.peers.get(client_id).cloned() else {
             return Err(WireError::Protocol("the socket is not authenticated".into()));
         };
         let answers = if undo { self.host.undo(&connection.peer) } else { self.host.redo(&connection.peer) };
         let mut out = Vec::with_capacity(answers.len());
         for answer in answers {
+            if ack && let HostFrame::Apply { version, .. } = &answer {
+                out.push(Delivery::one(client_id, &ServerMsg::Frame { frame: HostFrame::Accepted { version: *version, replayed: false } })?);
+            }
             let message = ServerMsg::Frame { frame: answer };
             match &message {
                 // The apply is state every replica rebuilds from, so a relay must keep it, and it

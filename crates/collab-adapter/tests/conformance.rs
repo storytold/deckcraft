@@ -1341,6 +1341,17 @@ fn a_host_history_move_takes_back_one_actors_step_for_every_replica() {
     let refused = host.undo(&viewer);
     let [HostFrame::Rejected { reject }] = refused.as_slice() else { panic!("a viewer is refused") };
     assert_eq!(reject.code, RejectCode::Forbidden, "the room gates the host history move too");
+
+    // A peer's request frame reaches the same seam with the same answer: the room moves its own
+    // stack and journals the rollback; nothing the caller sent is taken as a set.
+    let base = host.session().version();
+    let typed_again = ChangeSet::new("alice:102", base, "alice", vec![Op::TextInsert { shape, at: 0, text: "B".into() }]);
+    host.receive(&alice, HostFrame::Submit { set: typed_again }, 5);
+    let answered = host.receive(&alice, HostFrame::History { undo: true }, 6);
+    let [HostFrame::Apply { version, set }] = answered.as_slice() else { panic!("a history request is an apply") };
+    assert_eq!(*version, base + 2, "the requested undo is a set of its own");
+    assert_eq!(set.origin, Origin::Undo);
+    assert_eq!(text_of(host.session().document().expect("document"), shape), "AHello", "the request takes back the latest step");
 }
 
 #[test]

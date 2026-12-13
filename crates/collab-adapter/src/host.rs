@@ -71,6 +71,12 @@ pub enum HostFrame {
     Unlocked { released: bool },
     /// A presence batch. Inbound it is merged; outbound it is the room's current state to fan out.
     Presence { frame: PresenceFrame },
+    /// A peer asks the room to move its own history: `undo` takes back its latest step, `redo`
+    /// replays the step an undo took back. Inbound only. The room answers with the journaled
+    /// rollback as an [`HostFrame::Apply`] for every replica, the actor's included — it is not a
+    /// client-submitted history set, so the peer never hands in images or proves a stack of its
+    /// own; the stack the room keeps for the actor is the one that moves.
+    History { undo: bool },
     /// The peer's session ends: its locks are released and its presence removed.
     Leave,
 }
@@ -181,7 +187,8 @@ impl Host {
     ///
     /// A history move is never a client-submitted set — the wire refuses one by design, because a
     /// restore is written from images the room captured, not from a stack the caller proved — so
-    /// this is the host's own entry point. The room moves the stack it holds for the actor and
+    /// this is the host's own entry point, reached by the cabinet's call or by a peer's
+    /// [`HostFrame::History`] request. The room moves the stack it holds for the actor and
     /// answers with the journaled set as a [`HostFrame::Apply`] for every replica, the actor's
     /// included, so a window that never sent the set still shows the same rollback. A viewer, or
     /// a step a later change crossed, answers [`HostFrame::Rejected`] and moves nothing.
@@ -269,6 +276,10 @@ impl Host {
                 }
             }
             HostFrame::Unlock { scope } => vec![HostFrame::Unlocked { released: self.locks.release(&scope, &peer.actor) }],
+            // The peer's own history move. The room holds the per-actor stack, so the request is
+            // answered exactly as the cabinet's host call is: the journaled rollback as an apply
+            // for every replica, the actor's included. Nothing the peer sent is taken as a set.
+            HostFrame::History { undo } => self.history_move(peer, undo),
             // A session end, not a socket close: `leave` drops every lock of the actor and its
             // presence, and answers with the removal existing replicas apply. A reconnect under
             // the same identity keeps nothing stale.
