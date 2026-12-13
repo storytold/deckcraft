@@ -1294,3 +1294,26 @@ the ADR-0016 §3 pin, not a new contract. The upstream follow-up is to fold `837
 into #8201's branch so the PR head itself is coherent; when #8139/#8201 (and #345, #8547) land,
 the pin moves to the craft-libs merge commit in its own change. `craft-structure`
 (`craft-libs#8547`) is still a separate crate and is not part of this pin.
+
+### The #8201 head is the union merge (2026-12-13)
+
+**The fold.** `copoka/craft-libs` `feat/live-relay-crdt` moved from `410d71b4` to `83724dbd` by
+fast-forward: the merge commit's first parent is `410d71b4` and its second is `a2dacd5e`, so the
+fold adds no new commit and rewrites nothing. `storytold/craft-libs#8201` now reads head
+`83724dbd`, state OPEN against `main`, `MERGEABLE`. Nothing was merged into `storytold/*`.
+
+**Checks on the PR head** (host `agents`, rustc 1.99.1, tree synced from the branch; sha1 of
+`crates/live/src/texts.rs` and `crates/live/tests/conformance.rs` match the checkout):
+`cargo fmt --all --check` clean, `cargo clippy -p craft-live -p craft-crdt -p craft-live-relay
+--all-targets -- -D warnings` clean, `cargo test` for the same three crates — **51 passed,
+0 failed** (23 `craft-live`, 9 `craft-crdt`, 19 `craft-live-relay`), log
+`../.craft/artifacts/20261213/deckcraft-craft-libs-8201-83724dbd.log`.
+
+**The 42 → 51 delta.** The 42 above was the pre-merge head's count (`410d71b4`: 14 + 9 + 19).
+#8139's review round adds nine cases to `crates/live/tests/conformance.rs` (`from_ops`/`ops`
+filled through the same `append`, the iterative renderer on a long parent chain, the per-round
+replica comparison), so the union runs 51. The same rev is the adapter's pin, so `Cargo.lock`,
+the adapter's 176 tests and the 8/8 gate are unchanged by the fold.
+
+**Next.** The re-pin to the craft-libs merge commit once #8139/#8201/#345 land; then
+`craft-structure` as a dependency instead of the local mirror.

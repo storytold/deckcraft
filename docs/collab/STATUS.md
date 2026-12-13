@@ -1694,3 +1694,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Next.** Fold `83724dbd` into #8201's branch so the PR head is coherent; after #8139/#8201/#345
   (and #8547) land, re-pin to the craft-libs merge commit and take `craft-structure` as a
   dependency instead of the local mirror.
+
+## 2026-12-13 — #8201's head is the union merge, checked on the host
+
+- **The fold.** `copoka/craft-libs` `feat/live-relay-crdt` fast-forwarded `410d71b4 → 83724dbd`;
+  the merge's first parent is `410d71b4`, its second `a2dacd5e`, so no new commit and no rewrite.
+  `storytold/craft-libs#8201` reads head `83724dbd`, OPEN, base `main`, `MERGEABLE`. Nothing was
+  merged into `storytold/*`; #8139 `a2dacd5e`, #345 and #8547 are untouched.
+- **Checks on the head** (host `agents`, rustc 1.99.1, synced tree, `texts.rs` and
+  `conformance.rs` sha1 match): `cargo fmt --all --check` clean; `cargo clippy -p craft-live
+  -p craft-crdt -p craft-live-relay --all-targets -- -D warnings` clean; `cargo test` for the
+  same three crates — **51 passed, 0 failed** (23 + 9 + 19). Log
+  `../.craft/artifacts/20261213/deckcraft-craft-libs-8201-83724dbd.log`.
+- **The 42 → 51 delta.** The earlier 42 was `410d71b4`'s count (14 + 9 + 19); #8139's review
+  round adds nine conformance cases, so the union runs 51. The adapter's pin is the same rev, so
+  `Cargo.lock`, the adapter's 176 tests and the 8/8 gate stand without a re-pin.
+- **Docs.** `adapters.md` gains the dated section with the fold, the checks and the delta.
+- **Board.** #2791 untouched; `.github` untouched.
+- **Next.** The re-pin to the craft-libs merge commit after #8139/#8201/#345; then
+  `craft-structure` as a dependency instead of the local mirror.
