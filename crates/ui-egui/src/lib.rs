@@ -20,8 +20,12 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::DECKCRAFT
 };
 
+/// Agents in the open window through the ArtCraft Launcher's switch (desktop).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod backstage;
 pub mod canvas;
+pub mod confined_files;
 pub mod control;
 pub mod dialogs;
 pub mod doc_window;
@@ -132,6 +136,9 @@ struct InputTarget {
     ribbon_scroll: u64,
     show: Option<show::ShowInputState>,
     opening: Option<u64>,
+    /// The interface language the window is drawn in: translated labels have other widths, so
+    /// the ribbon's buttons move under a click when it changes.
+    language: &'static str,
 }
 
 /// Presentation sessions and the transient state of their window.
@@ -139,6 +146,15 @@ pub struct SlideApp {
     /// Shared services also installed on the window context.
     pub(crate) host: craft::host::Host,
     control: Option<craft::automation::control::ControlChannel>,
+    /// The folders the control channel's requests may read and write: the agent folders while the
+    /// channel is the agents link's ([`agents`]), `None` (anywhere) for `--control`.
+    control_roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>,
+    /// The agent folders kept in force while input an agent queued is still to be handled: the
+    /// commands its keys and clicks fire run in later passes ([`SlideApp::agent_scope`]).
+    agent_input: Option<app::AgentInput>,
+    /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<Box<agents::Agents>>,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
     palette_open: bool,
@@ -218,6 +234,9 @@ pub struct SlideApp {
     pub status: Option<(String, f64)>,
     /// The status message as a template, when it was set as one ([`SlideApp::set_status_message`]).
     pub status_message: Option<i18n::Message>,
+    /// A notice that stays while nothing fresher is in `status` (opening a file clears `status`,
+    /// not this): the app runs where Finder can't make it the default app (#1305).
+    standing_status: Option<String>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
@@ -228,6 +247,8 @@ pub struct SlideApp {
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.
     pub integrated_titlebar: bool,
+    /// Whether the window has the macOS inset frame, where the status bar also moves the window.
+    pub inset_titlebar: bool,
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
