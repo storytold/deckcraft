@@ -296,3 +296,64 @@ fn picture_sliders_share_one_column() -> TestResult {
     assert!(starts.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5), "the sliders start in one column: {starts:?}");
     Ok(())
 }
+
+#[test]
+fn typed_picture_values_apply_to_every_selected_picture_once() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let mut ids = Vec::new();
+    for amount in [0.2, 0.6] {
+        let result = session.execute("insert.picture", &json!({"data": picture_data(), "name": "generated.png"}))?;
+        session.execute("edit.select", &json!({"ids": [result["id"]]}))?;
+        session.execute("picture.adjust", &json!({"brightness": amount, "contrast": amount, "saturation": amount, "transparency": amount}))?;
+        ids.push(result["id"].clone());
+    }
+    session.execute("edit.select", &json!({"ids": ids}))?;
+    let mut h = pane(session);
+    h.state_mut().ui.format_tab = "picture".into();
+    h.run_steps(3);
+    for (label, key) in [("Brightness", "brightness"), ("Contrast", "contrast"), ("Saturation", "saturation"), ("Transparency", "transparency")] {
+        let before = undo_len(&h)?;
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
+        h.run_steps(1);
+        assert_eq!(undo_len(&h)?, before, "partial typing must not commit");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 1, "one submitted value is one edit for {label}");
+        for shape in h.state().session.active().ok_or("no document")?.selected_shapes() {
+            let ShapeKind::Picture { fill } = &shape.kind else { return Err("selection is not a picture".into()) };
+            let value = match key {
+                "brightness" => fill.adjust.brightness,
+                "contrast" => fill.adjust.contrast,
+                "saturation" => fill.adjust.saturation.unwrap_or(1.0),
+                "transparency" => 1.0 - fill.alpha.unwrap_or(1.0),
+                _ => return Err("unknown picture adjustment".into()),
+            };
+            assert!((value - 0.2).abs() < 0.000_001, "the same-as-first value must reach every picture for {label}");
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("20");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 1, "resubmitting the now-uniform value must not add an undo step for {label}");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 2, "a changed uniform value must still apply for {label}");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::SpinButton, label).type_text("7");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(undo_len(&h)?, before + 2, "fraction roundoff must not add an undo step for {label}");
+    }
+    for shape in h.state().session.active().ok_or("no document")?.selected_shapes() {
+        let ShapeKind::Picture { fill } = &shape.kind else { return Err("selection is not a picture".into()) };
+        for value in [fill.adjust.brightness, fill.adjust.contrast, fill.adjust.saturation.unwrap_or(1.0), 1.0 - fill.alpha.unwrap_or(1.0)] {
+            assert!((value - 0.07).abs() < 0.000_001, "the changed uniform value must reach every picture");
+        }
+    }
+    Ok(())
+}
