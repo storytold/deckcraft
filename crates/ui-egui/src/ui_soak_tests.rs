@@ -227,13 +227,19 @@ fn run_isolated(test: &str, run: impl FnOnce()) {
         .env(MARKER, test)
         .output()
         .expect("run the UI soak in its own process");
+    let stdout = String::from_utf8_lossy(&child.stdout);
     let stderr = String::from_utf8_lossy(&child.stderr);
     // A libtest filter that finds zero tests still exits successfully.
     assert!(
         child.status.success() && stderr.lines().any(|line| line == COMPLETE),
-        "UI soak {test} did not complete in its own process:\n{}\n{stderr}",
-        String::from_utf8_lossy(&child.stdout)
+        "UI soak {test} did not complete in its own process:\n{stdout}\n{stderr}"
     );
+
+    // Keep successful diagnostics visible with --nocapture or --show-output.
+    print!("{stdout}");
+    for line in stderr.lines().filter(|line| *line != COMPLETE) {
+        eprintln!("{line}");
+    }
 }
 
 fn env(name: &str, default: u64) -> u64 {
