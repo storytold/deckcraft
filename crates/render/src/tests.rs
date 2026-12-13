@@ -1784,6 +1784,71 @@ fn wordart_arch_up_lifts_the_middle_of_the_line() {
 }
 
 #[test]
+fn wordart_keeps_picture_bullets_visible_and_reports_their_paint_bounds() {
+    use crate::ParaState;
+    use deckcraft_model::text::{Anchor, Bullet, Spacing};
+    use kurbo::{Affine, Vec2};
+
+    let mut deck = wordart(Some("textArchUp"), "ARCHED WORDART");
+    let color = [230, 16, 160];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(12, 12, image::Rgb(color)))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("marker PNG");
+    let media = deck.add_media("marker.png", "image/png", png.into_inner()).expect("marker media");
+    let shape = &mut std::sync::Arc::make_mut(&mut deck.slides[0]).shapes[0];
+    shape.xfrm.as_mut().expect("text box transform").y = 0.0;
+    let body = shape.text.as_mut().expect("WordArt text");
+    body.body.anchor = Some(Anchor::Top);
+    body.body.inset_t = Some(0.0);
+    let para = &mut body.paragraphs[0];
+    para.props.bullet = Some(Bullet::Picture { media });
+    para.props.bullet_size = Some(2.0);
+    para.props.margin_left = Some(96.0);
+    para.props.indent = Some(-96.0);
+    para.props.line_spacing = Some(Spacing::Pts(20.0));
+    para.runs[0].props.size = Some(28.0);
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the WordArt has a picture marker");
+    let para = ParaState { offset: Vec2::new(10.0, -18.0), ..Default::default() };
+    let bounds = (placed.transform * Affine::translate(para.offset)).transform_rect_bbox(marker.bounds);
+    let scale = 0.5;
+    let visible = Region { x: -80, y: -80, w: 640, h: 430 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    let center = bounds.center();
+    assert!(center.y * scale < f64::from(first.y), "fixture must place the marker beyond the initial raster");
+    let render = |deck: &Presentation, region: Region, para| {
+        let state = |_| ShapeState { paras: vec![(0, para)], ..Default::default() };
+        let opts = RenderOpts { scale, edit: true, state: Some(&state), offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(deck, 0, &opts)
+    };
+    let (_, drawn) = render(&deck, first, para);
+    assert!((drawn.y0 - bounds.y0).abs() < 1e-6, "the WordArt raster extent must include the marker: {drawn:?}, {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (arched, _) = render(&deck, expanded, para);
+    let px = (center.x * scale - f64::from(expanded.x)).round() as u32;
+    let py = (center.y * scale - f64::from(expanded.y)).round() as u32;
+    assert_eq!(arched.pixel(px, py)[..3], color);
+
+    for hidden in [ParaState { visible: false, ..para }, ParaState { opacity: 0.0, ..para }] {
+        let (image, drawn) = render(&deck, expanded, hidden);
+        assert!(drawn.y0 > center.y);
+        assert_eq!(image.pixel(px, py)[3], 0);
+    }
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes[0].text.as_mut().expect("WordArt text").body.warp = None;
+    let (flat, _) = render(&deck, expanded, para);
+    assert_eq!(flat.pixel(px, py)[..3], color);
+    assert!(diff_px(&arched, &flat) > 100, "the glyphs must still use the arch");
+}
+
+#[test]
 fn wordart_plain_stretches_the_ink_over_the_text_rect() {
     let img = render_slide(&wordart(Some("textPlain"), "PLAIN"), 0, &RenderOpts { scale: 1.0, ..Default::default() });
     let ((x0, y0, x1, y1), _) = ink(&img);

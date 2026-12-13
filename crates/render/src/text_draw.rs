@@ -145,6 +145,27 @@ fn combined_desaturation(shape: f64, paragraph: f64) -> f64 {
     shape + (1.0 - shape) * paragraph
 }
 
+/// Paint raster list markers in their laid-out rectangles and report the ones that draw.
+pub(crate) fn draw_picture_bullets(
+    ctx: &mut RenderContext,
+    l: &deckcraft_text::TextLayout,
+    m: Affine,
+    para: impl Fn(usize) -> ParaState,
+    text_desaturation: f64,
+    mut track: impl FnMut(Affine, Rect),
+) {
+    for marker in &l.picture_bullets {
+        let ps = para(marker.para);
+        if ps.visible && ps.opacity > 0.001 {
+            let amount = combined_desaturation(text_desaturation, ps.text_desaturation);
+            let transform = m * Affine::translate(ps.offset);
+            if paint::picture_bullet(ctx, marker, transform, ps.opacity, amount) {
+                track(transform, marker.bounds);
+            }
+        }
+    }
+}
+
 /// Draw a laid-out text block with per-paragraph animation states.
 pub fn draw_layout_with(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout, tr: Rect, m: Affine, paras: &[(usize, ParaState)]) {
     draw_animated_layout(ctx, l, tr, m, paras, 0.0, |_, _| {});
@@ -158,7 +179,7 @@ pub(crate) fn draw_animated_layout(
     m: Affine,
     paras: &[(usize, ParaState)],
     text_desaturation: f64,
-    mut track_picture_bullet: impl FnMut(Affine, Rect),
+    track_picture_bullet: impl FnMut(Affine, Rect),
 ) {
     let para = |i: usize| paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
     let m = text_transform(m, tr, l.rotation);
@@ -175,16 +196,7 @@ pub(crate) fn draw_animated_layout(
     for d in l.decos.iter().filter(|d| d.behind) {
         deco(ctx, d);
     }
-    for marker in &l.picture_bullets {
-        let ps = para(marker.para);
-        if ps.visible && ps.opacity > 0.001 {
-            let amount = combined_desaturation(text_desaturation, ps.text_desaturation);
-            let transform = m * Affine::translate(ps.offset);
-            if paint::picture_bullet(ctx, marker, transform, ps.opacity, amount) {
-                track_picture_bullet(transform, marker.bounds);
-            }
-        }
-    }
+    draw_picture_bullets(ctx, l, m, para, text_desaturation, track_picture_bullet);
     // Text shadows, then glows, under all the text.
     for pass in [TextEffect::Shadow, TextEffect::Glow] {
         for run in &l.runs {
