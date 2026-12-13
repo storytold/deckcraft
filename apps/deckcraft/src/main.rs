@@ -70,7 +70,7 @@ struct App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
-        self.keep_awake.sync(self.app.show.is_some());
+        self.keep_awake.sync(self.app.show.as_ref().map(|show| show.instance()));
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
     /// runtime this frame's root values.
@@ -89,7 +89,7 @@ impl eframe::App for App {
         self.panels.pump(Some(frame));
         // A show can end inside the UI pass (a timer, the last slide) with no input to bring another
         // frame, so release the request in the frame that ended it.
-        self.keep_awake.sync(self.app.show.is_some());
+        self.keep_awake.sync(self.app.show.as_ref().map(|show| show.instance()));
     }
     fn on_exit(&mut self) {
         self.keep_awake.release();

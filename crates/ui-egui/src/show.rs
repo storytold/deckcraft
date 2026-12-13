@@ -196,6 +196,11 @@ pub(crate) struct ShowInputState {
 }
 
 impl Show {
+    /// This show's identity: a show started again, even replacing this one, has another.
+    pub fn instance(&self) -> u64 {
+        self.instance
+    }
+
     /// Initialise show state at the requested slide with reading/presenter modes; an out-of-range
     /// slide starts an ended show.
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
