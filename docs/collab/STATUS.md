@@ -1499,3 +1499,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   #2791/#2790 untouched; pin `269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
 - **Next.** Moving the adapter's snapshot media bytes to ids is its own increment and a contract
   change; the re-pin still waits on #8139/#8201/#345.
+
+## 2026-12-13 — the room's picture travels by id, not inside the image
+
+- **Gap.** `Snapshot.media` carried every embedded payload as an `[id, bytes]` pair
+  (`snapshot.rs:90`), so the image grew with its deck and moved media bytes inside JSON while the
+  room's media store already served the same bytes by id.
+- **The image.** `Snapshot.media` is a sorted `Vec<u32>` of the ids whose payload the base document
+  embeds (a link-only item with empty bytes is not one). An image written by the earlier version
+  still decodes: the pair's payload is dropped, its id kept. Presence still never enters it.
+- **The restore.** `Snapshot::restore_with` / `Session::restore_with_media` install the payloads a
+  caller holds for the named ids before the journal replays; `Snapshot::restore` alone rebuilds
+  placeholders. `Store::load_with_media` reads the room's media directory and `Server::open` opens
+  the store before the restore, so a restart gets its pictures back with no byte in the image.
+  `Session::install_media` fills a late payload, and the media route calls it after a `PUT`.
+- **Tests.** `conformance.rs`: the image names the id and holds no payload byte, an image alone
+  restores a placeholder, `restore_with` puts the payload back, an older `[id, bytes]` image decodes
+  to the id, `install_media` fills a late payload. `big_deck.rs`: the welcome names every embedded
+  payload, carries no bytes and replays with the store's payloads. `room.rs`: the anchor image names
+  the picture and holds none of its bytes; a restart through `Store::load_with_media` puts the stored
+  blob back into the document.
+- **Boundary.** A joining replica receives ids, not bytes: the adapter's client has no media fetch
+  yet, so a hosted window draws a named picture only after a later client increment
+  (`GET /rooms/<room>/media/<id>` with its own ticket). The route is already authenticated.
+- **Gate — 8/8.** `cbb0ef3e`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test
+  (**2600 passed, 0 failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-media-ids-cbb0ef3e.log`.
+- **Budget.** 206 code/test lines in eight files plus `adapters.md` and this record above the gated
+  head. #2791/#2790 untouched; pin `269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** The client half of media by id: a replica fetches a named payload from the room's route
+  with its own cabinet ticket. The re-pin still waits on #8139/#8201/#345.
