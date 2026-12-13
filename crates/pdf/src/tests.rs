@@ -974,3 +974,26 @@ fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
     assert!(stroked, "synthetic bold thickens the glyphs");
     assert!(sheared, "synthetic italic slants them");
 }
+
+/// A line is cut onto a page whole: a subscript whose baseline sits below the line's bottom (large
+/// text, exact line spacing) stays on its line's page.
+#[test]
+fn long_notes_keep_each_line_whole_across_pages() {
+    use deckcraft_model::text::{AutoFit, ParaProps, Paragraph, Run, RunProps, Spacing};
+    let mut p = notes_deck(0, Some(AutoFit::None));
+    let line = Paragraph {
+        props: ParaProps { line_spacing: Some(Spacing::Pts(14.0)), ..Default::default() },
+        runs: vec![Run::with("A", RunProps::default()), Run::with("2", RunProps { size: Some(24.0), baseline: Some(-0.25), ..Default::default() })],
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![line; 200], ..Default::default() };
+    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    assert!(pages.len() > 1);
+    for (n, page) in pages.iter().enumerate() {
+        let mut per_para: HashMap<usize, usize> = HashMap::new();
+        for r in &page.layout.runs {
+            *per_para.entry(r.para).or_default() += 1;
+        }
+        assert!(per_para.values().all(|&k| k == 2), "page {n}: a line split across pages: {per_para:?}");
+    }
+}

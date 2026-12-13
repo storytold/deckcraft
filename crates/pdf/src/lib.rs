@@ -370,7 +370,7 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     body.body.autofit = Some(AutoFit::None);
     shape.text = Some(body.clone());
     let tall_h = first.content_height.max(h) + h;
-    let tall = lay(&shape, &body, tall_h);
+    let mut tall = lay(&shape, &body, tall_h);
     let inner = first.inner;
     // An extra page's text runs from the top of the page (where the slide image starts) to the
     // bottom of the notes box.
@@ -394,10 +394,19 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
     if end.is_finite() {
         log::warn!("pdf: slide {}'s notes need more than {MAX_NOTES_PAGES} pages; the rest is left out", i + 1);
     }
-    // The page a run or decoration at layout y goes on; None past the cap.
+    // The page a line starting at layout y goes on; None past the cap.
     let page_of = |y: f64| (y < end).then(|| cuts.iter().rposition(|c| c.0 <= y).unwrap_or(0));
-    // Each page gets the runs and decorations that start on it, handed out once.
-    let deckcraft_text::TextLayout { runs, decos, .. } = tall;
+    let (runs, decos) = (std::mem::take(&mut tall.runs), std::mem::take(&mut tall.decos));
+    // A paragraph's lines in the tall layout. A run or decoration goes on its line's page, wherever
+    // its own glyphs sit (a subscript can hang below its line's bottom).
+    let lines_of = |para: usize| tall.para_lines.get(para).and_then(|&(first, n)| tall.lines.get(first..first.saturating_add(n))).unwrap_or_default();
+    let run_line_top = |r: &deckcraft_text::GlyphRun| lines_of(r.para).iter().rev().find(|l| l.start <= r.chars.0).map(|l| l.top);
+    let deco_line_top = |d: &deckcraft_text::Deco| {
+        let y = (d.rect.y0 + d.rect.y1) / 2.0;
+        let gap = |l: &deckcraft_text::LineInfo| if y < l.top { l.top - y } else { (y - l.bottom).max(0.0) };
+        lines_of(d.para).iter().min_by(|a, b| gap(a).total_cmp(&gap(b))).map(|l| l.top)
+    };
+    // Each page gets the runs and decorations of its lines, handed out once.
     let empty = deckcraft_text::TextLayout {
         inner: tall.inner,
         content_height: tall.content_height,
@@ -414,12 +423,14 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
         })
         .collect();
     for r in runs {
-        if let Some(page) = r.glyphs.first().map_or(Some(0), |g| page_of(g.2)).and_then(|p| out.get_mut(p)) {
+        let y = run_line_top(&r).or_else(|| r.glyphs.first().map(|g| g.2));
+        if let Some(page) = y.map_or(Some(0), page_of).and_then(|p| out.get_mut(p)) {
             page.layout.runs.push(r);
         }
     }
     for d in decos {
-        if let Some(page) = page_of((d.rect.y0 + d.rect.y1) / 2.0).and_then(|p| out.get_mut(p)) {
+        let y = deco_line_top(&d).unwrap_or((d.rect.y0 + d.rect.y1) / 2.0);
+        if let Some(page) = page_of(y).and_then(|p| out.get_mut(p)) {
             page.layout.decos.push(d);
         }
     }
