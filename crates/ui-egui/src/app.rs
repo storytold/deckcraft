@@ -16,7 +16,7 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod files;
@@ -26,6 +26,7 @@ mod keys;
 mod playback;
 
 pub(crate) use commands::GRID_SPACING_RANGE;
+pub(crate) use control::AgentInput;
 pub(crate) use files::FileOperation;
 #[cfg(test)]
 pub(crate) use files::web_image_files;
@@ -140,6 +141,10 @@ impl SlideApp {
         let mut app = Self {
             host,
             control,
+            control_roots: None,
+            agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
             autosave: None,
             notices,
             palette_open: false,
@@ -184,12 +189,14 @@ impl SlideApp {
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             status: None,
+            standing_status: None,
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -258,6 +265,17 @@ impl SlideApp {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
     }
 
+    /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
+    pub fn set_standing_status(&mut self, msg: impl Into<String>) {
+        self.standing_status = Some(msg.into());
+    }
+
+    /// What the status bar and the start screen show: the fresh status message, or else the
+    /// standing notice.
+    pub fn shown_status(&mut self) -> Option<String> {
+        self.fresh_status().map(str::to_owned).or_else(|| self.standing_status.clone())
+    }
+
     /// Enables the desktop's automatic release check.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_update_checks(&mut self) {
@@ -321,6 +339,12 @@ impl SlideApp {
     /// Supplies commands and root values once before the frame's first input pass.
     /// Additional layout passes read that input and apply only their own events.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Commands the keys and clicks an agent queued fire here, held to its folders.
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.input_pass(ctx, raw));
+    }
+
+    fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
@@ -372,6 +396,11 @@ impl SlideApp {
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.logic_pass(ctx));
+    }
+
+    fn logic_pass(&mut self, ctx: &egui::Context) {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
@@ -383,7 +412,8 @@ impl SlideApp {
             updates_ui::tick(self, ctx);
             self.take_file_answers();
         }
-        self.autosave_if_due(ctx);
+        // AutoRecover writes the app's own folder, also while an agent's input is handled.
+        deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
@@ -397,6 +427,12 @@ impl SlideApp {
 
     /// Lays out the title, ribbon, status and document, or the one active full-window page.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let roots = self.agent_scope();
+        deckcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
+        self.settle_agent_input(ui.ctx());
+    }
+
+    fn ui_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !Self::root_viewport_admitted(&ctx) {
             return;

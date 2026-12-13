@@ -147,7 +147,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
     if !show.pen && !show.zoomed {
-        wheel_lines(&ctx, show, p.doc, out);
+        wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
     with_env(
@@ -232,7 +232,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
 /// and free-spin wheels send fractions of a line, accumulated in `show.wheel_carry`; a change of
 /// direction drops the leftover. The line events are taken out of the frame so the canvas's own
 /// wheel navigation does not turn the page a second time.
-fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, out: &mut Out) {
+fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
@@ -293,6 +293,10 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, out: &m
             continue;
         }
         let forward = by > 0;
+        // A forward notch only finishes the slide's transition while it plays (#2084).
+        if forward && show.finish_transition(show.clock(now)) {
+            continue;
+        }
         match show.state.visible_step_clamped(doc, show.state.slide, forward, count) {
             Some(target) if target != show.state.slide => out.actions.push(show.state.goto(doc, target)),
             Some(_) | None if forward => {
