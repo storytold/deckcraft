@@ -18,6 +18,9 @@ const DE: &str = "@id\tlanguage.name\tDeutsch
 \tAccept All ({n})\tAlle annehmen ({n})
 \tNo synonyms for \"{word}\".\tKeine Synonyme für „{word}“.
 \tFit\tEinpassen
+\tShape Effects\tFormeneffekte
+\tGlow\tLeuchten
+\t{n} pt glow\t{n} pt Leuchten
 \tDeckCraft can't find “{text}”.\tDeckCraft findet „{text}“ nicht.
 \tMatch {n} of {total} on slide {slide}.\tTreffer {n} von {total} auf Folie {slide}.
 \t▶ Play From\t▶ Wiedergabe ab hier
@@ -141,4 +144,27 @@ fn the_position_origin_is_named_in_the_interface_language() {
     h.run_steps(3);
     assert!(h.query_all_by_role_and_label(Role::ComboBox, "From").next().is_none(), "no English name");
     assert!(h.query_all_by_role_and_label(Role::ComboBox, "Von").next().is_some(), "the visible label names it");
+}
+
+/// The Glow radii in Shape Effects are looked up like the rest of the menu, and picking one still
+/// runs the command with the number (#2113 review).
+#[test]
+fn glow_radii_in_the_effects_menu_are_translated() {
+    use_fixture("de", DE);
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Formeneffekte").click();
+    h.run_steps(3);
+    h.get_by_label("Leuchten").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("8 pt glow").is_none(), "no English radius");
+    h.get_by_label("8 pt Leuchten").click();
+    h.run_steps(3);
+    let glow = h.state().session.active().unwrap().selected_shapes()[0].effects.as_ref().and_then(|e| e.glow.as_ref()).map(|g| g.radius);
+    assert!(glow.is_some_and(|r| r > 0.0), "the command ran: {glow:?}");
 }

@@ -390,7 +390,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             let _ = app.run("shape.effects", json!({"glow": null}));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
-            if MenuItem::new(format!("{r} pt glow")).keep_open(true).show(ui).ran {
+            if MenuItem::new(crate::i18n::fmt(tl!("{n} pt glow"), &[("n", &r.to_string())])).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"glow": r}));
             }
         }
