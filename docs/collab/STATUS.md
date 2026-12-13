@@ -1471,3 +1471,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Next.** No TASK §7 server item is open. The adapter's `Snapshot` still carries media bytes
   (`snapshot.rs:90`); moving it to ids and serving them through this store is its own increment and
   a contract change. The re-pin still waits on #8139/#8201/#345.
+
+## 2026-12-13 — the room's media is behind a cabinet ticket
+
+- **Gap.** The media route served `PUT`/`GET /rooms/<room>/media/<id>` on the tokenless operating
+  surface, so a deployment that exposed the listener beyond the cabinet had no identity check on an
+  asset. An asset is room content, not an operating answer.
+- **The seam.** `RoomServer::identify` resolves a ticket outside a socket through the same
+  `Authenticator::identify` the first frame uses, with the same closed-room and revoked-grant
+  refusals. No wire frame and no contract type changed; `accept` now goes through the same method.
+- **The route.** A request must carry `Authorization: Bearer`; a missing, expired, foreign-app,
+  foreign-document or foreign-key ticket is `401`, identity is resolved before the room segment is
+  read, and a viewer may `GET` but its `PUT` is `403`. The token is never echoed, logged or counted.
+- **Contract item (2026-12-13).** The pin `copoka/craft-libs 269f4327` has no identity seam:
+  `crates/live` exports no `Authenticator`/`identify`. The workaround is the adapter-local public
+  `Authenticator`, reused through `RoomServer::identify`; when craft-libs #8139/#8201 or a new PR
+  adds the shared trait, it moves there and the adapter re-exports it, with no re-pin for this route.
+- **Tests.** `media_requires_a_cabinet_ticket_and_a_writing_role` in `tests/room.rs`: no ticket,
+  another document's ticket and another key's ticket are `401` and write nothing; a viewer reads but
+  its upload is `403`; an editor uploads and both roles read it back. The six existing media tests
+  now carry a ticket and still pass.
+- **Gate — 8/8.** `c31610f8`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test
+  (**2597 passed, 0 failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-media-auth-identify-c31610f8.log`.
+- **Budget.** 205 lines across five files (adapter 24, server 63, tests 115, docs 43).
+  #2791/#2790 untouched; pin `269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** Moving the adapter's snapshot media bytes to ids is its own increment and a contract
+  change; the re-pin still waits on #8139/#8201/#345.
