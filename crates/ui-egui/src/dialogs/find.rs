@@ -80,7 +80,10 @@ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
     }
     let n = app.dialogs.find.next % matches.len();
     let found = &matches[n];
-    let _ = app.run("slide.go", json!({"index": found.get("slide").cloned().unwrap_or_default()}));
+    if app.run("slide.go", json!({"index": found.get("slide").cloned().unwrap_or_default()})).is_ok() {
+        // A match on the current slide still needs to reveal a thumbnail the user scrolled away.
+        app.slide_reveal = app.session.active().and_then(|doc| doc.current_slide()).map(|slide| slide.id);
+    }
     if let Some(shape) = found.get("shape").filter(|shape| !shape.is_null()) {
         let _ = app.run("edit.select", json!({"ids": [shape]}));
     }
