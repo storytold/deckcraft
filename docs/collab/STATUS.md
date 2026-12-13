@@ -1740,3 +1740,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `deckcraft-craft-structure-adopt-20261213` closed with this record.
 - **Next.** Re-pin and drop the mirror when #8547 ships serde and an id-minting rule; until then
   the resolver is shared and the encoding stays app-local.
+
+## 2026-12-13 — the wire vocabulary comes from craft-structure; the group id rule
+
+- **The contract change.** `craft-structure` (`b257afb4`, storytold/craft-libs#8547, pushed to
+  the fork's `contract/live-structure` and `pin/structure-abb590bc`) gains an optional `serde`
+  feature and the group-id rule. `ZOrder<K>`/`Place<K, G>` take the consumer's key types
+  (`Node`/`GroupId` by default); the feature is off by default, so the resolver is still
+  dependency-free.
+- **One JSON shape.** Keys are strings, `Node` is `{"kind":"object"|"group","id":"…"}`, `ZOrder`
+  is tagged by `anchor` with the sibling in `shape`, `Place` is `{"parent"?,"order"}`, an op is
+  tagged by `op`, `ChangeSet` carries `base`.
+- **The minting rule.** The authoring session mints the `GroupId` before submit and the id travels
+  in `StructureOp::Group`; the resolver never mints, enforces single use and retires a dissolved
+  id. `GroupId::mint(actor, ordinal)` names a fresh id for a session's own counter.
+- **The mirror is gone.** `ops.rs` no longer defines `ZOrder`/`Place`: they are
+  `craft_structure::ZOrder<ShapeKey>` and `craft_structure::Place<ShapeKey, ShapeKey>`
+  (`b257afb4`), so the slide-scoped key stays on the wire and the JSON does not move. A move still
+  resolves through `craft_structure::Tree` on the contract's `Node` keys; `Arrange::Group` still
+  names no id because `alloc_id` is a pure counter, so every replica derives the same group id.
+- **Checks.** `craft-structure` on `agents`: fmt and clippy (`--features serde`) clean, 17 tests
+  with the feature, 15 without. Adapter **177 passed** (arrangement 7, conformance 114),
+  `cargo metadata --locked` clean. `cargo xtask ci` **8/8** on code head `f5af4b67` — test
+  **2615 passed, 2 skipped** — log
+  `../.craft/artifacts/20261213/deckcraft-gate-structure-wire.log`.
+- **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded to it and
+  `MERGEABLE`; #8547 head `b257afb4`, `MERGEABLE`, body updated; `.github` untouched; the live
+  pin `83724dbd` untouched; `origin/main` `720c81d9`.
+- **Next.** Re-pin `craft-live`/`craft-crdt`/`craft-live-relay`/`craft-structure` to the
+  craft-libs merge commit in one change when #8139/#8201/#345/#8547 land; until then the wire and
+  the resolver are both the contract's and nothing waits on the merge.
