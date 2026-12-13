@@ -1359,6 +1359,38 @@ contract's vocabulary). Queue item `deckcraft-craft-structure-wire-20261213` rec
 on `agents` — fmt, pdf-deps, clippy, test **2615 passed, 2 skipped**, doctest, assets, layers,
 wasm — log `../.craft/artifacts/20261213/deckcraft-gate-structure-83c2a669.log`.
 
-**Next.** When #8547 lands with a serde surface and a minting rule, re-pin to the craft-libs merge
-commit and drop `ZOrder`/`Place` from `ops.rs` with no JSON change; until then the resolver is
-shared and the encoding stays app-local.
+**Next.** When #8547 lands in `main`, re-pin to the craft-libs merge commit; the wire vocabulary
+is already the contract's (below).
+
+## The contract's wire surface, and one key type for the wire (2026-12-13)
+
+**The contract change.** `craft-structure` (`b257afb4`, storytold/craft-libs#8547, branch
+`contract/live-structure` in the fork; `pin/structure-abb590bc` carries the same commit) gains an
+optional `serde` feature and the group-id rule, so the two gaps that kept the app's mirror open are
+closed at the contract, not routed around.
+
+**One JSON shape.** With `serde` on: a key is its string; `Node` is
+`{"kind":"object"|"group","id":"…"}`; `ZOrder` is tagged by `anchor` and names the sibling in
+`shape`; `Place` is `{"parent"?,"order"}`; an op is tagged by `op` and the change set carries
+`base`. The feature is off by default, so the resolver still builds with no dependency.
+
+**A key the consumer owns.** `ZOrder<K>` and `Place<K, G>` take the consumer's key types
+(`Node`/`GroupId` by default). A `.pptx` shape id repeats across slides, so the wire has always
+carried the slide in the key; the adapter now writes `craft_structure::ZOrder<ShapeKey>` and
+`craft_structure::Place<ShapeKey, ShapeKey>` and the contract emits the same bytes as before —
+`{"anchor":"after","shape":{"slide":7,"shape":11}}`. The resolver still runs on `Node`: a move
+projects the slide into `craft_structure::Tree`, and the index after the apply is what
+`arrange.reorder` receives. `ops.rs` no longer defines a second vocabulary, only the two
+instantiations; the round-trip case pins the JSON.
+
+**Who mints a `GroupId`.** The authoring session mints it before it submits and the id travels in
+`StructureOp::Group`; the resolver never mints, enforces single use and keeps a dissolved id
+retired. `GroupId::mint(actor, ordinal)` names a fresh id for a session's own counter, so two
+authors never collide. An engine that allocates ids deterministically from the applied document
+(the way `alloc_id` counts) may name the id it will allocate instead — that is why the wire's
+`Arrange::Group` still carries no id: the engine's id is derived from the same document state on
+every replica, and a second id space on the wire would be a protocol change for no gain.
+
+**Numbers.** `craft-structure` on the host: 17 tests with `serde`, 15 without, fmt and clippy
+clean. Adapter **177 passed** (arrangement 7, conformance 114) with the re-pinned crate;
+`cargo metadata --locked` clean. The gate line is in `STATUS.md`.
