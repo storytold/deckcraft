@@ -219,6 +219,8 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
+    pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
     pub interaction: Option<Interaction>,
@@ -263,6 +265,7 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },
             path,
+            powerpoint_source_directory: None,
             revision: 1,
             interaction: None,
             uid: next_uid(),

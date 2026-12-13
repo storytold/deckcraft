@@ -287,33 +287,47 @@ pub struct LoadedFile {
     pub native: bool,
     /// What the file had lost or damaged.
     pub damaged: Damage,
+    /// The source parent from a path-based PowerPoint open, separate from its write destination.
+    pub(crate) powerpoint_source_directory: Option<std::path::PathBuf>,
 }
 
 /// Read and parse the presentation at `path`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
-    loaded_file(path, &bytes)
+    load_presentation(path, &bytes, true)
 }
 
 /// Parse `bytes` as the presentation file `path`, as [`read_presentation_file`] does after
 /// reading it. The web host bridge uses it for a file its page sent, which then saves back to
 /// that name like a file opened on the desktop.
 pub fn loaded_file(path: &str, bytes: &[u8]) -> Result<LoadedFile> {
+    load_presentation(path, bytes, false)
+}
+
+fn load_presentation(path: &str, bytes: &[u8], from_disk: bool) -> Result<LoadedFile> {
     let (doc, damaged) = open_checked(path, bytes)?;
-    let native = deckcraft_format::sniff(bytes) || deckcraft_pptx::sniff(bytes);
-    Ok(LoadedFile { path: path.to_string(), doc, native, damaged })
+    let is_deckcraft = deckcraft_format::sniff(bytes);
+    let is_pptx = !is_deckcraft && deckcraft_pptx::sniff(bytes);
+    let native = is_deckcraft || is_pptx;
+    let powerpoint_source_directory = if from_disk && (is_pptx || !native && deckcraft_ppt::sniff(bytes)) {
+        std::path::absolute(path).ok().and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+    } else {
+        None
+    };
+    Ok(LoadedFile { path: path.to_string(), doc, native, powerpoint_source_directory, damaged })
 }
 
 /// Add a loaded presentation as the active document: the shared end of `file.open` and
 /// `file.adopt`. A damaged file opens as an untitled repaired copy, so Save can't overwrite the
 /// original with the empty media.
 fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
-    let LoadedFile { path, doc, native, damaged } = f;
+    let LoadedFile { path, doc, native, powerpoint_source_directory, damaged } = f;
     let keep_path = native && damaged.is_empty();
     let i = add_opened(s, &path, keep_path.then(|| path.clone()), doc);
     report_damage(s, &damaged)?;
-    let st = s.doc()?;
+    let st = s.doc_mut()?;
+    st.powerpoint_source_directory = powerpoint_source_directory;
     Ok(json!({
         "document": i, "slides": st.doc.slides.len(), "missingFonts": st.missing_fonts,
         "damagedMedia": damaged.media, "lostSlides": damaged.slides, "importWarnings": damaged.warnings,
@@ -956,7 +970,7 @@ where
     R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
 {
     let bytes = crate::io::read_file_with(path, metadata, read).map_err(EngineError::Other)?;
-    loaded_file(path, &bytes)
+    load_presentation(path, &bytes, true)
 }
 
 /// Records the serialized snapshot as the saved state of its originating document.

@@ -800,3 +800,137 @@ fn print_slides_follow_the_settings() {
     bs.print_layout = "slides";
     assert_eq!(print_page_size(&bs, &doc), (doc.slide_size.width as f32, doc.slide_size.height as f32), "slides print slide-shaped");
 }
+
+#[test]
+fn imported_powerpoint_offers_its_own_folder_for_the_first_native_save() {
+    let root = std::env::temp_dir().join("deckcraft-powerpoint-origin");
+    let first_dir = root.join("First");
+    let second_dir = root.join("Second");
+    let output_dir = root.join("Chosen");
+    let first_ppt = first_dir.join("Talk.ppt");
+    let second_ppt = second_dir.join("Other.ppt");
+    let saved = output_dir.join("Renamed.deckcraft");
+    let original = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ppt/tests/fixtures/old-talk.pps")).to_vec();
+    let answers = [
+        Picked::Paths(vec![second_ppt.clone()]),
+        Picked::Cancelled,
+        Picked::Saved { path: saved.clone(), file_type: None },
+        Picked::Cancelled,
+        Picked::Cancelled,
+        Picked::Cancelled,
+    ];
+    let files = Arc::new(ScriptedFiles::answering(answers).with_file(&first_ppt, original.clone()).with_file(&second_ppt, original.clone()));
+    let mut h = harness(Session::new(), files.clone());
+
+    assert!(h.state_mut().open_from_system(&[first_ppt.to_str().unwrap().to_owned()]).is_empty());
+    let first_uid = h.state().session.active().unwrap().uid;
+    assert!(h.state().session.active().unwrap().path.is_none(), "legacy PowerPoint is an import, not a writable association");
+
+    h.state_mut().run("app.openDialog", json!({})).unwrap();
+    h.run_steps(3);
+    wait_for_open(&mut h);
+    let second = h.state().session.active().unwrap();
+    assert_eq!(second.title(), "Other");
+    assert!(second.path.is_none());
+    let second_uid = second.uid;
+
+    let first = h.state().session.documents().iter().position(|doc| doc.uid == first_uid).unwrap();
+    h.state_mut().session.set_active(first);
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let expected_slides = h.state().session.active().unwrap().doc.slides.len();
+    for expected_saved in [false, true] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(3);
+        let request = files.requests().last().cloned().unwrap();
+        assert_eq!(request.kind, PickKind::Save);
+        assert_eq!(request.directory.as_deref(), Some(first_dir.as_path()), "Browse of the second document must not redirect the first");
+        assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+        assert_eq!(files.file(&first_ppt), Some(original.clone()));
+        assert_eq!(files.file(&saved).is_some(), expected_saved);
+        if !expected_saved {
+            assert!(files.written().is_empty());
+            assert!(h.state().session.active().unwrap().path.is_none());
+            assert!(h.state().session.active().unwrap().is_dirty());
+        }
+    }
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), saved.to_str());
+    let written = files.file(&saved).unwrap();
+    let reopened = deckcraft_engine::cmd::file::open_presentation(saved.to_str().unwrap(), &written).unwrap();
+    assert_eq!(reopened.slides.len(), expected_slides);
+
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let requests = files.requests().len();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert_eq!(files.requests().len(), requests, "subsequent Save goes directly to the chosen destination");
+    assert_ne!(files.file(&saved), Some(written));
+
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(output_dir.as_path()));
+
+    let second = h.state().session.documents().iter().position(|doc| doc.uid == second_uid).unwrap();
+    h.state_mut().session.set_active(second);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.directory.as_deref(), Some(second_dir.as_path()));
+    assert_eq!(request.file_name.as_deref(), Some("Other.deckcraft"));
+    assert_eq!(files.file(&second_ppt), Some(original));
+    assert!(h.state().session.active().unwrap().path.is_none());
+
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.kind, PickKind::Save);
+    assert!(request.directory.is_none(), "a new presentation has no PowerPoint origin");
+}
+
+#[test]
+fn native_powerpoint_save_as_supplies_the_source_folder_only_for_powerpoint_documents() {
+    let directory = std::env::temp_dir().join("deckcraft-powerpoint-save-as-origin");
+    let path = directory.join("Talk.pptx");
+    let standalone = directory.join("Standalone.deckcraft");
+    let session = Session::with_new();
+    let original = deckcraft_engine::cmd::file::save_bytes(&session.doc().unwrap().doc, "pptx").unwrap();
+    let standalone_bytes = deckcraft_engine::cmd::file::save_bytes(&session.doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Cancelled, Picked::Cancelled]).with_file(&path, original.clone()).with_file(&standalone, standalone_bytes),
+    );
+    let mut h = harness(Session::new(), files.clone());
+    h.state_mut().open_path(path.to_str().unwrap()).unwrap();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(files.requests().is_empty(), "ordinary Save of an intact local PPTX writes in place");
+    assert_ne!(files.file(&path), Some(original));
+
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.directory.as_deref(), Some(directory.as_path()));
+    assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), path.to_str());
+
+    h.state_mut().open_path(standalone.to_str().unwrap()).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.file_name.as_deref(), Some("Standalone.deckcraft"));
+    assert!(request.directory.is_none(), "standalone DeckCraft Save As keeps the picker fallback");
+}
+
+#[test]
+fn byte_only_powerpoint_open_does_not_suggest_a_native_directory() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled]).in_browser());
+    let mut h = harness(Session::new(), files.clone());
+    let legacy = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ppt/tests/fixtures/old-talk.pps"));
+    h.state_mut().open_from_host(Some("Talk.ppt"), legacy);
+    assert!(h.state().session.active().unwrap().powerpoint_source_directory.is_none());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert!(request.directory.is_none(), "a byte-only browser open does not supply a local folder");
+    assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+}
