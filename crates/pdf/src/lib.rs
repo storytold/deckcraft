@@ -879,6 +879,9 @@ impl Exporter<'_> {
                     }
                 }
                 if let Some(path) = to_path(&(pt.transform * zigzag)) {
+                    // A straight decoration drawn before this one leaves its fill set; the zigzag
+                    // is only stroked.
+                    s.set_fill(None);
                     s.set_stroke(Some(krilla::paint::Stroke { paint, opacity, width: (w.max(0.01) * scale) as f32, ..Default::default() }));
                     s.draw_path(&path);
                     s.set_stroke(None);

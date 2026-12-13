@@ -1046,25 +1046,38 @@ fn long_notes_keep_each_line_whole_across_pages() {
 fn notes_draw_wavy_underlines_as_zigzags() {
     use deckcraft_model::text::{Paragraph, Run, RunProps};
     use hayro_syntax::content::ops::TypedInstruction;
-    // Stroke operators, and line segments, on the notes page.
-    let ops = |underline: &str| {
+    // Stroke operators, line segments and path fills on the notes page, for one run per underline.
+    let ops = |underlines: &[&str]| {
         let mut p = notes_deck(0, None);
-        let run = Run::with("underlined notes text", RunProps { underline: Some(underline.into()), ..Default::default() });
-        Arc::make_mut(&mut p.slides[0]).notes =
-            TextBody { paragraphs: vec![Paragraph { runs: vec![run], ..Default::default() }], ..Default::default() };
+        let runs =
+            underlines.iter().map(|u| Run::with("underlined notes text ", RunProps { underline: Some((*u).into()), ..Default::default() })).collect();
+        Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() };
         let pdf = hayro_syntax::Pdf::new(export(&p, &opts(PageLayout::Notes)).unwrap()).unwrap();
-        let (mut strokes, mut segments) = (0, 0);
+        let (mut strokes, mut segments, mut fills) = (0, 0, 0);
         let mut it = pdf.pages()[0].typed_operations();
         while let Some(op) = it.next() {
             match op {
                 TypedInstruction::StrokePath(_) => strokes += 1,
                 TypedInstruction::LineTo(_) => segments += 1,
+                TypedInstruction::FillPathNonZero(_) | TypedInstruction::FillPathNonZeroCompatibility(_) | TypedInstruction::FillPathEvenOdd(_) => {
+                    fills += 1
+                }
+                TypedInstruction::FillAndStrokeNonZero(_)
+                | TypedInstruction::FillAndStrokeEvenOdd(_)
+                | TypedInstruction::CloseFillAndStrokeNonZero(_)
+                | TypedInstruction::CloseFillAndStrokeEvenOdd(_) => {
+                    fills += 1;
+                    strokes += 1;
+                }
                 _ => {}
             }
         }
-        (strokes, segments)
+        (strokes, segments, fills)
     };
-    let (straight, wavy) = (ops("sng"), ops("wavy"));
+    let (straight, wavy) = (ops(&["sng"]), ops(&["wavy"]));
     assert!(wavy.0 > straight.0, "the wavy underline is stroked: {wavy:?} vs {straight:?}");
     assert!(wavy.1 > straight.1 + 4, "along a zigzag: {wavy:?} vs {straight:?}");
+    // A straight underline's fill must not carry over to a wavy one drawn after it.
+    let mixed = ops(&["sng", "wavy"]);
+    assert_eq!(mixed.2, straight.2, "only the straight underline is filled: {mixed:?} vs {straight:?}");
 }
