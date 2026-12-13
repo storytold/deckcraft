@@ -1285,3 +1285,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   client-submitted history move is refused by the wire by design, so the live path needs a
   contract-side decision rather than an adapter change here; the in-process room can expose
   `Session::undo`/`redo` through the host without touching the contract.
+
+## 2026-12-13 — per-user undo through the host
+
+- **Gap.** The adapter kept a per-actor history, but in a room the window's `edit.undo` moved the
+  engine's stack, which every adopted document clears, and the wire refuses a client-submitted
+  history move by design. Nothing short of a host-side entry point could take back one actor's step
+  without touching the contract.
+- **The seam.** `Host::undo`/`redo` move the acting peer's stack on the authoritative session and
+  answer with the journaled set as an `Apply` for every replica, the actor's included;
+  `RoomServer::undo`/`redo` reach it by client id and mark the apply durable for a relay.
+- **The in-process room.** `SlideApp::run` turns `edit.undo`/`edit.redo` into a `history_request`
+  instead of an engine move, the room hands it to the host and adopts the result, and
+  `room_undo`/`room_redo` feed the ribbon rows the engine's cleared stacks would disable.
+- **Tests.** The host case takes back Alice's text insert while Bob's notes stand, replays it and
+  refuses a viewer; the window case types, has a peer write notes, undoes only the local step and
+  redoes it; the MockHub case runs two socket replicas and the host's undo reaches both — Ada's
+  shape goes, Bo's notes stay.
+- **Gate — 8/8.** `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles without debug
+  info, `CARGO_BUILD_JOBS=4`): fmt, pdf-deps, clippy, test (**2575 passed, 0 failed, 2 skipped**),
+  doctest, assets, layers, wasm; log `../.craft/artifacts/20261213/deckcraft-gate-undo-b21b1143.log`
+  (a first run stopped on a full host disk, not on code; `-diskfull.log` keeps it).
+- **Budget.** 291 code/test lines in 11 files plus this record. #2791/#2790 untouched; pin
+  `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** The hosted window's own Ctrl+Z still travels the wire, so a client-requested history
+  move needs the contract decision; the host seam here is the one call that decision will use.

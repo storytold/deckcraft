@@ -901,3 +901,24 @@ another page. The test over the MockHub channel (`a_peer_selection_and_caret_rea
 has Bo insert and select a shape and publish a caret; Ada's pump adopts the set, reads the room and
 her `PresenceView` carries Bo's frame and caret. The projection is adapter-free; nothing on the
 wire or in the adapter changed.
+
+## Per-user undo through the host (2026-12-13)
+
+The wire refuses a client-submitted history move by design: an undo is written from the before/after
+images the room captured, never from a stack the caller proved. So a per-actor undo is the host's:
+`Host::undo`/`redo` move the acting peer's stack on the authoritative session and answer with the
+journaled set as an `Apply` for **every** replica, the actor's included. `RoomServer::undo`/`redo`
+reach the same seam by the socket's client id and mark the apply durable, so a relay keeps it as
+state.
+
+The in-process room routes `edit.undo`/`edit.redo` there: `SlideApp::run` turns them into
+`history_request` instead of moving the engine's stack (which the adopted document cleared), the
+room hands the request to the host and adopts the result, and `room_undo`/`room_redo` feed the
+ribbon rows. A step a peer's later edit crossed answers `UndoConflict` and moves nothing.
+
+Tests: the host case (conformance) takes back alice's text insert while bob's notes stand, replays
+it with redo and refuses a viewer; the in-process window types through the engine, has a peer write
+notes, then `edit.undo` takes back only the local step and redo restores it; the MockHub case runs
+two socket replicas, and the host's undo reaches both — ada's shape goes, bo's notes stay. The
+hosted window's own Ctrl+Z still travels the wire, so it stays on the contract decision; nothing
+here changes a frame, the adapter pin or `.github`.
