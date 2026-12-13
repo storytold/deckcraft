@@ -2034,6 +2034,87 @@ fn picture_bullets_extend_the_pasteboard_to_their_painted_bounds() {
 }
 
 #[test]
+fn table_picture_bullets_expand_the_pasteboard_only_when_painted() {
+    use deckcraft_model::text::{Bullet, Spacing};
+
+    let mut deck = Presentation::default();
+    let mut marker = |name, alpha| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(120, 12, image::Rgba([230, 16, 160, alpha])))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("marker PNG");
+        deck.add_media(name, "image/png", png.into_inner()).expect("marker media")
+    };
+    let opaque = marker("opaque.png", 255);
+    let transparent = marker("transparent.png", 0);
+    let missing = deckcraft_model::MediaId(deck.alloc_id().expect("unbound media id"));
+    let table_shape = |bullet| {
+        let mut table = Table::new(1, 1, 50.0, 80.0);
+        table.style = "none".into();
+        let cell = table.cell_mut(0, 0).expect("the table cell");
+        cell.margins = Some([0.0; 4]);
+        cell.text = TextBody::from_text("A");
+        cell.text.body.wrap = Some(false);
+        let para = &mut cell.text.paragraphs[0];
+        para.props.bullet = Some(bullet);
+        para.props.bullet_size = Some(2.0);
+        para.props.line_spacing = Some(Spacing::Pts(20.0));
+        para.runs[0].props.size = Some(28.0);
+        para.runs[0].props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK)));
+        Shape { id: ShapeId(2705), xfrm: Some(Xfrm::new(900.0, 80.0, 50.0, 80.0)), kind: ShapeKind::Table(table), ..Default::default() }
+    };
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![table_shape(Bullet::Picture { media: opaque })];
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the cell has a picture bullet");
+    let bounds = placed.transform.transform_rect_bbox(marker.bounds);
+    assert!(bounds.x1 > 960.0, "the marker must spill past the table and slide: {bounds:?}");
+    let scale = 0.5;
+    let visible = Region { x: 0, y: 0, w: 800, h: 270 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    assert_eq!(first, Region::slide(480, 270));
+    let render = |deck: &Presentation, region: Region, state: Option<&dyn Fn(ShapeId) -> ShapeState>| {
+        let opts = RenderOpts { scale, edit: true, state, offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(deck, 0, &opts)
+    };
+    let center = bounds.center();
+    assert!(center.x > 960.0);
+    let marker_pixel = |image: &Image, region: Region| {
+        let x = (center.x * scale - f64::from(region.x)).round() as u32;
+        let y = (center.y * scale - f64::from(region.y)).round() as u32;
+        image.pixel(x, y)
+    };
+    let (wide_image, _) = render(&deck, visible, None);
+    assert_eq!(marker_pixel(&wide_image, visible), [230, 16, 160, 255], "the cell itself does not clip the marker");
+    let (_, drawn) = render(&deck, first, None);
+    assert!((drawn.x1 - bounds.x1).abs() < 1e-6, "drawn extent {drawn:?} must reach the marker {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (image, _) = render(&deck, expanded, None);
+    assert_eq!(marker_pixel(&image, expanded), [230, 16, 160, 255]);
+
+    for state in [ShapeState { visible: false, ..Default::default() }, ShapeState { opacity: 0.0, ..Default::default() }] {
+        let (_, drawn) = render(&deck, first, Some(&|_| state.clone()));
+        assert_eq!(region_for(drawn), first);
+    }
+    for bullet in [Bullet::None, Bullet::Char { char: "\u{2022}".into() }, Bullet::Picture { media: missing }, Bullet::Picture { media: transparent }]
+    {
+        let ordinary_text = matches!(bullet, Bullet::None);
+        std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![table_shape(bullet)];
+        let (image, drawn) = render(&deck, first, None);
+        assert_eq!(region_for(drawn), first);
+        if ordinary_text {
+            assert!((32..65).any(|y| (450..475).any(|x| image.pixel(x, y)[0] < 128)), "the cell still paints its ordinary text");
+        }
+    }
+}
+
+#[test]
 fn animation_state_skips_layout_and_master_shapes_sharing_a_slide_shape_id() {
     let mut p = Presentation::default();
     let bar = |x| Shape {
