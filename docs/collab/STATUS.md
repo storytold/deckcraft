@@ -1402,3 +1402,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** 595 code lines (store 468, lib 107, health 20) plus 210 of tests; no compaction yet. #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
 - **Next.** Compaction, a retention TTL, then media by id — one increment each; the re-pin waits on
   #8139/#8201/#345.
+
+## 2026-12-13 — the journal folds, an empty room ages out
+
+- **Gap.** The store journaled every accepted set and never cut them, so a restart replayed the whole
+  history, and a directory nobody returned to kept its image forever. These were §7's last storage
+  items before media.
+- **The fold.** `Store::compact` makes the current document the base at the head, writes an image with
+  no journal and cuts `journal.bin` to its `DECKJRN1` header. The image is durable before the cut, so
+  a crash between them leaves records at or below the image's version, which a restore skips.
+  `Server::compact` holds the room lock across both (no set is accepted between them) and reads the
+  session without compacting it, so per-actor history and the `Texts` sequence stay and an undo still
+  reaches a pre-fold set. `Store::with_compaction(n)` folds after `n` sets; the room checks the
+  threshold after routing.
+- **The sweep.** `Store::reap(now, ttl)` drops a room's files when it never accepted a set and no peer
+  has held it for the TTL; a room holding an image above version zero or any record is never dropped.
+  `Server::with_idle_ttl` sweeps when the last socket retires, `Server::reap` lets an embedder drive
+  the clock. The live room outlives its files: the first set after a sweep writes the anchor again.
+- **Surface.** `/healthz` adds `imageVersion`; `/metrics` adds `deckcraft_image_version`,
+  `deckcraft_compactions_total`, `deckcraft_ttl_removals_total` (journal records/bytes stay).
+- **Tests.** A folded room restores to the full replay's position and accepts `head + 1` after a
+  restart; a fold at the second set equals the same three-set replay; an idle room that never accepted
+  a set is dropped, counted and revived by the next set; a room that holds a set keeps its files.
+- **Gate — 8/8.** `47fcb382`, `cargo xtask ci` on `agents` (umask 022, host fonts/i18n, profiles
+  without debug info, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`): fmt, pdf-deps, clippy, test
+  (**2591 passed, 0 failed, 2 skipped**), doctest, assets, layers, wasm; log
+  `../.craft/artifacts/20261213/deckcraft-gate-compaction-ttl.log`.
+- **Budget.** 480 code/test lines in 4 files plus the doc and this record (which sits above the gated
+  head `47fcb382`). #2791/#2790 untouched; pin `copoka/craft-libs 269f4327`; `.github` untouched;
+  `origin/main` = `720c81d9`.
+- **Next.** Media by id is the last §7 server item; the re-pin still waits on #8139/#8201/#345.
