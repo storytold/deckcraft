@@ -976,7 +976,8 @@ fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
 }
 
 /// A line is cut onto a page whole: a subscript whose baseline sits below the line's bottom (large
-/// text, exact line spacing) stays on its line's page, and so does its underline.
+/// text, exact line spacing) stays on its line's page, and so do the line's underlines,
+/// strikethroughs and highlights.
 #[test]
 fn long_notes_keep_each_line_whole_across_pages() {
     use deckcraft_model::text::{AutoFit, ParaProps, Paragraph, Run, RunProps, Spacing};
@@ -1002,25 +1003,40 @@ fn long_notes_keep_each_line_whole_across_pages() {
         assert!(decorated.iter().all(|p| per_para.contains_key(p)), "page {n}: an underline left its line");
         assert_eq!(decorated.len(), per_para.len(), "page {n}: every line keeps its underline");
     }
-    // One paragraph wrapping over many such lines: each underline stays on the page of the run it
-    // underlines, though it hangs into the paragraph's next line.
-    let pair = [
+    // One paragraph of many such lines, with line breaks so each subscript sits under the last:
+    // each underline, strikethrough and highlight stays on its line's page.
+    let runs = [
         Run::with("A ", RunProps::default()),
-        Run::with("2 ", RunProps { size: Some(24.0), baseline: Some(-0.25), underline: Some("sng".into()), ..Default::default() }),
+        Run::with(
+            "2 ",
+            RunProps {
+                size: Some(24.0),
+                baseline: Some(-0.25),
+                underline: Some("sng".into()),
+                highlight: Some(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xFF, 0xEE, 0x00))),
+                strike: Some(deckcraft_model::text::Strike::Single),
+                ..Default::default()
+            },
+        ),
+        Run { kind: deckcraft_model::text::RunKind::Break, ..Run::new("") },
     ];
-    let long = Paragraph { props: line.props.clone(), runs: pair.iter().cycle().take(1200).cloned().collect(), ..Default::default() };
+    let long = Paragraph { props: line.props.clone(), runs: runs.iter().cycle().take(600).cloned().collect(), ..Default::default() };
     Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![long], ..Default::default() };
-    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    let paper = (612.0, 792.0);
+    let pages = notes_pages(&p, 0, paper);
     assert!(pages.len() > 1);
+    let (slide, area) = notes_frames(&p, paper);
     for (n, page) in pages.iter().enumerate() {
+        // Each decoration lies in its page's text area, as its line does: a highlight covers the
+        // line's box, and an underline may reach a little below it. On another line's page it
+        // would be a whole line outside.
+        let from = if n == 0 { area.y0 } else { slide.y0.min(area.y0) };
         for d in &page.layout.decos {
-            let y = (d.rect.y0 + d.rect.y1) / 2.0;
-            let own = page
-                .layout
-                .runs
-                .iter()
-                .any(|r| r.glyphs.first().is_some_and(|g| (g.2 - y).abs() <= 0.3 * r.size && g.1 < d.rect.x1 && d.rect.x0 < g.1 + r.size));
-            assert!(own, "page {n}: an underline left the run it underlines");
+            let r = page.transform.transform_rect_bbox(d.rect);
+            let reach = if d.behind { 0.5 } else { 3.0 };
+            assert!(r.y0 >= from - reach && r.y1 <= area.y1 + reach, "page {n}: a decoration left its line's page: {r:?}");
         }
     }
+    let kinds = |behind: bool| pages.iter().flat_map(|pg| &pg.layout.decos).filter(|d| d.behind == behind).count();
+    assert!(kinds(true) > 0 && kinds(false) > 0, "highlights, underlines and strikethroughs are laid out");
 }

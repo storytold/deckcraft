@@ -405,36 +405,10 @@ fn notes_pages(pres: &Presentation, i: usize, paper: (f64, f64)) -> Vec<PlacedTe
         lines.partition_point(|l| l.start <= at).checked_sub(1).map(|k| first + k)
     };
     let run_lines: Vec<Option<usize>> = runs.iter().map(|r| line_of(r.para, r.chars.0)).collect();
-    let mut runs_on: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (k, line) in run_lines.iter().enumerate() {
-        if let Some(line) = line {
-            runs_on.entry(*line).or_default().push(k);
-        }
-    }
-    // A decoration goes with the run it decorates: among the runs of its paragraph on the nearest
-    // line and the lines next to it, one it spans across, with the nearest baseline (an underline
-    // sits just under its own run's baseline, which may hang into the next line).
-    let deco_line = |d: &deckcraft_text::Deco| {
-        let y = (d.rect.y0 + d.rect.y1) / 2.0;
-        let &(first, n) = tall.para_lines.get(d.para)?;
-        let lines = tall.lines.get(first..first.saturating_add(n))?;
-        let near = first + lines.partition_point(|l| l.top <= y).saturating_sub(1);
-        let across = |r: &deckcraft_text::GlyphRun| {
-            let (Some(a), Some(b)) = (r.glyphs.first(), r.glyphs.last()) else { return false };
-            let end = b.1 + r.face.advance(b.0) * r.size / r.face.upem.max(1.0);
-            a.1.min(end) < d.rect.x1 && d.rect.x0 < a.1.max(end)
-        };
-        let baseline_gap = |k: &usize| runs.get(*k).and_then(|r| r.glyphs.first()).map_or(f64::INFINITY, |g| (g.2 - y).abs());
-        (near.saturating_sub(1)..=near + 1)
-            .filter(|l| (first..first + n).contains(l))
-            .flat_map(|l| runs_on.get(&l).into_iter().flatten())
-            .filter(|&&k| runs.get(k).is_some_and(|r| r.para == d.para && across(r)))
-            .min_by(|a, b| baseline_gap(a).total_cmp(&baseline_gap(b)))
-            .and_then(|&k| run_lines.get(k).copied().flatten())
-            .or(Some(near))
-    };
+    // A decoration goes on the page of the line the layout drew it for, wherever its box sits (an
+    // underline under tight line spacing can reach into the next line's box).
     let line_top = |line: Option<usize>| line.and_then(|l| tall.lines.get(l)).map(|l| l.top);
-    let deco_tops: Vec<Option<f64>> = decos.iter().map(|d| line_top(deco_line(d))).collect();
+    let deco_tops: Vec<Option<f64>> = decos.iter().map(|d| line_top(Some(d.line_index))).collect();
     let run_tops: Vec<Option<f64>> = run_lines.iter().map(|&l| line_top(l)).collect();
     // Each page gets the runs and decorations of its lines, handed out once.
     let empty = deckcraft_text::TextLayout {
