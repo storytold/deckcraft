@@ -1770,3 +1770,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Next.** Re-pin `craft-live`/`craft-crdt`/`craft-live-relay`/`craft-structure` to the
   craft-libs merge commit in one change when #8139/#8201/#345/#8547 land; until then the wire and
   the resolver are both the contract's and nothing waits on the merge.
+
+## 2026-12-13 — craft-structure: an emptied group dissolves; tombstones survive join
+
+- **The threads.** `storytold/craft-libs#8547` had three unresolved CodeRabbit findings on
+  `b257afb4`: a `Move` that took a group's last child left an empty live group that `fill_group`
+  could not project (`EmptyGroup`); a join rebuilt with `Tree::new` cleared the retired set, so the
+  rebuilt replica accepted a `GroupId` the others refused; `docs/live-structure.md` described a
+  deletion path the crate does not have.
+- **Empty groups.** `move_node` now dissolves a source group the move emptied, exactly as
+  `Ungroup`: the group node leaves its parent, `declared` drops it and the id is retired. The
+  dissolve cascades up the vacated parent chain. `fill_group` still refuses empty children; `apply`
+  simply never produces that state on any replica.
+- **Retired ids.** `Tree::with_retired(root, retired)` and `Tree::retired()` carry the tombstones
+  into a join; `with_retired` refuses an id the root still declares. `Tree::new` is unchanged, so
+  the adapter pin compiles as before.
+- **Docs.** `docs/live-structure.md` and the crate docs name only Move/Group/Ungroup, state the
+  dissolve-on-empty and tombstone-carry rules, and call insert/delete absent.
+- **Checks.** `craft-structure` on `agents`, head `c87184c6`: fmt clean, clippy
+  `--all-targets --features serde -- -D warnings` clean, **21 tests with serde, 19 without** (four
+  new; 17/15 before). Log `../.craft/artifacts/20261213/deckcraft-craft-structure-c87184c6.log`.
+  `deckcraft` `cargo xtask ci` **8/8** on truth `012d78e0` — test 2615 passed, 2 skipped — log
+  `../.craft/artifacts/20261213/deckcraft-gate-structure-c87184c6.log` (the gate runs the pinned
+  `b257afb4`; the new head is proven by the crate suite above).
+- **Board.** Pushed to `copoka/craft-libs` on `contract/live-structure` (PR head) and
+  `pin/structure-abb590bc`; all three threads answered and resolved. App pins and `.github`
+  untouched; `origin/main` `720c81d9` is an ancestor of truth.
+- **Next.** After #8139/#8201/#345/#8547 land, one re-pin of the four crates to the craft-libs
+  merge commit; the adapter then adopts `Tree::with_retired` and drops the local wire mirror.
