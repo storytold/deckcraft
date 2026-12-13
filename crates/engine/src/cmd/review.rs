@@ -12,6 +12,8 @@ use super::{
 };
 use crate::{Result, Session, Target, UiRequest};
 
+mod spatial_order;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("comment.add", "New Comment", ["Review", "Comments"], Some("Cmd+Alt+M"), "{text, x?, y?, id?: shape}", has_slide, add),
@@ -483,8 +485,11 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Table has no header row"}));
             }
         });
-        // Low-contrast text against the slide background.
         if let Some(ctx) = ctx {
+            if let Some(sh) = spatial_order::first_out_of_order(&ctx, &sl.shapes) {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": spatial_order::ISSUE}));
+            }
+            // Low-contrast text against the slide background.
             let bg = match deckcraft_model::resolve::background(&ctx, Some(sl)) {
                 (deckcraft_model::Fill::Solid { color }, ph) => Some(ctx.color(&color, ph)),
                 _ => None,
