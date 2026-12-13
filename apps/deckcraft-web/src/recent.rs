@@ -221,6 +221,7 @@ fn read_list(
 #[derive(Default)]
 struct State {
     queue: VecDeque<Action>,
+    deferred_save_discards: VecDeque<BrowserRecent>,
     entries: Vec<BrowserRecent>,
     hidden: VecDeque<BrowserRecent>,
     save_warning: Option<BrowserRecentSaveWarning>,
@@ -253,6 +254,18 @@ impl Recents {
         let mut state = self.state.borrow_mut();
         let bytes = action.bytes();
         if !Self::can_enqueue(&state, bytes) {
+            if let Action::Discard { entry, report_save: true } = &action
+                && entry.revision.is_some()
+            {
+                // Keep only the metadata needed to invalidate a prior saved revision.
+                if state.deferred_save_discards.contains(entry) {
+                    return true;
+                }
+                if state.deferred_save_discards.len() < RECENT_MAX {
+                    state.deferred_save_discards.push_back(entry.clone());
+                    return true;
+                }
+            }
             if action.removes_requested_copies() {
                 state.delete_warning = true;
                 self.egui.request_repaint();
@@ -352,6 +365,10 @@ impl Recents {
         state.hidden.retain(|hidden| hidden != entry);
         state.hidden.push_front(entry.clone());
         state.hidden.truncate(RECENT_MAX + MAX_PENDING_ACTIONS);
+        // The app may finish a save before consuming an already completed open.
+        if matches!(&state.open, Some(BrowserRecentOpen::Found { entry: opened, .. }) if opened == entry) {
+            state.open = Some(BrowserRecentOpen::Unavailable);
+        }
         self.egui.request_repaint();
     }
 
@@ -366,6 +383,12 @@ impl Recents {
     fn pop(&self) -> Option<Action> {
         let mut state = self.state.borrow_mut();
         let next = state.queue.pop_front();
+        if next.is_some()
+            && let Some(entry) = state.deferred_save_discards.pop_front()
+        {
+            // Claim the freed slot before accepting any later operation.
+            state.queue.push_back(Action::Discard { entry, report_save: true });
+        }
         state.active = next.is_some();
         next
     }
@@ -490,12 +513,32 @@ mod tests {
         web_sys::window().unwrap().indexed_db().unwrap().unwrap().delete_database(name).unwrap();
     }
 
+    fn fill_action_queue(worker: &Recents) {
+        worker.state.borrow_mut().active = true;
+        let queued = worker.state.borrow().queue.len();
+        for _ in queued..MAX_PENDING_ACTIONS {
+            assert!(worker.enqueue(Action::List));
+        }
+    }
+
+    async fn open_at_newer_version(name: &str) -> web_sys::IdbDatabase {
+        // The worker's normal version-1 open now fails with VersionError.
+        let factory = web_sys::window().unwrap().indexed_db().unwrap().unwrap();
+        let request = factory.open_with_u32(name, 2).unwrap();
+        JsFuture::from(Promise::new(&mut |resolve, reject| {
+            request.set_onsuccess(Some(&resolve));
+            request.set_onerror(Some(&reject));
+            request.set_onblocked(Some(&reject));
+        }))
+        .await
+        .unwrap();
+        request.result().unwrap().dyn_into().unwrap()
+    }
+
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn browser_recent_reports_deletions_rejected_by_a_full_queue() {
         let worker = test_worker();
-        for _ in 0..MAX_PENDING_ACTIONS {
-            assert!(worker.enqueue(Action::List));
-        }
+        fill_action_queue(&worker);
 
         worker.remove(&format!("{:032x}", 0));
         assert!(worker.take_delete_warning());
@@ -510,18 +553,7 @@ mod tests {
         let worker = test_worker();
         let id = random_id().unwrap();
         perform(&worker.database, remember(&id, b"retained")).await.unwrap();
-
-        // A newer schema makes the queue's normal database open fail with VersionError.
-        let factory = web_sys::window().unwrap().indexed_db().unwrap().unwrap();
-        let request = factory.open_with_u32(&worker.database, 2).unwrap();
-        JsFuture::from(Promise::new(&mut |resolve, reject| {
-            request.set_onsuccess(Some(&resolve));
-            request.set_onerror(Some(&reject));
-            request.set_onblocked(Some(&reject));
-        }))
-        .await
-        .unwrap();
-        let db: web_sys::IdbDatabase = request.result().unwrap().dyn_into().unwrap();
+        let db = open_at_newer_version(&worker.database).await;
 
         worker.remove(&id);
         worker.clone().drain().await;
@@ -613,5 +645,87 @@ mod tests {
         let listed = perform(&worker.database, Action::List).await.unwrap();
         assert!(listed.entries.is_empty());
         delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn saturated_save_invalidation_survives_a_fresh_storage_open() {
+        let worker = test_worker();
+        let stale = worker.remember("Stale.deckcraft", b"stale").unwrap();
+        let replaced = worker.remember("Replaced.deckcraft", b"previous").unwrap();
+        let other = worker.remember("Unrelated.deckcraft", b"unrelated").unwrap();
+        worker.open(&stale.id);
+        worker.clone().drain().await;
+        assert!(
+            matches!(&worker.state.borrow().open, Some(BrowserRecentOpen::Found { entry, bytes }) if entry == &stale && bytes.as_slice() == b"stale")
+        );
+
+        worker.state.borrow_mut().active = true;
+        assert!(worker.enqueue(remember(&replaced.id, b"newer")));
+        fill_action_queue(&worker);
+        assert!(worker.record_save(Some(&stale), &stale.name, Some(b"just saved")).is_none());
+        assert!(worker.record_save(Some(&replaced), &replaced.name, None).is_none());
+        assert!(!worker.entries().contains(&stale));
+        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Unavailable)));
+        assert!(worker.take_save_warning().is_none());
+        worker.clone().drain().await;
+
+        assert!(matches!(worker.take_save_warning(), Some(BrowserRecentSaveWarning::CopyUnavailable)));
+        assert!(!worker.take_delete_warning());
+        let gone = perform(&worker.database, Action::Open { id: stale.id, promote: false }).await.unwrap();
+        assert!(matches!(gone.open, Some(BrowserRecentOpen::Unavailable)));
+        assert_eq!(gone.entries.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [replaced.id.as_str(), other.id.as_str()]);
+        for (id, expected) in [(replaced.id, b"newer".as_slice()), (other.id, b"unrelated".as_slice())] {
+            let read = perform(&worker.database, Action::Open { id, promote: false }).await.unwrap();
+            assert!(matches!(read.open, Some(BrowserRecentOpen::Found { bytes, .. }) if bytes == expected));
+        }
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn saturated_save_invalidation_reports_when_storage_refuses_the_discard() {
+        let worker = test_worker();
+        let stale = worker.remember("Stale.deckcraft", b"stale").unwrap();
+        worker.clone().drain().await;
+        let db = open_at_newer_version(&worker.database).await;
+
+        fill_action_queue(&worker);
+        assert!(worker.record_save(Some(&stale), &stale.name, None).is_none());
+        assert!(!worker.entries().contains(&stale));
+        worker.clone().drain().await;
+
+        assert!(matches!(worker.take_save_warning(), Some(BrowserRecentSaveWarning::OlderCopyMayRemain)));
+        assert!(!worker.take_delete_warning());
+        let read = transact(&db, Action::Open { id: stale.id, promote: false }).await.unwrap();
+        assert!(matches!(read.open, Some(BrowserRecentOpen::Found { bytes, .. }) if bytes == b"stale"));
+        db.close();
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn saturated_save_invalidations_keep_fifo_and_report_overflow() {
+        let worker = test_worker();
+        fill_action_queue(&worker);
+        let entries: Vec<_> = (0..RECENT_MAX)
+            .map(|at| BrowserRecent { id: format!("{at:032x}"), name: "Talk.deckcraft".into(), revision: Some("prior".into()) })
+            .collect();
+        for entry in &entries {
+            assert!(worker.record_save(Some(entry), &entry.name, None).is_none());
+        }
+        let first = &entries[0];
+        assert!(worker.record_save(Some(first), &first.name, None).is_none());
+        assert!(worker.take_save_warning().is_none(), "a duplicate fits without another slot");
+        let overflow = BrowserRecent { revision: Some("another revision".into()), ..first.clone() };
+        assert!(worker.record_save(Some(&overflow), &overflow.name, None).is_none());
+        assert!(matches!(worker.take_save_warning(), Some(BrowserRecentSaveWarning::OlderCopyMayRemain)));
+
+        assert!(matches!(worker.pop(), Some(Action::List)));
+        assert!(!worker.enqueue(Action::Touch(first.id.clone())), "the deferred discard occupies the freed slot");
+        for _ in 1..MAX_PENDING_ACTIONS {
+            assert!(matches!(worker.pop(), Some(Action::List)));
+        }
+        for expected in entries {
+            assert!(matches!(worker.pop(), Some(Action::Discard { entry, report_save: true }) if entry == expected));
+        }
+        assert!(worker.pop().is_none());
     }
 }
