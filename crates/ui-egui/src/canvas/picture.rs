@@ -132,8 +132,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         Revision::of(&(
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
             (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
-            // The interface language the placeholder prompts are drawn in.
-            crate::i18n::current().code(),
+            // The interface language the placeholder prompts are drawn in; a master or layout page
+            // draws none, so a language switch doesn't redraw it.
+            layout.is_none().then(|| crate::i18n::current().code()),
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -154,7 +155,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     offset: region.offset(),
                     size: Some(region.size()),
                     state,
-                    prompt: Some(&prompts),
+                    prompt: layout.is_none().then_some(&prompts as &dyn Fn(&str) -> String),
                     editing_text,
                     ..Default::default()
                 };
