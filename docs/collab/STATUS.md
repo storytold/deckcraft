@@ -1637,3 +1637,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   note.
 - **Next.** After #8139 merges, depend on `craft-structure` and re-pin; the app-side Arrangement
   command surface (move/group/ungroup over slide keys) is the next local increment.
+
+## 2026-12-13 — the app's Arrangement: move, group and ungroup over slide keys
+
+- **The increment.** `Op::Arrange` carries one `Arrange` change per ordered set, run by the
+  session on the authority and on every replica: `Move { shape, to: Place }`, `Group { members }`,
+  `Ungroup { group }`, all over `ShapeKey`/`SlideKey`.
+- **The vocabulary.** `ZOrder` (`Back`/`Front`/`Before`/`After`) and the atomic
+  `Place { parent, order }` mirror `craft-structure` (craft-libs#8547, `abb590bc0e`) without a
+  dependency on the unmerged crate; the JSON names match, so a later re-pin re-exports them with no
+  wire change.
+- **What runs.** A move resolves its anchor against the document and calls `arrange.reorder` with
+  the final sibling index; a group sets the selection and calls `arrange.group` (topmost member's
+  slot, members' paint order); an ungroup calls `arrange.ungroup` and splices the children back.
+- **Boundaries.** The engine has no reparent command, so `Place.parent` is checked against the
+  shape's current container and a different one is refused (`Invalid`, retryable) rather than
+  guessed; a group's id is minted by the engine, so the step names no id. A step is structural and
+  images the whole slide it rewrites: an undo is a slide restore, a peer edit on the same slide is
+  a crossing edit, and an edit on another slide stays.
+- **Capture.** An `arrange.*` edit is described as the same step (group, ungroup, or the moves that
+  reach a new order), so the window shares it through the room; the proof still refuses a nested
+  change or an inherited box it cannot reproduce.
+- **Tests.** `tests/arrangement.rs` (6 cases) and two `MockHub` cases: Ada groups and Bo sees the
+  nesting and z-order, the room's undo keeps Bo's edit on another slide and Bo follows Ada's later
+  move to the back; a group/ungroup is captured as one step.
+- **Gate — 8/8.** `2c94e7d9`, `cargo xtask ci` on `agents` (fmt, pdf-deps, clippy, test **2614
+  passed, 2 skipped**, doctest, assets, layers, wasm); log
+  `../.craft/artifacts/20261213/deckcraft-gate-arrangement-2c94e7d9.log`.
+- **Budget.** 720 lines above the gated head (240 test, 123 session, 130 live, 107 capture, 66 ops,
+  52 docs); #2791, #2790, pin `269f4327`, `.github` untouched; `origin/main` `720c81d9`.
+- **Next.** The re-pin waits on #8139/#8201/#345; then depend on `craft-structure`. The rest of
+  TASK §2 (table structure, charts, SmartArt, animation, transitions) has no shared contract.
