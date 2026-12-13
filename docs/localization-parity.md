@@ -11,7 +11,7 @@ system language (#15), or Preferences › Interface language and `app.language` 
 `de`). Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
 English. The placeholder prompts on slides (`Click to add title`) are drawn in the interface
 language too where the catalog has them: the renderer takes the UI's lookup
-(`RenderOpts::prompt`, #2107); only `Click to add text` has a German row in the pinned catalog so far, and the other prompts show English until craft-i18n has them (French is not offered here). Still English:
+(`RenderOpts::prompt`, #2107); the wiring covers every generated prompt, but only `Click to add text` has a German row in the pinned catalog so far; `Click to add title`, `Click to add subtitle`, the icon prompts and `Click to add first slide` show English until craft-i18n has them, so the placeholder catalog is not complete (French is not offered here). Still English:
 status messages from the engine, the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
 (Ukrainian) and the language PRs listed in storytold/craft-i18n#48, which can now land as
 catalog-only PRs there. Dimension score: **~15% ready** (estimated: English complete, German
