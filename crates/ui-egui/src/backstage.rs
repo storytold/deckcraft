@@ -328,14 +328,17 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {
-        if let Some(message) = app.fresh_status() {
-            let _ = Text::new(message.to_owned()).tone(craft::theme::variant::Tone::Accent).show(ui);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let expiring = app.fresh_status().is_some();
+        if let Some(message) = app.shown_status() {
+            let _ = Text::new(message).tone(craft::theme::variant::Tone::Accent).show(ui);
+            if expiring {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
         }
         match bs.page {
             Page::Home => home(app, ui, cx, &mut bs, &mut out),
             Page::New => new_page(app, ui, cx, &mut bs),
-            Page::Open => open_page(app, ui, cx, &mut bs),
+            Page::Open => open_page(app, ui, cx, &mut bs, &mut out),
             // PLAN: assumed info(app, ui, cx, bs) (shell-w8)
             Page::Info => info(app, ui, cx, &mut bs),
             // PLAN: assumed save_as(app, ui, cx, bs, out) (shell-w8)
