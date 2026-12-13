@@ -1,6 +1,6 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, French interface, #1492; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, French interface, #1492; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 DeckCraft's interface is shown in English, German, French or Spanish. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
@@ -80,6 +80,7 @@ A dictionary of the other script would flag every word, so it is never used.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones; one catalog for Spain and Latin America |
+| 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
 | 2026-11-13 | minor | French interface (`fr`, #1492): ~650 DeckCraft rows in craft-i18n plus the shared ones; catalogs craft-i18n has for languages not yet offered are embedded but not shown |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |

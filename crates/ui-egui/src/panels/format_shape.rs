@@ -3,6 +3,7 @@
 mod effects;
 mod size;
 
+use craft::behavior::Mixed;
 use std::collections::HashMap;
 
 use craft::ui::buttons::{Button, IconButton};
@@ -109,6 +110,17 @@ fn slider(
     unit: UnitKind,
     decimals: FieldDecimals,
 ) -> Option<f64> {
+    slider_field(ui, label, Mixed::Same(value), range, unit, decimals)
+}
+
+fn slider_field(
+    ui: &mut Ui,
+    label: &'static str,
+    value: Mixed<f64>,
+    range: std::ops::RangeInclusive<f64>,
+    unit: UnitKind,
+    decimals: FieldDecimals,
+) -> Option<f64> {
     let mut field = Field::new(Word::plain(crate::i18n::t(label))).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
         SliderField::new(Word::plain(crate::i18n::t(label)), Bind::given(value), range.clone())
             .layout(SliderFieldLayout::Inline)
@@ -116,7 +128,11 @@ fn slider(
             .field_decimals(decimals)
             .show(ui)
     });
-    field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| *shown != value)
+    field.settle(|_, output| output.events.committed().copied()).flatten().filter(|shown| match value {
+        // Percent/fraction round trips can differ below the field's displayed precision.
+        Mixed::Same(current) => (*shown - current).abs() > 1e-9,
+        Mixed::Mixed => true,
+    })
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {
@@ -563,7 +579,11 @@ fn picture_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
             ("Saturation", "saturation", fill.adjust.saturation.unwrap_or(1.0) * 100.0, 0.0..=400.0),
             ("Transparency", "transparency", (1.0 - fill.alpha.unwrap_or(1.0)) * 100.0, 0.0..=100.0),
         ] {
-            if let Some(value) = slider(ui, label, value, range, UnitKind::Percent, FieldDecimals::Look) {
+            let shown = app.session.active().map_or(Mixed::Same(value), |st| {
+                let differs = st.selected_shapes().iter().any(|shape| picture_adjustment(shape, key).is_some_and(|other| other * 100.0 != value));
+                if differs { Mixed::Mixed } else { Mixed::Same(value) }
+            });
+            if let Some(value) = slider_field(ui, label, shown, range, UnitKind::Percent, FieldDecimals::Look) {
                 adjusts.push(json!({key: value / 100.0}));
             }
         }
@@ -574,6 +594,17 @@ fn picture_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     if Button::new(Word::plain(tl!("Reset Picture"))).show(ui).clicked() {
         run(app, "picture.reset", json!({}));
     }
+}
+
+fn picture_adjustment(shape: &Shape, key: &str) -> Option<f64> {
+    let ShapeKind::Picture { fill } = &shape.kind else { return None };
+    Some(match key {
+        "brightness" => fill.adjust.brightness,
+        "contrast" => fill.adjust.contrast,
+        "saturation" => fill.adjust.saturation.unwrap_or(1.0),
+        "transparency" => 1.0 - fill.alpha.unwrap_or(1.0),
+        _ => return None,
+    })
 }
 
 /// The transparency (0–1) of a shape's first text run as stored on it.

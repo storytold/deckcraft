@@ -24,6 +24,7 @@ impl SlideApp {
             ribbon_scroll: if scroll.is_finite() { scroll.to_bits() } else { 0 },
             show: self.show.as_ref().map(show::Show::input_state),
             opening: self.opening.as_ref().map(|opening| opening.key),
+            language: crate::i18n::Lang::from_pref(&self.ui.language).code(),
         }
     }
 

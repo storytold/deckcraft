@@ -3,7 +3,7 @@
 
 use deckcraft_model::edit as ed;
 use deckcraft_model::resolve;
-use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, ParaProps, RunProps, Spacing, Strike, TabStop, TextDir};
+use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, ParaProps, RunProps, Spacing, Strike, TabStop, TextBody, TextDir};
 use deckcraft_model::{ColorRef, ColorTransform, Effects, Fill, Line, SchemeSlot, Shape, ShapeKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use super::{
     CommandSpec, always, bad, base64_decode, bool_or, bool_param, cmd, color_param, edit_shapes, f64_or, f64_param, has_doc, has_text,
     has_text_or_shapes, ids_param, ok, require_any, str_param,
 };
-use crate::{Result, Session};
+use crate::{DocState, Result, Session};
 use deckcraft_model::ShapeId;
 
 mod font;
@@ -273,6 +273,20 @@ fn on_param(p: &Value, current: Option<bool>) -> bool {
     bool_param(p, "on").unwrap_or(!current.unwrap_or(false))
 }
 
+/// The body read for a selected shape with no text edit open: a table's first selected cell
+/// (the whole table without a cell range: its first cell), else the shape's own text.
+/// `current_run` and `current_para` share it so run and paragraph state come from the same
+/// body (#2643).
+fn selected_body<'a>(st: &'a DocState, sh: &'a Shape) -> Option<&'a TextBody> {
+    match &sh.kind {
+        ShapeKind::Table(tb) => {
+            let first = super::table::selected_range(st.selection.cells, sh.id, tb).map_or((0, 0), |(a, _)| a);
+            tb.cell(first.0, first.1).map(|c| &c.text)
+        }
+        _ => sh.text.as_ref(),
+    }
+}
+
 /// The effective run props at the selection (first selected run).
 fn current_run(s: &Session) -> RunProps {
     let Ok(st) = s.doc() else { return RunProps::default() };
@@ -287,14 +301,7 @@ fn current_run(s: &Session) -> RunProps {
         }
         None => {
             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return RunProps::default() };
-            // A selected table reads its first selected cell (the whole table without a range: its first cell).
-            let body = match &sh.kind {
-                deckcraft_model::ShapeKind::Table(tb) => {
-                    let first = super::table::selected_range(st.selection.cells, sh.id, tb).map_or((0, 0), |(a, _)| a);
-                    tb.cell(first.0, first.1).map(|c| &c.text)
-                }
-                _ => sh.text.as_ref(),
-            };
+            let body = selected_body(st, &sh);
             let para = body.and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
             let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_else(|| para.end_props.clone());
             (sh, para, rp)
@@ -316,7 +323,7 @@ fn current_para(s: &Session) -> ParaProps {
         }
         None => {
             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return ParaProps::default() };
-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
+            let para = selected_body(st, &sh).and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
             (sh, para)
         }
     };
@@ -374,6 +381,27 @@ mod tests {
             .unwrap()
             .props
             .clone()
+    }
+
+    /// #2643: with a table selected (no text edit open), `format.state` reports the first
+    /// selected cell's paragraph formatting, not the table shape's (empty) text.
+    #[test]
+    fn state_reads_paragraph_state_from_the_selected_table_cell() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        let id = s.execute(
+            "insert.table",
+            &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 200.0, 80.0], "data": [["Alpha", "Beta"], ["Gamma", "Delta"]]}),
+        )?["id"]
+            .clone();
+        s.execute("text.edit", &json!({"id": id, "cell": [0, 0]}))?;
+        s.execute("text.selectAll", &json!({}))?;
+        s.execute("format.paragraph", &json!({"align": "center"}))?;
+        s.execute("format.bold", &json!({"on": true}))?;
+        s.execute("text.exit", &json!({}))?;
+        let state = s.execute("format.state", &json!({}))?;
+        assert_eq!(state["align"], json!("ctr"), "paragraph state comes from the cell, not the table shape");
+        assert_eq!(state["bold"], json!(true), "run state already read the cell");
+        Ok(())
     }
 
     #[test]
