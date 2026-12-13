@@ -1,0 +1,55 @@
+# TASK §9 acceptance audit — 2026-12-13
+
+The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
+work breakdown), traced to code and tests on the truth branch `collab/integration`.
+Line numbers are the ones at the audited head; the last green gate is the code head
+`866d2160` (8/8: fmt, pdf-deps, clippy, test **2606 passed, 0 failed, 2 skipped**,
+doctest, assets, layers, wasm; log
+`../.craft/artifacts/20261213/deckcraft-gate-media-fetch-866d2160.log`). This file is a
+docs commit above that head and changes no code.
+
+| # | Criterion | Evidence (test → file) | Verdict |
+|---|---|---|---|
+| 1 | Two or more clients edit one presentation at once | `two_clients_converge_on_slide_and_text` (conformance.rs:116); `two_clients_converge_over_the_wire` (transport.rs:220); `a_room_and_two_clients_converge_through_the_shared_relay` (relay_service.rs:244); `two_clients_over_loopback_converge` (collab-server/tests/room.rs:157); `two_clients_edit_structure_and_text_and_converge` (big_deck.rs:333) | met |
+| 2 | Cursors, selections and participants are visible | in-process: `the_participants_pane_lists_the_second_actor` (apps/deckcraft/src/collab.rs:594), `the_canvas_paints_the_second_actor_caret` (:615); panel/canvas: `the_participants_panel_is_a_named_list_of_roles_and_focus`, `the_canvas_paints_a_remote_frame_caret_and_name` (ui-egui/src/presence_tests.rs:55, 89); hosted window: `a_peer_selection_and_caret_reach_the_slide_as_marks` (ui-egui/src/collab/live.rs:1628); `an_off_presence_view_adds_no_panel` (:119) | met |
+| 3 | Slides, shapes and order converge without loss | `Op::SlideInsert/SlideDelete/SlideMove`, `ShapeInsert/Delete/Geometry/Rotation/Fill/Outline/Effects` (ops.rs:196); two-client structural convergence, delete/type race and slide move (conformance.rs:116, big_deck.rs:333); stacking order survives restores (`multiple_shape_restores_keep_their_stacking_order`, conformance.rs:2199); restarted journal replays the same document (conformance.rs:140, room.rs:369) | met, with the §2 boundary below |
+| 4 | Reconnect works | `a_reconnect_resends_unconfirmed_sets_and_the_room_dedups_them`, `a_set_queued_while_offline_travels_on_the_next_connection` (transport.rs:247, 273); `a_relay_that_closes_the_room_reconnects_after_the_backoff` (relay.rs:360); `a_socket_that_outlives_its_token_is_retired` (identity.rs:250); catch-up by welcome snapshot (big_deck.rs:232) and full replay (conformance.rs:140, room.rs:369) | met |
+| 5 | Per-user undo/redo | `undo_reverses_an_actors_text_insert_and_redo_replays_it` (conformance.rs:786); per-actor parity across cells (:815); a peer edit in the same body refuses the undo (:842); window takes back only its own step (apps/deckcraft/src/collab.rs:665); host/room history moves reach every replica but only the actor's stack (live.rs:1676, 1719); history survives a join/reconnect (big_deck.rs:283) | met |
+| 6 | A viewer cannot edit | `a_viewer_is_refused_at_the_session_and_still_receives` (conformance.rs:194); `a_viewer_is_refused_on_the_wire_but_reads` (transport.rs:304); `a_viewer_is_refused_over_the_relay_and_an_editor_takes_the_lock` (relay.rs:412); `a_viewer_is_read_only_through_the_contract` (conformance.rs:2739); media `PUT` is `403` for a viewer (room.rs:723); a demoted editor's next frame is refused (transport.rs:321) | met |
+| 7 | Commit creates a new version, the original survives | `Session::commit` builds the package with `deckcraft_pptx::export` and applies the etag compare-and-set (session.rs:1418, contract.rs:195–240); `a_commit_conflict_keeps_the_original` (conformance.rs:213) — a `409` accepts no etag and writes nothing; the built `.pptx` re-imports and opens in a reader (`a_room_of_two_clients_commits_a_pptx_a_reader_opens`, open_in_reader.rs:118); the sink seam round-trips (`a_snapshot_travels_through_the_commit_sink`, conformance.rs:1182). The cabinet's version store is the host's `CommitSink` (adapters.md, "Commit and the cabinet") | met at the seam; the cabinet callback is outside this repository |
+| 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:14–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<Session>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:1823), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2116), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` exists only so `cargo xtask ci` compiles and tests the feature; behaviour without a session is single-user | met, with the flag nuance below |
+| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`; 8/8 gate at `866d2160` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
+| 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE`, head `05f95c1e` (live read 2026-12-13). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
+
+## Boundaries and the next increment
+
+- **Grouping and z-order editing.** They travel as document content and an untouched
+  grouped/restacked slide is byte-identical after join and convergence
+  (`big_deck.rs:402–405`). An engine command that would change them is refused by the
+  capture (`changes content the adapter cannot send yet`, live.rs:781) and the room
+  document is restored, so nothing is silently lost — but the edit does not
+  synchronize. This is the one TASK §2 item still outside the adapter. It needs the
+  shared contract to name the step (adapters.md, "Deliberately not here"); it is not a
+  local wire change.
+- **Other §2 items not modelled as operations.** Table structure beyond cell text
+  (rows, columns, merges, fills), charts, SmartArt, object animation and slide
+  transitions remain document content, like groups/z-order. They are recorded, not
+  claimed.
+- **Commit and the cabinet.** `Session::commit` returns the built `.pptx` and enforces
+  the etag; a `409` keeps the original. The cabinet callback that stores a new version
+  and the desktop "save to cabinet" command are host-side and outside this repository
+  by design (`CommitSink` is the seam).
+- **Media over `wss`.** The native build has no TLS client, so a desktop `wss://`
+  session does not fetch a media blob; the web page does. Named ids the store does not
+  hold stay placeholders.
+- **Flag nuance (docs).** `apps/deckcraft/Cargo.toml` turns `collab` on by default for
+  the gate, while `apps/deckcraft/src/collab.rs:11` still says "off by default". The
+  runtime is still single-user without a session; the comment is stale and is worth a
+  one-line docs fix in a later pass (no code change here).
+
+## Next
+
+The re-pin of `copoka/craft-libs 269f4327` waits on #8139/#8201/#345; no TASK §9 item
+is open and no TASK §7/§8 item is open. The only forward item this audit leaves is the
+shared-contract surface for grouping/z-order (and the other §2 content above), which
+cannot be cut locally without forking the contract.

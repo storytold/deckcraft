@@ -581,6 +581,15 @@ fills), charts, SmartArt, media, notes, the shared `craft-crdt` backend, and the
 (the transport, the JWT exchange and the cabinet identity are in). They need the contract surface,
 not a local fork; the next increments above are the order.
 
+**Corrected 2026-12-13.** That list is the 2026-12-08 state, not the current one: run formatting,
+notes, media by id, the shared `craft-crdt` backend, the relay link and per-user undo landed in the
+sections above. What actually remains outside the adapter at the TASK §9 audit is grouping/z-order
+**as operations** (they travel as document content; an edit the adapter cannot carry is refused and
+the room document is restored, so nothing is dropped silently), table structure beyond cell text
+(rows, columns, merges, fills), charts, SmartArt, object animation and slide transitions, and the
+cabinet's commit callback/desktop save command (`Session::commit` and `CommitSink` are the seam).
+Evidence per acceptance criterion: `acceptance.md`.
+
 ## The fork base (2026-12-08)
 
 The lint that kept the fork CI red lived in the base, not the adapter. `fork/main` now carries it

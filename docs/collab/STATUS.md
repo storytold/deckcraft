@@ -1561,3 +1561,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Budget.** 695 lines in six files (368 `media.rs`, 207 `live.rs`, 69 `room.rs`, 41 docs) above the
   gated head; #2791 FF to `05f95c1e` (MERGEABLE); #2790, pin `269f4327`, `.github` untouched; main `720c81d9`.
 - **Next.** No client media item is open. The re-pin still waits on #8139/#8201/#345.
+
+## 2026-12-13 — TASK §9 acceptance: ten criteria traced to code and tests
+
+- **The audit.** `docs/collab/acceptance.md` maps each of TASK's ten acceptance criteria to a
+  test or a file and a gate; `TASK.md` now carries the ten boxes, with the evidence pointer.
+- **Met.** Two clients converge in process, over the wire, through the shared relay and over
+  loopback (§1); peer cursors, selections and the participants list are painted in both the
+  in-process room and the hosted window (§2); slides/shapes/order converge with delete/type
+  recovery and stacking order intact (§3); reconnect resends the pending queue, catches up by
+  snapshot/replay and keeps the undo history (§4); undo/redo is per actor at the host, in the
+  window and over the wire (§5); a viewer is refused at the session, the socket, the relay, the
+  contract and the media `PUT` (§6); `Session::commit` exports the package, enforces the etag and
+  a `409` keeps the original, with `CommitSink` as the cabinet seam (§7); the `collab` feature is
+  gated and a launch without a session leaves the single-user editor alone (§8); RFC-0020,
+  `adapters.md`, `STATUS.md` and the suites cover the protocol and its tests (§9); #2791 is open
+  and `MERGEABLE` at `05f95c1e` (§10).
+- **Boundaries named.** Grouping and z-order editing is refused, not synchronized — it needs the
+  shared contract to name the operation; table structure beyond cell text, charts, SmartArt,
+  animation and transitions stay document content; the cabinet callback that stores a new version
+  is outside this repository; a native `wss://` media fetch is the page's job. `adapters.md`'s
+  stale 2026-12-08 "Deliberately not here" list is corrected; the stale "off by default" comment
+  in `apps/deckcraft/src/collab.rs:11` is recorded for a later docs pass.
+- **Gate — unchanged code.** No code changed in this pass. The last green gate is the code head
+  `866d2160`: `cargo xtask ci` on `agents` 8/8 (fmt, pdf-deps, clippy, test **2606 passed, 0
+  failed, 2 skipped**, doctest, assets, layers, wasm); this record sits above it.
+- **Budget.** `acceptance.md` (new) and two documentation edits above the gated head. #2791/#2790
+  untouched; pin `269f4327`; `.github` untouched; `origin/main` = `720c81d9`.
+- **Next.** The re-pin of `269f4327` waits on #8139/#8201/#345. No TASK §7/§8/§9 item is open; the
+  only forward item is the shared-contract surface for grouping/z-order and the other §2 content,
+  which cannot be cut locally without forking the contract.
