@@ -1,14 +1,14 @@
 //! Design tab and masters: themes, colours, fonts, backgrounds, slide size, header & footer,
 //! Slide Master view.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use deckcraft_color::ColorScheme;
 use deckcraft_geom::Size;
 use deckcraft_model::text::{Run, RunKind, TextBody};
 use deckcraft_model::theme::{FontScheme, Theme, builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, builtin_themes};
-use deckcraft_model::{Background, Fill, Master, MasterId, MediaItem, PhType, Presentation, Shape, ShapeId, defaults};
+use deckcraft_model::{Background, Fill, Master, MasterId, MediaId, MediaItem, PhType, Presentation, Shape, ShapeId, defaults};
 use serde_json::{Value, json};
 
 use super::{
@@ -178,9 +178,39 @@ pub(crate) struct OpenedTheme {
 }
 
 impl OpenedTheme {
-    fn is_current(&self, master: &Master) -> bool {
-        self.theme == master.theme && self.master_name == master.name && self.color_map == master.color_map
+    fn is_current(&self, doc: &Presentation, master: &Master) -> bool {
+        if self.master_name != master.name || self.color_map != master.color_map {
+            return false;
+        }
+        if self.theme == master.theme {
+            return self.media.iter().all(|saved| doc.media(saved.id).is_some_and(|item| same_theme_media(saved, item)));
+        }
+        if self.media.is_empty() || self.theme.name != master.theme.name {
+            return false;
+        }
+
+        // Restored pictures can have different ids. Compare the content of corresponding
+        // references before using their current ids to compare the rest of the theme.
+        let mut current_ids = Vec::new();
+        media_refs::visit::theme(&master.theme, &mut |id| current_ids.push(*id));
+        let mut current_ids = current_ids.into_iter();
+        let mut theme = self.theme.clone();
+        let mut media_match = true;
+        media_refs::visit_mut::theme(&mut theme, &mut |id| {
+            let Some(current) = current_ids.next() else {
+                media_match = false;
+                return;
+            };
+            let saved = self.media.iter().find(|item| item.id == *id);
+            media_match &= saved.map_or(*id == current, |saved| doc.media(current).is_some_and(|item| same_theme_media(saved, item)));
+            *id = current;
+        });
+        media_match && theme == master.theme
     }
+}
+
+fn same_theme_media(a: &MediaItem, b: &MediaItem) -> bool {
+    a.content_type == b.content_type && a.link == b.link && a.data == b.data
 }
 
 impl DocState {
@@ -193,7 +223,7 @@ impl DocState {
     pub fn opened_design_theme(&self) -> Option<(&Theme, bool)> {
         let master = self.design_master()?;
         let opened = self.opened_theme(master.id).filter(|opened| opened.show_in_theme_gallery)?;
-        Some((&opened.theme, opened.is_current(master)))
+        Some((&opened.theme, opened.is_current(&self.doc, master)))
     }
 
     /// The palette and font scheme captured when the current master was opened.
@@ -238,19 +268,38 @@ fn apply_opened_theme(s: &mut Session) -> Result<Value> {
         .filter(|opened| opened.show_in_theme_gallery)
         .ok_or_else(|| bad("design.theme", "no opened theme for this master"))?;
     let response = json!({"theme": opened.theme.name});
-    if !opened.is_current(master) {
+    if !opened.is_current(&st.doc, master) {
         let opened = opened.clone();
         s.edit(|doc, sel| {
-            // These ids came from this same document. If picture compression dropped unused
-            // media while the theme was inactive, restore the original entries under their ids.
-            for item in opened.media {
-                if doc.media(item.id).is_none() {
-                    doc.media.push(item);
+            // Compression can remove an unused theme asset. A later paste can reuse its id.
+            let mut remap = HashMap::new();
+            for mut item in opened.media {
+                if let Some(existing) = doc.media(item.id) {
+                    if same_theme_media(&item, existing) {
+                        continue;
+                    }
+                    if let Some(reuse) = doc.media.iter().find(|existing| same_theme_media(&item, existing)) {
+                        remap.insert(item.id, reuse.id);
+                        continue;
+                    }
+                    let id = MediaId(doc.alloc_id().ok_or_else(|| bad("design.theme", NO_ID_SPACE))?);
+                    remap.insert(item.id, id);
+                    item.id = id;
                 }
+                doc.next_id = doc.next_id.max(item.id.0);
+                doc.media.push(item);
+            }
+            let mut theme = opened.theme;
+            if !remap.is_empty() {
+                media_refs::visit_mut::theme(&mut theme, &mut |id| {
+                    if let Some(new) = remap.get(id) {
+                        *id = *new;
+                    }
+                });
             }
             let mi = master_index(doc, sel);
             let m = Arc::make_mut(doc.masters.get_mut(mi).ok_or_else(|| bad("design.theme", "no master"))?);
-            m.theme = opened.theme;
+            m.theme = theme;
             m.name = opened.master_name;
             m.color_map = opened.color_map;
             Ok(())
@@ -454,7 +503,7 @@ pub fn master_view_shown(s: &Session, which: MasterView) -> bool {
 mod opened_theme_tests {
     use super::{Arc, Session, json};
     use deckcraft_model::style::PictureFill;
-    use deckcraft_model::{Fill, theme::builtin_themes};
+    use deckcraft_model::{Fill, Shape, ShapeId, ShapeKind, Xfrm, defaults, theme::builtin_themes};
 
     #[test]
     fn opened_themes_belong_to_their_masters_and_documents() {
@@ -507,6 +556,68 @@ mod opened_theme_tests {
         assert!(session.execute("design.theme", &json!({"opened": true})).is_err());
         session.set_active(index);
         assert_eq!(session.active().unwrap().opened_design_theme(), Some((&opened, true)));
+    }
+
+    #[test]
+    fn restoring_an_opened_theme_keeps_a_picture_pasted_under_its_old_media_id() {
+        let swatch = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+        let pasted_picture = b"<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>";
+        let mut doc = defaults::new_presentation(None);
+        let id = doc.add_media("swatch.svg", "image/svg+xml", swatch.to_vec()).unwrap();
+        let theme = &mut Arc::make_mut(&mut doc.masters[0]).theme;
+        theme.name = "Embedded swatch".into();
+        let swatch_fill = Fill::Picture(PictureFill { media: id, ..Default::default() });
+        theme.format.fills.push(swatch_fill.clone());
+        theme.format.bg_fills.push(swatch_fill);
+        let mut session = Session::new();
+        super::super::file::add_opened(&mut session, "Themes.pptx", None, doc);
+
+        session.execute("design.theme", &json!({"name": "Ember"})).unwrap();
+        // Model the removal of the unused asset after a picture edit releases its last reference.
+        session
+            .edit(|doc, _| {
+                doc.media.retain(|item| item.id != id);
+                Ok(())
+            })
+            .unwrap();
+        let mut other = Session::with_new();
+        other
+            .edit(|doc, sel| {
+                let media = doc.add_media("pasted.svg", "image/svg+xml", pasted_picture.to_vec()).unwrap();
+                assert_eq!(media, id);
+                let shape = ShapeId(doc.alloc_id().unwrap());
+                Arc::make_mut(&mut doc.slides[0]).shapes.push(Shape {
+                    id: shape,
+                    kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
+                    xfrm: Some(Xfrm::new(10.0, 10.0, 40.0, 40.0)),
+                    ..Default::default()
+                });
+                sel.shapes = vec![shape];
+                Ok(())
+            })
+            .unwrap();
+        other.execute("edit.copy", &json!({})).unwrap();
+        session.clipboard = other.clipboard.clone();
+        session.execute("edit.paste", &json!({})).unwrap();
+        let before = session.active().unwrap().doc.clone();
+        assert_eq!(before.media(id).unwrap().data.as_slice(), pasted_picture);
+
+        session.execute("design.theme", &json!({"opened": true})).unwrap();
+        let state = session.active().unwrap();
+        let restored = state.doc.clone();
+        let format = &state.design_master().unwrap().theme.format;
+        let Some(Fill::Picture(fill)) = format.fills.last() else { panic!("missing theme swatch") };
+        assert_ne!(fill.media, id);
+        assert_eq!(format.bg_fills.last(), format.fills.last());
+        assert_eq!(restored.media(fill.media).unwrap().data.as_slice(), swatch);
+        assert_eq!(restored.media(id).unwrap().data.as_slice(), pasted_picture);
+        assert_eq!(restored.slides, before.slides);
+        assert!(state.opened_design_theme().unwrap().1);
+
+        session.execute("design.theme", &json!({"opened": true})).unwrap();
+        assert!(Arc::ptr_eq(&session.active().unwrap().doc, &restored));
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.active().unwrap().doc, before);
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .collect();
     let opened_paint = opened.map(|(theme, _)| move |cx: &ContentPainterCx, r: Rect| paint_theme_tile(cx, r, theme));
     if let (Some((theme, _)), Some(paint)) = (opened, opened_paint.as_ref()) {
-        items.insert(0, GalleryItem { key: opened_key, label: theme.name.clone().into(), face: GalleryFace::Paint(paint) });
+        items.insert(0, GalleryItem { key: opened_key, label: opened_scheme_label(&theme.name).into(), face: GalleryFace::Paint(paint) });
     }
     let selected = if opened.is_some_and(|(_, current)| current) { Some(opened_key) } else { names.iter().position(|n| Some(n.as_str()) == current) };
     let selected_in_grid = selected.and_then(|key| items.iter().position(|item| item.key == key));
@@ -56,7 +56,7 @@ fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 if let Some((theme, _)) = opened
                     && i == opened_key
                 {
-                    return Tile::new(theme.name.clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, theme));
+                    return Tile::new(opened_scheme_label(&theme.name)).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, theme));
                 }
                 let th = &themes[i];
                 Tile::new(names[i].clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))

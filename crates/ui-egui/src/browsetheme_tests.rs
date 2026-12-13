@@ -54,8 +54,8 @@ fn browse_button_applies_a_deferred_ticket_without_a_blocking_picker() {
     assert_eq!(h.state().session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
 }
 
-fn click_themes_more(h: &Harness<'_, SlideApp>) {
-    let strip = h.get_by_role_and_label(Role::RadioButton, "Moss Signal");
+fn click_themes_more(h: &Harness<'_, SlideApp>, opened_label: &str) {
+    let strip = h.get_by_role_and_label(Role::RadioButton, opened_label);
     let mut parent = strip.parent();
     while let Some(node) = parent {
         if let Some(more) = node.query_all_by_role_and_label(Role::Button, "More").next() {
@@ -69,12 +69,21 @@ fn click_themes_more(h: &Harness<'_, SlideApp>) {
 
 #[test]
 fn opened_theme_can_be_restored_from_design_gallery() {
-    // Generate our own PPTX with the color and theme name from the Moss Signal reproduction.
+    check_opened_theme_gallery("Moss Signal", "Moss Signal (opened presentation)");
+}
+
+#[test]
+fn an_opened_theme_has_a_distinct_caption_even_when_named_like_a_builtin() {
+    check_opened_theme_gallery("Ember", "Ember (opened presentation)");
+}
+
+fn check_opened_theme_gallery(theme_name: &str, opened_label: &str) {
+    // Generate a PPTX with the accent from the Moss Signal reproduction.
     let mut source = Session::with_new();
     source.execute("design.colors", &json!({"name": "Moss Signal Accents", "colors": {"accent1": "#17866B"}})).unwrap();
     source
         .edit(|doc, _| {
-            Arc::make_mut(&mut doc.masters[0]).theme.name = "Moss Signal".into();
+            Arc::make_mut(&mut doc.masters[0]).theme.name = theme_name.into();
             Ok(())
         })
         .unwrap();
@@ -86,17 +95,19 @@ fn opened_theme_can_be_restored_from_design_gallery() {
     let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
     h.state_mut().ui.tab = "Design".into();
     h.run_steps(4);
-    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Moss Signal").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, opened_label).accesskit_node().toggled(), Some(Toggled::True));
     assert!(h.query_by_role_and_label(Role::RadioButton, "Moss Signal Accents").is_some());
 
     h.get_by_role_and_label(Role::RadioButton, "Ember").click();
     h.run_steps(4);
     let switched = h.state().session.active().unwrap().doc.clone();
     assert_eq!(switched.masters[0].theme.name, "Ember");
+    assert_ne!(switched.masters[0].theme, opened.masters[0].theme);
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Ember").accesskit_node().toggled(), Some(Toggled::True));
 
-    click_themes_more(&h);
+    click_themes_more(&h, opened_label);
     h.run_steps(4);
-    let original = h.get_by_role_and_label(Role::ListItem, "Moss Signal");
+    let original = h.get_by_role_and_label(Role::ListItem, opened_label);
     assert_ne!(original.accesskit_node().is_selected(), Some(true));
     original.click();
     h.run_steps(4);
@@ -104,7 +115,7 @@ fn opened_theme_can_be_restored_from_design_gallery() {
     assert_eq!(restored.masters, opened.masters);
     assert_eq!(restored.slides, opened.slides);
     assert_eq!(restored.masters[0].theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(0x17, 0x86, 0x6B));
-    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Moss Signal").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, opened_label).accesskit_node().toggled(), Some(Toggled::True));
 
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.active().unwrap().doc.masters, switched.masters);
