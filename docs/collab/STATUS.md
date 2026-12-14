@@ -2201,3 +2201,23 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 59a0d2e34 merged into truth
+
+- **The drift.** `origin/main` moved six commits past the previous merge base `308c02c2` (PR #2924):
+  `c9b5c52a` "route glued elbows off vertical rectangle sites", `4b837467` "reroute glued elbows
+  when only rotation changes", `31247cc6` "preserve stationary elbows after target deletion",
+  `e10ce83f` "Part 1: a vertical elbow now stays vertical when its middle leg is dragged" and
+  `daebfb9f` "Part 2: reroute no longer looks at vertical elbow orientation", plus the merge
+  `59a0d2e34` — `crates/engine/src/connect.rs` and `crates/engine/src/tests.rs`. `merge-tree` was
+  rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `cfd3c8bb`) →
+  `027edc0d`, two files (+300/−19). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `027edc0d` — fmt, pdf-deps, clippy,
+  test **2701 tests, 2 skipped** (six more than the pre-drift run), doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261214/deckcraft-gate-drift-59a0d2e34.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
