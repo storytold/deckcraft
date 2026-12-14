@@ -818,10 +818,10 @@ type SlideInk<'a> = Vec<(u32, Vec<&'a deckcraft_model::InkStroke>)>;
 
 fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], out: &mut SlideInk<'a>) {
     for s in shapes {
-        if let ShapeKind::Ink { strokes } = &s.kind {
-            if strokes.iter().any(|st| st.at_ms.is_some()) {
-                out.push((s.id.0, strokes.iter().collect()));
-            }
+        if let ShapeKind::Ink { strokes } = &s.kind
+            && strokes.iter().any(|st| st.at_ms.is_some())
+        {
+            out.push((s.id.0, strokes.iter().collect()));
         }
         if let ShapeKind::Group { children, .. } = &s.kind {
             collect_slide_ink(children, out);

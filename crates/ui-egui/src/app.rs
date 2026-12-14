@@ -356,7 +356,7 @@ impl SlideApp {
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.withdraw_if_retargeted(ctx);
-        if !Self::root_viewport_admitted(&ctx) {
+        if !Self::root_viewport_admitted(ctx) {
             return;
         }
         if let Some(time) = raw.time.filter(|time| time.is_finite()) {

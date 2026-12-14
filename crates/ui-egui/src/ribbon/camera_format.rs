@@ -446,9 +446,9 @@ pub(super) mod widgets {
         text: String,
     }
 
-    pub(super) fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32, ids: &[u32]) -> Option<f64> {
+    pub(super) fn spinner(ui: &mut Ui, label: &str, value: f64, step: f64, suffix: &str, width: f32, ids: &[u32]) -> Option<f64> {
         let t = Tokens::get(ui.ctx());
-        let key = ui.scope_id().with(id);
+        let key = ui.scope_id().with(label);
         let mut text: String =
             ui.data_mut(|d| d.get_temp::<SpinnerDraft>(key)).filter(|d| d.ids.as_slice() == ids).map_or_else(|| fmt_num(value, suffix), |d| d.text);
         let mut out = None;

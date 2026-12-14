@@ -52,14 +52,14 @@ pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
             let width = if len == deckcraft_geom::Unit::Inches { 54.0 } else { 66.0 };
             ui.horizontal(|ui| {
                 ui.label("Height:");
-                if let Some(v) = widgets::spinner(ui, "ch", "Height", x.h / ppu, 0.1, suffix, width, &ids) {
+                if let Some(v) = widgets::spinner(ui, "Height", x.h / ppu, 0.1, suffix, width, &ids) {
                     // A zero side would collapse the frame; keep it above the smallest usable one.
                     run(app, "shape.resize", json!({"h": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });
             ui.horizontal(|ui| {
                 ui.label("Width: ");
-                if let Some(v) = widgets::spinner(ui, "cw", "Width", x.w / ppu, 0.1, suffix, width, &ids) {
+                if let Some(v) = widgets::spinner(ui, "Width", x.w / ppu, 0.1, suffix, width, &ids) {
                     run(app, "shape.resize", json!({"w": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });

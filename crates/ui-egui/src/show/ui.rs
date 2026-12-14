@@ -427,7 +427,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     if let Some(at) = pointer.map(|p| view.to_doc(p)) {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
-            media_bar(app, ui, show, doc, doc_uid, id, &clip, rect);
+            media_bar(app, ui, show, doc, doc_uid, (id, clip, rect));
         }
     }
     if show.pen || show.laser {
@@ -460,9 +460,7 @@ fn media_bar(
     show: &mut Show,
     doc: &Presentation,
     doc_uid: u64,
-    id: deckcraft_model::ShapeId,
-    clip: &deckcraft_model::MediaClip,
-    rect: Rect,
+    (id, clip, rect): (deckcraft_model::ShapeId, deckcraft_model::MediaClip, Rect),
 ) {
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
@@ -479,10 +477,10 @@ fn media_bar(
     let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
-        media_bar_toggle(app, show, doc_uid, doc, id, clip);
+        media_bar_toggle(app, show, doc_uid, doc, id, &clip);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
-        media_bar_seek(app, show, doc_uid, doc, id, clip, position);
+        media_bar_seek(app, show, doc_uid, doc, id, &clip, position);
     }
 }
 
