@@ -676,11 +676,15 @@ fn prepare_transition(
             if store.state(ctx, &key, key.revision()).shown().is_none() {
                 // The captured picture is gone: redraw the departing slide in the state it was
                 // shown in, at the time its captured frame had reached, from the captured key.
-                let (step, t, hidden, plays, stamps) = match &key {
-                    FrameKey::Frame(k) => (k.step, k.elapsed_secs(), k.hidden.clone(), k.shown_plays(), k.shown_stamps()),
-                    _ => (timeline.steps(), 0.0, hidden_on_entry(doc, from), vec![], vec![]),
+                // The picture belongs to that key, so it is drawn at the size the key carries:
+                // the room may have been resized while the transition ran, and a later visit to
+                // the captured size must find the picture it expects, not one drawn at today's
+                // room.
+                let (step, t, draw_size, hidden, plays, stamps) = match &key {
+                    FrameKey::Frame(k) => (k.step, k.elapsed_secs(), k.size, k.hidden.clone(), k.shown_plays(), k.shown_stamps()),
+                    _ => (timeline.steps(), 0.0, size, hidden_on_entry(doc, from), vec![], vec![]),
                 };
-                let image = render_frame(doc, from, timeline, step, t, size, hidden, &[], render_threads(), &plays, &stamps, None);
+                let image = render_frame(doc, from, timeline, step, t, draw_size, hidden, &[], render_threads(), &plays, &stamps, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -2321,6 +2325,62 @@ mod tests {
         assert_eq!(parts[0], parts[1], "the part keys must not re-key between passes before the step starts");
         assert_eq!(parts[1], parts[2], "the part keys must not re-key between passes before the step starts");
         assert_eq!(keys[0].elapsed, 0f64.to_bits(), "elapsed must clamp at zero before the step starts");
+        Ok(())
+    }
+
+    /// A departing picture the store evicted is redrawn at the size its captured key carries, not
+    /// at today's room: the room may have been resized while the transition ran, and a later visit
+    /// to the captured size must find the picture it expects.
+    #[test]
+    fn an_evicted_departing_picture_is_redrawn_at_its_captured_size() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.edit(|doc, _| {
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: ShapeId(6),
+                name: "t".into(),
+                xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                kind: ShapeKind::Shape,
+                text: Some(TextBody::from_text("Alpha")),
+                ..Default::default()
+            }];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        // The departing slide is displayed at a large room, then the show moves on.
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        show.frames.shown = Some(0);
+        let go = show.state.goto(&doc, 1);
+        assert!(show.apply(go, &doc, 0.05));
+        let old = show.trans.as_ref().and_then(|tr| tr.old.clone()).ok_or("the fade captured no departing key")?;
+        let captured = match &old {
+            FrameKey::Frame(k) => k.size,
+            _ => (0, 0),
+        };
+        assert_ne!(captured, (96, 54), "fixture: the two rooms must render at different sizes");
+        // The store evicts the captured picture; the next pass at a small room redraws it.
+        {
+            let store = show.frames.store.as_ref().ok_or("no texture store")?;
+            store.forget(&ctx, &old);
+        }
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.2, &[], egui::vec2(96.0, 54.0));
+        let source = show
+            .frames
+            .store
+            .as_ref()
+            .ok_or("no texture store")?
+            .source::<FrameSource>(&ctx, &old, old.revision())
+            .ok_or("the evicted departing picture was not redrawn")?;
+        let redrawn = (source.image.size[0] as u32, source.image.size[1] as u32);
+        assert_eq!(redrawn, captured, "the redrawn picture must carry its captured key's size, not today's room");
         Ok(())
     }
 }
