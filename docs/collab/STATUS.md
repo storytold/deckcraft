@@ -1963,3 +1963,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the merge head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` afb2e838 merged into truth
+
+- **The drift.** `origin/main` moved two commits past truth `4d4265d8`: `24074e41` "Keep the
+  selected pictures together on Shift-drag" (`crates/engine/src/tools/drag.rs`, `tools/pointer.rs`,
+  `tools.rs`, `src/tests.rs`, +94/−11) and `afb2e838` (Merge PR #2948). `merge-tree` was rc 0
+  before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` → `cf585cde`, four engine
+  files. `.github` is not in the commit, the four `craft-*` pins are untouched (`craft-live`,
+  `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at `c87184c6`), and
+  `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `cf585cde` — fmt, pdf-deps, clippy,
+  test **2638 passed, 0 failed, 2 skipped** (two more than the pre-drift run: the shift-drag change
+  carries its own engine tests), doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-drift-afb2e838.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
