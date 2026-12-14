@@ -99,8 +99,10 @@ pub trait RoomFeed {
     /// Advance the socket: dial, retry, and drain the frames that arrived since the last tick.
     fn drive(&mut self, elapsed_ms: u64) -> Result<(), String>;
 
-    /// Publish the local state. The caller has already checked that it changed.
-    fn publish(&mut self, state: &State) -> Result<(), String>;
+    /// Publish the local state. `Ok(false)` means the transport is not live yet and sent nothing:
+    /// presence is ephemeral, so the caller must publish again once the room is up rather than
+    /// record the state as already announced.
+    fn publish(&mut self, state: &State) -> Result<bool, String>;
 
     /// Everybody's latest presence, the local participant excluded.
     fn read_room(&self) -> Result<RoomSnapshot, String>;
@@ -198,12 +200,20 @@ impl RoomPump {
         if due {
             self.since_room = Duration::ZERO;
         }
+        // Presence is ephemeral: the room forgets a peer when its socket retires, so a socket that
+        // is not live drops what this side believed it announced and the state is said again once
+        // the room answers `Welcome`.
+        if !self.feed.status().is_live() {
+            self.state = None;
+        }
         if self.state.as_ref() != Some(&state) {
             match self.feed.publish(&state) {
-                Ok(()) => {
+                Ok(true) => {
                     self.state = Some(state.clone());
                     step.published = true;
                 }
+                // Not live yet: nothing left this side, so the next tick tries again.
+                Ok(false) => {}
                 Err(reason) => {
                     step.status = Some(Status::Error { message: reason.clone(), retryable: true });
                     step.room = Some(Err(reason));
@@ -316,7 +326,15 @@ pub struct Joined {
     /// `wss://` session behind the deployment's chain). `None` lets the feed derive its own: a
     /// plain `ws://` room fetches over plain HTTP, and the browser keeps its own `fetch`.
     pub media: Option<Box<dyn MediaFetch>>,
+    /// The same dial again, for the reconnect: the client keeps its pending sets, only the socket
+    /// is replaced. `None` leaves the feed on its own link (the adapter's), which the default
+    /// connect redials itself.
+    pub redial: Option<Redial>,
 }
+
+/// Opens one fresh socket for a session, without a client: what a reconnect replaces while the
+/// client state machine (identity, pending sets, held scopes) stays.
+pub type Redial = Box<dyn FnMut() -> Result<Box<dyn Link>, String>>;
 
 /// How the pump opens a session's socket. `None` on [`SessionPump`] is the adapter's own
 /// `WsLink` (the browser's `WebSocket` or the native plain socket); an embedding that terminates
@@ -343,6 +361,12 @@ pub struct ClientFeed {
     outbox: VecDeque<Outgoing>,
     /// Sets the room has not answered yet, oldest first, with the scopes each of them acquired.
     inflight: VecDeque<(ChangeSet, Vec<Scope>)>,
+    /// Opens the next socket when the retry clock elapses. `None` keeps the one link the feed
+    /// was built with (a test's channel, or an embedding that owns its own dial).
+    redial: Option<Redial>,
+    /// A frame the state machine handed this side while the socket was still connecting: a
+    /// browser's `WebSocket` refuses a write until its `open` event, so the auth waits for it.
+    held_auth: Option<Vec<u8>>,
     /// The suffix that makes each set this feed builds unique in the room.
     seq: u64,
     /// The replica moved since the caller last adopted it.
@@ -359,7 +383,22 @@ impl ClientFeed {
     /// Dial the session's url through `link` and claim the session's identity.
     pub fn connect(session: &HostSession, link: Box<dyn Link>) -> Self {
         let endpoint = Endpoint::new(session.ws_url.clone(), Token::new(&session.token), session.local_actor(), session.session_id.clone());
-        Self::join(session, Client::new(endpoint), link)
+        // The same address opens the next socket after a backoff: on the browser that is a fresh
+        // `WebSocket` (a `wss://` room included); on the desktop it is the plain socket, which is
+        // the only address this constructor is used with (a deployment's `wss` dial hands its own
+        // redial through [`with_redial`](Self::with_redial)).
+        let url = session.ws_url.clone();
+        let redial: Redial = Box::new(move || {
+            deckcraft_collab_adapter::WsLink::connect(&url).map(|link| Box::new(link) as Box<dyn Link>).map_err(|error| error.to_string())
+        });
+        Self::join(session, Client::new(endpoint), link).with_redial(redial)
+    }
+
+    /// Replace the reconnect's dial. A dial that terminates `wss://` itself hands in the dial it
+    /// opened the first socket with, so a reconnect runs the same handshake and trust anchors.
+    pub fn with_redial(mut self, redial: Redial) -> Self {
+        self.redial = Some(redial);
+        self
     }
 
     /// The same feed over a client the caller already built and the link it writes to. The
@@ -392,6 +431,8 @@ impl ClientFeed {
             applied: 0,
             outbox: VecDeque::new(),
             inflight: VecDeque::new(),
+            redial: None,
+            held_auth: None,
             seq: 0,
             changed: false,
             refused: None,
@@ -410,6 +451,22 @@ impl ClientFeed {
 
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         self.link.send(bytes).map_err(|error| error.to_string())
+    }
+
+    /// Send a frame the state machine handed this side. A browser's socket refuses a write until
+    /// it opens, so a refused write holds the frame for the `open` event instead of turning a
+    /// socket that is about to open into an error; a second refusal is a real one.
+    fn send_or_hold(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        match self.link.send(bytes.clone()) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if self.held_auth.is_some() {
+                    return Err(error.to_string());
+                }
+                self.held_auth = Some(bytes);
+                Ok(())
+            }
+        }
     }
 
     /// The version the replica holds, for the tests that check an accepted set.
@@ -596,16 +653,28 @@ impl RoomFeed for ClientFeed {
         if !self.started {
             self.started = true;
             if let Some(auth) = self.client.begin().map_err(|error| error.to_string())? {
-                self.send(auth)?;
+                self.send_or_hold(auth)?;
             }
         }
+        // The retry clock elapsed: open the next socket under the same client, then say who this
+        // side is; the room's `Welcome` makes the client resend what it never got confirmed.
         if let Some(auth) = self.client.tick(self.now).map_err(|error| error.to_string())? {
-            self.send(auth)?;
+            if let Some(redial) = self.redial.as_mut() {
+                match redial() {
+                    Ok(link) => self.link = link,
+                    Err(reason) => {
+                        // The next backoff tries again; the pane shows the named reason meanwhile.
+                        self.client.disconnect(reason, self.now);
+                        return Ok(());
+                    }
+                }
+            }
+            self.send_or_hold(auth)?;
         }
         while let Some(event) = self.link.poll() {
             match event {
                 LinkEvent::Open => {
-                    if let Some(auth) = self.client.begin().map_err(|error| error.to_string())? {
+                    if let Some(auth) = self.held_auth.take() {
                         self.send(auth)?;
                     }
                 }
@@ -615,7 +684,10 @@ impl RoomFeed for ClientFeed {
                         self.send(reply)?;
                     }
                 }
-                LinkEvent::Closed { reason } => self.client.disconnect(reason, self.now),
+                LinkEvent::Closed { reason } => {
+                    self.held_auth = None;
+                    self.client.disconnect(reason, self.now);
+                }
             }
         }
         self.drain_events();
@@ -625,15 +697,17 @@ impl RoomFeed for ClientFeed {
         Ok(())
     }
 
-    fn publish(&mut self, state: &State) -> Result<(), String> {
+    fn publish(&mut self, state: &State) -> Result<bool, String> {
         self.at = self.at.saturating_add(1);
         let frame = state_frame(&self.actor, state, self.at);
         let Some(bytes) = self.client.publish(frame).map_err(|error| error.to_string())? else {
-            return Ok(());
+            // Before the first `Welcome` the client is not live: nothing left this side, so the
+            // pump keeps the state as unpublished and says so again on a later tick.
+            return Ok(false);
         };
         self.send(bytes)?;
         self.drain_events();
-        Ok(())
+        Ok(true)
     }
 
     fn read_room(&self) -> Result<RoomSnapshot, String> {
@@ -724,8 +798,12 @@ impl Live {
     pub fn open_with(session: &HostSession, uid: u64, dial: Option<&mut Dial>) -> Result<Self, String> {
         let feed = match dial {
             Some(dial) => {
-                let Joined { client, link, media } = dial(session)?;
-                ClientFeed::join_with(session, client, link, media)
+                let Joined { client, link, media, redial } = dial(session)?;
+                let feed = ClientFeed::join_with(session, client, link, media);
+                match redial {
+                    Some(redial) => feed.with_redial(redial),
+                    None => feed,
+                }
             }
             None => {
                 let link = deckcraft_collab_adapter::WsLink::connect(&session.ws_url).map_err(|error| error.to_string())?;
@@ -1017,7 +1095,12 @@ fn dial_endpoint(endpoint: ClientEndpoint, tls: Option<&Tls>) -> Result<Joined, 
     } else {
         None
     };
-    Ok(Joined { client, link: Box::new(link), media })
+    // The same endpoint and trust anchors open the next socket when the retry clock elapses.
+    let redial_endpoint = endpoint.clone();
+    let redial_tls = tls.cloned();
+    let redial: Redial =
+        Box::new(move || redial_endpoint.connect(redial_tls.as_ref()).map(|link| Box::new(link) as Box<dyn Link>).map_err(|error| error.to_string()));
+    Ok(Joined { client, link: Box::new(link), media, redial: Some(redial) })
 }
 
 /// The deployment's roots as the desktop is configured with them. A missing variable or an
@@ -1097,7 +1180,9 @@ pub fn view(session: &HostSession, room: &RoomSnapshot, status: LinkState, docum
         status,
         version: room.version,
         may_write: session.role != ParticipantRole::Viewer,
-        me: Some(session.local_actor()),
+        // The room's identity for this side, not the page's display name: the row the room hands
+        // back as `me` carries the account id, while the page's name is only the local label.
+        me: Some(room.me.actor.clone()),
         participants,
         marks: marks_on(document, room),
     }
@@ -1207,13 +1292,13 @@ fn color_for(actor: &str) -> Color32 {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, VecDeque};
     use std::rc::Rc;
     use std::sync::Arc;
 
     use deckcraft_collab_adapter::{
-        APP, Arrange, Audience, AuthError, Authenticator, Claims, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch,
+        APP, Arrange, Audience, AuthError, Authenticator, Claims, ClientMsg, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch,
         RoomServer, Session as CollabSession, ShapeKey, Token, WireError, ZOrder,
     };
     use deckcraft_engine::Session as Engine;
@@ -1490,7 +1575,7 @@ mod tests {
         fn drive(&mut self, _elapsed_ms: u64) -> Result<(), String> {
             Ok(())
         }
-        fn publish(&mut self, _state: &State) -> Result<(), String> {
+        fn publish(&mut self, _state: &State) -> Result<bool, String> {
             Err("the socket dropped".into())
         }
         fn read_room(&self) -> Result<RoomSnapshot, String> {
@@ -1610,6 +1695,129 @@ mod tests {
         assert_eq!(again.applied(), 2, "the restarted client's first set is accepted");
     }
 
+    /// A link that is still connecting: it refuses writes until the page's socket opens, exactly
+    /// as a browser's `WebSocket` does, and reports `Open` on the tick after it did.
+    struct ConnectingLink {
+        open: Rc<Cell<bool>>,
+        reported: Rc<Cell<bool>>,
+        sent: Rc<RefCell<Vec<Vec<u8>>>>,
+    }
+
+    impl Link for ConnectingLink {
+        fn send(&mut self, bytes: Vec<u8>) -> Result<(), LinkError> {
+            if !self.open.get() {
+                return Err(LinkError::Io("the socket is still connecting".into()));
+            }
+            self.sent.borrow_mut().push(bytes);
+            Ok(())
+        }
+
+        fn poll(&mut self) -> Option<LinkEvent> {
+            if self.open.get() && !self.reported.replace(true) {
+                return Some(LinkEvent::Open);
+            }
+            None
+        }
+
+        fn close(&mut self) {}
+    }
+
+    /// A write a connecting socket refuses waits for its `open` event instead of failing the room.
+    #[test]
+    fn an_auth_a_connecting_socket_refused_is_sent_when_it_opens() {
+        let session = session("ada-token", "ada@example.com", "Ada");
+        let open = Rc::new(Cell::new(false));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let link = ConnectingLink { open: Rc::clone(&open), reported: Rc::new(Cell::new(false)), sent: Rc::clone(&sent) };
+        let mut feed = ClientFeed::connect(&session, Box::new(link));
+        feed.drive(0).expect("a refused write while the socket connects is not a room error");
+        assert!(sent.borrow().is_empty(), "nothing was written to a socket that is not open");
+        open.set(true);
+        feed.drive(0).expect("the open event sends the held frame");
+        assert_eq!(sent.borrow().len(), 1, "the auth is written once the socket opens");
+        assert!(matches!(ClientMsg::decode(&sent.borrow()[0]), Ok(ClientMsg::Auth { .. })), "the held frame is the auth");
+    }
+
+    /// A feed whose room becomes live partway through, as a browser's socket does.
+    struct PresenceFeed {
+        live: Rc<Cell<bool>>,
+        announcements: Rc<Cell<usize>>,
+    }
+
+    impl RoomFeed for PresenceFeed {
+        fn local(&self) -> RoomRow {
+            RoomRow {
+                actor: "ada@example.com".into(),
+                name: "Ada".into(),
+                role: ParticipantRole::Editor,
+                slide: None,
+                shapes: Vec::new(),
+                cursor: None,
+            }
+        }
+        fn status(&self) -> Status {
+            if self.live.get() { Status::Synced } else { Status::Connecting }
+        }
+        fn drive(&mut self, _elapsed_ms: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn publish(&mut self, _state: &State) -> Result<bool, String> {
+            if !self.live.get() {
+                return Ok(false);
+            }
+            self.announcements.set(self.announcements.get() + 1);
+            Ok(true)
+        }
+        fn read_room(&self) -> Result<RoomSnapshot, String> {
+            Ok(RoomSnapshot { me: self.local(), peers: Vec::new(), version: 0 })
+        }
+    }
+
+    /// Presence is ephemeral: a socket that is not live announces nothing, and a reconnect says
+    /// the state again because the room forgot the peer when its socket retired.
+    #[test]
+    fn presence_waits_for_the_room_and_a_reconnect_announces_it_again() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        let live = Rc::new(Cell::new(false));
+        let announcements = Rc::new(Cell::new(0));
+        let mut room = Live::with(1, Box::new(PresenceFeed { live: Rc::clone(&live), announcements: Rc::clone(&announcements) }));
+        room.tick(&mut app, Duration::from_millis(16));
+        assert_eq!(announcements.get(), 0, "nothing is announced before the room is live");
+        live.set(true);
+        room.tick(&mut app, Duration::from_millis(16));
+        assert_eq!(announcements.get(), 1, "the state is announced once the room answers");
+        room.tick(&mut app, Duration::from_millis(16));
+        assert_eq!(announcements.get(), 1, "an unchanged state is not repeated");
+        live.set(false);
+        room.tick(&mut app, Duration::from_millis(16));
+        live.set(true);
+        room.tick(&mut app, Duration::from_millis(16));
+        assert_eq!(announcements.get(), 2, "a reconnect says the state again: the room forgot the peer");
+    }
+
+    /// The pane's `(you)` marker comes from the room's identity for this side; a page's display
+    /// name (`Ana`) is not the account id the room hands back (`ana`).
+    #[test]
+    fn the_local_row_is_keyed_by_the_room_identity_not_the_page_name() {
+        let session = session("ada-token", "Ada", "Ada");
+        let room = RoomSnapshot {
+            me: RoomRow {
+                actor: "ada@example.com".into(),
+                name: "Ada".into(),
+                role: ParticipantRole::Editor,
+                slide: Some(2),
+                shapes: Vec::new(),
+                cursor: None,
+            },
+            peers: Vec::new(),
+            version: 3,
+        };
+        let view = view(&session, &room, LinkState::Synced, None);
+        assert_eq!(view.me.as_deref(), Some("ada@example.com"), "the room's identity marks the local row");
+        assert_eq!(view.participants[0].name, "Ada", "the local label stays the page's name");
+    }
+
     /// A feed the capture path can submit to without a socket.
     struct Recorder {
         submitted: Vec<Vec<Op>>,
@@ -1640,8 +1848,8 @@ mod tests {
         fn drive(&mut self, _elapsed_ms: u64) -> Result<(), String> {
             Ok(())
         }
-        fn publish(&mut self, _state: &State) -> Result<(), String> {
-            Ok(())
+        fn publish(&mut self, _state: &State) -> Result<bool, String> {
+            Ok(true)
         }
         fn read_room(&self) -> Result<RoomSnapshot, String> {
             Ok(RoomSnapshot { me: self.local(), peers: Vec::new(), version: 0 })

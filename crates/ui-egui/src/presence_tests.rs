@@ -123,3 +123,20 @@ fn an_off_presence_view_adds_no_panel() {
     assert_eq!(h.query_all_by_role_and_label(Role::List, "Participants").count(), 0, "no participants list when the projection is off");
     assert!(h.query_all_by_label_contains("Mira").next().is_none(), "no peer row either");
 }
+
+/// The automation surface carries the room, so a control client or a browser's page API reads the
+/// same participants the panel paints (the browser acceptance run drives presence through it).
+#[test]
+fn ui_inspect_reports_the_room_and_its_participants() {
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.state_mut().presence = view();
+    h.run_steps(1);
+    let v = crate::control::inspect(h.state(), &h.ctx);
+    let p = &v["presence"];
+    assert_eq!(p["status"], "Synced", "{p}");
+    assert_eq!(p["participants"].as_array().map(Vec::len), Some(2), "the local row and the peer: {p}");
+    assert_eq!(p["participants"][1]["name"], "Mira");
+    assert_eq!(p["participants"][1]["role"], "Editor");
+    assert_eq!(p["participants"][1]["you"], false);
+    assert_eq!(p["participants"][0]["you"], true);
+}
