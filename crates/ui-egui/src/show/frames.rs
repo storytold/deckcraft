@@ -130,6 +130,9 @@ struct MorphJob {
 /// one itself and dropping the refreshes it takes.
 struct MorphPlan {
     id: MorphId,
+    /// Where its frames are shown: kept for the plan, as the frame key changes with what an
+    /// animated GIF shows while the Morph stays the same.
+    texture: FrameKey,
     /// Frames from the start (0) to just before the end; frame `i` is at progress `i / frames`.
     frames: usize,
     /// Frames submitted so far, in order.
@@ -202,9 +205,10 @@ impl Default for ShowFrameOptions {
             backdrops: options("show-backdrops"),
             previews: options("show-previews"),
             // One lane fewer than the default leaves a core to the UI thread and the compositor,
-            // which show the frames the lanes render.
+            // which show the frames the lanes render. None on wasm32, whose host runs a lane's
+            // job before `submit` returns: there each pass renders only the frame it shows.
             morphs: QueueOptions {
-                lanes: QueueOptions::default_lanes().saturating_sub(1).max(1),
+                lanes: if cfg!(target_arch = "wasm32") { 0 } else { QueueOptions::default_lanes().saturating_sub(1).max(1) },
                 name: "show-morph",
                 order: QueueOrder::OldestFirst,
             },
@@ -617,14 +621,14 @@ fn prepare_transition(
         let playing = if lanes == 0 {
             // No worker lanes (wasm32, tests): each pass renders the frame it shows.
             let p = tr.progress(now);
-            if p < 1.0 {
+            (p < 1.0).then(|| {
                 put_picture(store, ctx, texture.clone(), doc, render_morph(doc, &id, p, render_threads()));
-            }
-            p < 1.0
+                texture
+            })
         } else {
-            play_morph(&mut show.frames, tr, id, now, doc, ctx, &texture)
+            play_morph(&mut show.frames, tr, id, now, doc, ctx, texture)
         };
-        if playing {
+        if let Some(texture) = playing {
             frame.morph = Some(texture);
             ctx.request_repaint();
         }
@@ -693,7 +697,8 @@ fn render_morph(doc: &Presentation, id: &MorphId, p: f64, threads: u16) -> Color
 /// Puts the frame of Morph `id` due at `now` under `texture`, rendering the frames after it on
 /// worker lanes. The first frame renders here, so the departed slide stays on screen; the clock
 /// waits for a few frames to be ready, at most [`MORPH_LEAD_WAIT`], so playback starts ahead of
-/// the lanes. Returns whether the Morph is still playing.
+/// the lanes. A Morph already under way (the window changed size) goes on from the frame its clock
+/// has reached. Returns where the frame is, while the Morph is still playing.
 fn play_morph(
     frames: &mut ShowFrames,
     tr: &mut super::Transition,
@@ -701,20 +706,25 @@ fn play_morph(
     now: f64,
     doc: &Arc<Presentation>,
     ctx: &Context,
-    texture: &FrameKey,
-) -> bool {
+    texture: FrameKey,
+) -> Option<FrameKey> {
     let store = frames.store(ctx);
-    let Some(queues) = &frames.queues else { return false };
+    let queues = frames.queues.as_ref()?;
     if frames.morph.as_ref().is_none_or(|plan| plan.id != id) {
         queues.morphs.reprioritize(|_, _| None);
         while queues.morphs.try_recv().is_some() {}
-        put_picture(&store, ctx, texture.clone(), doc, render_morph(doc, &id, 0.0, render_threads()));
         let count = ((tr.dur * MORPH_FPS).ceil() as usize).max(2);
+        // Frame 0 for a Morph whose clock has not started, else the one it has reached.
+        let p = tr.clock.map_or(0.0, |clock| ((now - clock) / tr.dur.max(0.01)).clamp(0.0, 1.0));
+        let first = ((p * count as f64) as usize).min(count - 1);
+        put_picture(&store, ctx, texture.clone(), doc, render_morph(doc, &id, first as f64 / count as f64, render_threads()));
         let bytes = (id.size.0 as usize * id.size.1 as usize * 4).max(1);
-        let ahead = (MORPH_AHEAD_BYTES / bytes).clamp(4, count);
-        frames.morph = Some(MorphPlan { id, frames: count, submitted: 1, ahead, ready: BTreeMap::new(), shown: 0, since: now });
+        // At least a few frames, but no more than there are after the first.
+        let ahead = (MORPH_AHEAD_BYTES / bytes).max(4).min(count - 1);
+        frames.morph = Some(MorphPlan { id, texture, frames: count, submitted: first + 1, ahead, ready: BTreeMap::new(), shown: first, since: now });
     }
-    let Some(plan) = frames.morph.as_mut() else { return false };
+    let plan = frames.morph.as_mut()?;
+    let texture = plan.texture.clone();
     while let Some(done) = queues.morphs.try_recv() {
         if done.key.id == plan.id && done.key.index > plan.shown {
             plan.ready.insert(done.key.index, done.result);
@@ -733,11 +743,12 @@ fn play_morph(
         plan.submitted += 1;
     }
     queues.morphs.resume();
-    let wanted = (queues.morph_lanes * 2).min(plan.frames - 1 - plan.shown);
+    // No more than the plan may submit, or a full queue would still wait out the hold.
+    let wanted = (queues.morph_lanes * 2).min(plan.ahead).min(plan.frames - 1 - plan.shown);
     let p = tr.progress_held(now, plan.lead() >= wanted || now - plan.since >= MORPH_LEAD_WAIT);
     if p >= 1.0 {
         frames.drop_morph();
-        return false;
+        return None;
     }
     let due = ((p * plan.frames as f64) as usize).min(plan.frames - 1);
     if let Some(index) = plan.ready.range(..=due).next_back().map(|(index, _)| *index) {
@@ -747,7 +758,7 @@ fn play_morph(
             plan.shown = index;
         }
     }
-    true
+    Some(texture)
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
