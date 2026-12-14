@@ -8675,3 +8675,26 @@ fn connector_default_sites_keep_the_facing_pair_for_touching_boxes() {
     assert_eq!(pick(&mut s, a, b), (3, 1), "right side to left side, the same point");
     assert_eq!(pick(&mut s, b, a), (1, 3), "and back");
 }
+
+/// Only a filled path has an interior to cross: the multidocument's open outline of its back
+/// pages must not count. And a segment that merely starts in the cloud's outline, which reaches
+/// a fraction of a point past its bottom site, does not run through the cloud.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_with_nothing_in_the_way() {
+    let cases = [
+        ("flowChartMultidocument", [300.0, 25.0, 100.0, 50.0], (3, 1)),
+        ("cloud", [0.0, 200.0, 100.0, 100.0], (2, 0)),
+        ("cloud", [150.0, 200.0, 100.0, 100.0], (2, 0)),
+    ];
+    for (preset, rect, (from, to)) in cases {
+        let mut s = session();
+        let a = s.execute("shape.insert", &json!({"preset": preset, "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": rect})).unwrap()["id"].as_u64().unwrap();
+        let mut pick = |x: u64, y: u64| {
+            let r = s.execute("shape.connect", &json!({"from": x, "to": y})).unwrap();
+            (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+        };
+        assert_eq!(pick(a, b), (from, to), "{preset} to {rect:?}");
+        assert_eq!(pick(b, a), (to, from), "{rect:?} back to {preset}");
+    }
+}

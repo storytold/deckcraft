@@ -52,21 +52,29 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         let best = cos.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         cos.iter().position(|x| *x >= best - 1e-9).unwrap_or(0)
     };
-    // Each shape's outline paths in slide space, where its sites are, each with its even-odd
-    // flag: separately filled paths must not cancel each other.
+    // Each shape's filled outline paths in slide space, where its sites are, each with its
+    // even-odd flag (separately filled paths must not cancel each other), and how deep into them
+    // a segment must reach to count as crossing. A path with no fill draws no interior. A
+    // preset's outline can reach a little past its sites (the cloud's bulges), which is not
+    // running through it: allow 1% of the shorter side as drawn, and at least a point (about a
+    // stroke).
     let slide_paths = |id| {
         crate::connect::locate(&st.doc, &st.selection, st.shapes(), id).map(|(sh, to_abs)| {
             let x = xfrm_of(&st.doc, &st.selection, sh);
             let m = to_abs * x.affine();
-            deckcraft_render::shape_geometry(sh, x.w, x.h)
+            let [xx, xy, yx, yy, ..] = m.as_coeffs();
+            let tol = (0.01 * (xx.hypot(xy) * x.w).min(yx.hypot(yy) * x.h)).max(1.0);
+            let paths = deckcraft_render::shape_geometry(sh, x.w, x.h)
                 .paths
                 .into_iter()
+                .filter(|sub| sub.fill != deckcraft_geom::preset::FillMode::None)
                 .map(|sub| {
                     let mut path = sub.path;
                     path.apply_affine(m);
                     (path, sub.even_odd)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (paths, tol)
         })
     };
     // With one site given, the other end is the site of the other shape closest to it, as before;
@@ -95,11 +103,11 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
             // When it crosses either outline, take the best-aligned pair that crosses neither;
             // when every pair crosses (concentric shapes), keep the facing pair.
             match (slide_paths(from), slide_paths(to)) {
-                (Some(pa), Some(pb)) if crosses_paths(a[pair.0], b[pair.1], &pa) || crosses_paths(a[pair.0], b[pair.1], &pb) => {
+                (Some((pa, ta)), Some((pb, tb))) if crosses_paths(a[pair.0], b[pair.1], &pa, ta) || crosses_paths(a[pair.0], b[pair.1], &pb, tb) => {
                     let mut best: Option<(usize, usize, f64, f64)> = None;
                     for (i, qa) in a.iter().enumerate() {
                         for (j, qb) in b.iter().enumerate() {
-                            if crosses_paths(*qa, *qb, &pa) || crosses_paths(*qa, *qb, &pb) {
+                            if crosses_paths(*qa, *qb, &pa, ta) || crosses_paths(*qa, *qb, &pb, tb) {
                                 continue;
                             }
                             let score = cos_a[i] + cos_b[j];
@@ -142,19 +150,44 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"id": id.0, "fromSite": ia, "toSite": ib}))
 }
 
-/// Whether the segment p0–p1 passes through the interior of one of `paths` (slide space, each
-/// with its even-odd flag). Its crossings with each flattened path split the segment into
-/// pieces, and a piece whose middle is inside that path under its own fill rule - and not merely
-/// on its edge - means the segment ran through. Each path is judged on its own, as the renderer
-/// fills them, so separately filled paths of opposite winding cannot cancel; a zero-length
-/// segment, or one that only grazes an edge or a corner, crosses nothing.
-fn crosses_paths(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, paths: &[(deckcraft_geom::BezPath, bool)]) -> bool {
+/// `path` with every contour closed, as a fill draws it: an open contour has no meaningful
+/// winding.
+fn closed_contours(path: &deckcraft_geom::BezPath) -> deckcraft_geom::BezPath {
+    let mut out = deckcraft_geom::BezPath::new();
+    let mut open = false;
+    for el in path.elements() {
+        match el {
+            deckcraft_geom::PathEl::MoveTo(_) => {
+                if open {
+                    out.close_path();
+                }
+                open = false;
+            }
+            deckcraft_geom::PathEl::ClosePath => open = false,
+            _ => open = true,
+        }
+        out.push(*el);
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// Whether the segment p0–p1 passes through the interior of one of `paths` (filled paths in
+/// slide space, each with its even-odd flag). Its crossings with each flattened path split the
+/// segment into pieces, and a piece reaching more than `tol` inside that path under its own fill
+/// rule means the segment ran through. Each path is judged on its own, as the renderer fills
+/// them, so separately filled paths of opposite winding cannot cancel; a zero-length segment, or
+/// one that only grazes an edge or a corner, crosses nothing.
+fn crosses_paths(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, paths: &[(deckcraft_geom::BezPath, bool)], tol: f64) -> bool {
     use deckcraft_geom::KurboShape;
     let d = p1 - p0;
     if d.hypot2() <= 1e-12 {
         return false;
     }
     paths.iter().any(|(path, even_odd)| {
+        let path = &closed_contours(path);
         let mut edges: Vec<(deckcraft_geom::Point, deckcraft_geom::Point)> = Vec::new();
         let (mut start, mut last) = (deckcraft_geom::Point::ZERO, deckcraft_geom::Point::ZERO);
         deckcraft_geom::preset_flatten(path, &mut |el| match el {
@@ -191,9 +224,12 @@ fn crosses_paths(p0: deckcraft_geom::Point, p1: deckcraft_geom::Point, paths: &[
             if w[1] - w[0] <= 1e-6 {
                 return false;
             }
-            let m = p0 + d * ((w[0] + w[1]) / 2.0);
-            let inside = if *even_odd { path.winding(m) % 2 != 0 } else { path.winding(m) != 0 };
-            inside && deckcraft_geom::dist_to_path(path, m) > 1e-6
+            // More than the middle: a long piece can pass close by a notch or a hole there.
+            [0.25, 0.5, 0.75].iter().any(|f| {
+                let m = p0 + d * (w[0] + (w[1] - w[0]) * f);
+                let inside = if *even_odd { path.winding(m) % 2 != 0 } else { path.winding(m) != 0 };
+                inside && deckcraft_geom::dist_to_path(path, m) > tol
+            })
         })
     })
 }
@@ -375,10 +411,10 @@ mod tests {
         let a = rect(0.0, 0.0, 100.0, 100.0, true);
         let b = rect(100.0, 0.0, 200.0, 100.0, true);
         let only = |p: &BezPath| vec![(p.clone(), false)];
-        assert!(!crosses_paths(Point::new(100.0, 50.0), Point::new(100.0, 50.0), &only(&a)), "a zero-length segment at a shared site");
-        assert!(!crosses_paths(Point::new(100.0, 50.0), Point::new(100.0, 50.0), &only(&b)));
-        assert!(!crosses_paths(Point::new(50.0, 0.0), Point::new(150.0, 0.0), &only(&a)), "a segment along an edge");
-        assert!(crosses_paths(Point::new(-10.0, 50.0), Point::new(110.0, 50.0), &only(&a)), "a segment through the middle");
+        assert!(!crosses_paths(Point::new(100.0, 50.0), Point::new(100.0, 50.0), &only(&a), 1e-6), "a zero-length segment at a shared site");
+        assert!(!crosses_paths(Point::new(100.0, 50.0), Point::new(100.0, 50.0), &only(&b), 1e-6));
+        assert!(!crosses_paths(Point::new(50.0, 0.0), Point::new(150.0, 0.0), &only(&a), 1e-6), "a segment along an edge");
+        assert!(crosses_paths(Point::new(-10.0, 50.0), Point::new(110.0, 50.0), &only(&a), 1e-6), "a segment through the middle");
     }
 
     /// The renderer fills each sub-path separately: two filled rectangles over the same region
@@ -389,8 +425,21 @@ mod tests {
         let p1 = Point::new(110.0, 50.0);
         let one = rect(0.0, 0.0, 100.0, 100.0, true);
         let other = rect(0.0, 0.0, 100.0, 100.0, false);
-        assert!(crosses_paths(p0, p1, &[(one.clone(), false)]), "each path alone is crossed");
-        assert!(crosses_paths(p0, p1, &[(one, false), (other, false)]), "together too: neither path cancels the other");
+        assert!(crosses_paths(p0, p1, &[(one.clone(), false)], 1e-6), "each path alone is crossed");
+        assert!(crosses_paths(p0, p1, &[(one, false), (other, false)], 1e-6), "together too: neither path cancels the other");
+    }
+
+    /// A fill closes an open contour, so it is judged closed: winding alone would call points
+    /// far outside it, on one side of its segments, inside.
+    #[test]
+    fn an_open_filled_path_is_judged_as_closed() {
+        let mut open = BezPath::new();
+        open.move_to((0.0, 0.0));
+        open.line_to((100.0, 0.0));
+        open.line_to((100.0, 100.0));
+        let paths = [(open, false)];
+        assert!(!crosses_paths(Point::new(200.0, 50.0), Point::new(300.0, 50.0), &paths, 1e-6), "a segment outside it");
+        assert!(crosses_paths(Point::new(-10.0, 50.0), Point::new(110.0, 50.0), &paths, 1e-6), "a segment through it");
     }
 
     /// A flattened chord can lie inside the original curve: the boundary is the curve, so a
@@ -405,13 +454,13 @@ mod tests {
         curved.line_to((0.0, 100.0));
         curved.close_path();
         let (p0, p1) = (Point::new(100.0, 50.0), Point::new(100.0, 100.0));
-        assert!(crosses_paths(p0, p1, &[(curved, false)]), "the segment runs inside the curve's bulge");
+        assert!(crosses_paths(p0, p1, &[(curved, false)], 1e-6), "the segment runs inside the curve's bulge");
         let mut straight = BezPath::new();
         straight.move_to((0.0, 0.0));
         straight.line_to((100.0, 0.0));
         straight.line_to((100.0, 100.0));
         straight.line_to((0.0, 100.0));
         straight.close_path();
-        assert!(!crosses_paths(p0, p1, &[(straight, false)]), "the segment lies along the edge");
+        assert!(!crosses_paths(p0, p1, &[(straight, false)], 1e-6), "the segment lies along the edge");
     }
 }
