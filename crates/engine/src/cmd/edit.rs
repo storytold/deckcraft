@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             paste_special
         ),
         cmd!("edit.pasteText", "Paste and Match Formatting", ["Edit"], Some("Cmd+Shift+V"), "{text?}", has_doc, paste_text),
-        cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+D"), "{ids?}", has_selection, duplicate),
+        cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+D"), "{ids?, scope?: slides}", can_duplicate, duplicate),
         cmd!("edit.delete", "Delete", ["Edit"], Some("Delete"), "{ids?, scope?: slides}", has_doc, delete),
         cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{scope?: slides}", has_slide, select_all),
         cmd!(noundo "edit.deselect", "Deselect", [], Some("Escape"), "{}", has_doc, deselect),
@@ -592,7 +592,20 @@ fn rename_automatic(sh: &mut Shape, taken: &mut std::collections::HashSet<String
     }
 }
 
+fn can_duplicate(s: &Session) -> std::result::Result<(), String> {
+    has_selection(s).or_else(|err| {
+        if s.active().is_some_and(|d| d.selection.target == crate::Target::Slides && !d.doc.slides.is_empty()) { Ok(()) } else { Err(err) }
+    })
+}
+
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    let has_explicit_ids = ids_param(p, "ids").is_some() || p.get("id").is_some();
+    if !has_explicit_ids
+        && (slides_scope(s, p)
+            || s.doc().is_ok_and(|d| d.selection.shapes.is_empty() && d.selection.text.is_none() && d.selection.target == crate::Target::Slides))
+    {
+        return s.execute("slide.duplicate", &json!({}));
+    }
     let ids = targets(s, p)?;
     let off = s.prefs.duplicate_offset;
     let last = s.doc()?.last_duplicate.clone();
