@@ -2122,3 +2122,17 @@ fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
     app.note_recent("/tmp/talk.pptx");
     assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
 }
+
+/// #2975: Ctrl+M inserts a new slide with the standard layout while editing a presentation.
+#[test]
+fn ctrl_m_inserts_a_new_slide() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::M);
+    h.run_steps(2);
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!(doc.slides.len(), 2, "Ctrl+M inserts a new slide");
+    let new_layout = doc.layout(doc.slides[1].layout).map(|(_, l)| l.kind);
+    assert_eq!(new_layout, Some(deckcraft_model::LayoutType::TitleAndContent), "the new slide uses the standard content layout");
+}
