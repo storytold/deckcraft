@@ -710,6 +710,12 @@ mod tests {
         session.execute("slide.go", &json!({"index": matched})).map_err(|error| error.to_string())?;
         session.execute("insert.textBox", &json!({"rect": [90, 90, 480, 95], "text": "Marigold"})).map_err(|error| error.to_string())?;
         session.execute("slide.go", &json!({"index": matched - 1})).map_err(|error| error.to_string())?;
+        // An imported file's section lists can omit a slide; the pane still folds it with the section above.
+        let presentation = std::sync::Arc::make_mut(&mut session.doc_mut().map_err(|error| error.to_string())?.doc);
+        let unlisted = presentation.slides[matched].id;
+        for section in &mut presentation.sections {
+            section.slides.retain(|id| *id != unlisted);
+        }
 
         let mut h = editor(session, 800.0);
         let doc = deck(&h)?;
