@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 /// The default header cap; the listener's [`Limits`](crate::Limits) can lower it.
@@ -68,7 +67,7 @@ impl Request {
 
 /// Read one request head. Bytes a client sent past the head are kept on the request as the body's
 /// prefix; a route that takes no body simply never asks for them.
-pub fn read_request(stream: &mut TcpStream, max: usize) -> io::Result<Request> {
+pub fn read_request(stream: &mut impl Read, max: usize) -> io::Result<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -114,7 +113,7 @@ fn parse_head(buffer: &[u8]) -> io::Result<Request> {
 /// Read the rest of a body whose `length` bytes are announced. `prefix` holds what the head's read
 /// already carried. A connection that stops mid-body, or a body that takes longer than
 /// [`BODY_TIMEOUT`], is a failed request rather than a partial asset.
-pub fn read_body(stream: &mut TcpStream, mut body: Vec<u8>, length: usize) -> io::Result<Vec<u8>> {
+pub fn read_body(stream: &mut impl Read, mut body: Vec<u8>, length: usize) -> io::Result<Vec<u8>> {
     let deadline = Instant::now() + BODY_TIMEOUT;
     let mut chunk = [0u8; 8192];
     while body.len() < length {
@@ -136,7 +135,7 @@ pub fn read_body(stream: &mut TcpStream, mut body: Vec<u8>, length: usize) -> io
 
 /// Read and discard what a peer is still sending, up to `limit` bytes and the body's deadline, so
 /// a refusal reaches the client instead of being lost when the socket closes over unread data.
-pub fn drain(stream: &mut TcpStream, limit: usize) -> io::Result<usize> {
+pub fn drain(stream: &mut impl Read, limit: usize) -> io::Result<usize> {
     let deadline = Instant::now() + BODY_TIMEOUT;
     let mut chunk = [0u8; 8192];
     let mut seen = 0;
@@ -158,12 +157,12 @@ pub fn drain(stream: &mut TcpStream, limit: usize) -> io::Result<usize> {
 
 /// One response and the end of the connection. The body is small by construction: the health
 /// summary and the counter text.
-pub fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> io::Result<()> {
+pub fn write_response(stream: &mut impl Write, status: &str, content_type: &str, body: &str) -> io::Result<()> {
     write_bytes(stream, status, content_type, body.as_bytes())
 }
 
 /// One response whose body is bytes: a media blob, or any route's short text.
-pub fn write_bytes(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> io::Result<()> {
+pub fn write_bytes(stream: &mut impl Write, status: &str, content_type: &str, body: &[u8]) -> io::Result<()> {
     let head = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)

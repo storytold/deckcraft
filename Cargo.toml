@@ -76,6 +76,12 @@ craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "83724d
 # lands. See `docs/collab/adapters.md`.
 craft-structure = { git = "https://github.com/copoka/craft-libs", rev = "c87184c68a3103c269c997cc461ef9438607a5eb", version = "0.1.0", features = ["serde"] }
 
+# TLS termination for the sync server's listener: one certificate chain and one key from files.
+# rustls is Apache-2.0/MIT/ISC and already in the graph through the HTTP client; the crate pins the
+# ring provider explicitly so a build with both providers compiled cannot be ambiguous.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+rustls-pemfile = "2"
+
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
 thiserror = "2"

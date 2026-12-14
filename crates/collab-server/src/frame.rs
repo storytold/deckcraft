@@ -6,7 +6,6 @@
 //! applies before the payload is allocated, so a declared length cannot exhaust the process.
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
 
 use deckcraft_collab_adapter::accept_key;
 
@@ -21,7 +20,7 @@ pub fn upgrade_response(key: &str) -> String {
     format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_key(key))
 }
 
-pub fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+pub fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(payload.len() + 10);
     frame.push(0x80 | opcode);
     let length = payload.len();
@@ -40,7 +39,7 @@ pub fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Re
 
 /// One whole client frame. `None` is the poll window elapsing before a frame started; a frame that
 /// exceeds `max`, claims to be unmasked or is fragmented is an error, and the caller closes.
-pub fn read_frame(stream: &mut TcpStream, max: usize) -> io::Result<Option<(u8, Vec<u8>)>> {
+pub fn read_frame(stream: &mut impl Read, max: usize) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0u8; 2];
     if !read_or_idle(stream, &mut head)? {
         return Ok(None);
@@ -76,7 +75,7 @@ pub fn read_frame(stream: &mut TcpStream, max: usize) -> io::Result<Option<(u8, 
     Ok(Some((opcode, payload)))
 }
 
-fn read_or_idle(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<bool> {
+fn read_or_idle(stream: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
     loop {
         match stream.read(buffer) {
             Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
@@ -88,7 +87,7 @@ fn read_or_idle(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-fn read_full(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<()> {
+fn read_full(stream: &mut impl Read, buffer: &mut [u8]) -> io::Result<()> {
     let mut filled = 0;
     while filled < buffer.len() {
         match stream.read(&mut buffer[filled..]) {

@@ -20,6 +20,12 @@
 //! is dropped from disk after an idle TTL ([`Server::reap`]); a room that holds an accepted set is
 //! never dropped.
 //!
+//! A listener that terminates `wss://` itself takes its identity from files with [`Tls`] and is
+//! built with [`Server::with_tls`]. The handshake completes before any HTTP byte is parsed, a
+//! failed handshake is refused like a full room (no route, no answer, the same counter), and every
+//! route — `/healthz`, `/metrics`, the media route and the upgrade — answers inside the tunnel
+//! unchanged. The key is read once at startup and never logged.
+//!
 //! Media assets travel by id: a payload is stored under `media/<id>.bin` in the room's directory,
 //! uploaded and fetched over `/rooms/<room>/media/<id>` behind the cabinet's ticket, and never
 //! carried inside a change set or answered into a counter. The media route resolves the ticket
@@ -36,13 +42,15 @@ mod health;
 mod http;
 mod media;
 mod store;
+mod tls;
 
 pub use health::{Counters, Status};
 pub use media::{DEFAULT_CONTENT_TYPE, MEDIA_DIR, MEDIA_SUFFIX, MEDIA_TYPE_SUFFIX, MediaError, MediaStore, Sweep};
 pub use store::{JOURNAL_FILE, JOURNAL_MAGIC, RECORD_LIMIT, SNAPSHOT_FILE, Store, StoreError};
+pub use tls::{Tls, TlsError};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
@@ -99,6 +107,9 @@ pub struct Server<A: Authenticator> {
     /// The room's media blobs, when the room is opened with a store. A room without one has no
     /// directory to keep bytes in, so its media route does not exist.
     media: Option<Arc<MediaStore>>,
+    /// The TLS identity the listener presents, when it terminates `wss://` itself. `None` serves
+    /// plain `ws://`; the routes and the framed exchange are the same either way.
+    tls: Option<Arc<Tls>>,
 }
 
 impl<A: Authenticator> Clone for Server<A> {
@@ -112,6 +123,7 @@ impl<A: Authenticator> Clone for Server<A> {
             store: self.store.as_ref().map(Arc::clone),
             idle_ttl: self.idle_ttl,
             media: self.media.as_ref().map(Arc::clone),
+            tls: self.tls.as_ref().map(Arc::clone),
         }
     }
 }
@@ -127,7 +139,21 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             store: None,
             idle_ttl: None,
             media: None,
+            tls: None,
         }
+    }
+
+    /// Terminate `wss://` on this listener with the given identity. Without it the listener serves
+    /// plain `ws://`. No route changes: `/healthz`, `/metrics` and the media route answer inside the
+    /// tunnel with the same bodies, and the first frame is still the cabinet's ticket.
+    pub fn with_tls(mut self, tls: Tls) -> Self {
+        self.tls = Some(Arc::new(tls));
+        self
+    }
+
+    /// Whether the listener terminates TLS, and with which identity.
+    pub fn tls(&self) -> Option<&Tls> {
+        self.tls.as_deref()
     }
 
     /// Serve a room that survives a restart. The store is read first: a snapshot plus the journal
@@ -291,18 +317,34 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         Ok(())
     }
 
-    /// One socket from request to retirement.
+    /// One socket from request to retirement. When the listener terminates TLS, the handshake is
+    /// completed before any HTTP byte is parsed; a failed one closes the socket with no route and no
+    /// answer, and it is one connection (`connections_total`) that never became an upgrade. Every
+    /// counter keeps the meaning it had on a plain listener. Everything after the handshake is the
+    /// plain path.
     fn handle(&self, stream: TcpStream) {
         self.counters.active.fetch_add(1, Ordering::Relaxed);
         self.counters.total.fetch_add(1, Ordering::Relaxed);
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(READ_POLL));
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        self.route_request(stream);
+        match self.tls.as_ref() {
+            None => self.route_request(stream),
+            Some(tls) => {
+                // A peer that is not speaking TLS is not served and learns nothing: no route was
+                // reached and no answer is written. The socket is counted once as a connection.
+                if let Ok(mut stream) = tls.accept(stream) {
+                    self.route_request(&mut stream);
+                    // One request per connection, so the tunnel is closed here: a peer that reads
+                    // to the end sees the end of a TLS stream, not a reset.
+                    tls.close(&mut stream);
+                }
+            }
+        }
         self.counters.active.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn route_request(&self, mut stream: TcpStream) {
+    fn route_request(&self, mut stream: impl Read + Write) {
         let mut request = match http::read_request(&mut stream, self.limits.header_bytes) {
             Ok(request) => request,
             Err(_) => {
@@ -362,7 +404,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     /// resolves it through [`RoomServer::identify`] — the same verifier the first socket frame
     /// reaches, with no wire or contract change. A refused ticket is `401`; a viewer may read but
     /// not upload, so a viewer's `PUT` is `403`.
-    fn media_route(&self, stream: &mut TcpStream, request: &mut http::Request, room: &str, id: u32) {
+    fn media_route(&self, stream: &mut (impl Read + Write), request: &mut http::Request, room: &str, id: u32) {
         let Some(media) = self.media.as_ref() else {
             let _ = http::write_response(stream, "404 Not Found", "text/plain", "no such route\n");
             return;
@@ -445,7 +487,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
     /// length is already over the cap, so the refusal is written first and what the client may
     /// still be sending is drained up to the cap, so the answer is read instead of lost to a reset
     /// when the socket closes over unread data.
-    fn refuse_media(&self, stream: &mut TcpStream, status: &str, body: &str) {
+    fn refuse_media(&self, stream: &mut (impl Read + Write), status: &str, body: &str) {
         let _ = http::write_response(stream, status, "text/plain", body);
         let _ = http::drain(stream, self.limits.media_bytes);
     }
@@ -465,7 +507,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
 
     /// The framed exchange: drain what the room wrote, read what the peer sent, dispatch. The
     /// first frame must be an auth; everything after it belongs to the identity the room resolved.
-    fn socket(&self, mut stream: TcpStream) {
+    fn socket(&self, mut stream: impl Read + Write) {
         let (out, incoming) = mpsc::channel::<Vec<u8>>();
         let mut client: Option<String> = None;
         let mut generation = 0;

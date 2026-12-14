@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 deckcraft-collab-adapter = { workspace = true }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -18,3 +20,5 @@ thiserror = { workspace = true }
 [dev-dependencies]
 deckcraft-engine = { workspace = true }
 deckcraft-model = { workspace = true }
+# A throwaway self-signed certificate for the wss test; the key never leaves the test's temp dir.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

@@ -1432,3 +1432,39 @@ head, before the docs commits.
 
 **Board.** `.github` and the live pin `83724dbd` untouched; the truth branch and #2791 carry this
 record.
+
+## TLS termination for the listener (2026-12-14)
+
+TASK §7 names `WebSocket/TLS` as one item: healthcheck, metrics, the journal, compaction, TTL and
+media by id already landed, and the missing word was TLS. The listener now terminates `wss://`
+itself. Nothing in the contract moved: the room, the JSON envelope, the ticket check and the first
+frame are the same bytes inside the tunnel.
+
+**The identity.** `Tls::from_files(cert, key)` reads a PEM chain and a PEM private key
+(`rustls` + `rustls-pemfile`) once at startup; `Tls::from_pem` takes the same bytes from a host's
+own store. The provider is named explicitly — `rustls::crypto::ring` — instead of leaving the
+choice to workspace-wide feature unification, where a second provider in the graph would make
+rustls' builder a process-level decision. An error names the file and the step (`Read`,
+`NoCertificate`, `NoKey`, `Parse`, `Config`) and never a byte of the key; the key is not logged,
+echoed or counted.
+
+**The tunnel.** `Server::with_tls(tls)` builds the listener; without it the listener serves plain
+`ws://`. On an accepted socket the handshake completes (`complete_io` under the same 100 ms poll
+window, cut at 10 s) before a single HTTP byte is parsed, and the router, the upgrade and the socket
+loop run over `impl Read + Write` — `http.rs` and `frame.rs` stopped naming `TcpStream`. A failed
+handshake never reaches a route: no answer, no join, one connection that never upgrades, so a
+plain client is refused rather than silently downgraded. `/healthz` and `/metrics` are unchanged —
+bodies, status codes and counters are the ones the plain listener serves, read inside the tunnel.
+`Limits` is unchanged too: the TLS identity is a deployment input, not a per-connection limit.
+
+**Tests** (`tests/tls.rs`, loopback): a throwaway root signs a certificate for `localhost`, the
+listener reads the two PEM files and the client trusts exactly that root — the ordinary chain a
+deployment has — so the tunnel is proven rather than relaxed (a single self-signed certificate used
+as both leaf and trust anchor is not a path rustls' verifier accepts); `/healthz` and `/metrics`
+answer inside it with the plain bodies; the upgrade answers `101` with the RFC accept key, the auth
+frame is answered with the identity `ServerMsg::Welcome` and then the join `HostFrame::Welcome`,
+and a second tunnel sees `peers: 1`; a plain-TCP probe on the TLS listener gets no HTTP byte and no
+peer. `tls.rs` unit cases cover the missing-file error
+(naming the path, not the content), a certificate where a key belongs (`NoKey`), and an empty file
+(`NoCertificate`). Media over `wss://` is still the page's fetch (the native build has no TLS
+client), as recorded above; that boundary is the client's, not the listener's.
