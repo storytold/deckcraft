@@ -684,6 +684,8 @@ impl SlideApp {
         };
         let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
+        // Whether the user has moved away from the place the file was chosen for.
+        let moved = self.capture_file_target() != *target;
         self.session.set_active(idx);
         let located = match self.locate_place(place) {
             Ok(located) => located,
@@ -703,10 +705,16 @@ impl SlideApp {
             st.selection.cells = None;
         }
         let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
-        if let (Some(sel), Some(st)) = (saved, self.session.active_mut()) {
-            st.selection = sel;
+        if view != Some(idx) {
+            self.restore_file_view(view);
+        } else if moved {
+            // The user is looking at another slide of the same document: put them back there.
+            // When they have not moved, the command's own selection stands, so the new shape is
+            // selected for the next step.
+            if let (Some(sel), Some(st)) = (saved, self.session.active_mut()) {
+                st.selection = sel;
+            }
         }
-        self.restore_file_view(view);
         result
     }
 

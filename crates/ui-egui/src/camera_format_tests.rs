@@ -94,14 +94,11 @@ fn devices() -> Vec<CameraDevice> {
 fn app(source: Box<dyn CameraSource>) -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("insert.cameo", &json!({})).expect("cameo");
-    let mut app = crate::test_harness::test_app(s, Services { camera: Some(source), ..Default::default() });
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+    let mut h = crate::test_harness::state_harness(
+        s,
+        Services { camera: Some(source), ..Default::default() },
+        Harness::builder().with_size(egui::vec2(1280.0, 900.0)),
+        |app| app.ui.tab = "Camera Format".into(),
     );
     h.run_steps(3);
     h

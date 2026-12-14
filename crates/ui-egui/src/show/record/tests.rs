@@ -104,23 +104,20 @@ fn view_kind_resizes_the_notes_and_reserves_the_next_strip() {
     assert!(presenter.next.unwrap().max.y <= presenter.notes.max.y);
 }
 
-fn app_with(slides: usize) -> SlideApp {
+fn app_with(slides: usize) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    app
+    session
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+fn harness(session: deckcraft_engine::Session) -> Harness<'static, SlideApp> {
+    crate::test_harness::state_harness(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |app| app.ui.presenter_view = false,
     )
 }
 
@@ -177,9 +174,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness(session);
     open_record(&mut h, 0);
     // The script is the editor's value; its accessible label is only the empty-state hint.
     let script = |h: &Harness<'static, SlideApp>| h.get_by_role(egui::accesskit::Role::MultilineTextInput).value().unwrap_or_default();
@@ -222,7 +217,7 @@ fn the_views_menu_switches_layouts() {
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
     h.get_by_label("Views").click();
     h.run_steps(2);
-    h.get_by_label("Slide").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Slide").click();
     h.run_steps(2);
     let rec = &h.state().show.as_ref().unwrap().record_view;
     assert_eq!(rec.view, views::ViewKind::Slide);

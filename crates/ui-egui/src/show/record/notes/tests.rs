@@ -11,7 +11,7 @@ use super::super::RecordStatus;
 use super::super::views;
 use super::*;
 
-fn app_with(notes: &[&str]) -> SlideApp {
+fn app_with(notes: &[&str]) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for (i, text) in notes.iter().enumerate() {
         if i > 0 {
@@ -19,18 +19,15 @@ fn app_with(notes: &[&str]) -> SlideApp {
         }
         session.execute("slide.notes", &json!({"index": i, "text": text})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    app
+    session
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+fn harness(session: deckcraft_engine::Session) -> Harness<'static, SlideApp> {
+    crate::test_harness::state_harness(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |app| app.ui.presenter_view = false,
     )
 }
 
@@ -175,7 +172,7 @@ fn leaving_the_pane_saves_an_edit() {
     // Slide view hides the pane; the draft must be flushed before it disappears.
     h.get_by_role_and_label(Role::ComboBox, "Views").click();
     h.run_steps(2);
-    h.get_by_label("Slide").click();
+    h.get_by_role_and_label(Role::Button, "Slide").click();
     h.run_steps(3);
     let doc = h.state().session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[0].notes_text(), "Keep this edit");

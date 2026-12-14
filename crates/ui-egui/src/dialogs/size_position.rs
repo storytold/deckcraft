@@ -1,7 +1,7 @@
 use craft::behavior::Mixed;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogHost;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{LinkMode, LinkedFields, LinkedLayout, follow_ratio};
 use egui::Context;
@@ -31,6 +31,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
     let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
+    if let Some(ids) = params.get("ids").filter(|ids| ids.is_array()) {
+        // The launcher's explicit target list travels with the dialog: OK edits those shapes, not
+        // whatever the selection happens to be by then. No row reads this host-only key.
+        fields.set("ids", FieldValue::Json(ids.clone()));
+    }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
         fields.set(key, value);
@@ -120,9 +125,9 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
-    app.run(
-        "shape.sizePosition",
-        json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false}),
-    )
-    .map(|_| ())
+    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
+    if let Some(FieldValue::Json(ids)) = fields.get("ids") {
+        params["ids"] = ids.clone();
+    }
+    app.run("shape.sizePosition", params).map(|_| ())
 }

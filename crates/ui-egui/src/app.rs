@@ -293,6 +293,11 @@ impl SlideApp {
 
     /// Posts a notice through the next shell pass, including over the File and show pages.
     pub fn notify(&mut self, msg: impl Into<String>) {
+        if self.toast.as_ref().is_some_and(|t| t.sticky) {
+            // A sticky failure stays until closed; the transient notice waits behind it.
+            toast::note(self, msg);
+            return;
+        }
         self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
     }
 

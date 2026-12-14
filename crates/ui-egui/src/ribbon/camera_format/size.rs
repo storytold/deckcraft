@@ -89,15 +89,9 @@ mod tests {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::state_harness(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into()
+        });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(id).unwrap()))
     }
@@ -145,15 +139,9 @@ mod tests {
         let text = s.execute("insert.textBox", &json!({"rect": [500, 400, 200, 80], "text": "Hello"})).unwrap()["id"].as_u64().unwrap();
         let cameo = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [text, cameo]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::state_harness(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into()
+        });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(text).unwrap()), ShapeId(u32::try_from(cameo).unwrap()))
     }
@@ -171,15 +159,19 @@ mod tests {
 
     #[test]
     fn size_and_position_edits_only_the_cameo_of_a_mixed_selection() {
-        let (mut h, text, _) = mixed_app(1600.0);
+        let (mut h, text, cameo) = mixed_app(1600.0);
         let text_before = xfrm(h.state(), text);
+        let cameo_before = xfrm(h.state(), cameo);
         h.get_by_label("Size and Position…").click();
         h.run_steps(2);
-        let d = h.state().dialogs.requests.first().expect("the dialog opened");
-        assert_eq!(d.params.get("ids").and_then(|v| v.as_array()).map(|a| a.len()), Some(1), "the launcher names the Cameo");
+        assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "sizePosition"), "the dialog opened");
+        let dialogs = crate::dialogs::inspect(&h.ctx);
+        let fields = &dialogs.as_array().expect("dialogs").iter().find(|d| d["key"] == "sizePosition").expect("sizePosition")["fields"];
+        assert_eq!(fields["w"].as_f64(), Some(cameo_before.w), "the launcher names the Cameo");
+        assert_eq!(fields["h"].as_f64(), Some(cameo_before.h), "the launcher names the Cameo");
         h.get_by_label("OK").click_accesskit();
         h.run_steps(3);
-        assert!(h.state().dialogs.requests.is_empty(), "OK closes the dialog");
+        assert!(crate::dialogs::open_keys(&h.ctx).is_empty(), "OK closes the dialog");
         assert_eq!(xfrm(h.state(), text), text_before, "the text box is not one of the dialog's targets");
     }
 
@@ -188,8 +180,9 @@ mod tests {
         let (mut h, _) = cameo_app(1600.0);
         h.get_by_label("Size and Position…").click();
         h.run_steps(2);
-        let d = h.state().dialogs.requests.first().expect("the dialog opened");
-        assert_eq!(d.id, "sizePosition");
-        assert_eq!(d.params.get("lock").and_then(|v| v.as_str()), Some("1"));
+        assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "sizePosition"), "the dialog opened");
+        let dialogs = crate::dialogs::inspect(&h.ctx);
+        let fields = &dialogs.as_array().expect("dialogs").iter().find(|d| d["key"] == "sizePosition").expect("sizePosition")["fields"];
+        assert_eq!(fields["lock"].as_bool(), Some(true), "the Cameo aspect is locked");
     }
 }
