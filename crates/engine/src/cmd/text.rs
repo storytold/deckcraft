@@ -125,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Text",
             [],
             None,
-            "{id?, text, cell?: [r, c]} — replaces the whole text, keeping the first run's formatting",
+            "{id?, text, cell?: [r, c], slide?: index} — replaces the whole text, keeping the first run's formatting; `slide` targets an off-screen slide by zero-based index and requires `id`",
             has_slide,
             set
         ),
