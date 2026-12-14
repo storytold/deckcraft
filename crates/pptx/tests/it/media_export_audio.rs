@@ -166,13 +166,21 @@ fn unreadable_transition_only_flac_aborts_pptx_export() {
 }
 
 fn assert_unreadable_flac_is_rejected(attach: fn(&mut Presentation, MediaId)) {
-    for (bytes, message) in [(b"fLaC".as_slice(), "truncated"), (b"".as_slice(), "has no audio data")] {
-        let mut p = defaults::new_presentation(None);
-        let id = p.add_media("broken.flac", "audio/flac", bytes.to_vec()).expect("FLAC asset");
-        attach(&mut p, id);
-        let error = deckcraft_pptx::export(&p).expect_err("referenced unreadable FLAC");
-        assert!(matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken.flac") && reason.contains(message)), "{error}");
-    }
+    let mut p = defaults::new_presentation(None);
+    let id = p.add_media("broken.flac", "audio/flac", b"fLaC".to_vec()).expect("FLAC asset");
+    attach(&mut p, id);
+    let error = deckcraft_pptx::export(&p).expect_err("referenced unreadable FLAC");
+    assert!(matches!(&error, deckcraft_pptx::PptxError::Write(reason) if reason.contains("broken.flac") && reason.contains("truncated")), "{error}");
+}
+
+#[test]
+fn empty_unlinked_flac_still_exports() {
+    // A repaired deck keeps such items when their media entry could not be read.
+    let mut p = defaults::new_presentation(None);
+    let id = p.add_media("empty.flac", "audio/flac", vec![]).expect("empty asset");
+    add_audio(&mut p, id);
+    set_transition_sound(&mut p, id);
+    deckcraft_pptx::export(&p).expect("an empty clip must not fail the export");
 }
 
 #[test]
