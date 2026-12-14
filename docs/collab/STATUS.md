@@ -2145,3 +2145,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` ec3b52b055 merged into truth
+
+- **The drift.** `origin/main` moved eight commits past the previous merge base `8b800154`
+  (PRs #2959/#2965): Apply the active chart cell edit on OK and keep automated Chart Data
+  replacements ahead of cell drafts (`crates/ui-egui/src/dialogs/chart_data.rs`, new
+  `chart_data/tests.rs`), Reveal Find matches inside folded slide sections and reveal the active
+  slide thumbnail on a match (`crates/ui-egui/src/dialogs/find.rs`, `crates/ui-egui/src/panels/thumbs.rs`).
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `78b657c0`) →
+  `f857de1b`, four files (+448/−20), all in `crates/ui-egui`. `.github` is not in the commit, the
+  four `craft-*` pins are untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`;
+  `craft-structure` at `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `f857de1b` — fmt, pdf-deps, clippy,
+  test **2684 tests, 2 skipped** (nine more than the pre-drift run), doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261214/deckcraft-gate-drift-ec3b52b055.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
