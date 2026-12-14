@@ -382,9 +382,15 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
 }
 
 /// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's
-/// shape tree and never changes the session's visible slide or selection.
+/// shape tree and never changes the session's visible slide or selection. Only the commands in
+/// [`SLIDE_TARGETED`] read `slide` as the slide to edit; for any other command `slide` means
+/// something else (a link's destination, say) and the active selection is used.
 pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    const SLIDE_TARGETED: [&str; 5] = ["text.set", "shape.move", "shape.setBounds", "shape.fill", "format.painterApply"];
     let st = s.doc()?;
+    if !SLIDE_TARGETED.contains(&cmd) {
+        return Ok(st.selection.clone());
+    }
     let Some(slide) = opt_usize_param(p, "slide", cmd)? else { return Ok(st.selection.clone()) };
     let has_id = id_param(p, "id", cmd)?.is_some();
     let has_ids = p.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());

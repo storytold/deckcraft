@@ -325,7 +325,7 @@ pub(crate) fn apply_leading_tabs(para: &mut deckcraft_model::text::Paragraph) ->
 
 pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let text = str_param(p, "text").ok_or_else(|| bad("text.set", "missing `text`"))?.to_string();
-    let slide = super::opt_usize_param(p, "slide", "text.set")?;
+    let slide = crate::cmd::opt_usize_param(p, "slide", "text.set")?;
     let id = match id_param(p, "id", "text.set")? {
         Some(i) => i,
         None if slide.is_some() => return Err(bad("text.set", "`slide` requires `id`")),

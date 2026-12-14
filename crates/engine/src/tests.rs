@@ -27,7 +27,7 @@ fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_v
     {
         let st = s.doc_mut().unwrap();
         let doc = std::sync::Arc::make_mut(&mut st.doc);
-        let slide = &mut doc.slides[1];
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
         deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(duplicate as u32)).unwrap().id = target_id;
         st.selection.shapes = vec![target_id];
     }
@@ -73,7 +73,7 @@ fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_v
     {
         let st = s.doc_mut().unwrap();
         let doc = std::sync::Arc::make_mut(&mut st.doc);
-        deckcraft_model::find_shape_mut(&mut doc.slides[0].shapes, target_id).unwrap().locked = true;
+        deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, target_id).unwrap().locked = true;
     }
     let locked_before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
     assert!(s.execute("shape.move", &json!({"ids": [target], "slide": 0, "dx": 1})).is_err(), "locked off-screen geometry remains refused");
@@ -108,7 +108,7 @@ fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_v
 fn offscreen_placeholder_geometry_uses_its_slide_layout() {
     let mut s = session();
     s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "First point"})).unwrap();
-    let body_id = s.doc().unwrap().doc.slides[1].shapes.iter().find(|shape| shape.ph_type() == Some(deckcraft_model::PhType::Body)).unwrap().id;
+    let body_id = s.doc().unwrap().doc.slides[1].shapes.iter().find(|shape| shape.ph_type().is_some_and(|k| !k.is_title())).unwrap().id;
     assert!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, body_id).unwrap().xfrm.is_none());
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let selection = crate::Selection { slide: 1, ..s.doc().unwrap().selection.clone() };
