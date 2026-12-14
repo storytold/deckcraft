@@ -42,6 +42,13 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.collapseRibbon", label: "Collapse the Ribbon", params: "{}" },
     UiCommand { id: "view.dark", label: "Dark Mode", params: "{on?: bool}" },
     UiCommand { id: "view.grayscale", label: "Grayscale", params: "{on?: bool}" },
+    // @rcmola 2026-12-02 (#2455): Isolate is a view toggle, reachable from the control channel and MCP
+    // like Gridlines; `query: true` reads it without changing it.
+    UiCommand {
+        id: "view.isolate",
+        label: "Isolate",
+        params: "{on?: bool, query?: bool} → {on} (fade every object that is not selected on the editing canvas; view only)",
+    },
     UiCommand { id: "view.newWindow", label: "New Window", params: "{on?: bool, slide?: index, delta?: int}" },
     UiCommand { id: "show.start", label: "Slide Show", params: "{from?: index, custom?: name, rehearse?: bool}" },
     UiCommand {

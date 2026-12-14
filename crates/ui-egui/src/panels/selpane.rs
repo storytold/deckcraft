@@ -8,7 +8,8 @@ use std::collections::HashSet;
 
 use craft::behavior::{ColumnKey, DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton};
+// @rcmola 2026-12-02 (#2455): ToggleButton for the Isolate toggle.
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _,
     ToggleColumn,
@@ -159,6 +160,12 @@ fn toolbar(ui: &mut Ui, has_selection: bool, commands: &mut Vec<Command>) {
             }
         });
     commands.extend(trailing);
+    // @rcmola 2026-12-02 (#2455): Isolate fades every object that is not selected on the canvas.
+    // It gets a toolbar row of its own: beside Show All and Hide All it ran under the order buttons
+    // in a narrow pane. A toggle bound to `view.isolate`, so its pressed state follows the command.
+    Bar::new("Selection view", BarKind::Tool).show(ui, |ui, _| {
+        ToggleButton::command("view.isolate").tooltip("Fade every object that is not selected").show(ui);
+    });
 }
 
 /// Render the Selection Pane and route visibility, order, rename, and selection actions through

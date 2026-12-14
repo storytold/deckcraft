@@ -13,3 +13,9 @@ DeckCraft currently authors these interface strings directly in English. Shared 
 ## Regression coverage
 
 The standard-library-only `display_names` integration tests scan production Rust string literals for the retired display names and preserve explicit compatibility exceptions. They also test identifier, comment and raw-string handling. These focused checks do not replace application or visual testing.
+
+## Isolate (Selection Pane)
+
+Added by @rcmola on 2026-12-02 (#2455). Why: the Selection Pane's **Isolate** toggle fades every object that is not selected on the editing canvas, and a user-visible name needs a naming record (craft-contrib `standards/naming.md`, rule 4).
+
+"Isolate" is an ordinary English verb used descriptively, the way unrelated 3-D and design applications name their own "work on the selection alone" views (isolate selection in modelling and animation tools). It replaces the working name "Focus", which other office and operating-system products use for their own features. The owner trademark lists and the USPTO, EUIPO/TMview and WIPO register searches of rule 4 were not run for this change; a reviewer or Craft owner may ask for them before merge, and the label can be renamed without touching the `view.isolate` command id.
