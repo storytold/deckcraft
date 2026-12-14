@@ -1763,6 +1763,31 @@ fn rotating_glued_rectangles_reroutes_an_elbow_with_the_same_box_and_flips() {
 }
 
 #[test]
+fn a_vertical_elbow_keeps_its_frame_when_its_middle_leg_passes_an_end() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let id = ShapeId(elbow as u32);
+    let before = s.doc().unwrap().shape(id).unwrap().xfrm.unwrap();
+    assert!((before.rot - 90.0).abs() < 1e-6);
+
+    for value in [-25_000, 125_000] {
+        s.execute("shape.adjust", &json!({"ids": [elbow], "value": value})).unwrap();
+        assert_eq!(s.doc().unwrap().shape(id).unwrap().xfrm, Some(before));
+    }
+
+    s.execute("shape.move", &json!({"ids": [b], "dx": 30, "dy": 20})).unwrap();
+    assert!((s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().rot - 90.0).abs() < 1e-6);
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - deckcraft_geom::Point::new(300.0, 160.0)).hypot() < 1e-6);
+    assert!((end - deckcraft_geom::Point::new(650.0, 320.0)).hypot() < 1e-6);
+}
+
+#[test]
 fn deleting_one_glued_target_keeps_a_stationary_elbow_until_the_other_moves() {
     let mut s = session();
     let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();

@@ -157,10 +157,11 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         }
         let x = xfrm_of(&view, sel, s);
         let (old_start, old_end) = endpoints(&x);
-        // An out-of-frame adjustment can reverse an end leg. Route only
-        // elbows whose adjustment stays inside the frame.
+        // An out-of-frame adjustment can reverse an end leg, so it does not start a vertical
+        // route. A vertical elbow keeps its frame: its middle leg can be dragged past an end.
         let bent = matches!(&s.geom, Geom::Preset { name, adj }
-            if name == "bentConnector3" && adj.first().is_none_or(|v| (0.0..=100_000.0).contains(v)));
+            if name == "bentConnector3"
+                && ((x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6 || adj.first().is_none_or(|v| (0.0..=100_000.0).contains(v))));
         let a = start.and_then(|(id, k)| site(id, k, bent));
         let b = end.and_then(|(id, k)| site(id, k, bent));
         let p0 = a.map_or(old_start, |(point, _)| point);
