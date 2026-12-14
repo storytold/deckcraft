@@ -2,7 +2,7 @@ use super::render::{
     below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
     render_threads,
 };
-use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
+use super::{BackKey, Key, Layer, ParaState, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
 use craft::behavior::{CanvasView, kurbo};
 use craft::host::Wake;
@@ -570,6 +570,10 @@ fn prepare_transition(
                 let arr = if st.visible && st.opacity > 0.0 { st.opacity } else { 0.0 };
                 st.opacity = morph.opacity_of(id) * (dep * (1.0 - morph.mix) + arr * morph.mix);
                 st.visible = st.visible || dep > 0.0;
+                // The paragraphs fade between the two slides' displayed states like the shape's
+                // opacity: text the departing slide shows must not be hidden at the transition's
+                // start because the arriving slide's paragraph entrance was never triggered.
+                st.paras = blend_paras(&st.paras, &shown.paras, morph.mix);
             } else {
                 st.opacity *= morph.opacity_of(id);
             }
@@ -680,6 +684,33 @@ fn prepare_transition(
         frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
     }
     ctx.request_repaint();
+}
+
+/// The paragraphs of a merged morph pair fade between the two slides' displayed states like the
+/// shape's opacity does, so text one slide hides does not flash while the other shows it. A
+/// paragraph only one side animates fades from the other side's visible default; the offset and
+/// the desaturation follow the same fade.
+fn blend_paras(arriving: &[(usize, ParaState)], departing: &[(usize, ParaState)], mix: f64) -> Vec<(usize, ParaState)> {
+    let at = |list: &[(usize, ParaState)], i: usize| list.iter().find(|(j, _)| *j == i).map(|(_, p)| *p).unwrap_or_default();
+    let mut idx: Vec<usize> = arriving.iter().map(|(i, _)| *i).chain(departing.iter().map(|(i, _)| *i)).collect();
+    idx.sort_unstable();
+    idx.dedup();
+    idx.into_iter()
+        .map(|i| {
+            let (d, a) = (at(departing, i), at(arriving, i));
+            let (dv, av) = (d.visible && d.opacity > 0.0, a.visible && a.opacity > 0.0);
+            let (dop, aop) = (if dv { d.opacity } else { 0.0 }, if av { a.opacity } else { 0.0 });
+            (
+                i,
+                ParaState {
+                    visible: dv || av,
+                    opacity: dop * (1.0 - mix) + aop * mix,
+                    offset: d.offset + (a.offset - d.offset) * mix,
+                    text_desaturation: d.text_desaturation * (1.0 - mix) + a.text_desaturation * mix,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
@@ -2145,6 +2176,95 @@ mod tests {
         let dropped = render(false);
         assert_ne!(shown.pixels, dropped.pixels, "fixture: the paragraph must draw when shown");
         assert_eq!(source.image.pixels, shown.pixels, "the morph must leave the paragraph as the clicks left it, not as the pane orders it");
+        Ok(())
+    }
+
+    /// A merged morph pair's paragraphs fade between the two slides' displayed states like its
+    /// opacity does: text the departing slide shows does not hide at the transition's start
+    /// because the arriving slide's paragraph entrance was never triggered.
+    #[test]
+    fn morph_merged_pair_paragraphs_fade_between_the_slides_states() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimClass, AnimStart, Animation, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let text = ShapeId(6);
+        let shape = || Shape {
+            id: text,
+            name: "t".into(),
+            xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+            kind: ShapeKind::Shape,
+            text: Some(TextBody::from_text("Alpha")),
+            ..Default::default()
+        };
+        session.edit(|doc, _| {
+            // The same named text box on both slides merges into one frame shape. The departing
+            // slide shows it; the arriving slide hides its paragraph until a click that never comes.
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape()];
+            let b = Arc::make_mut(&mut doc.slides[1]);
+            b.shapes = vec![shape()];
+            b.animations =
+                vec![Animation { shape: text, paragraph: Some(0), class: AnimClass::Entrance, start: AnimStart::OnClick, ..Default::default() }];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 800}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        let go = show.state.goto(&doc, 1);
+        assert!(show.apply(go, &doc, 0.05));
+        for now in [0.05, 0.1, 0.3] {
+            let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
+        }
+        let p = show.trans.as_mut().map_or(f64::NAN, |tr| tr.progress(0.3));
+        assert!(p > 0.0 && p < 1.0, "fixture: the transition must be mid-flight, got {p}");
+        let prepared = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        let morph = prepared.morph.clone().ok_or("the morph transition prepared no morph frame")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, &morph, morph.revision()).ok_or("morph pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let m = deckcraft_anim::morph_frame(&doc, &doc.slides[0], &doc.slides[1], p, &|_| false);
+        let merged = m.sources.iter().find_map(|s| s.merged.map(|_| s.id)).ok_or("fixture: the morph must merge the pair")?;
+        let render = |para: deckcraft_render::ParaState| {
+            let state = |id: ShapeId| {
+                let mut st = ShapeState { opacity: m.opacity_of(id), ..Default::default() };
+                if id == merged {
+                    // The merged shape's own opacity, cross-faded between the two shown states
+                    // exactly as the frame's blend computes it.
+                    st.opacity = m.opacity_of(id) * (1.0 * (1.0 - m.mix) + 1.0 * m.mix);
+                    st.paras = vec![(0, para)];
+                }
+                st
+            };
+            crate::textures::to_color_image(
+                &deckcraft_render::render_blend(
+                    &doc,
+                    (0, 1),
+                    m.mix,
+                    &m.shapes,
+                    &[],
+                    &[],
+                    &RenderOpts {
+                        scale: size.0 as f64 / doc.slide_size.width.max(1.0),
+                        size: Some(size),
+                        state: Some(&state),
+                        threads: render_threads(),
+                        ..Default::default()
+                    },
+                ),
+                false,
+            )
+        };
+        // The departing slide shows the paragraph, the arriving slide's entrance was never
+        // triggered: the merged pair fades it out with the eased mix, not drops it at the start.
+        let faded = render(deckcraft_render::ParaState { visible: true, opacity: 1.0 - m.mix, ..Default::default() });
+        let dropped = render(deckcraft_render::ParaState { visible: false, ..Default::default() });
+        assert_ne!(faded.pixels, dropped.pixels, "fixture: the paragraph must draw at both states");
+        assert_eq!(source.image.pixels, faded.pixels, "the merged pair must fade its paragraphs between the slides' states");
         Ok(())
     }
 }
