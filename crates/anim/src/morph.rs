@@ -260,7 +260,10 @@ pub struct MorphSource {
     pub old: bool,
     /// A merged pair stands for both of its shapes and the departing one is not in the frame:
     /// this is the departing shape's id on its slide, so a caller can blend the two slides'
-    /// displayed states instead of showing the arriving one alone.
+    /// displayed states instead of showing the arriving one alone. The children of a merged
+    /// group record their own departing counterpart, matched by position: the merged content
+    /// compares equal in traversal order, so the children stand for the departing group's
+    /// children and fade between the two slides' states like the group does.
     pub merged: Option<ShapeId>,
 }
 
@@ -372,22 +375,34 @@ fn remap_refs(s: &mut Shape, ids: &HashMap<ShapeId, ShapeId>, depth: u32) {
     }
 }
 
+/// The children of a group shape, `None` for any other kind.
+fn group_children(s: &Shape) -> Option<&[Shape]> {
+    match &s.kind {
+        ShapeKind::Group { children, .. } => Some(children),
+        _ => None,
+    }
+}
+
 /// Gives the shapes inside a group fresh frame ids and records each one's origin, as [`morph_frame`]'s
 /// push does for a top-level shape. The renderer queries the state of every child by its own id, and
 /// slides loaded from different documents can repeat the same child ids, so children keeping their
-/// slide ids would share one state between the children of two unmatched groups.
-fn reid_children(shapes: &mut [Shape], next: &mut u32, sources: &mut Vec<MorphSource>, old: bool, depth: u32) {
+/// slide ids would share one state between the children of two unmatched groups. `departing` is the
+/// merged group's counterpart on the departing slide: its children match by position — the merged
+/// content compares equal in traversal order — and each child records the id it stands for, so the
+/// children fade between the two slides' displayed states like the group does.
+fn reid_children(shapes: &mut [Shape], next: &mut u32, sources: &mut Vec<MorphSource>, old: bool, departing: Option<&[Shape]>, depth: u32) {
     if depth > 64 {
         return;
     }
-    for s in shapes.iter_mut() {
+    for (i, s) in shapes.iter_mut().enumerate() {
         let original = s.id;
         let id = ShapeId(*next);
         *next = next.saturating_add(1);
         s.id = id;
-        sources.push(MorphSource { id, original, old, merged: None });
+        let partner = departing.and_then(|d| d.get(i));
+        sources.push(MorphSource { id, original, old, merged: partner.map(|c| c.id) });
         if let ShapeKind::Group { children, .. } = &mut s.kind {
-            reid_children(children, next, sources, old, depth + 1);
+            reid_children(children, next, sources, old, partner.and_then(group_children), depth + 1);
         }
     }
 }
@@ -476,7 +491,7 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     let has_text = |x: &Shape| x.text.as_ref().is_some_and(|t| !t.is_empty()) && !matches!(x.kind, ShapeKind::Group { .. } | ShapeKind::Table(_));
     let mut text = Vec::new();
     let mut paths = Vec::new();
-    let mut push = |mut sh: Shape, old: bool, op: f64, merged: Option<ShapeId>| {
+    let mut push = |mut sh: Shape, old: bool, op: f64, merged: Option<&Shape>| {
         let original = sh.id;
         let id = ShapeId(next);
         sh.id = id;
@@ -484,9 +499,9 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         if op < 1.0 {
             f.opacity.push((id, op));
         }
-        f.sources.push(MorphSource { id, original, old, merged });
+        f.sources.push(MorphSource { id, original, old, merged: merged.map(|s| s.id) });
         if let ShapeKind::Group { children, .. } = &mut sh.kind {
-            reid_children(children, &mut next, &mut f.sources, old, 1);
+            reid_children(children, &mut next, &mut f.sources, old, merged.and_then(group_children), 1);
         }
         f.shapes.push((sh, old));
         id
@@ -537,7 +552,7 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             {
                 m.fill = Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s))));
             }
-            let id = push(m, false, 1.0, Some(sa.id));
+            let id = push(m, false, 1.0, Some(sa));
             if reshape && let (Some(from_box), Some(to_box)) = (xa, xb) {
                 paths.push(MorphPath { id, from: sa.geom.clone(), from_box, to_box });
             }
