@@ -3082,8 +3082,8 @@ mod accessibility_contrast_tests {
         let doc = s.execute("document.inspect", &json!({})).unwrap();
         let media_names: Vec<&str> = doc["media"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
         assert!(
-            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
-            "the round trip renamed the media item, as it does a picture's: {doc}"
+            media_names.iter().any(|name| name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
+            "the inserted file name survives as the shape's explicit original filename: {doc}"
         );
         assert!(
             media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.wma")),

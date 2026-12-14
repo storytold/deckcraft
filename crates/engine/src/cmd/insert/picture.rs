@@ -248,7 +248,12 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
         Ok((media, poster))
     })?;
     let clip = MediaClip { media, video, poster, volume: 1.0, duration_ms, width, height, ..Default::default() };
-    let id = add_shape(s, "insert.media", Shape { xfrm: Some(rect), kind: ShapeKind::Media(clip), descr: name, ..Default::default() }, true)?;
+    let id = add_shape(
+        s,
+        "insert.media",
+        Shape { xfrm: Some(rect), kind: ShapeKind::Media(clip), name: name.clone(), descr: name, ..Default::default() },
+        true,
+    )?;
     if let Some(w) = &warning {
         s.ui_requests.push(crate::UiRequest::Message { text: w.clone() });
     }
