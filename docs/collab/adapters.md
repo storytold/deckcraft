@@ -1175,9 +1175,28 @@ again; a `404` is reported once and leaves the replica on its placeholder with t
 loopback behind an editor's ticket, `401`s a foreign document's and an unsigned token, `404`s an
 unknown id, and a replica restored from the room's image with the fetched payload holds the picture.
 
-**Boundary.** The native build has no TLS client, so a desktop whose sync endpoint is `wss://` does
-not fetch media; the page does. A payload whose id the document names but the room does not hold
-stays a placeholder — the route cannot invent an asset.
+**Boundary.** The native build has no TLS client yet (superseded below), so a desktop whose sync
+endpoint is `wss://` does not fetch media; the page does. A payload whose id the document names but
+the room does not hold stays a placeholder — the route cannot invent an asset.
+
+## The native client fetches the room's pictures through `wss` (2026-12-14)
+
+The boundary above closed with the native TLS client. A `wss://` session's asset route is `https://`,
+and the desktop now fetches it through the same trust anchors it dialed.
+
+**The seam.** `media_fetch_over(url, token, connect)` keeps the HTTP framing, the `Authorization:
+Bearer` ticket and the 32 MiB cap in the adapter and takes the caller's `MediaLink`/`MediaConnect`;
+`deckcraft-collab-client`'s `Tls::media_fetch` opens the rustls stream, completes the handshake
+before the first HTTP byte and hands it in, so `GET /rooms/<room>/media/<id>` travels inside the
+tunnel. A plain `ws://` room keeps the default connector and the browser keeps `web_sys` `fetch`; a
+`wss://` session without `DECKCRAFT_COLLAB_ROOTS` still refuses with the trust anchors named, and
+none of the ticket, the certificate or the key is ever formatted into a message.
+
+**The wiring.** `Joined` carries the fetch the dial built; `Live::open_with` hands it to
+`ClientFeed::join_with`, so the identity the auth frame carries and the transport that serves the
+pictures cannot drift. `a_picture_arrives_over_the_wss_tunnel` (`apps/deckcraft/tests/live_wss.rs`)
+proves two windows over a real TLS listener install the exact bytes the media route serves. Code head
+`f1f354b1`, gate 8/8 (2636 passed).
 
 
 
