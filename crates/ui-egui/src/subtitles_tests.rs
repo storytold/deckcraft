@@ -22,12 +22,14 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 fn the_starting_provider_supplies_model_readiness() {
     let settings = on(SubtitleSettings::default());
     let dir = std::path::PathBuf::from("/models/verified-by-the-provider");
-    let verified = ModelStatus { state: ModelState::Ready, dir: Some(dir.clone()), problem: None };
+    let verified = ModelStatus { state: ModelState::Ready, dir: Some(dir), problem: None };
     let mut subs = Subtitles::default();
-    // The provider loaded this folder; the production directory filter still applies to it.
-    subs.set_model_dir(dir.clone());
+    // `locate()` reports this folder by presence alone: Ready, but nothing hashed yet. The
+    // provider loaded the same folder; the production directory filter still applies to it.
+    subs.set_presence_only(verified.clone());
     subs.install(Box::new(FakeTranscriber::scripted(&["hello"]).verified(verified)), &settings);
     subs.sync(&settings, true);
+    assert!(subs.is_checked(), "the provider's own hash counts as the host's check");
     assert!(subs.available(), "the provider's check must stand without a second host hash");
 }
 
@@ -300,6 +302,18 @@ fn a_short_screen_shows_only_the_lines_that_fit() {
     let fit = crate::subtitles::visible_lines(&laid);
     assert!(fit <= laid.lines.len());
     assert!(fit as f64 * laid.line_height <= laid.rect.h + 0.001, "the drawn lines fit the capped box");
+}
+
+/// A box holding fewer lines than the wrap keeps the newest ones: the oldest words are dropped
+/// first, so the oldest lines must drop first too.
+#[test]
+fn a_short_screen_keeps_the_newest_caption_lines() {
+    let lines: Vec<String> = ["one", "two", "three", "four"].iter().map(|s| (*s).to_string()).collect();
+    let kept: Vec<&str> = crate::subtitles::fitting_lines(&lines, 2).iter().map(String::as_str).collect();
+    assert_eq!(kept, ["three", "four"]);
+    let all: Vec<&str> = crate::subtitles::fitting_lines(&lines, 9).iter().map(String::as_str).collect();
+    assert_eq!(all, ["one", "two", "three", "four"], "a box that holds every line keeps all of them");
+    assert!(crate::subtitles::fitting_lines(&lines, 0).is_empty());
 }
 
 /// A box one float ulp short of `lines * line_height` still holds every line it sized for.

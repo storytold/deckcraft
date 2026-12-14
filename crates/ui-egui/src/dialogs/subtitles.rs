@@ -5,7 +5,7 @@ use crate::SlideApp;
 use crate::theme;
 use craft::host::{PickRequest, Picked};
 use deckcraft_asr::caption::{MAX_FONT_PT, MAX_LINES_CAP, MIN_FONT_PT};
-use deckcraft_asr::settings::{SPOKEN_LANGUAGES, SUBTITLE_LANGUAGES};
+use deckcraft_asr::settings::{AUTO_LANGUAGE, SPOKEN_LANGUAGES, SUBTITLE_LANGUAGES};
 use deckcraft_asr::{Accelerator, ModelState, Position, SubtitleSettings};
 use serde_json::json;
 
@@ -39,20 +39,33 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
     }
 }
 
-/// Capture the baseline when the dialog opens, and normalize persisted tags the `show.subtitles`
+/// Capture the baseline when the dialog opens, and replace persisted tags the `show.subtitles`
 /// command would reject. A hand-edited `pt-br` cannot otherwise block every later dialog edit.
 pub(super) fn open(app: &mut SlideApp) -> String {
     let mut settings = app.session.prefs.subtitles.clone();
-    let normalize = |list: &[(&str, &str)], tag: &str, fallback: &str| {
-        if list.iter().any(|(known, _)| *known == tag) { tag.to_string() } else { fallback.to_string() }
-    };
-    settings.spoken = normalize(SPOKEN_LANGUAGES, &settings.spoken, "auto");
-    settings.subtitle = normalize(SUBTITLE_LANGUAGES, &settings.subtitle, "en");
+    settings.spoken = accepted_spoken(&settings.spoken);
+    settings.subtitle = accepted_subtitle(&settings.subtitle);
     let baseline = serde_json::to_string(&settings).unwrap_or_default();
     if settings != app.session.prefs.subtitles {
         apply(app, &settings);
     }
+    // A fresh open re-enumerates the input devices: one connected or removed since the app
+    // started must show up without a restart.
+    app.subtitles.refresh_microphones();
     baseline
+}
+
+/// The spoken tag the dialog works with: `auto` or any known code, including codes the menu does
+/// not list. Keeping those is what stops opening the dialog from resetting a working setting; a
+/// tag the command would reject falls back to `auto` so it cannot block later edits.
+fn accepted_spoken(tag: &str) -> String {
+    if tag.trim().eq_ignore_ascii_case(AUTO_LANGUAGE) || deckcraft_asr::is_known_language(tag) { tag.to_string() } else { AUTO_LANGUAGE.to_string() }
+}
+
+/// The subtitle tag the dialog works with: any known code (the menu is a subset); English replaces
+/// a tag the command would reject, for the same reason as [`accepted_spoken`].
+fn accepted_subtitle(tag: &str) -> String {
+    if deckcraft_asr::is_known_language(tag) { tag.to_string() } else { "en".to_string() }
 }
 
 /// The Subtitle Settings window. Changes apply as they are made (through `show.subtitles`), so
@@ -313,5 +326,29 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
         } else {
             ui.label("Subtitles are not available here: this host can neither download the model nor open a file picker.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{accepted_spoken, accepted_subtitle};
+
+    /// Opening the dialog keeps a language the engine accepts even when the menu only lists a
+    /// subset: `ca`, `fi` and `vi` are valid codes, and resetting them on open changed the setting.
+    #[test]
+    fn opening_keeps_a_valid_language_outside_the_menu() {
+        assert_eq!(accepted_spoken("ca"), "ca");
+        assert_eq!(accepted_subtitle("fi"), "fi");
+        assert_eq!(accepted_subtitle("vi"), "vi");
+        assert_eq!(accepted_spoken("auto"), "auto");
+        assert_eq!(accepted_spoken("AUTO"), "AUTO", "the command accepts `auto` case-insensitively");
+    }
+
+    /// A hand-edited tag the command rejects is replaced, so it cannot make every later edit fail.
+    #[test]
+    fn opening_replaces_an_unknown_language() {
+        assert_eq!(accepted_spoken("pt-br"), "auto");
+        assert_eq!(accepted_subtitle("pt-br"), "en");
+        assert_eq!(accepted_subtitle("auto"), "en", "translation cannot target detection");
     }
 }

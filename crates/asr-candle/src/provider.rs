@@ -32,6 +32,11 @@ const TICK: Duration = Duration::from_millis(60);
 /// next one 0.5 s after the previous one finished only builds a backlog; a two-second floor keeps
 /// the worker near real time and lets stale audio go.
 const MIN_DECODE_INTERVAL: Duration = Duration::from_secs(2);
+/// How long a stream may run without a single non-zero sample before the microphone is reported
+/// as delivering no audio: long enough for device start-up, short enough to explain a silent show.
+const SILENCE_NOTICE: Duration = Duration::from_secs(10);
+/// What the status bar says when the microphone delivers only digital silence.
+const NO_MICROPHONE_AUDIO: &str = "no microphone audio; check the input device and microphone access";
 
 /// The accelerators this build can run speech inference on, here. The CPU is always there; an
 /// Intel OpenVINO installation is reported as detected but is not usable until a backend for it
@@ -266,6 +271,10 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         }
     };
     publish(&status, &current, generation, running);
+    // A denied or muted input device can open the stream and deliver digital silence without a
+    // cpal error; the samples are the only evidence, so watch them from the start.
+    let capture_at = Instant::now();
+    let mut signal_seen = false;
     let hint = settings.language_hint().map(str::to_string);
     let mut ring: Vec<f32> = Vec::with_capacity(WINDOW_SAMPLES);
     // Voiced audio that arrived after a final line and has not been decoded yet. It must stay
@@ -285,8 +294,12 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         loop {
             let wait = if drained { Duration::ZERO } else { TICK };
             let Some(chunk) = capture.recv(wait) else { break };
+            signal_seen |= has_signal(&chunk);
             voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
             drained = true;
+        }
+        if no_audio_for(signal_seen, capture_at.elapsed()) {
+            return fail(&status, &current, generation, &tx, AsrError::new(NO_MICROPHONE_AUDIO));
         }
         if !drained {
             continue;
@@ -340,6 +353,7 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         // queue. Fold it in before deciding the speaker paused: speech heard during the decode
         // must refresh `last_voice`, or continuous speech would be cut at every decode boundary.
         while let Some(chunk) = capture.recv(Duration::ZERO) {
+            signal_seen |= has_signal(&chunk);
             voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
         }
     }
@@ -369,6 +383,18 @@ fn trim_for_idle_window(pending: Option<&str>, last_voice: Instant, voiced: bool
 /// silence decision is testable without a microphone or a model.
 fn finalize(pending: &mut Option<String>, last_voice: Instant) -> Option<String> {
     if last_voice.elapsed() >= FINAL_AFTER { pending.take() } else { None }
+}
+
+/// Whether a captured chunk carries any signal at all. A denied or muted input device can close
+/// the stream over digital silence and report no error, so zero samples are the only evidence.
+fn has_signal(chunk: &AudioBuffer) -> bool {
+    chunk.samples.iter().any(|sample| *sample != 0.0)
+}
+
+/// Whether the worker should report that the microphone delivers no audio: only when no non-zero
+/// sample has arrived in the notice delay.
+fn no_audio_for(signal_seen: bool, elapsed: Duration) -> bool {
+    !signal_seen && elapsed >= SILENCE_NOTICE
 }
 
 /// Add a captured chunk (converted to 16 kHz mono) to the ring, remembering when speech was last
@@ -457,6 +483,21 @@ mod tests {
         ring.extend(std::iter::repeat_n(0.0, WINDOW_SAMPLES));
         ring.drain(..ring.len() - WINDOW_SAMPLES);
         assert_eq!(ring.len(), WINDOW_SAMPLES);
+    }
+
+    #[test]
+    fn digital_silence_is_not_audio() {
+        assert!(!has_signal(&AudioBuffer::new(vec![0.0; 64], 16_000, 1)));
+        assert!(has_signal(&AudioBuffer::new(vec![0.0, 1e-6, 0.0], 16_000, 1)), "a live microphone's noise floor is signal");
+    }
+
+    /// A denied microphone can open the stream and send only zeroes with no cpal error; the
+    /// worker must say so instead of reporting `running` with no captions forever.
+    #[test]
+    fn a_stream_with_no_audio_is_reported_after_the_notice_delay() {
+        assert!(!no_audio_for(false, SILENCE_NOTICE - Duration::from_millis(1)), "device start-up is not a failure");
+        assert!(no_audio_for(false, SILENCE_NOTICE));
+        assert!(!no_audio_for(true, SILENCE_NOTICE * 2), "a microphone that delivered signal is never reported silent");
     }
 
     #[test]

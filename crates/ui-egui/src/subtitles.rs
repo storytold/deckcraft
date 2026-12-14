@@ -307,6 +307,13 @@ impl Subtitles {
         })
     }
 
+    /// Drop the cached device list so the next ask enumerates the host again. A microphone
+    /// connected or removed after the app started must show in Subtitle Settings without a
+    /// restart; the dialog refreshes once per open, so the per-frame cost stays a cache hit.
+    pub fn refresh_microphones(&mut self) {
+        self.microphones = None;
+    }
+
     /// The accelerators this build can use here (the CPU alone until an accelerator backend
     /// ships); the dialog lists every one so the fallback note can be reached.
     pub fn accelerators(&self) -> Vec<Accelerator> {
@@ -401,6 +408,27 @@ impl Subtitles {
     pub(crate) fn set_model_dir(&mut self, dir: PathBuf) {
         self.model_dir = dir;
         self.checked = true;
+    }
+
+    /// The state `locate()` leaves behind: a folder reported by presence alone, with no check
+    /// recorded. `set_model_dir` marks the model checked, which would mask the provider-verdict
+    /// path.
+    #[cfg(test)]
+    pub(crate) fn set_presence_only(&mut self, status: ModelStatus) {
+        self.model_dir = status.dir.clone().unwrap_or_default();
+        self.model = status;
+        self.checked = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_checked(&self) -> bool {
+        self.checked
+    }
+
+    /// Whether the device list is cached; the dialog's open path must clear it.
+    #[cfg(test)]
+    pub(crate) fn microphones_cached(&self) -> bool {
+        self.microphones.is_some()
     }
 
     #[cfg(test)]
@@ -565,10 +593,15 @@ impl Subtitles {
                     self.model_dir = dir.clone();
                 }
                 self.model = verified;
-                self.checked = true;
             }
+            // The provider hashed the files it loaded, so accepting its verdict counts as a
+            // completed check even when the status is unchanged: presence-only Ready and
+            // verified Ready compare equal. Leaving `checked` false would make the next
+            // availability request hash the same 151 MB again, and report the model briefly
+            // unavailable while it does.
+            self.checked = true;
             // Accepting the provider's verdict clears a failed host check even when the status
-            // is unchanged: presence-only Ready and verified Ready compare equal.
+            // is unchanged, for the same reason.
             self.verify_error = None;
         }
         message
@@ -704,6 +737,13 @@ pub(crate) fn visible_lines(laid: &caption::CaptionLayout) -> usize {
     ((laid.rect.h / laid.line_height + 1e-6).floor().max(0.0) as usize).min(laid.lines.len())
 }
 
+/// The lines to draw: the newest ones. `wrap_tail` already dropped the oldest words to fit
+/// `max_lines`; when the capped box holds even fewer lines, drop the oldest lines here too, so a
+/// short screen never hides the newest words.
+pub(crate) fn fitting_lines(lines: &[String], fit: usize) -> &[String] {
+    &lines[lines.len().saturating_sub(fit)..]
+}
+
 /// Draw the caption over the show. Called after the slide (and its media controls) so the text
 /// sits above both; pen strokes and bars are drawn later and stay on top.
 pub fn draw(painter: &egui::Painter, screen: Rect, slide: Rect, settings: &SubtitleSettings, caption: Option<&str>, cache: &RefCell<CaptionCache>) {
@@ -745,7 +785,7 @@ pub fn draw(painter: &egui::Painter, screen: Rect, slide: Rect, settings: &Subti
     let text_area =
         if bg.width() > 2.0 * PAD { Rect::from_min_max(pos2(bg.left() + PAD, bg.top()), pos2(bg.right() - PAD, bg.bottom())) } else { bg };
     let text_painter = painter.with_clip_rect(text_area);
-    for (i, line) in laid.lines.iter().take(fit).enumerate() {
+    for (i, line) in fitting_lines(&laid.lines, fit).iter().enumerate() {
         let center: Pos2 = pos2(bg.center().x, bg.min.y + (i as f32 + 0.5) * line_height);
         text_painter.text(center, Align2::CENTER_CENTER, line, theme::font(laid.font_pt as f32), Color32::WHITE);
     }
