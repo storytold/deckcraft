@@ -2741,6 +2741,7 @@ dependencies = [
 name = "deckcraft-pptx"
 version = "0.20.0"
 dependencies = [
+ "craft-audio",
  "craft-cfb",
  "craft-drawingml",
  "craft-opc",
