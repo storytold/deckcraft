@@ -5,6 +5,7 @@ use std::sync::Arc;
 use craft::automation::control::ControlChannel;
 use craft::host::target::ShellInfo;
 use craft::host::{AppInfo, Host, Wake};
+use craft::platform::browser::{DownloadOptions, download_bytes};
 use craft::platform::browser_files::BrowserFiles;
 use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::settings::Location;
@@ -91,6 +92,16 @@ pub fn start() {
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
                     app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
+                    if app_bridge.is_none() {
+                        let provider = deckcraft_ui_egui::file_providers::Host::default();
+                        match crate::file_providers::install(provider.clone(), cc.egui_ctx.clone()) {
+                            Ok(()) => {
+                                app.services.file_providers = Some(provider);
+                                app.services.provider_download = Some(Box::new(download_provider_copy));
+                            }
+                            Err(error) => log::error!("file providers are unavailable: {error:?}"),
+                        }
+                    }
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -158,6 +169,16 @@ fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
 }
 
+/// Downloads a presentation after the provider dialog resolves to a device copy.
+fn download_provider_copy(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let mime = match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("deckcraft") => "application/zip",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    };
+    download_bytes(name, mime, bytes, DownloadOptions { revoke_after_ms: 10_000 }).map_err(|error| format!("{error:?}"))
+}
+
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
 struct WebShell {
     app: SlideApp,
@@ -182,6 +203,9 @@ impl eframe::App for WebShell {
             && let Some(host) = self.app.services.presenter.as_mut()
         {
             host.close();
+        }
+        if let Some(host) = &self.app.services.file_providers {
+            crate::file_providers::publish(host, ctx);
         }
     }
 
@@ -213,6 +237,9 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+        if let Some(host) = &self.app.services.file_providers {
+            crate::file_providers::publish(host, ui.ctx());
+        }
     }
 }
 

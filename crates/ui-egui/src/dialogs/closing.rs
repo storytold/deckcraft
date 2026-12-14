@@ -161,7 +161,7 @@ impl SlideApp {
     /// Starts closing the named documents without entering the dialog host's lock.
     pub(crate) fn start_closing(&mut self, scope: CloseScope, uids: Vec<u64>) {
         // A live question or file ticket belongs to its guard until it settles.
-        if self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
+        if self.provider_close.is_some() || self.dialogs.closing.as_ref().is_some_and(Closing::is_active) {
             return;
         }
         self.show = None;
@@ -189,6 +189,23 @@ impl SlideApp {
 }
 
 impl Closing {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.guard.is_finished()
+    }
+
+    /// Whether the guard owns the save about to start for this document.
+    pub(crate) fn waits_for(&self, uid: u64) -> bool {
+        self.pending_uid == Some(uid)
+    }
+
+    /// A provider serializes after its chooser returns. Use the exact acknowledged snapshot.
+    pub(crate) fn settle_provider(&mut self, uid: u64, checkpoint: Arc<Presentation>) {
+        if self.waits_for(uid) && self.completion.is_none() {
+            self.pending_snapshot = Some(checkpoint);
+            self.settle(uid, SaveOutcome::Saved);
+        }
+    }
+
     /// Records the matching save's terminal outcome once for the closing pump.
     pub(crate) fn settle(&mut self, uid: u64, outcome: SaveOutcome) {
         if self.pending_uid == Some(uid) && self.completion.is_none() && !matches!(outcome, SaveOutcome::Pending) {
