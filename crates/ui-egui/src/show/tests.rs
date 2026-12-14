@@ -852,6 +852,26 @@ fn a_bound_fade_keeps_its_deadline_when_the_show_is_hidden() {
 }
 
 #[test]
+fn a_late_drawn_fade_can_still_be_finished() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    // The input comes long after the press, before and after the Fade's clock is bound.
+    for first_timed in [None, Some(2.0)] {
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert!(show.apply(enter, &doc, 0.0));
+        show.trans.as_mut().unwrap().progress(1.95);
+        if let Some(now) = first_timed {
+            show.observe_visible_frame(now, web_time::Instant::now());
+        }
+        assert!(show.finish_transition(2.1), "the Fade is still on screen with its clock at {first_timed:?}");
+        assert!(show.trans.is_none());
+    }
+}
+
+#[test]
 fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
     use deckcraft_model::{
         AnimClass, Animation, MediaClip, Shape, ShapeKind,

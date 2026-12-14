@@ -401,7 +401,9 @@ impl Show {
     /// shows in full and the next animation waits for another input. Returns whether a transition
     /// was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
-        let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
+        // The drawn transition runs from its own clock, which a slow first frame puts well after
+        // the press. Once that frame is drawn, it is playing while it waits for the clock.
+        let playing = self.trans.as_ref().is_some_and(|t| (t.primed && t.clock.is_none()) || now - t.clock.unwrap_or(t.start) < t.dur.max(0.01));
         if playing {
             self.trans = None;
             self.trans_cut = Some(now);
