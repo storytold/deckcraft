@@ -108,9 +108,12 @@ pub fn camera_turn(rctx: &Ctx, s: &Shape, w: f64, h: f64) -> Option<Affine> {
 
 /// The rectangle a picture's image occupies given its crop (fractions; negative = padding).
 pub fn crop_dest(bounds: Rect, crop: [f64; 4]) -> Rect {
-    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(-10.0, 0.99) } else { 0.0 });
-    let vis_w = (1.0 - l - r).max(1e-6);
-    let vis_h = (1.0 - t - b).max(1e-6);
+    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v } else { 0.0 });
+    let vis_w = 1.0 - l - r;
+    let vis_h = 1.0 - t - b;
+    if vis_w <= 1e-9 || vis_h <= 1e-9 {
+        return Rect::new(bounds.x0, bounds.y0, bounds.x0, bounds.y0);
+    }
     let fw = bounds.width() / vis_w;
     let fh = bounds.height() / vis_h;
     Rect::new(bounds.x0 - l * fw, bounds.y0 - t * fh, bounds.x0 - l * fw + fw, bounds.y0 - t * fh + fh)

@@ -609,6 +609,11 @@ fn crop_dest_math() {
     assert!((r.x0 + 100.0).abs() < 1e-9 && (r.width() - 200.0).abs() < 1e-9);
     let r = crop_dest(Rect::new(0.0, 0.0, 100.0, 100.0), [f64::NAN, 2.0, -50.0, 0.0]);
     assert!(r.x0.is_finite() && r.y1.is_finite());
+    let r = crop_dest(Rect::new(0.0, 0.0, 100.0, 100.0), [0.9999999, 0.0, 0.0, 0.0]);
+    assert!(r.width() > 1e8, "near-complete positive span: {}", r.width());
+    let r = crop_dest(Rect::new(0.0, 0.0, 100.0, 100.0), [0.99, 0.0, 0.01, 0.0]);
+    assert_eq!(r.width(), 0.0);
+    assert_eq!(r.height(), 0.0);
 }
 
 #[test]
