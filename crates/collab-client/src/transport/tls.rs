@@ -23,6 +23,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Why the trust anchors could not be loaded. No variant carries PEM bytes or a key.
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
+    /// The bundle a deployment names could not be read. The path is the caller's, never a secret.
+    #[error("the trust file {path} cannot be read: {error}")]
+    Read { path: String, error: String },
     /// The PEM bundle has no certificate at all.
     #[error("the trust file carries no certificate")]
     Empty,
@@ -44,6 +47,13 @@ pub struct Tls {
 }
 
 impl Tls {
+    /// Read one PEM bundle of root certificates from a deployment's own file. The same bundle is
+    /// what the listener's chain leads to; a public chain is the same shape.
+    pub fn from_file(path: &std::path::Path) -> Result<Self, TlsError> {
+        let pem = std::fs::read(path).map_err(|error| TlsError::Read { path: path.display().to_string(), error: error.to_string() })?;
+        Self::from_pem(&pem)
+    }
+
     /// Read one PEM bundle of root certificates. The deployment ships its own root next to the
     /// listener's certificate; a public chain is the same shape, only with different anchors.
     pub fn from_pem(pem: &[u8]) -> Result<Self, TlsError> {
@@ -128,5 +138,17 @@ mod tests {
     fn an_empty_bundle_is_refused() {
         assert!(matches!(Tls::from_pem(b""), Err(TlsError::Empty)));
         assert!(matches!(Tls::from_pem(b"not a certificate"), Err(TlsError::Empty)));
+    }
+
+    #[test]
+    fn a_missing_trust_file_is_named_and_carries_no_bytes() {
+        let missing = std::env::temp_dir().join("deckcraft-no-such-trust-bundle.pem");
+        match Tls::from_file(&missing) {
+            Err(TlsError::Read { path, error }) => {
+                assert!(path.ends_with("deckcraft-no-such-trust-bundle.pem"), "{path}");
+                assert!(!error.contains("BEGIN CERTIFICATE"), "{error}");
+            }
+            other => panic!("a missing file is a read error, got {other:?}"),
+        }
     }
 }

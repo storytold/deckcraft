@@ -1505,3 +1505,36 @@ trust bundle.
 **Boundary.** The browser host still owns its `WebSocket`, and the desktop's media fetch is still
 plain HTTP (the media route inside `wss://` stays the page's fetch). Wiring the app's `ClientFeed`
 to this endpoint is the next slice; this one only proves the transport and the cabinet's join.
+
+## The desktop dials its own `wss` room (2026-12-14)
+
+The pump opened every host-bridge session through the adapter's plain link, so a deployment behind
+the listener's TLS could serve the browser (whose page owns `wss://`) but not the desktop. This
+slice closes that: the desktop dials the listener itself.
+
+- **The dial seam.** `SessionPump` takes an optional `Dial` — a closure from a `HostSession` to the
+  `Client` and `Link` it writes to. Without one, nothing changes: `Live::open` still uses the
+  adapter's `WsLink`, which is the browser `WebSocket` on wasm32 and the native plain socket
+  elsewhere. `Live::open_with` and `ClientFeed::join` take the pair an embedding dialed, so the
+  identity the auth frame carries and the endpoint the tunnel was opened from cannot drift.
+- **The desktop's dial.** `SessionPump::deployment()` builds an endpoint for each session (url,
+  ticket, actor, room) and dials it through `deckcraft-collab-client`: `ws://` plainly, `wss://`
+  through the deployment's own trust bundle, whose path is `DECKCRAFT_COLLAB_ROOTS`. The bundle is
+  read when a secure room opens, so a plain room and a launch without a session never touch it; a
+  missing variable or unreadable bundle is a named refusal on the status bar, never a plain dial
+  and never a token. `apps/deckcraft/src/main.rs` builds exactly this pump; the web shell keeps
+  `SessionPump::default()`.
+- **The trust file.** `Tls::from_file` reads the same PEM bundle `Tls::from_pem` takes, and its
+  read error names the path and the failure, never a byte.
+- **Tests.** `crates/ui-egui/tests/live_wss.rs` (2, loopback, HS256): a throwaway root signs a
+  `localhost` certificate for the deployment's own listener, two windows each own a context and a
+  `SlideApp`, join over `wss://` and show `Synced`; an edit inserted by one is accepted by the room
+  and reaches the other as the same deck, and the pane lists the peer. A secure session built with
+  no trust bundle is refused with "trust anchors" on the status bar rather than a clear-text dial.
+  The test waits on `SessionPump::joined()` (the room's snapshot is in the window) as well as on
+  `Synced`, because the adapter reports `Synced` at the auth welcome, one frame before the snapshot.
+
+**Boundary.** The media fetch remains plain HTTP on the native side and stays the page's fetch on
+the web; the deployment's media route inside the tunnel is read by the browser. Making the native
+fetch trust the same bundle is a separate slice.
+

@@ -39,6 +39,13 @@ use deckcraft_model::Presentation;
 use egui::Color32;
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
+use deckcraft_collab_client::{Endpoint as ClientEndpoint, Tls};
+
+/// The deployment's trust bundle: a PEM file of the roots a `wss://` dial verifies the listener's
+/// chain against. The desktop reads it once per room; a plain `ws://` session never needs it.
+pub const ROOTS_ENV: &str = "DECKCRAFT_COLLAB_ROOTS";
+
 /// How often the room is read while the reader's state has not moved. Presence is ephemeral and
 /// never journaled, so a quarter of a second is fresh enough and cheap without a push transport.
 pub const ROOM_INTERVAL: Duration = Duration::from_millis(250);
@@ -298,6 +305,20 @@ impl MediaSide {
     }
 }
 
+/// A session's socket, dialed by the caller: the client state machine and the link it writes to.
+///
+/// The pair travels together because the identity the auth frame carries comes from the same
+/// endpoint that dialed: the deployment's native `wss` client builds both from one `Endpoint`.
+pub struct Joined {
+    pub client: Client,
+    pub link: Box<dyn Link>,
+}
+
+/// How the pump opens a session's socket. `None` on [`SessionPump`] is the adapter's own
+/// `WsLink` (the browser's `WebSocket` or the native plain socket); an embedding that terminates
+/// `wss://` itself hands in its own dial.
+pub type Dial = Box<dyn FnMut(&HostSession) -> Result<Joined, String>>;
+
 /// The socket half of the feed: the adapter's client and the link it writes to.
 pub struct ClientFeed {
     client: Client,
@@ -333,10 +354,17 @@ pub struct ClientFeed {
 impl ClientFeed {
     /// Dial the session's url through `link` and claim the session's identity.
     pub fn connect(session: &HostSession, link: Box<dyn Link>) -> Self {
+        let endpoint = Endpoint::new(session.ws_url.clone(), Token::new(&session.token), session.local_actor(), session.session_id.clone());
+        Self::join(session, Client::new(endpoint), link)
+    }
+
+    /// The same feed over a client the caller already built and the link it writes to. The
+    /// deployment's own `wss` dial builds both together ([`ClientEndpoint`]), so the identity the
+    /// auth frame carries and the id the endpoint was configured with cannot drift apart.
+    pub fn join(session: &HostSession, client: Client, link: Box<dyn Link>) -> Self {
         let actor = session.local_actor();
-        let endpoint = Endpoint::new(session.ws_url.clone(), Token::new(&session.token), actor.clone(), session.session_id.clone());
         Self {
-            client: Client::new(endpoint),
+            client,
             link,
             actor,
             name: session.display_name(),
@@ -668,11 +696,27 @@ pub struct Live {
 }
 
 impl Live {
-    /// Dial the session's sync server. A refused url or a session that cannot open is reported to
-    /// the caller, which puts it in the status bar instead of claiming the room is live.
+    /// Dial the session's sync server through the adapter's own link. A refused url or a session
+    /// that cannot open is reported to the caller, which puts it in the status bar instead of
+    /// claiming the room is live.
     pub fn open(session: &HostSession, uid: u64) -> Result<Self, String> {
-        let link = deckcraft_collab_adapter::WsLink::connect(&session.ws_url).map_err(|error| error.to_string())?;
-        let feed = ClientFeed::connect(session, Box::new(link));
+        Self::open_with(session, uid, None)
+    }
+
+    /// The same room, dialed by `dial` when the caller has one. Without a dial the adapter's
+    /// `WsLink` opens the socket exactly as [`Live::open`] does, so the browser shell and the
+    /// desktop's plain `ws://` path are unchanged.
+    pub fn open_with(session: &HostSession, uid: u64, dial: Option<&mut Dial>) -> Result<Self, String> {
+        let feed = match dial {
+            Some(dial) => {
+                let Joined { client, link } = dial(session)?;
+                ClientFeed::join(session, client, link)
+            }
+            None => {
+                let link = deckcraft_collab_adapter::WsLink::connect(&session.ws_url).map_err(|error| error.to_string())?;
+                ClientFeed::connect(session, Box::new(link))
+            }
+        };
         Ok(Self { uid, pump: RoomPump::new(Box::new(feed)) })
     }
 
@@ -807,6 +851,9 @@ fn share_local(app: &mut SlideApp, feed: &mut dyn RoomFeed) -> Result<(), String
 #[derive(Default)]
 pub struct SessionPump {
     live: Option<Live>,
+    /// Where the session's socket comes from. `None` is the adapter's own link: the browser's
+    /// `WebSocket` on wasm32 and the native plain socket elsewhere.
+    dial: Option<Dial>,
 }
 
 impl SessionPump {
@@ -814,15 +861,46 @@ impl SessionPump {
         Self::default()
     }
 
+    /// A pump that dials through the deployment's own native client: `ws://` plainly, `wss://`
+    /// through the trust bundle `DECKCRAFT_COLLAB_ROOTS` names. The bundle is read when a secure
+    /// session opens, so a plain `ws://` room and a launch without a session never touch the file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn deployment() -> Self {
+        Self::with_dial(Box::new(|session| {
+            let endpoint = session_endpoint(session);
+            let tls = if endpoint.is_secure() { Some(deployment_trust()?) } else { None };
+            dial_endpoint(endpoint, tls.as_ref())
+        }))
+    }
+
+    /// A pump over the caller's own dial, for an embedding that owns its trust anchors or a test
+    /// that stands up its own listener.
+    pub fn with_dial(dial: Dial) -> Self {
+        Self { live: None, dial: Some(dial) }
+    }
+
+    /// A pump over the native client with a trust bundle the caller already loaded. `None` dials
+    /// `ws://` and names the missing anchors when a secure session asks for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_trust(tls: Option<Tls>) -> Self {
+        Self::with_dial(Box::new(move |session| dial_endpoint(session_endpoint(session), tls.as_ref())))
+    }
+
     /// Whether a live room is open.
     pub fn active(&self) -> bool {
         self.live.is_some()
     }
 
+    /// Whether the room's snapshot is in this window: the feed holds the room's document, so a
+    /// captured edit has a document to be proved against and the application has adopted it.
+    pub fn joined(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.pump.feed().document().is_some())
+    }
+
     /// The pump over a room the caller already holds, for the tests that need no socket.
     #[cfg(test)]
     fn with_live(live: Live) -> Self {
-        Self { live: Some(live) }
+        Self { live: Some(live), dial: None }
     }
 
     /// Advance one logic pass by `elapsed`. `None` when the app has no session at all: the
@@ -843,7 +921,7 @@ impl SessionPump {
         if self.live.is_none()
             && let Some(uid) = uid
         {
-            match Live::open(&session, uid) {
+            match Live::open_with(&session, uid, self.dial.as_mut()) {
                 Ok(live) => {
                     self.live = Some(live);
                     // The live room is the document's editor from here: every command the UI
@@ -898,6 +976,30 @@ impl SessionPump {
         app.room_redo = false;
         app.history_request = None;
     }
+}
+
+/// The native client's view of a session: the same url, ticket, actor and room the feed's client
+/// uses, so the endpoint that dials and the identity the auth frame carries cannot diverge.
+#[cfg(not(target_arch = "wasm32"))]
+fn session_endpoint(session: &HostSession) -> ClientEndpoint {
+    ClientEndpoint::new(session.ws_url.clone(), Token::new(&session.token), session.local_actor(), session.session_id.clone())
+}
+
+/// Dial one endpoint through the native client: `ws://` needs no anchors, `wss://` runs the
+/// handshake against them. The link and the client state machine come from the same endpoint.
+#[cfg(not(target_arch = "wasm32"))]
+fn dial_endpoint(endpoint: ClientEndpoint, tls: Option<&Tls>) -> Result<Joined, String> {
+    let link = endpoint.connect(tls).map_err(|error| error.to_string())?;
+    let client = endpoint.client();
+    Ok(Joined { client, link: Box::new(link) })
+}
+
+/// The deployment's roots as the desktop is configured with them. A missing variable or an
+/// unreadable bundle is a named refusal, never a silent plain-text dial and never a token.
+#[cfg(not(target_arch = "wasm32"))]
+fn deployment_trust() -> Result<Tls, String> {
+    let path = std::env::var_os(ROOTS_ENV).ok_or_else(|| format!("a wss:// session needs its deployment root ({ROOTS_ENV})"))?;
+    Tls::from_file(std::path::Path::new(&path)).map_err(|error| format!("the deployment root cannot be loaded: {error}"))
 }
 
 /// The local state of the document in front of the user, as the pump announces it.

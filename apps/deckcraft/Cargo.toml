@@ -40,6 +40,11 @@ thiserror = { workspace = true }
 # `SlideApp` through kittest like the UI crate's own tests.
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
+# The desktop's `wss` room is proven against the deployment's own listener: the cabinet's client
+# and the server crate are test-only dependencies of the application, not of the shipped binary.
+deckcraft-collab-client = { workspace = true }
+deckcraft-collab-server = { workspace = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.

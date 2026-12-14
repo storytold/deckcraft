@@ -602,7 +602,7 @@ fn main() -> eframe::Result {
                 #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
                 room: None,
                 #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
-                pump: Default::default(),
+                pump: deckcraft_ui_egui::collab::live::SessionPump::deployment(),
             }))
         }),
     );

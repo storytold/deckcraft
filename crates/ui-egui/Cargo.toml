@@ -13,7 +13,7 @@ workspace = true
 # the platform's WebSocket link, submits the captured local edits and projects the room. Off by
 # default so an ordinary build neither compiles the adapter nor changes behaviour; the desktop
 # and web apps enable it through their own `collab` feature.
-collab = ["dep:deckcraft-collab-adapter"]
+collab = ["dep:deckcraft-collab-adapter", "dep:deckcraft-collab-client"]
 
 [dependencies]
 craft = { workspace = true, features = ["ui", "platform", "settings", "window", "color-ui", "menu", "font-manager", "font-catalog", "review", "text", "web-host", "quit", "automation", "drawingml", "pages", "text-find", "timeline", "draw", "table", "color-ui-drawingml"] }
@@ -42,6 +42,9 @@ web-time = { workspace = true }
 # server and the Agents page of Preferences (`automation-agents`), and the default agent folder (`control-agents`).
 craft = { workspace = true, features = ["update", "automation-agents", "control-agents"] }
 craft-update = { workspace = true }
+# The desktop's own `wss://` dial: the pump opens the deployment's live room through the native
+# client (the endpoint, the trust bundle and the TLS tunnel), not only the adapter's plain link.
+deckcraft-collab-client = { workspace = true, optional = true }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["screen-testing"] }
