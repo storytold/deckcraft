@@ -392,7 +392,7 @@ fn replace_outline(body: &mut TextBody, mut next: TextBody, mut adjust: impl FnM
     body.paragraphs = next.paragraphs;
 }
 
-/// Reserve exact exchanges and unique transfers where the destination has no plausible local edit.
+/// Reserve exact exchanges, chains and unique moves without a competing local edit.
 fn match_outline_moves(
     bodies: [&TextBody; 2],
     texts: [&[String]; 2],
@@ -427,33 +427,44 @@ fn match_outline_moves(
         let unique = !text.trim().is_empty() && unmatched.get(text) == Some(&[1, 1]);
         let exchange = senders.contains(&to) && receivers.contains(&from);
         let local_edit = || all[0].iter().any(|&i| !used[i] && old_sections[i] == Some(to) && outline_overlap(&texts[0][i], text) > 0);
-        if exchange || (unique && !local_edit()) {
+        // In A → B → C, B's old child is leaving too, even if it resembles the incoming line.
+        let chain = senders.contains(&to) || receivers.contains(&from);
+        if exchange || (unique && (chain || !local_edit())) {
             originals[target] = Some(source);
             used[source] = true;
         }
     }
 }
 
-/// Match section headings by text and level. A section can gain or lose all of its children
-/// when its label on the side with no children identifies a single line.
+/// Prefer headings at the same level, then match unambiguous headings that moved up or down.
+/// A section can gain or lose all of its children if its label still identifies a single line.
 fn outline_headings(bodies: [&TextBody; 2], texts: [&[String]; 2]) -> [Vec<Option<usize>>; 2] {
-    let mut by_heading = std::collections::HashMap::<(&str, u8), [Vec<usize>; 2]>::new();
-    for (side, body) in bodies.into_iter().enumerate() {
-        for (i, paragraph) in body.paragraphs.iter().enumerate() {
-            let text = &texts[side][i];
-            if !text.is_empty() {
-                by_heading.entry((text, paragraph.level)).or_default()[side].push(i);
+    let [mut old, mut new] = bodies.map(|body| vec![None; body.paragraphs.len()]);
+    for same_level in [true, false] {
+        let mut by_heading = std::collections::HashMap::<(&str, Option<u8>), [Vec<usize>; 2]>::new();
+        for (side, body) in bodies.into_iter().enumerate() {
+            for (i, paragraph) in body.paragraphs.iter().enumerate() {
+                let text = &texts[side][i];
+                if !text.is_empty() {
+                    by_heading.entry((text, same_level.then_some(paragraph.level))).or_default()[side].push(i);
+                }
             }
         }
-    }
-    let [mut old, mut new] = bodies.map(|body| vec![None; body.paragraphs.len()]);
-    for [sources, targets] in by_heading.into_values() {
-        if let (Some((source, source_has_children)), Some((target, target_has_children))) =
-            (outline_heading_candidate(&bodies[0].paragraphs, &sources), outline_heading_candidate(&bodies[1].paragraphs, &targets))
-            && (source_has_children || target_has_children)
-        {
-            old[source] = Some(source);
-            new[target] = Some(source);
+        for [sources, targets] in by_heading.into_values() {
+            // A heading can have the same text as one of its children. Only a unique
+            // label on both sides is enough to identify a heading across levels.
+            if !same_level && (sources.len() != 1 || targets.len() != 1) {
+                continue;
+            }
+            if let (Some((source, source_has_children)), Some((target, target_has_children))) =
+                (outline_heading_candidate(&bodies[0].paragraphs, &sources), outline_heading_candidate(&bodies[1].paragraphs, &targets))
+                && (source_has_children || target_has_children)
+                && old[source].is_none()
+                && new[target].is_none()
+            {
+                old[source] = Some(source);
+                new[target] = Some(source);
+            }
         }
     }
     [old, new]
@@ -563,21 +574,27 @@ fn match_outline_edits(
     let unmatched: Vec<_> = targets.iter().copied().filter(|&i| originals[i].is_none()).collect();
     let (mut old_at, mut new_at) = (0, 0);
     while old_at < candidates.len() && new_at < unmatched.len() {
-        let (source, target) = (candidates[old_at], unmatched[new_at]);
+        // Look across all surplus lines, leaving one candidate per remaining edit.
+        // Reverse iteration makes the earliest match win a tie.
         let (old_left, new_left) = (candidates.len() - old_at, unmatched.len() - new_at);
-        let score = outline_overlap(&old[source], &new[target]);
-        if new_left > old_left && outline_overlap(&old[source], &new[unmatched[new_at + 1]]) > score {
-            new_at += 1;
-        } else if old_left > new_left && outline_overlap(&old[candidates[old_at + 1]], &new[target]) > score {
-            old_at += 1;
-        } else {
-            if allow_replacements || score > 0 {
-                originals[target] = Some(source);
-                used[source] = true;
-            }
-            old_at += 1;
-            new_at += 1;
+        if new_left > old_left {
+            new_at = (new_at..=new_at + new_left - old_left)
+                .rev()
+                .max_by_key(|&i| outline_overlap(&old[candidates[old_at]], &new[unmatched[i]]))
+                .unwrap_or(new_at);
+        } else if old_left > new_left {
+            old_at = (old_at..=old_at + old_left - new_left)
+                .rev()
+                .max_by_key(|&i| outline_overlap(&old[candidates[i]], &new[unmatched[new_at]]))
+                .unwrap_or(old_at);
         }
+        let (source, target) = (candidates[old_at], unmatched[new_at]);
+        if allow_replacements || outline_overlap(&old[source], &new[target]) > 0 {
+            originals[target] = Some(source);
+            used[source] = true;
+        }
+        old_at += 1;
+        new_at += 1;
     }
 }
 
@@ -593,7 +610,22 @@ fn preserve_outline_run_style(para: &mut deckcraft_model::text::Paragraph, base:
     let old = base.text();
     let shares_text = !text.is_empty() && (old.chars().next() == text.chars().next() || old.chars().next_back() == text.chars().next_back());
     if shares_text {
-        let mut body = TextBody { paragraphs: vec![base.clone()], ..Default::default() };
+        let mut line = base.clone();
+        // replace_text splits at the shared prefix and suffix. A field or equation is
+        // atomic, so an edit inside it needs its cached text with the original styling.
+        let prefix = old.chars().zip(text.chars()).take_while(|(a, b)| a == b).count();
+        let length = old.chars().count();
+        let room = length.min(text.chars().count()) - prefix;
+        let suffix = old.chars().rev().zip(text.chars().rev()).take(room).take_while(|(a, b)| a == b).count();
+        let mut start = 0;
+        for run in &mut line.runs {
+            let end = start + run.char_len();
+            if [prefix, length - suffix].iter().any(|&at| start < at && at < end) {
+                run.kind = deckcraft_model::text::RunKind::Text;
+            }
+            start = end;
+        }
+        let mut body = TextBody { paragraphs: vec![line], ..Default::default() };
         ed::replace_text(&mut body, text);
         if let Some(updated) = body.paragraphs.pop() {
             para.runs = updated.runs;
@@ -889,6 +921,70 @@ mod outline_tests {
         s.execute("text.set", &json!({"id": id, "text": "B\n\tAvocado\nC\n\tApple\nA\n\tApricot", "outline": true})).unwrap();
         let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
         assert_eq!(after, &[2, 5, 4, 1, 0, 3].map(|index| before[index].clone()));
+    }
+
+    #[test]
+    fn moving_lines_along_an_open_chain_before_reordering_sections_keeps_both_styles() {
+        let (mut s, id) = outline_with_styled_children("A\nApple\nB\nApricot\nC\nZebra\nApril", [1, 3]);
+        edit_shapes(&mut s, &json!({"id": id}), "text.set", |shape| {
+            // A competing local edit in C must not take the Apricot moving from B.
+            let lines = &mut shape.text.as_mut().unwrap().paragraphs;
+            lines[5].level = 1;
+            lines[6].level = 1;
+            Ok(())
+        })
+        .unwrap();
+        let before = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs.clone();
+        s.execute("text.set", &json!({"id": id, "text": "B\n\tApple\nC\n\tZebra\n\tApricot\nA", "outline": true})).unwrap();
+        let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
+        assert_eq!(after, &[2, 1, 4, 5, 3, 0].map(|index| before[index].clone()));
+    }
+
+    #[test]
+    fn a_reindented_heading_keeps_its_child_when_a_sibling_loses_one() {
+        let (mut s, id) = outline_with_styled_children("A\nTask\nB\nTask", [1, 3]);
+        let mut child = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs[3].clone();
+        s.execute("text.set", &json!({"id": id, "text": "A\n\tB\n\t\tTask", "outline": true})).unwrap();
+        let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
+        child.level = 2;
+        assert_eq!(after[2], child);
+    }
+
+    #[test]
+    fn editing_after_multiple_deletions_or_insertions_keeps_the_matching_line_style() {
+        for (old, source, new, target) in [("One\nTwo\nBudget", 2, "Budget!", 0), ("Pinned\nBudget", 1, "Pinned\nOne\nTwo\nBudget!", 3)] {
+            let mut body = super::TextBody::from_text(old);
+            let line = &mut body.paragraphs[source];
+            line.props.margin_left = Some(4.5);
+            line.runs[0].props.italic = Some(true);
+            super::replace_outline(&mut body, super::TextBody::from_text(new), |_| {});
+            let edited = &body.paragraphs[target];
+            assert_eq!(edited.text(), "Budget!");
+            assert_eq!(edited.props.margin_left, Some(4.5));
+            assert!(edited.runs.iter().all(|run| run.props.italic == Some(true)));
+        }
+    }
+
+    #[test]
+    fn editing_inside_an_outline_field_or_equation_only_converts_the_edited_run() {
+        use deckcraft_model::text::{Run, RunKind};
+        let field = RunKind::Field { field: "datetime".into() };
+        let math = RunKind::Math { omml: "<m:oMath/>".into() };
+        for (kind, old, new, kept) in [(field.clone(), "12/10/2026", "12/10/2027", math.clone()), (math, "α+β", "α−β", field)] {
+            let mut body = super::TextBody::from_text(old);
+            let line = &mut body.paragraphs[0];
+            line.runs[0].kind = kind;
+            line.runs[0].props.bold = Some(true);
+            let other = Run { kind: kept, ..Run::new("42") };
+            line.runs.push(other.clone());
+            let requested = format!("{new}42");
+            super::replace_outline(&mut body, super::TextBody::from_text(&requested), |_| {});
+            assert_eq!(body.text(), requested);
+            let runs = &body.paragraphs[0].runs;
+            assert_eq!(runs.last(), Some(&other));
+            assert_eq!(runs[0].kind, RunKind::Text);
+            assert_eq!(runs[0].props.bold, Some(true));
+        }
     }
 
     #[test]
