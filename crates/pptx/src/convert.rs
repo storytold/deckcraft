@@ -17,6 +17,23 @@ use deckcraft_model::table as dm_table;
 use deckcraft_model::text as dm_text;
 use deckcraft_model::theme as dm_theme;
 
+std::thread_local! {
+    static EXPORT_SVG_MEDIA: std::cell::RefCell<(std::collections::HashSet<deckcraft_model::MediaId>, bool)> =
+        std::cell::RefCell::new((std::collections::HashSet::new(), false));
+}
+
+struct SvgMediaGuard;
+
+impl Drop for SvgMediaGuard {
+    fn drop(&mut self) {
+        EXPORT_SVG_MEDIA.with(|s| {
+            let mut st = s.borrow_mut();
+            st.0.clear();
+            st.1 = false;
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IDs
 // ---------------------------------------------------------------------------
@@ -179,9 +196,18 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 }
 
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
+    // An SVG rides in Office's SVG extension; a picture whose own image is an SVG is written the same way.
+    let svg = EXPORT_SVG_MEDIA.with(|s| {
+        let mut st = s.borrow_mut();
+        let svg = p.svg.or_else(|| (p.artistic.is_none() && st.0.contains(&p.media)).then_some(p.media));
+        if svg == Some(p.media) || (p.artistic.is_some() && svg.is_some()) {
+            st.1 = true;
+        }
+        svg
+    });
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: None,
+        svg: svg.map(media_id_to),
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -194,12 +220,13 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
     dm_style::PictureFill {
         media: media_id_from(p.media),
+        svg: p.svg.map(media_id_from),
         crop: p.crop,
         mode: picture_mode_from(p.mode),
         alpha: p.alpha,
         adjust: picture_adjust_from(p.adjust),
         upright: p.upright,
-        artistic: p.artistic.map(|a| dm_style::Artistic { effect: a.effect, original: media_id_from(a.original) }),
+        artistic: p.artistic.map(|a| dm_style::Artistic { effect: a.effect, original: media_id_from(a.original), svg: None }),
     }
 }
 
@@ -2110,8 +2137,20 @@ fn media_item_to(m: &deckcraft_model::MediaItem) -> craft_pptx::MediaItem {
     }
 }
 
-pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Presentation {
-    craft_pptx::Presentation {
+pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> (craft_pptx::Presentation, bool) {
+    let _svg_guard = SvgMediaGuard;
+    let has_linked = p.media.iter().any(|m| m.data.is_empty() && m.link.is_some());
+    EXPORT_SVG_MEDIA.with(|s| {
+        let mut st = s.borrow_mut();
+        st.0.clear();
+        st.1 = false;
+        for m in &p.media {
+            if m.content_type == "image/svg+xml" {
+                st.0.insert(m.id);
+            }
+        }
+    });
+    let craft = craft_pptx::Presentation {
         slide_size: p.slide_size,
         notes_size: p.notes_size,
         slides: p.slides.iter().map(|s| Arc::new(slide_to(s))).collect(),
@@ -2198,7 +2237,9 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
             .collect(),
         guides: p.guides.iter().map(|g| craft_pptx::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext.clone(),
-    }
+    };
+    let need_blip_patch = has_linked || EXPORT_SVG_MEDIA.with(|s| s.borrow().1);
+    (craft, need_blip_patch)
 }
 
 const DATE_KINDS: [&str; 13] = [
