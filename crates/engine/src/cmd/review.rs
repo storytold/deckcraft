@@ -317,9 +317,16 @@ fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     }
     let words: Vec<&str> = stem.split_whitespace().collect();
     if words.len() <= 3 {
-        return !words.is_empty();
+        return !words.is_empty() && !is_short_prose(&words);
     }
     words.iter().filter(|word| is_name_part(word)).count() >= 2
+}
+
+/// Whether a short stem (<= 3 words) has a prose cue such as a leading `"See"` or a lowercase
+/// connecting preposition before its final word (`"from"`, `"of"`, `"by"`, `"for"`, `"with"`, `"via"`).
+fn is_short_prose(words: &[&str]) -> bool {
+    words.first().is_some_and(|w| w.eq_ignore_ascii_case("see"))
+        || words.split_last().is_some_and(|(_, prefix)| prefix.iter().any(|w| matches!(*w, "from" | "of" | "by" | "for" | "with" | "via")))
 }
 
 /// Whether the stem starts like a path: a root (`/`, `\`, `~`), a drive letter, or one unspaced
@@ -1379,6 +1386,9 @@ mod accessibility_contrast_tests {
             "Portrait of Dr. A. Smith.png",
             "Three markers in the upper corner of caption alt.png",
             "The chart shows revenue in 2024.png",
+            "Photo from IMG_2041.png",
+            "See chart.png",
+            "Logo of acme.png",
             "Version 2.0",
             ".png",
             "A red square",
