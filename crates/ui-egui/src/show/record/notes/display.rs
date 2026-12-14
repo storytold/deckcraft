@@ -1,8 +1,9 @@
-//! Read-only formatted script and the Teleprompter overlay's body.
+//! Read-only script and the Teleprompter overlay's body.
 //!
-//! The script is drawn with the notes' formatting (bold, italics, bullets and indents) exactly as
-//! the presenter's notes pane draws it; only the edit affordances are missing. The Teleprompter
-//! overlay puts the same script on a translucent panel over the slide while a take is running.
+//! The notes pane and the Teleprompter overlay draw the notes as plain text at the chosen size,
+//! matching the editable pane; stored run and paragraph formatting is not rendered there. The
+//! Teleprompter overlay puts the same script on a translucent panel over the slide while a take
+//! is running.
 
 use deckcraft_model::text::TextBody;
 use egui::{Color32, CornerRadius, Rect, Response, RichText, Ui, UiBuilder};

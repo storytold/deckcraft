@@ -139,16 +139,36 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 return false;
             }
             let line_ok = match st.frame {
-                Some(w) => sh.line.as_ref().is_some_and(|l| {
-                    matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
-                        && l.width.is_some_and(|v| (v - w).abs() < 0.01)
-                }),
+                Some(w) => {
+                    let want = Line::solid(ColorRef::rgb(Rgba::WHITE), w);
+                    sh.line.as_ref().is_some_and(|l| same_line(l, &want))
+                }
                 None => no_line,
             };
             let want = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
             line_ok && sh.effects.as_ref().is_none_or(|e| *e == want) && (sh.effects.is_some() || want == Effects::default())
         })
         .map(|s| s.id)
+}
+
+/// A preset frame matches only when every line property matches; a custom dash, cap, arrow
+/// or compound line is not the preset.
+fn same_line(l: &Line, want: &Line) -> bool {
+    let width_ok = match (l.width, want.width) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+        (None, None) => true,
+        _ => false,
+    };
+    l.fill == want.fill
+        && width_ok
+        && l.dash == want.dash
+        && l.cap == want.cap
+        && l.join == want.join
+        && l.miter_limit == want.miter_limit
+        && l.align == want.align
+        && l.compound == want.compound
+        && l.head == want.head
+        && l.tail == want.tail
 }
 
 fn list_styles(_s: &mut Session, _p: &Value) -> Result<Value> {
@@ -358,8 +378,9 @@ pub fn has_cameo(s: &Session) -> std::result::Result<(), String> {
         return Err(super::NOTHING_SELECTED.to_string());
     }
     // The Camera Format tab stays up for a mixed selection; each command names the Cameos it
-    // changes, so one Cameo in the selection is enough here.
-    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err("no Cameo selected".into()) }
+    // changes, so one Cameo in the selection is enough here. `NOTHING_SELECTED` is the shared
+    // sentinel that lets explicit `ids` through `Session::execute`; the handlers validate them.
+    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err(super::NOTHING_SELECTED.to_string()) }
 }
 
 /// Enabled state of `cameo.preview`: a Cameo is selected, or a preview is running — a preview can

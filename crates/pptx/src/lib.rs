@@ -955,35 +955,20 @@ fn apply_ink_timing(doc: &craft_xml::El, shapes: &mut [deckcraft_model::Shape]) 
 }
 
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
-    let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:laser")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let tag = &xml[at..=tag_end];
-    let attr = |name: &str| -> u8 {
-        let marker = format!("{name}=\"");
-        tag.find(&marker)
-            .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
-            .and_then(|v| v.parse::<u16>().ok())
-            .map(|v| v.min(255) as u8)
-            .unwrap_or(255)
-    };
-    let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
+    let doc = craft_drawingml::xmlx::parse(bytes).ok()?;
+    use craft_xml::Local;
+    let ext = doc.find_all(Local("ext")).find(|e| e.attr_local("uri") == Some(LASER_EXT_URI))?;
+    let laser = ext.child(Local("laser"))?;
+    let byte = |name: &str| -> u8 { laser.attr_local(name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(255) };
+    let color = deckcraft_model::Rgba::rgb(byte("r"), byte("g"), byte("b"));
     let mut points = Vec::new();
-    let mut rest = &xml[tag_end..];
-    while let Some(i) = rest.find("<dc:pt") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let pt = &rest[i..i + end];
-        let number = |name: &str| -> Option<f64> {
-            let marker = format!("{name}=\"");
-            pt.find(&marker)
-                .and_then(|j| pt[j + marker.len()..].find('"').map(|k| &pt[j + marker.len()..j + marker.len() + k]))
-                .and_then(|v| v.parse::<f64>().ok())
-        };
-        if let (Some(x), Some(y)) = (number("x"), number("y")) {
-            let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
-            points.push(deckcraft_model::LaserSample { x, y, t_ms });
+    for pt in laser.children(Local("pt")).take(4096) {
+        let (Some(x), Some(y)) = (pt.attr_f64("x"), pt.attr_f64("y")) else { continue };
+        if !x.is_finite() || !y.is_finite() {
+            continue;
         }
-        rest = &rest[i + end + 2..];
+        let t_ms = pt.attr_f64("t").unwrap_or(0.0).clamp(0.0, 3_600_000.0) as u32;
+        points.push(deckcraft_model::LaserSample { x: x.clamp(-1.0e7, 1.0e7), y: y.clamp(-1.0e7, 1.0e7), t_ms });
     }
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
@@ -994,9 +979,9 @@ fn adopt_media_names(pres: &mut Presentation) {
     for slide in &pres.slides {
         deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
             if let deckcraft_model::ShapeKind::Media(clip) = &sh.kind {
-                // `insert.audio`/`insert.video` keep the file name in `descr`; PowerPoint's own
-                // pictures name the shape after the file.
-                found.push((clip.media, if sh.descr.is_empty() { sh.name.clone() } else { sh.descr.clone() }));
+                // Only the shape's name can carry the original filename; `descr` is alt text and
+                // must never become a media filename.
+                found.push((clip.media, sh.name.clone()));
             }
         });
     }

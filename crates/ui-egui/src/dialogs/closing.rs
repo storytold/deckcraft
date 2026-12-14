@@ -59,8 +59,13 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
             GuardStep::Save(uid) => {
                 // Save must write the recorded take too, not just the document state the show was
                 // opened over. Cancel at the question never reaches this branch, so the take stays
-                // intact until the user has chosen Save.
-                finalize_take(app, uid, ctx.input(|input| input.time));
+                // intact until the user has chosen Save. A failed commit keeps the operation
+                // pending and asks again instead of granting Quit and losing the take.
+                if let Err(reason) = finalize_take(app, uid, ctx.input(|input| input.time)) {
+                    closing.reason = Some(reason);
+                    step = closing.guard.retry_after_failure();
+                    continue;
+                }
                 closing.pending_uid = Some(uid);
                 closing.pending_snapshot = live_snapshot(app, uid);
                 app.dialogs.closing = Some(closing);
@@ -205,31 +210,16 @@ impl Closing {
 
 /// Commits the show's unsaved take into `uid`'s document before a closing save snapshots it.
 /// The take belongs to the presentation the show was opened over, even if another document is
-/// active when the closing prompt is answered.
-fn finalize_take(app: &mut SlideApp, uid: u64, now: f64) {
+/// active when the closing prompt is answered. Returns an error only when nothing could be
+/// written, leaving the take in place for a retry.
+fn finalize_take(app: &mut SlideApp, uid: u64, now: f64) -> Result<(), String> {
     if !app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) {
-        return;
+        return Ok(());
     }
-    let Some(mut show) = app.show.take() else { return };
-    let previous = app.session.active().map(|doc| doc.uid);
-    if previous != Some(uid) {
-        let Some(index) = app.session.documents().iter().position(|doc| doc.uid == uid) else {
-            app.show = Some(show);
-            return;
-        };
-        app.session.set_active(index);
-    }
-    let Some(doc) = app.session.active().filter(|doc| doc.uid == uid).map(|doc| doc.doc.clone()) else {
-        app.show = Some(show);
-        return;
-    };
-    crate::show::save_take(app, &mut show, &doc, now);
+    let Some(mut show) = app.show.take() else { return Ok(()) };
+    let result = crate::show::finalize_show_take_for(app, &mut show, uid, now).map(|_| ());
     app.show = Some(show);
-    if previous != Some(uid)
-        && let Some(index) = previous.and_then(|uid| app.session.documents().iter().position(|doc| doc.uid == uid))
-    {
-        app.session.set_active(index);
-    }
+    result
 }
 
 fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardStep<u64>> {
@@ -290,6 +280,7 @@ mod tests {
     use craft::host::ScriptedFiles;
     use craft::ui::shell::embed::CloseDecision;
     use deckcraft_engine::Session;
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
     use crate::Services;
@@ -493,6 +484,72 @@ mod tests {
             back.doc.slides[0].transition.as_ref().and_then(|transition| transition.advance_after_ms),
             Some(2500),
             "Save wrote the take's recorded timing, not just the clean document"
+        );
+        let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap_or(Path::new(".")));
+    }
+
+    #[test]
+    fn a_failed_take_commit_keeps_quit_pending() {
+        let session = Session::with_new();
+        let uid = session.active().unwrap().uid;
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+            show.begin_recording(10.0);
+            for _ in 0..10_001 {
+                show.end_take_timing(12.5);
+            }
+            show.end_recording();
+        }
+        h.state_mut().start_closing(CloseScope::Quit, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(4);
+        assert!(!h.state().quit_allowed(), "a failed take commit must not grant Quit");
+        assert!(h.state().show.as_ref().is_some_and(Show::has_unsaved_take), "the take stays retryable");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the question asks again");
+        assert!(h.query_by_label_contains("could not be saved").is_some(), "the retry prompt carries the failure");
+        assert!(h.state().session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was committed");
+    }
+
+    #[test]
+    fn saving_before_quit_commits_the_take_before_the_snapshot() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-quit-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("RecordedQuit.pptx");
+        let mut session = Session::with_new();
+        session.active_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+        let uid = session.active().unwrap().uid;
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(session, Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed);
+        });
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+            show.begin_recording(10.0);
+            show.end_take_timing(12.5);
+            show.end_recording();
+        }
+        h.state_mut().start_closing(CloseScope::Quit, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(8);
+        assert!(h.state().quit_allowed(), "Quit is granted after the take and document save");
+        let bytes = files.file(&path).expect("the Quit Save wrote the presentation");
+        let back = deckcraft_engine::cmd::file::loaded_file("RecordedQuit.pptx", &bytes).expect("the saved file reopens");
+        assert_eq!(
+            back.doc.slides[0].transition.as_ref().and_then(|transition| transition.advance_after_ms),
+            Some(2500),
+            "the saved snapshot contains the committed take"
         );
         let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap_or(Path::new(".")));
     }

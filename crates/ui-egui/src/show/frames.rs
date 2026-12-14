@@ -44,6 +44,8 @@ pub(super) enum FrameKey {
         size: (u32, u32),
         /// Old background/content, then new background/content.
         part: usize,
+        /// Recorded-ink cutoff for this content part.
+        ink_until_ms: Option<u32>,
     },
 }
 
@@ -352,8 +354,8 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
     (width.round().clamp(1.0, limit) as u32, (width / aspect).round().clamp(1.0, limit) as u32)
 }
 
-fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32), ink_until: Option<u32>) -> Key {
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink_until }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -406,6 +408,7 @@ pub(crate) fn prepare(
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
+    let ink_until = show.recording_preview.then(|| super::preview_ink_until_ms(doc, slide, super::preview_elapsed_ms(show, now)));
     let key = Key {
         slide,
         step: show.state.step,
@@ -414,6 +417,7 @@ pub(crate) fn prepare(
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
+        ink_until,
     };
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
@@ -433,8 +437,21 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image =
-            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            ink_until,
+            backdrop.as_deref(),
+        );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -452,7 +469,21 @@ pub(crate) fn prepare(
     } else {
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+            let image = render_overlay(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &skip,
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                ink_until,
+            );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
         Some(overlay)
@@ -466,15 +497,17 @@ pub(crate) fn prepare(
     let wanted =
         (!animating && show.trans.is_none() && !show.preview_only).then(|| show.state.peek_next(doc)).flatten().filter(|&next| !has_gifs(doc, next));
     if let Some(queues) = &show.frames.queues {
-        let wanted = wanted.map(|slide| entry_key(doc, slide, size));
+        let preview = show.recording_preview;
+        let wanted = wanted.map(|slide| entry_key(doc, slide, size, preview.then(|| super::preview_ink_until_ms(doc, slide, 0))));
         queues.next.reprioritize(|queued, priority| (wanted.as_ref() == Some(queued)).then_some(priority));
         if let Some(wanted) = wanted {
             let frame = FrameKey::Frame(wanted.clone());
             if store.state(ctx, &frame, frame.revision()).shown().is_none() && !queues.next.contains(&wanted) {
                 let doc = doc.clone();
                 let next = wanted.slide;
+                let next_ink = wanted.ink_until;
                 queues.next.submit(wanted, Priority::BACKGROUND, move |cancel| {
-                    let image = prefetch_job(doc.clone(), next, size)(cancel);
+                    let image = prefetch_job(doc.clone(), next, size, next_ink)(cancel);
                     Prefetch { doc, image }
                 });
                 ctx.request_repaint();
@@ -493,6 +526,8 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
+    let preview_ink = show.recording_preview.then(|| super::preview_ink_until_ms(doc, frame.key.slide, super::preview_elapsed_ms(show, now)));
+    let old_ink = show.recording_preview.then_some(u32::MAX);
     let Some(tr) = &mut show.trans else { return };
     let p = tr.progress(now);
     if p >= 1.0 {
@@ -515,6 +550,7 @@ fn prepare_transition(
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
+            ink_until_ms: frame.key.ink_until,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -539,13 +575,15 @@ fn prepare_transition(
         frame.morph = Some(key);
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
-            let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
+            let cutoffs = [None, old_ink, None, preview_ink];
+            let keys: [FrameKey; 4] =
+                std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part, ink_until_ms: cutoffs[part] });
             let missing = keys
                 .iter()
                 .enumerate()
                 .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, old_ink, preview_ink)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }
@@ -555,12 +593,12 @@ fn prepare_transition(
         } else if let Some(from) = tr.from {
             let timeline = ShowState::timeline(doc, from);
             let step = timeline.steps();
-            let mut key = entry_key(doc, from, size);
+            let mut key = entry_key(doc, from, size, old_ink);
             key.step = step;
             key.hidden.clear();
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], old_ink, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

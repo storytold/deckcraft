@@ -241,3 +241,164 @@ fn a_shell_snapshot() {
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
+
+fn harness_at(session: deckcraft_engine::Session, width: f32, height: f32) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_ui(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(vec2(width, height)).with_step_dt(0.05),
+        |app| app.ui.presenter_view = false,
+    )
+}
+
+/// #1836 review: at supported narrow widths every right-hand Record top-bar control stays inside
+/// the bar, clear of the clock, and the enabled ones respond to clicks.
+#[test]
+fn the_top_bar_controls_fit_and_work_at_narrow_widths() {
+    use egui::accesskit::Role;
+    for (width, height) in [(900.0, 560.0), (1024.0, 700.0)] {
+        let mut h = harness_at(session_with(2), width, height);
+        open_record(&mut h, 0);
+        let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height));
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let top = layout(full, &doc, &h.state().show.as_ref().unwrap().record_view).top;
+        let clock = h.get_by_role(Role::Timer).rect();
+        assert!(top.contains_rect(clock), "{width}: clock inside the top bar: {clock:?} in {top:?}");
+        let controls = [
+            (Role::Button, "Pause"),
+            (Role::Button, "Record"),
+            (Role::Button, "Reset"),
+            (Role::Button, "Undo"),
+            (Role::Button, "Export ›"),
+            (Role::Button, "More"),
+            (Role::CheckBox, "Screen recording"),
+            (Role::CheckBox, "Microphone"),
+            (Role::CheckBox, "Camera"),
+        ];
+        let mut placed: Vec<(&str, Rect)> = Vec::new();
+        for (role, label) in controls {
+            let node = h.query_by_role_and_label(role, label).unwrap_or_else(|| panic!("{label} missing at {width}"));
+            let rect = node.rect();
+            assert!(top.contains_rect(rect), "{width}: {label} clipped: {rect:?} outside {top:?}");
+            assert!(full.contains_rect(rect), "{width}: {label} outside the window: {rect:?}");
+            assert!(!rect.intersects(clock), "{width}: {label} overlaps the clock: {rect:?} vs {clock:?}");
+            for (other, other_rect) in &placed {
+                assert!(!rect.intersects(*other_rect), "{width}: {label} overlaps {other}: {rect:?} vs {other_rect:?}");
+            }
+            placed.push((label, rect));
+        }
+
+        h.get_by_role_and_label(Role::Button, "Record").click();
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+        h.get_by_role_and_label(Role::Button, "Pause").click();
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Paused);
+        h.get_by_role_and_label(Role::Button, "Resume").click();
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+        h.get_by_role_and_label(Role::Button, "Reset").click();
+        h.run_steps(2);
+        assert!(h.state().show.as_ref().unwrap().record_view.undo_elapsed.is_some());
+        h.get_by_role_and_label(Role::Button, "Undo").click();
+        h.run_steps(2);
+        assert!(h.state().show.as_ref().unwrap().record_view.undo_elapsed.is_none());
+        h.get_by_role_and_label(Role::Button, "Stop").click();
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Idle);
+        h.get_by_role_and_label(Role::Button, "Export ›").click();
+        h.run_steps(2);
+        assert_eq!(h.state().show.as_ref().unwrap().record_view.pending, Some(RecordCommand::Export));
+        h.get_by_role_and_label(Role::Button, "More").click();
+        h.run_steps(2);
+        assert!(h.state().show.as_ref().unwrap().record_view.more_open, "More opens its menu");
+    }
+}
+
+#[test]
+fn closing_the_record_view_commits_its_captured_take() {
+    use egui::accesskit::Role;
+    let mut h = harness(session_with(2));
+    open_record(&mut h, 0);
+    h.get_by_role_and_label(Role::Button, "Record").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Stop").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "‹ Edit").click();
+    h.run_steps(4);
+    assert!(h.state().show.is_none(), "closing the Record view leaves the show");
+    let transition = h.state().session.active().unwrap().doc.slides[0].transition.clone();
+    let after = transition.and_then(|t| t.advance_after_ms);
+    assert!(after.is_some_and(|ms| ms > 0), "the captured take was saved: {after:?}");
+}
+
+#[test]
+fn a_failed_take_commit_keeps_the_record_view_and_take_open() {
+    use egui::accesskit::Role;
+    let mut h = harness(session_with(1));
+    open_record(&mut h, 0);
+    h.get_by_role_and_label(Role::Button, "Record").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Stop").click();
+    h.run_steps(3);
+    {
+        let show = h.state_mut().show.as_mut().unwrap();
+        for _ in 0..10_001 {
+            show.end_take_timing(10.0);
+        }
+    }
+    h.get_by_role_and_label(Role::Button, "‹ Edit").click();
+    h.run_steps(4);
+    assert!(h.state().show.is_some(), "a total save failure keeps the Record view open");
+    assert!(h.state().show.as_ref().unwrap().has_unsaved_take(), "the take remains retryable");
+    let status = h.state().status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    assert!(status.contains("could not be saved"), "the failure is reported: {status}");
+    assert!(h.state().session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was committed");
+}
+
+fn recorded_show_app(slides: usize) -> SlideApp {
+    let mut app = crate::test_harness::test_app(session_with(slides), crate::Services::default());
+    app.start_show(0, false);
+    let show = app.show.as_mut().expect("the show started");
+    show.record = true;
+    show.record_view.captured = true;
+    show.begin_recording(0.0);
+    show.end_take_timing(1.0);
+    show.end_recording();
+    app
+}
+
+#[test]
+fn show_end_commits_a_captured_take_once() {
+    let mut app = recorded_show_app(1);
+    app.run("show.end", json!({})).expect("show.end saves the take and closes");
+    assert!(app.show.is_none(), "the show ended");
+    assert_eq!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the captured timing reached the deck"
+    );
+
+    let mut app = recorded_show_app(1);
+    let mut show = app.show.take().expect("the show");
+    let first = crate::show::finalize_show_take(&mut app, &mut show, 1.0).expect("first save");
+    assert!(first.commands > 0, "the first finalizer saves the take");
+    let second = crate::show::finalize_show_take(&mut app, &mut show, 1.0).expect("second save");
+    assert_eq!(second.commands, 0, "a committed take is not saved a second time");
+}
+
+#[test]
+fn show_end_keeps_the_show_and_take_when_the_take_cannot_be_saved() {
+    let mut app = recorded_show_app(1);
+    {
+        let show = app.show.as_mut().unwrap();
+        for _ in 0..10_001 {
+            show.end_take_timing(0.1);
+        }
+    }
+    let err = app.run("show.end", json!({})).expect_err("the oversized take cannot be saved");
+    assert!(err.contains("could not be saved"), "{err}");
+    assert!(app.show.is_some(), "show.end must not drop an unsaved take");
+    assert!(app.show.as_ref().unwrap().has_unsaved_take());
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none());
+}

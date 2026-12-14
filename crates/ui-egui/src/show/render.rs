@@ -52,6 +52,7 @@ pub(super) fn render_frame(
     threads: u16,
     plays: &[TriggerPlay],
     stamps: &[StepStamp],
+    ink_until_ms: Option<u32>,
     backdrop: Option<&deckcraft_render::Image>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
@@ -67,6 +68,7 @@ pub(super) fn render_frame(
         state: Some(&f),
         gif_times: times,
         threads,
+        ink_until_ms,
         ..Default::default()
     };
     match backdrop {
@@ -91,6 +93,7 @@ pub(super) fn render_overlay(
     threads: u16,
     plays: &[TriggerPlay],
     stamps: &[StepStamp],
+    ink_until_ms: Option<u32>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
         let mut st = state_for(&tl, id, step, t, plays, stamps);
@@ -106,6 +109,7 @@ pub(super) fn render_overlay(
         skip,
         gif_times: times,
         threads,
+        ink_until_ms,
         ..Default::default()
     };
     let img = deckcraft_render::render_slide_part(doc, idx, deckcraft_render::SlidePart::Content, &opts);
@@ -134,13 +138,14 @@ pub(super) fn prefetch_job(
     doc: std::sync::Arc<Presentation>,
     next: usize,
     size: (u32, u32),
+    ink_until_ms: Option<u32>,
 ) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
     move |_cancel| {
         let hidden = hidden_on_entry(&doc, next);
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], ink_until_ms, None)
     }
 }
 
@@ -179,19 +184,27 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     m
 }
 
-/// Renders the backgrounds and contents of a transition's two slides once.
-pub(super) fn part_textures(doc: &Presentation, from: Option<usize>, to: usize, size: (u32, u32)) -> [Option<egui::ColorImage>; 4] {
+/// Renders the backgrounds and contents of a transition's two slides once. In a Record Preview
+/// the departing content shows all its recorded ink and the arriving content obeys its cutoff.
+pub(super) fn part_textures(
+    doc: &Presentation,
+    from: Option<usize>,
+    to: usize,
+    size: (u32, u32),
+    old_ink_until_ms: Option<u32>,
+    new_ink_until_ms: Option<u32>,
+) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
-    let tex = |i: usize, part: SlidePart| {
+    let tex = |i: usize, part: SlidePart, ink_until_ms: Option<u32>| {
+        let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ink_until_ms, ..Default::default() };
         let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
         crate::textures::to_color_image(&img, false)
     };
     [
-        from.map(|i| tex(i, SlidePart::Backdrop)),
-        from.map(|i| tex(i, SlidePart::Content)),
-        Some(tex(to, SlidePart::Backdrop)),
-        Some(tex(to, SlidePart::Content)),
+        from.map(|i| tex(i, SlidePart::Backdrop, None)),
+        from.map(|i| tex(i, SlidePart::Content, old_ink_until_ms)),
+        Some(tex(to, SlidePart::Backdrop, None)),
+        Some(tex(to, SlidePart::Content, new_ink_until_ms)),
     ]
 }

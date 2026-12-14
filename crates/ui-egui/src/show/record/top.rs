@@ -111,29 +111,42 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
 
     let inner = rect.shrink2(vec2(10.0, 6.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(EguiLayout::left_to_right(Align::Center)));
-    child.spacing_mut().item_spacing.x = 6.0;
-    child.visuals_mut().override_text_color = Some(FG);
+    let row_gap = 4.0;
+    let row_h = ((inner.height() - row_gap) / 2.0).max(16.0);
+    let row1 = Rect::from_min_max(inner.min, egui::pos2(inner.max.x, inner.min.y + row_h));
+    let row2 = Rect::from_min_max(egui::pos2(inner.min.x, inner.max.y - row_h), inner.max);
 
-    let edit_clicked = edit::ui(&mut child, rec);
+    let mut left = ui.new_child(UiBuilder::new().max_rect(row1).layout(EguiLayout::left_to_right(Align::Center)));
+    left.spacing_mut().item_spacing.x = 6.0;
+    left.visuals_mut().override_text_color = Some(FG);
+    let edit_clicked = edit::ui(&mut left, rec);
     if (edit_clicked || close_requested) && close_now(show, rec, now) {
         out.close = true;
     }
 
-    // The clock sits in the middle of the bar, whatever the groups on either side.
-    timer::paint(&painter, rect, rec, now);
+    // The clock sits in the middle of the first row, between Edit and the capture controls.
+    timer::paint(&painter, row1, rec, now);
 
-    // Right-hand group, laid out from the right edge inward.
-    let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
-    let mut right_ui = ui.new_child(UiBuilder::new().max_rect(right).layout(EguiLayout::right_to_left(Align::Center)));
-    right_ui.spacing_mut().item_spacing.x = 6.0;
-    right_ui.visuals_mut().override_text_color = Some(FG);
+    // Row 1 right-hand group: Pause, Record, Reset and Undo. At narrow widths it stays clear of
+    // the clock; the devices and Export sit on row 2.
+    let right1 = Rect::from_min_max(egui::pos2(row1.center().x + 60.0, row1.min.y), row1.max);
+    let mut right1_ui = ui.new_child(UiBuilder::new().max_rect(right1).layout(EguiLayout::right_to_left(Align::Center)));
+    right1_ui.spacing_mut().item_spacing.x = 6.0;
+    right1_ui.visuals_mut().override_text_color = Some(FG);
+    pause::ui(&mut right1_ui, show, rec, now);
+    record::ui(&mut right1_ui, show, rec, now);
+    reset::ui(&mut right1_ui, rec, now);
 
-    if export::ui(&mut right_ui, rec) {
+    // Row 2 right-hand group: Export, More and the device controls. The long device labels fit
+    // their own row even at the minimum window width.
+    let mut right2_ui = ui.new_child(UiBuilder::new().max_rect(row2).layout(EguiLayout::right_to_left(Align::Center)));
+    right2_ui.spacing_mut().item_spacing.x = 6.0;
+    right2_ui.visuals_mut().override_text_color = Some(FG);
+    if export::ui(&mut right2_ui, rec) {
         app.set_status("Export is waiting for the recording pipeline.");
     }
-    more::ui(&mut right_ui, rec, now);
-    if devices::screen_button(&mut right_ui, rec, now) {
+    more::ui(&mut right2_ui, rec, now);
+    if devices::screen_button(&mut right2_ui, rec, now) {
         // Screen capture is a device hook with no backend yet: say so instead of queueing the
         // video-export request, which belongs to the export section.
         app.set_status("Screen recording is not available yet.");
@@ -141,27 +154,54 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // A refused microphone that the user asks for again gets a new start attempt. Read the
     // failure first: the click clears it.
     let mic_failed = rec.devices.mic.failed;
-    if devices::mic_button(&mut right_ui, rec, now) && mic_failed {
+    if devices::mic_button(&mut right2_ui, rec, now) && mic_failed {
         show.mic_tried = false;
     }
-    if devices::camera_button(&mut right_ui, rec, now) {
+    if devices::camera_button(&mut right2_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();
     }
-    pause::ui(&mut right_ui, show, rec, now);
-    record::ui(&mut right_ui, show, rec, now);
-    reset::ui(&mut right_ui, rec, now);
 
+    // Semantically expose the capture clock and state to assistive tools; announce state changes
+    // only, not every timer tick.
+    let clock_text = timer::text(rec, now);
+    let elapsed = rec.elapsed(now);
+    let clock_rect = Rect::from_min_max(egui::pos2(row1.center().x - 70.0, row1.min.y), egui::pos2(row1.center().x + 50.0, row1.max.y));
+    let clock_resp = ui.interact(clock_rect, ui.scope_id().with("record_capture_clock"), egui::Sense::hover());
+    clock_resp.widget_info(|| egui::WidgetInfo {
+        role: egui::Role::Timer,
+        enabled: true,
+        label: Some(format!("{}: {clock_text}", tl!("Capture clock"))),
+        current_text_value: Some(clock_text.clone()),
+        value: Some(elapsed),
+        ..egui::WidgetInfo::new(egui::Role::Timer)
+    });
+    let status_text = status_label(rec.status);
     painter.text(
-        egui::pos2(inner.max.x - 2.0, inner.max.y - 8.0),
-        egui::Align2::RIGHT_BOTTOM,
-        status_label(rec.status),
+        egui::pos2(row2.min.x + 2.0, row2.max.y - 4.0),
+        egui::Align2::LEFT_BOTTOM,
+        status_text,
         theme::font(10.0),
         timer::dot_color(rec.status),
     );
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
-        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
+        painter.text(egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0), egui::Align2::LEFT_TOP, format!("Microphone: {e}"), theme::font(10.0), RED);
+    }
+    let status_rect = Rect::from_min_size(row2.min, vec2(120.0, row_h));
+    let status_resp = ui.interact(status_rect, ui.scope_id().with("record_capture_status"), egui::Sense::hover());
+    let status_accessible = format!("{}: {status_text}", tl!("Recording status"));
+    status_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status_accessible.clone()));
+    if rec.announced_status != Some(rec.status) {
+        let first = rec.announced_status.is_none();
+        rec.announced_status = Some(rec.status);
+        if !first {
+            craft::ui::runtime::access::announce(
+                ui.ctx(),
+                format!("{} {}", tl!("Recording status"), status_label(rec.status)),
+                craft::ui::contract::Politeness::Polite,
+            );
+        }
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

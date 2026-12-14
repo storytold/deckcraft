@@ -13,6 +13,7 @@ use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
 use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
+use deckcraft_media::MicIn;
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
@@ -497,7 +498,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -548,8 +549,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back));
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -1612,7 +1613,7 @@ fn the_next_preview_shows_the_shapes_that_build_in() {
         let (x, y) = ((200.0 / doc.slide_size.width * w as f64) as usize, (150.0 / doc.slide_size.height * h as f64) as usize);
         image.pixels[y * image.size[0] + x]
     };
-    let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32))(&craft::host::queue::Cancel::default());
+    let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32), None)(&craft::host::queue::Cancel::default());
     assert_eq!(inside(&entry), entry.pixels[0], "the slide enters without its shape");
     assert_ne!(inside(&preview), preview.pixels[0], "the preview shows the shape that builds in");
 }
@@ -1735,4 +1736,128 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
     assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
+}
+
+struct ScriptedMic {
+    rate: u32,
+    samples: Vec<f32>,
+}
+
+impl MicIn for ScriptedMic {
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn take(&mut self) -> (u32, Vec<f32>) {
+        (self.rate, std::mem::take(&mut self.samples))
+    }
+    fn stop(&mut self) {}
+}
+
+/// A microphone toggled off and on again keeps every later segment at its recording-clock
+/// position: the muted stretch is silence, not a removed gap.
+#[test]
+fn narration_pads_microphone_off_gaps_on_the_recording_clock() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.mic_ok = true;
+    show.slide_start = 0.0;
+    let mut mic = ScriptedMic { rate: 8_000, samples: vec![0.25; 16_000] };
+    super::take_narration(Some(&mut mic), &mut show, 0, 2.0);
+    assert_eq!(show.narration.len(), 1);
+    assert_eq!(show.narration[0].2.len(), 16_000, "the first two seconds are kept");
+
+    // Microphone was off from 2 s to 7 s, then captures two more seconds.
+    mic.samples = vec![0.75; 16_000];
+    super::take_narration(Some(&mut mic), &mut show, 0, 9.0);
+    let (_, rate, samples) = &show.narration[0];
+    assert_eq!(*rate, 8_000);
+    assert_eq!(samples.len(), 72_000, "the second segment stays at 7–9 s");
+    assert!(samples[..16_000].iter().all(|s| *s == 0.25), "first speech segment");
+    assert!(samples[16_000..56_000].iter().all(|s| *s == 0.0), "muted interval is silence");
+    assert!(samples[56_000..].iter().all(|s| *s == 0.75), "second speech segment");
+
+    // A take that starts with the microphone already off also begins at the right clock time.
+    let mut first_off = Show::new(&doc, 0, false, false);
+    first_off.mic_ok = true;
+    first_off.slide_start = 0.0;
+    let mut mic = ScriptedMic { rate: 8_000, samples: vec![0.5; 16_000] };
+    super::take_narration(Some(&mut mic), &mut first_off, 0, 9.0);
+    let samples = &first_off.narration[0].2;
+    assert_eq!(samples.len(), 72_000);
+    assert!(samples[..56_000].iter().all(|s| *s == 0.0));
+    assert!(samples[56_000..].iter().all(|s| *s == 0.5));
+}
+
+/// Recording Preview hides recorded ink until its slide-relative timestamp is reached, changes
+/// its cache key when the next stroke becomes due, and schedules a wakeup for it.
+#[test]
+fn preview_ink_cutoff_changes_the_frame_and_schedules_a_wakeup() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session
+        .execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0], [80.0, 80.0]], "width": 8.0, "color": [220, 0, 0], "at": 5000}))
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    assert_eq!(super::preview_ink_until_ms(&doc, 0, 0), 0);
+    assert_eq!(super::preview_ink_until_ms(&doc, 0, 5_000), 5_000);
+    assert_eq!(super::preview_next_ink_ms(&doc, 0, 0), Some(5_000));
+    assert_eq!(super::preview_next_ink_ms(&doc, 0, 5_000), None);
+
+    let tl = ShowState::timeline(&doc, 0);
+    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, (96, 54), vec![], &[], 0, &[], &[], Some(0), None);
+    let due = render_frame(&doc, 0, tl, 0, 0.0, (96, 54), vec![], &[], 0, &[], &[], Some(5_000), None);
+    assert_ne!(early.pixels, due.pixels, "the due stroke changes the rendered frame");
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert_eq!(show.next_wake(&doc, 4.0), Some(5.0), "the preview wakes when the stroke is drawn");
+
+    let harness = harness(session, Services::default());
+    let ctx = harness.ctx.clone();
+    let host = harness.state().host.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    initialize_inline_frames(&mut show, &ctx, &host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let early_frame = show.frames.current_source(&ctx).expect("early preview frame").image.clone();
+    let _ = prepare(&mut show, &doc, &media, &ctx, 5.1, &[], room);
+    show.frames.run_inline(16);
+    let due_frame = show.frames.current_source(&ctx).expect("due preview frame").image.clone();
+    assert_ne!(early_frame.pixels, due_frame.pixels, "the preview cache key notices the new ink cutoff");
+}
+
+/// Record Preview replays the saved laser trace at its slide-relative times, independent of the
+/// live pointer toggle, and wakes when the active trace sample changes.
+#[test]
+fn preview_replays_saved_laser_with_sample_wakeups() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("show.laser", &json!({"index": 0, "points": [[100.0, 120.0, 1500], [200.0, 240.0, 5000]], "color": [10, 20, 30]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert!(show.preview_laser(&doc, 1.0).is_none(), "no sample before its timestamp");
+    let (x, y, color) = show.preview_laser(&doc, 2.0).expect("first sample is active");
+    assert_eq!((x, y), (100.0, 120.0));
+    assert_eq!((color.r, color.g, color.b), (10, 20, 30));
+    let (x, y, _) = show.preview_laser(&doc, 6.0).expect("second sample replaces the first");
+    assert_eq!((x, y), (200.0, 240.0));
+    show.laser = true;
+    assert!(show.preview_laser(&doc, 2.0).is_some(), "the live laser toggle is independent");
+    show.laser = false;
+    assert!(show.preview_laser(&doc, 2.0).is_some(), "the saved trace replays with the live laser off");
+    assert_eq!(show.next_wake(&doc, 1.0), Some(1.5));
+    assert_eq!(show.next_wake(&doc, 2.0), Some(5.0));
+    assert_eq!(show.next_wake(&doc, 6.0), None, "no wakeup remains after the last sample");
+
+    show.recording_preview = false;
+    assert!(show.preview_laser(&doc, 2.0).is_none(), "ordinary playback does not replay the trace");
 }

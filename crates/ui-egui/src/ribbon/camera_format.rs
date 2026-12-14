@@ -240,7 +240,13 @@ pub(super) mod widgets {
         let w = big_button_width(text_w, split);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, RIBBON_H - 2.0), if enabled { Sense::click() } else { Sense::hover() });
         let spoken = label.replace('\n', " ");
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken));
+        resp.widget_info(|| {
+            if selected {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, true, &spoken)
+            } else {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken)
+            }
+        });
         let painter = ui.painter_at(rect.expand(1.0));
         let arrow_rect = split.then(|| split_arrow_rect(rect));
         let main_resp = resp.clone();
@@ -434,19 +440,26 @@ pub(super) mod widgets {
         .inner
     }
 
-    pub(super) fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
+    #[derive(Clone)]
+    struct SpinnerDraft {
+        ids: Vec<u32>,
+        text: String,
+    }
+
+    pub(super) fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32, ids: &[u32]) -> Option<f64> {
         let t = Tokens::get(ui.ctx());
         let key = ui.scope_id().with(id);
-        let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| fmt_num(value, suffix));
+        let mut text: String =
+            ui.data_mut(|d| d.get_temp::<SpinnerDraft>(key)).filter(|d| d.ids.as_slice() == ids).map_or_else(|| fmt_num(value, suffix), |d| d.text);
         let mut out = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let r =
                 ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(format!("{label} value"));
             if r.has_focus() {
-                ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                ui.data_mut(|d| d.insert_temp(key, SpinnerDraft { ids: ids.to_vec(), text: text.clone() }));
             } else {
-                ui.data_mut(|d| d.remove::<String>(key));
+                ui.data_mut(|d| d.remove::<SpinnerDraft>(key));
             }
             if r.lost_focus() {
                 out = changed_spinner_value(&text, value, suffix);
@@ -529,6 +542,7 @@ pub(super) mod galleries {
     pub(super) fn outline_menu(app: &mut SlideApp, ui: &mut Ui, _scheme: &deckcraft_color::ColorScheme, ids: &[u32]) {
         for color in ["tx1", "accent1", "accent2"] {
             if ui.button(format!("Color {color}")).clicked() {
+                app.last_outline = json!(color);
                 run(app, "shape.line", json!({"color": color, "ids": ids}));
             }
         }

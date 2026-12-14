@@ -2,7 +2,7 @@ use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
 use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, qat};
 use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -26,6 +26,27 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A take buffers ink, narration, laser and timings by slide index; deck-order changes
+        // during a captured recording would move that data to another slide. Refuse structural
+        // edits until the take is committed or discarded.
+        if matches!(
+            id,
+            "slide.new"
+                | "slide.duplicate"
+                | "slide.delete"
+                | "slide.move"
+                | "slide.fromOutline"
+                | "slide.reuse"
+                | "section.add"
+                | "section.remove"
+                | "section.removeAll"
+                | "section.move"
+        ) && self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take())
+        {
+            let message = "finish the recording before changing the slide order".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
@@ -231,8 +252,8 @@ impl SlideApp {
                 }
             }
             "show.end" => {
-                self.show = None;
-                self.media.stop_owned(media::Owner::Show);
+                let now = self.frame_time;
+                crate::show::end_show(self, now)?;
             }
             "animation.preview" => {
                 if p.get("on").and_then(Value::as_bool) == Some(false) {

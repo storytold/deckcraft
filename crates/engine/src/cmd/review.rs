@@ -187,6 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
             clear_narration_all
         ),
         cmd!(
+            discover has_recording,
             "show.clearRecording",
             "Clear Recording",
             ["Record", "Edit"],
@@ -1436,6 +1437,7 @@ fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId)
             || sl.animations.iter().any(|a| a.sound == Some(id))
             || bg_uses(sl.background.as_ref(), id)
             || shapes_use_media(&sl.shapes, id)
+            || notes_use_media(&sl.notes, id)
         {
             return true;
         }
@@ -1456,6 +1458,12 @@ fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId)
         }
     }
     false
+}
+
+fn notes_use_media(notes: &deckcraft_model::text::TextBody, id: deckcraft_model::MediaId) -> bool {
+    let mut used = false;
+    crate::media_refs::visit::text(notes, &mut |m: &deckcraft_model::MediaId| used |= *m == id);
+    used
 }
 
 fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
@@ -1597,6 +1605,14 @@ fn slide_has_recording(sl: &Arc<deckcraft_model::Slide>) -> bool {
 /// when there is nothing to clear.
 pub fn deck_has_recording(doc: &deckcraft_model::Presentation) -> bool {
     doc.slides.iter().any(slide_has_recording)
+}
+
+/// Discovery/menu predicate for Clear Recording: the deck has something recorded. Dispatch keeps
+/// `has_doc` so no-op clear entries in a take's `edit.batch` still succeed.
+fn has_recording(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    let st = s.doc().map_err(|e| e.to_string())?;
+    if deck_has_recording(&st.doc) { Ok(()) } else { Err("no recording".into()) }
 }
 
 /// Enabled state of Reset to Cameo: the deck has a Cameo on some slide.
@@ -2249,10 +2265,10 @@ mod tests {
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
         let clip = narrations(&s, 0)[0].clone();
         s.edit(|doc, _| {
+            let id = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("test", "no id"))?);
             let Some(sl) = doc.slides.first_mut() else { return Err(crate::cmd::bad("test", "no slide")) };
             let sl = Arc::make_mut(sl);
-            let sh = sl.shapes.iter_mut().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration)).expect("narration shape");
-            let body = sh.text.get_or_insert(TextBody::default());
+            let mut body = TextBody::default();
             body.paragraphs.push(Paragraph {
                 runs: vec![Run::with(
                     "play",
@@ -2270,15 +2286,15 @@ mod tests {
                 )],
                 ..Default::default()
             });
-            // Drop the narration flag in place: the bytes stay shared without removing the
-            // shape, so the surviving run's sound is the only user left to count.
-            if let ShapeKind::Media(m) = &mut sh.kind {
-                m.narration = false;
-            }
+            // A separate surviving text shape carries the hyperlink; the narration keeps its
+            // flag so Clear Narration actually reaches the media cleanup.
+            sl.shapes.push(Shape { id, name: "Link".into(), kind: ShapeKind::Shape, text: Some(body), ..Default::default() });
             Ok(())
         })
         .unwrap();
-        s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        let v = s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        assert_eq!(v["cleared"], 1, "the narration clip was removed");
+        assert!(narrations(&s, 0).is_empty(), "the narration clip is gone");
         assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the

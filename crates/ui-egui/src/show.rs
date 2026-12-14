@@ -99,10 +99,14 @@ pub struct Show {
     pub(crate) capturing: bool,
     /// The Record view shell's own state (clock, layout, sections, device hooks).
     pub(crate) record_view: record::RecordView,
+    /// The current take has been committed to its presentation and must not be saved again.
+    take_committed: bool,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
+    /// The held visit's slide clock origin, to tell the held visit from one opened during the pause.
+    pause_slide_start: Option<f64>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take.
@@ -200,6 +204,69 @@ struct Key {
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
     gif: u64,
+    /// Preview recorded-ink cutoff; changes when the next recorded stroke becomes due.
+    ink_until: Option<u32>,
+}
+
+/// Recorded-ink timestamps on a slide's ink layers, including grouped layers.
+fn walk_slide_ink_ms(shapes: &[deckcraft_model::Shape], f: &mut dyn FnMut(u32)) {
+    for shape in shapes {
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => {
+                for stroke in strokes {
+                    if let Some(at) = stroke.at_ms {
+                        f(at);
+                    }
+                }
+            }
+            deckcraft_model::ShapeKind::Group { children, .. } => walk_slide_ink_ms(children, f),
+            _ => {}
+        }
+    }
+}
+
+fn slide_ink_ms(doc: &Presentation, slide: usize) -> Vec<u32> {
+    let mut times = Vec::new();
+    if let Some(sl) = doc.slides.get(slide) {
+        walk_slide_ink_ms(&sl.shapes, &mut |at| times.push(at));
+    }
+    times
+}
+
+/// The latest recorded-ink timestamp already due at `elapsed_ms`: a recording Preview reveals
+/// strokes up to this point and hides later ones. Passing this (rather than the raw clock) keeps
+/// the render cache key stable between strokes.
+pub(super) fn preview_ink_until_ms(doc: &Presentation, slide: usize, elapsed_ms: u32) -> u32 {
+    let mut until = 0;
+    if let Some(sl) = doc.slides.get(slide) {
+        walk_slide_ink_ms(&sl.shapes, &mut |at| {
+            if at <= elapsed_ms {
+                until = until.max(at);
+            }
+        });
+    }
+    until
+}
+
+/// The next recorded-ink timestamp after `elapsed_ms`, for Preview wakeups.
+pub(super) fn preview_next_ink_ms(doc: &Presentation, slide: usize, elapsed_ms: u32) -> Option<u32> {
+    slide_ink_ms(doc, slide).into_iter().filter(|at| *at > elapsed_ms).min()
+}
+
+/// Milliseconds since the current slide entered, clamped to the stored timestamp range.
+pub(super) fn preview_elapsed_ms(show: &Show, now: f64) -> u32 {
+    let secs = (now - show.slide_start).max(0.0);
+    if secs.is_finite() { (secs * 1000.0).min(f64::from(u32::MAX)) as u32 } else { 0 }
+}
+
+/// The next recorded laser sample time after `now`, for Preview wakeups.
+fn preview_next_laser_ms(show: &Show, doc: &Presentation, now: f64) -> Option<u32> {
+    if !show.recording_preview || show.ended {
+        return None;
+    }
+    let elapsed = preview_elapsed_ms(show, now);
+    let trace = doc.slides.get(show.state.slide)?.laser.as_ref()?;
+    trace.points.iter().map(|p| p.t_ms).filter(|t| *t > elapsed).min()
 }
 
 /// What a slide's backdrop was rendered for.
@@ -301,8 +368,10 @@ impl Show {
             record: false,
             capturing: false,
             record_view: record::RecordView::default(),
+            take_committed: false,
             record_paused_at: None,
             pause_slide: None,
+            pause_slide_start: None,
             last_now: 0.0,
             mic_error: None,
             timeline: None,
@@ -566,7 +635,7 @@ impl Show {
     /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
     #[allow(dead_code)]
     pub(crate) fn has_unsaved_take(&self) -> bool {
-        if self.recording_preview {
+        if self.recording_preview || self.take_committed {
             return false;
         }
         self.rehearse || (self.record && (self.capturing || self.record_view.captured))
@@ -591,9 +660,12 @@ impl Show {
         self.show_start = now;
         self.last_move = now;
         self.record_paused_at = None;
+        self.pause_slide = None;
+        self.pause_slide_start = None;
         self.mic_tried = false;
         self.mic_error = None;
         self.capturing = true;
+        self.take_committed = false;
         self.timings.clear();
         self.recorded.clear();
         self.laser_saved.clear();
@@ -617,6 +689,7 @@ impl Show {
         if self.record_paused_at.is_none() {
             self.record_paused_at = Some(now);
             self.pause_slide = Some(self.state.slide);
+            self.pause_slide_start = Some(self.slide_start);
         }
     }
 
@@ -624,14 +697,21 @@ impl Show {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
         let dt = (now - at).max(0.0);
-        let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
-        if moved {
+        let held_start = self.pause_slide_start.take();
+        // A visit opened during the pause (leaving and returning to the held slide) reset
+        // `slide_start`, so shifting it by the pause length would put it in the future and drop
+        // the dwell after Resume. Only a visit that stayed put gets the pause shift.
+        let held = self.pause_slide.take() == Some(self.state.slide) && held_start.is_some_and(|origin| (origin - self.slide_start).abs() <= 1e-9);
+        if held {
+            if dt.is_finite() {
+                self.step_start += dt;
+                self.slide_start += dt;
+                self.step_end += dt;
+            }
+        } else {
             self.step_start = now;
             self.slide_start = now;
-        } else if dt.is_finite() {
-            self.step_start += dt;
-            self.slide_start += dt;
-            self.step_end += dt;
+            self.step_end = now;
         }
         if dt.is_finite() {
             self.show_start += dt;
@@ -643,6 +723,7 @@ impl Show {
         self.capturing = false;
         self.record_paused_at = None;
         self.pause_slide = None;
+        self.pause_slide_start = None;
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
@@ -775,7 +856,7 @@ impl Show {
                 self.zoomed = false;
                 self.zoom_arm = false;
                 if self.rehearse || (self.record && self.capturing && !self.recording_preview) {
-                    let outgoing = self.timeline.as_ref().map(|t| t.0).unwrap_or(self.state.slide);
+                    let outgoing = self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0)).unwrap_or(self.state.slide);
                     let secs = now - self.slide_start;
                     if secs.is_finite() && secs >= 0.0 {
                         self.timings.push((outgoing, secs));
@@ -909,6 +990,17 @@ impl Show {
     pub(crate) fn zoom_window(&self) -> Option<craft::behavior::kurbo::Rect> {
         self.zoomed.then(|| self.view.visible())
     }
+
+    /// The active recorded laser sample at `now` during a Record Preview, and its colour.
+    pub(crate) fn preview_laser(&self, doc: &Presentation, now: f64) -> Option<(f64, f64, deckcraft_model::Rgba)> {
+        if !self.recording_preview || self.ended {
+            return None;
+        }
+        let elapsed = preview_elapsed_ms(self, now);
+        let trace = doc.slides.get(self.state.slide)?.laser.as_ref()?;
+        let sample = trace.points.iter().filter(|p| p.t_ms <= elapsed).max_by_key(|p| p.t_ms)?;
+        Some((sample.x, sample.y, trace.color))
+    }
 }
 
 impl Show {
@@ -985,6 +1077,9 @@ impl Show {
         if self.rehearse && !self.ended {
             consider(now + 0.1);
         }
+        for (_, due) in &self.pending_media {
+            consider(*due);
+        }
         if self.pointer_awake(now) {
             consider(self.last_move + POINTER_IDLE);
         }
@@ -995,6 +1090,15 @@ impl Show {
             }
             if self.remote_opened {
                 consider(self.remote_sent + 0.2);
+            }
+        }
+        if self.recording_preview && !self.ended {
+            let elapsed = preview_elapsed_ms(self, now);
+            if let Some(next) = preview_next_ink_ms(doc, self.state.slide, elapsed) {
+                consider(self.slide_start + f64::from(next) / 1000.0);
+            }
+            if let Some(next) = preview_next_laser_ms(self, doc, now) {
+                consider(self.slide_start + f64::from(next) / 1000.0);
             }
         }
         wake
@@ -1069,10 +1173,6 @@ fn narration_sample_cap() -> usize {
     (MAX_NARRATION_BYTES - 44) / 2
 }
 
-fn narration_room(rate: u32, kept: usize) -> usize {
-    (rate as usize).saturating_mul(600).saturating_sub(kept).min(narration_sample_cap().saturating_sub(kept))
-}
-
 struct NarrationWav {
     wav: Vec<u8>,
     cut: bool,
@@ -1124,12 +1224,19 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
     media::show_media(app, show, doc_uid, doc, now);
 }
 
+/// Run slide-entry media and due pending starts on a hidden logic pass, in that order so a
+/// slide change clears the old queue before its deadlines are processed.
+pub(crate) fn run_hidden_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    media::show_media(app, show, doc_uid, doc, now);
+    media::run_pending_media(app, show, doc_uid, doc, now);
+}
+
 /// The same navigation hook for a section that holds the microphone rather than the app. A slide
 /// change drains everything the take gathered on the slide being left: narration, ink and laser.
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        let left = show.state.slide;
-        take_narration(mic.as_deref_mut(), show, left);
+        let left = show.state.departed().unwrap_or(show.state.slide);
+        take_narration(mic.as_deref_mut(), show, left, now);
         show.stash_ink(doc, left, true, now);
         show.stash_laser(left, true);
     }
@@ -1161,46 +1268,101 @@ pub(crate) fn start_show_mic(mic: &mut MicSlot, show: &mut Show) {
     }
 }
 
-/// Hand the microphone's buffer to the show's current slide.
-pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, slide: usize) {
+/// Hand the microphone's buffer to `slide`, padding muted stretches so each segment keeps its
+/// position on the recording clock (silence before a later segment, not a removed gap).
+pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, slide: usize, now: f64) {
     if !show.mic_ok {
         return;
     }
     let Some(mic) = mic else { return };
+    let mut cut = show.narration_cut;
     if mic.dropped() {
-        show.narration_cut = true;
+        cut = true;
     }
     let (rate, samples) = mic.take();
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
+        show.narration_cut = cut;
         return;
     }
+    let sample_count = samples.len();
+    let segment: Vec<f32> = samples.into_iter().take(narration_sample_cap()).collect();
+    if sample_count > narration_sample_cap() {
+        cut = true;
+    }
+    let elapsed = (now - show.slide_start).max(0.0);
+    let elapsed = if elapsed.is_finite() { elapsed } else { 0.0 };
+    let max_keep = (rate as usize).saturating_mul(600).min(narration_sample_cap());
+    let desired_end = ((elapsed * rate as f64).round() as usize).min(max_keep);
+    let target_start = desired_end.saturating_sub(segment.len()).min(max_keep);
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
-            let room = narration_room(rate, kept.len());
-            if samples.len() > room {
-                show.narration_cut = true;
+            if target_start > kept.len() {
+                kept.resize(target_start, 0.0);
             }
-            kept.extend(samples.into_iter().take(room));
+            if kept.len() > max_keep {
+                kept.truncate(max_keep);
+            }
+            let room = max_keep.saturating_sub(kept.len());
+            if segment.len() > room {
+                cut = true;
+            }
+            kept.extend(segment.into_iter().take(room));
         }
         Some(entry) => {
-            if !entry.2.is_empty() || samples.len() > narration_sample_cap() {
-                show.narration_cut = true;
+            if !entry.2.is_empty() {
+                cut = true;
             }
-            *entry = (slide, rate, samples.into_iter().take(narration_sample_cap()).collect());
+            let mut kept = Vec::new();
+            if target_start > 0 {
+                kept.resize(target_start, 0.0);
+            }
+            let room = max_keep.saturating_sub(kept.len());
+            if segment.len() > room {
+                cut = true;
+            }
+            kept.extend(segment.into_iter().take(room));
+            *entry = (slide, rate, kept);
         }
         None => {
-            if samples.len() > narration_sample_cap() {
-                show.narration_cut = true;
+            let mut kept = Vec::new();
+            if target_start > 0 {
+                kept.resize(target_start, 0.0);
             }
-            show.narration.push((slide, rate, samples.into_iter().take(narration_sample_cap()).collect()));
+            let room = max_keep.saturating_sub(kept.len());
+            if segment.len() > room {
+                cut = true;
+            }
+            kept.extend(segment.into_iter().take(room));
+            show.narration.push((slide, rate, kept));
         }
+    }
+    show.narration_cut = cut;
+}
+
+/// What a take's `edit.batch` did: how many commands ran, and any failures.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TakeSave {
+    pub commands: usize,
+    pub ran: usize,
+    pub failed: Vec<String>,
+    pub refused: bool,
+}
+
+impl TakeSave {
+    /// Nothing was written: the take must stay unsaved so it can be retried or kept.
+    pub(crate) fn failed_totally(&self) -> bool {
+        self.commands > 0 && self.ran == 0 && (self.refused || !self.failed.is_empty())
+    }
+
+    pub(crate) fn failure_reason(&self) -> String {
+        self.failed.first().cloned().unwrap_or_else(|| "the recording could not be saved".to_string())
     }
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
-pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
-    if !(show.rehearse || (show.record && show.record_view.captured)) {
-        return;
+pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> TakeSave {
+    if show.take_committed || !(show.rehearse || (show.record && show.record_view.captured)) {
+        return TakeSave::default();
     }
     let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
     if show.mic_tried
@@ -1209,7 +1371,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         show.mic_error = Some(e);
     }
     if show.record {
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
     }
     if show.mic_tried {
         app.stop_mic();
@@ -1237,6 +1399,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
     let mut cut = 0usize;
+    let mut laser_cut = 0usize;
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
@@ -1259,33 +1422,51 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }}));
         }
         let lc = doc.show.laser_color;
+        // `show.laser` replaces the slide's whole trace, so Pause/Stop segments on one slide
+        // are concatenated in recorded order before emitting one command per slide.
+        let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = Default::default();
         for (i, pts) in &show.laser_saved {
+            laser_by_slide.entry(*i).or_default().extend_from_slice(pts);
+        }
+        for (i, mut pts) in laser_by_slide {
+            if pts.len() > 4096 {
+                pts.truncate(4096);
+                laser_cut += 1;
+            }
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
+    let command_count = commands.len();
     let mut failed: Vec<String> = Vec::new();
+    let mut ran = 0usize;
     let mut batch_refused = false;
     if !commands.is_empty() {
-        if commands.len() > 10_000 {
+        if command_count > 10_000 {
             batch_refused = true;
             failed.push("the take is larger than the 10,000-command batch limit".to_string());
         } else {
             match app.run("edit.batch", json!({"commands": commands})) {
                 Ok(v) => {
+                    ran = v.get("ran").and_then(|r| r.as_u64()).and_then(|r| usize::try_from(r).ok()).unwrap_or(0);
                     failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
                 }
                 Err(e) => failed.push(e),
             }
         }
     }
+    let outcome = TakeSave { commands: command_count, ran, failed, refused: batch_refused };
+    let total_failure = outcome.failed_totally();
+    if !total_failure {
+        show.take_committed = true;
+    }
     if show.record {
-        let limit = if cut == 0 && !show.narration_cut {
+        let narration_limit = if cut == 0 && !show.narration_cut {
             None
         } else {
             let slides = cut.max(usize::from(show.narration_cut));
@@ -1295,23 +1476,107 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 MAX_NARRATION_BYTES as f64 / 1_000_000.0
             ))
         };
-        let parts = if failed.is_empty() {
-            None
-        } else if batch_refused {
-            Some(format!("the recording could not be saved ({})", failed[0]))
-        } else {
-            Some(format!("{} part{} of the take could not be saved ({})", failed.len(), if failed.len() == 1 { "" } else { "s" }, failed[0]))
+        let laser_limit = (laser_cut > 0)
+            .then(|| format!("the laser on {laser_cut} slide{} was cut at the 4096-sample limit", if laser_cut == 1 { "" } else { "s" }));
+        let limit = match (narration_limit, laser_limit) {
+            (Some(a), Some(b)) => Some(format!("{a} and {b}")),
+            (a, b) => a.or(b),
         };
-        let status = match (&parts, &show.mic_error, &limit) {
-            (Some(p), _, _) => format!("Recording saved, but {p}"),
-            (None, Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),
-            (None, Some(e), None) => format!("Recording saved, but the microphone stopped: {e}"),
-            (None, None, Some(l)) => format!("Recording saved, but {l}"),
-            (None, None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
+        let status = if total_failure {
+            format!("Recording could not be saved: {}", outcome.failure_reason())
+        } else if !outcome.failed.is_empty() {
+            let n = outcome.failed.len();
+            format!("Recording saved, but {n} part{} of the take could not be saved ({})", if n == 1 { "" } else { "s" }, outcome.failed[0])
+        } else {
+            match (&show.mic_error, &limit) {
+                (Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),
+                (Some(e), None) => format!("Recording saved, but the microphone stopped: {e}"),
+                (None, Some(l)) => format!("Recording saved, but {l}"),
+                (None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
+            }
         };
         app.set_status(status);
+    } else if total_failure {
+        app.set_status(format!("Slide timings could not be saved: {}", outcome.failure_reason()));
     } else {
         app.set_status("Slide timings recorded.");
+    }
+    outcome
+}
+
+/// Restore the presentation that was active before a take switch.
+fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
+    if let Some(uid) = previous
+        && let Some(index) = app.session.documents().iter().position(|d| d.uid == uid)
+    {
+        app.session.set_active(index);
+    }
+}
+
+/// Commit the show's unsaved take to the presentation it recorded, once, restoring whichever
+/// presentation was active before the batch.
+pub(crate) fn finalize_show_take_for(app: &mut SlideApp, show: &mut Show, uid: u64, now: f64) -> Result<TakeSave, String> {
+    if !show.has_unsaved_take() {
+        return Ok(TakeSave::default());
+    }
+    if show.doc_uid.is_some_and(|owner| owner != uid) {
+        return Err("the recording belongs to another presentation".into());
+    }
+    let previous = app.session.active().map(|d| d.uid);
+    if previous != Some(uid) {
+        let Some(index) = app.session.documents().iter().position(|d| d.uid == uid) else {
+            return Err("the recorded presentation is no longer open".into());
+        };
+        app.session.set_active(index);
+    }
+    let Some(doc) = app.session.active().filter(|d| d.uid == uid).map(|d| d.doc.clone()) else {
+        restore_active(app, previous);
+        return Err("the recorded presentation is no longer open".into());
+    };
+    let outcome = save_take(app, show, &doc, now);
+    restore_active(app, previous);
+    if outcome.failed_totally() {
+        return Err(format!("the recording could not be saved: {}", outcome.failure_reason()));
+    }
+    Ok(outcome)
+}
+
+/// Commit the show's unsaved take to its owning presentation once.
+pub(crate) fn finalize_show_take(app: &mut SlideApp, show: &mut Show, now: f64) -> Result<TakeSave, String> {
+    if !show.has_unsaved_take() {
+        return Ok(TakeSave::default());
+    }
+    let uid = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid)).ok_or("no presentation open")?;
+    finalize_show_take_for(app, show, uid, now)
+}
+
+/// Finish a closing show: commit its take once, close presenter/media and return the editor to the
+/// slide the show ended on. On total save failure `Err` leaves the take in `show` for a retry.
+pub(crate) fn finish_show(app: &mut SlideApp, show: &mut Show, now: f64) -> Result<(), String> {
+    finalize_show_take(app, show, now)?;
+    if let Some(host) = app.services.presenter.as_mut() {
+        host.close();
+    }
+    app.media.stop_owned(crate::media::Owner::Show);
+    if !show.recording_preview {
+        let last = show.state.slide;
+        let _ = app.run("slide.go", json!({"index": last}));
+    }
+    Ok(())
+}
+
+/// End the active show definitively (control/automation `show.end`). If the take cannot be saved
+/// at all, the show stays open with the take intact.
+pub(crate) fn end_show(app: &mut SlideApp, now: f64) -> Result<(), String> {
+    let Some(mut show) = app.show.take() else {
+        return Ok(());
+    };
+    match finish_show(app, &mut show, now) {
+        Ok(()) => Ok(()),
+        Err(reason) => {
+            app.show = Some(show);
+            Err(reason)
+        }
     }
 }
 

@@ -104,6 +104,8 @@ pub(crate) struct RecordView {
     pub(crate) captured: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
     pub(super) close_confirm: bool,
+    /// The last capture state announced to assistive tools.
+    pub(super) announced_status: Option<RecordStatus>,
     /// The clock value replaced by the last Reset, so Undo can put it back.
     /// The elapsed value a Reset replaced, and when it was taken: Undo adds the time since.
     undo_elapsed: Option<(f64, f64)>,
@@ -131,6 +133,7 @@ impl Default for RecordView {
             pending: None,
             captured: false,
             close_confirm: false,
+            announced_status: None,
             undo_elapsed: None,
         }
     }
@@ -298,7 +301,7 @@ pub(super) fn layout(full: Rect, doc: &Presentation, rec: &RecordView) -> Layout
 }
 
 fn top_rect(full: Rect) -> Rect {
-    let top_h = 48.0;
+    let top_h = 76.0;
     let top_w = (full.width() * 0.82).clamp(520.0, 1280.0).min(full.width().max(1.0));
     Rect::from_center_size(pos2(full.center().x, full.min.y + 10.0 + top_h / 2.0), vec2(top_w, top_h))
 }
@@ -345,7 +348,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording && !rec.devices.mic.is_on() && show.mic_tried {
         // Keep what was said before the user switched the device off, then stop the stream so a
         // later switch-on starts a fresh buffer.
-        super::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        super::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
         app.stop_mic();
         show.mic_ok = false;
         show.mic_tried = false;
@@ -357,6 +360,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         if show.mic_ok
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
         {
+            // The failing device may still hold samples captured before it stopped: drain them
+            // while `mic_ok` is true, then report the failure.
+            super::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
+            app.stop_mic();
             show.mic_ok = false;
             show.mic_error = Some(e);
         }
@@ -381,7 +388,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         {
             show.mic_error = Some(e);
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
         app.stop_mic();
         show.mic_ok = false;
         show.stash_ink(doc, show.state.slide, true, now);

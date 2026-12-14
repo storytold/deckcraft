@@ -884,7 +884,18 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
-            Ok(_) => ran += 1,
+            Ok(v) => {
+                if id == "edit.batch" {
+                    // A nested batch reports its own run count and failures: merge them so a
+                    // caller never sees `ran: 1, failed: []` for an inner batch that ran nothing.
+                    ran += v.get("ran").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+                    if let Some(inner) = v.get("failed").and_then(Value::as_array) {
+                        failed.extend(inner.iter().filter_map(|f| f.as_str().map(String::from)));
+                    }
+                } else {
+                    ran += 1;
+                }
+            }
             // One bad clip must not discard the rest of the take: report it and carry on.
             Err(e) => {
                 if let (Some((uid, doc, sel)), Some(st)) = (before, s.active_mut())

@@ -71,16 +71,41 @@ pub(crate) fn show_queued(app: &mut SlideApp) {
 /// Render and dismiss the active toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = &app.toast else {
+        let queued = !app.toast_queue.is_empty();
         show_queued(app);
+        if queued {
+            ctx.request_repaint();
+        }
         return;
     };
     if !toast.sticky && crate::now_ms() - toast.at > SHOW_MS {
+        let queued = !app.toast_queue.is_empty();
         app.toast = None;
         show_queued(app);
+        if queued {
+            ctx.request_repaint();
+        }
         return;
     }
     let t = Tokens::get(ctx);
     let text = toast.text.clone();
+    let sticky = toast.sticky;
+    let at = toast.at;
+    let notice_key = egui::Id::unique("toast_announced");
+    let new_notice = ctx.data_mut(|d| {
+        let seen = d.get_temp::<(String, f64)>(notice_key).is_some_and(|(old, old_at)| old == text && old_at == at);
+        if !seen {
+            d.insert_temp(notice_key, (text.clone(), at));
+        }
+        !seen
+    });
+    if new_notice {
+        craft::ui::runtime::access::announce(
+            ctx,
+            &text,
+            if sticky { craft::ui::contract::Politeness::Assertive } else { craft::ui::contract::Politeness::Polite },
+        );
+    }
     let mut close = false;
     egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -44.0)).order(egui::Order::Foreground).show(ctx, |ui| {
         egui::Frame::NONE
@@ -92,7 +117,9 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
             .show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    let label = ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    let role = if sticky { egui::Role::Alert } else { egui::Role::Status };
+                    label.widget_info(|| egui::WidgetInfo::labeled(role, true, &text));
                     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     if resp.hovered() {
@@ -106,8 +133,12 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
             });
     });
     if close {
+        let queued = !app.toast_queue.is_empty();
         app.toast = None;
         show_queued(app);
+        if queued {
+            ctx.request_repaint();
+        }
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }

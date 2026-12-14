@@ -60,12 +60,12 @@ pub(super) fn has_focus(ctx: &egui::Context) -> bool {
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) {
     let notes = doc.slides.get(slide).map(|s| s.notes.clone()).unwrap_or_default();
     let focused = has_focus(ui.ctx());
-    // A draft written for another slide, or notes changed elsewhere while the field is not
-    // focused, is replaced by what the document holds now. An unsaved edit is kept: it is saved
-    // once the field loses focus, so a refresh must not overwrite it first.
-    let changed_elsewhere = !focused && !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
+    // A draft written for another slide, or an unedited draft whose notes changed elsewhere
+    // (even with focus still in the field after a slide deletion), is replaced by what the
+    // document holds now. An edited draft is kept until it is saved.
+    let stale = !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    if rec.notes_edit.slide != slide_id || changed_elsewhere {
+    if rec.notes_edit.slide != slide_id || stale {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
     }

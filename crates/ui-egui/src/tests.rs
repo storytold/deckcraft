@@ -1300,6 +1300,22 @@ fn show_start_refuses_a_from_that_is_not_a_slide() {
     assert_eq!(h.state().show.as_ref().map(|s| (s.state.slide, s.reading)), Some((2, true)));
 }
 
+#[test]
+fn show_start_refuses_record_with_rehearse() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let (mut h, tx) = control_harness(s);
+    let ctx = h.ctx.clone();
+    h.run_steps(2);
+    let (req, reply) = craft::automation::control::ControlRequest::new("show.start", json!({"record": true, "rehearse": true}));
+    tx.send(req).unwrap();
+    h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
+    let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer.to_string().contains("record") && answer.to_string().contains("rehearse"), "{answer}");
+    assert!(h.state().show.is_none());
+}
+
 /// The pen is drawing. A flick must not turn the page out from under the stroke.
 #[test]
 fn the_pen_ignores_a_swipe_during_the_show() {

@@ -1,6 +1,8 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, run_media_cues, run_pending_media, shapes_under_pointer, show_media};
+use super::media::{
+    media_bar_height, media_bar_seek, media_bar_target, media_bar_toggle, run_media_cues, run_pending_media, shapes_under_pointer, show_media,
+};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -417,7 +419,7 @@ fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid
     frames::prepare(show, doc, &app.media, ctx, now, &gifs, room_px)
 }
 
-fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
+fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
     if !doc.show.show_media_controls || !show.pointer_awake(now) || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
         return;
     }
@@ -425,7 +427,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
     if let Some(at) = pointer.map(|p| view.to_doc(p)) {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
-            media_bar(app, ui, doc, doc_uid, id, &clip, rect);
+            media_bar(app, ui, show, doc, doc_uid, id, &clip, rect);
         }
     }
     if show.pen || show.laser {
@@ -455,6 +457,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
 fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,
+    show: &mut Show,
     doc: &Presentation,
     doc_uid: u64,
     id: deckcraft_model::ShapeId,
@@ -476,10 +479,10 @@ fn media_bar(
     let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
-        app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
+        media_bar_toggle(app, show, doc_uid, doc, id, clip);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
-        app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
+        media_bar_seek(app, show, doc_uid, doc, id, clip, position);
     }
 }
 
@@ -532,21 +535,12 @@ pub(super) fn record_owns_escape(show: &Show) -> bool {
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
-    } else {
-        if let Some(host) = app.services.presenter.as_mut() {
-            host.close();
-        }
-        app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse {
-            show.timings.push((show.state.slide, now - show.slide_start));
-            for (i, secs) in show.timings.clone() {
-                let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-            }
-            app.set_status("Slide timings recorded.");
-        }
-        if !show.recording_preview {
-            let last = show.state.slide;
-            let _ = app.run("slide.go", json!({"index": last}));
-        }
+        return;
+    }
+    // A recorded take is unsaved work: commit it once before dropping the show. If nothing could
+    // be written, keep the show and its take open so the user can retry instead of losing it.
+    if let Err(reason) = super::finish_show(app, &mut show, now) {
+        app.set_status(reason);
+        app.show = Some(show);
     }
 }

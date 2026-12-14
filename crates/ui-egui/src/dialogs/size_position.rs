@@ -36,6 +36,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         // whatever the selection happens to be by then. No row reads this host-only key.
         fields.set("ids", FieldValue::Json(ids.clone()));
     }
+    if let Some(uid) = app.session.active().map(|d| d.uid) {
+        // Shape ids repeat across presentations: the dialog must not apply target ids to another
+        // document if the active one changes before OK.
+        fields.set("doc_uid", FieldValue::Json(json!(uid)));
+    }
     // Host-only opening values let OK send just what the user edited. Sending every field would
     // move each further target onto the first one's position and absolute size.
     for (key, value) in [("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleW", 100.0), ("scaleH", 100.0)] {
@@ -130,6 +135,15 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
+    let origin = match fields.get("doc_uid") {
+        Some(FieldValue::Json(v)) => v.as_u64(),
+        _ => None,
+    };
+    if let Some(origin) = origin
+        && app.session.active().map(|d| d.uid) != Some(origin)
+    {
+        return Err("The active presentation changed; reopen Size and Position".into());
+    }
     let changed = |key: &str| {
         let open = fields.number(&format!("open_{key}"));
         fields.number(key).is_some_and(|value| open.is_none_or(|old| (value - old).abs() > 1e-9))

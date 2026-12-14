@@ -240,19 +240,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
-            if let Some(mut show) = app.show.take() {
-                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                    let now = ctx.input(|input| input.time);
-                    crate::show::save_take(app, &mut show, &doc, now);
-                }
-                app.show = Some(show);
-            }
-            if app.show.is_some() {
-                host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
-                app.note_injected(ctx);
-                return Reply::AfterInput;
-            }
-            ok(Value::Null)
+            let now = ctx.input(|input| input.time);
+            wrap(crate::show::end_show(app, now).map(|()| Value::Null))
         }
         "ui.show.hold" => wrap(hold_show(app, p)),
         "app.open" => wrap(open_request(app, p)),
@@ -547,6 +536,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     let preview = preview || transition_preview;
     if preview && (rehearse || presenter) {
         return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
+    }
+    if record && rehearse {
+        return Err("`record` cannot be combined with `rehearse`".into());
     }
     if (record || preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());

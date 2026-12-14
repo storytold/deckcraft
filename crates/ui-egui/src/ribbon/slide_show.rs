@@ -101,6 +101,24 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+    row.group(RibbonGroup::new("record.edit", "Edit", Icon::ClearFormatting.id().into()), |ui| {
+        Button::command("show.clearRecording")
+            .icon(Icon::ClearFormatting.id())
+            .label(tl!("Clear Recording"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command(CommandRef::with_params("show.clearRecording", json!({"scope": "all"})))
+            .icon(Icon::ClearFormatting.id())
+            .label(tl!("Clear All Recording"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command("show.resetCameo").icon(Icon::Cameo.id()).label(tl!("Reset to Cameo")).arrangement(Arrangement::Stacked).show(ui);
+        Button::command(CommandRef::with_params("show.resetCameo", json!({"scope": "all"})))
+            .icon(Icon::Cameo.id())
+            .label(tl!("Reset All Cameos"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);

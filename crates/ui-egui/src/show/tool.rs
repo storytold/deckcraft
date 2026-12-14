@@ -369,6 +369,17 @@ impl CanvasTool for ShowTool<'_> {
             );
             draw.data_fill(&PaintShape::Circle(pointer.pos, LASER_DOT_RADIUS), DataColor::new(color));
         }
+        // Recording Preview replays the saved trace against the slide clock, independent of the
+        // live pointer and laser toggle.
+        if let Some((x, y, color)) = self.show.preview_laser(self.doc, self.time(cx)) {
+            let pos = self.show.view.to_screen(Point::new(x, y));
+            let color = data_color(color);
+            draw.data_fill(
+                &PaintShape::Circle(pos, LASER_HALO_RADIUS),
+                DataColor::new(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), LASER_HALO_ALPHA)),
+            );
+            draw.data_fill(&PaintShape::Circle(pos, LASER_DOT_RADIUS), DataColor::new(color));
+        }
         if self.show.zoom_arm && !self.show.grid {
             hint(draw, cx, words.zoom.as_str(), HintPlace::Top);
         }
