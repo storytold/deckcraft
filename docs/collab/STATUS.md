@@ -2182,3 +2182,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 308c02c2 merged into truth
+
+- **The drift.** `origin/main` moved four commits past the previous merge base `6e9185f4` (PR #2989):
+  `28a0f844` "Support embedded About community flag (#2983)", `9ac78d27` "test embedded flag value
+  policy on host", `e0588f2d` "Part 1: the File tab's About page leaves out the Discord link when
+  `hide_about_community_link` is set", and the merge `308c02c2` — `apps/deckcraft-web` (`main.rs`,
+  `query_flag.rs`, `web.rs`) and `crates/ui-egui` (`app.rs`, `backstage/info.rs`,
+  `backstage/tests.rs`, `dialogs/about.rs`, `lib.rs`). `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `3aadbc6e`) →
+  `5ffe0596`, eight files (+129/−12). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `5ffe0596` — fmt, pdf-deps, clippy,
+  test **2695 tests, 2 skipped** (three more than the pre-drift run), doctest, assets, layers,
+  wasm — log `../.craft/artifacts/20261214/deckcraft-gate-drift-308c02c2.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
