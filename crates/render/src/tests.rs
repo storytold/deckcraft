@@ -1750,7 +1750,19 @@ fn a_boxs_shadow_in_closed_form_matches_the_blurred_layer() {
         }
     };
     let outline = || Some(Line::solid(ColorRef::rgb(sky), 6.0));
+    // A blur wider than the box itself, which leaves no full-colour part.
+    let mut wide_blur = card("rect", 100.0, 100.0, 0.0, sky.with_alpha(60), None);
+    if let Some(sh) = wide_blur.effects.as_mut().and_then(|e| e.outer_shadow.as_mut()) {
+        sh.blur = 90.0;
+    }
+    // A soft edge fades the face inside the box, where the shadow shows through.
+    let mut soft = card("roundRect", 220.0, 140.0, 0.0, sky, None);
+    if let Some(e) = soft.effects.as_mut() {
+        e.soft_edge = Some(40.0);
+    }
     let cases = [
+        ("box, blur wider than it", wide_blur, 1.0),
+        ("soft-edged rounded box", soft, 1.0),
         ("box", card("rect", 220.0, 140.0, 0.0, sky, None), 1.0),
         ("rounded box", card("roundRect", 220.0, 140.0, 0.0, sky, None), 1.0),
         ("circle", card("ellipse", 160.0, 160.0, 0.0, sky, None), 1.0),

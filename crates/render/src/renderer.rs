@@ -1155,7 +1155,10 @@ impl Renderer {
             {
                 // A box, rounded box or circle: its blurred shadow in closed form, without
                 // blurring a layer of pixels (which a Morph would pay for on every frame).
-                let opaque = fill_alpha.is_some_and(|a| a >= 0.999) && matches!(fill, Some(Fill::Solid { .. } | Fill::Gradient(_)));
+                // A soft edge fades the face well inside the box, showing the shadow under it.
+                let opaque = fill_alpha.is_some_and(|a| a >= 0.999)
+                    && matches!(fill, Some(Fill::Solid { .. } | Fill::Gradient(_)))
+                    && e.soft_edge.is_none_or(|r| r <= 0.0);
                 draw_blurred_box(ctx, &b, color(c, b.alpha), sm, opaque.then(|| hidden_inside(geo, m)).flatten());
             } else if content.is_none() && fill_alpha.is_none() && outline.is_none() {
                 // Nothing casts it (a text box): no layer to blur.

@@ -275,13 +275,17 @@ pub(crate) fn blurred_box(geo: &Geometry, fill_alpha: Option<f64>, outline: Opti
         if !(plain && flat && radius > 0.0 && alpha >= 0.999 && o.alpha >= 0.999) {
             return None;
         }
-        // The line is as wide in pixels as under its own space, `o.base`.
-        let half = line.width.unwrap_or(0.75).max(0.0) * scale_of(o.base) / k / 2.0;
+        // The line is as wide in pixels as under its own space, `o.base`, and at least the
+        // hairline `stroke` draws.
+        let px = (line.width.unwrap_or(0.75).max(0.0) * scale_of(o.base)).max(0.5);
+        let half = px / k / 2.0;
         rect = rect.inflate(half, half);
         radius += half;
         alpha = 1.0;
     }
-    rect.is_finite().then_some(BlurredBox { rect, radius, sigma: sigma / k, alpha })
+    // As much blur as [`blur`] gives a layer.
+    let sigma = sigma.min(MAX_BLUR) / k;
+    rect.is_finite().then_some(BlurredBox { rect, radius, sigma, alpha })
 }
 
 /// In pixels, everything but a box well inside the rounded box `geo` draws under `m` (it keeps
@@ -296,7 +300,8 @@ pub(crate) fn hidden_inside(geo: &Geometry, m: Affine) -> Option<BezPath> {
     // The box through the corners' midpoints lies inside them; 2 px more keeps off the edge.
     let inset = r * (1.0 - std::f64::consts::FRAC_1_SQRT_2) + 2.0 / k;
     let inner = b.inflate(-inset, -inset);
-    if inner.width() * k < 32.0 || inner.height() * k < 32.0 {
+    // Before the transform, which would turn an inside-out box the right way round.
+    if !(inner.x1 - inner.x0 >= 32.0 / k && inner.y1 - inner.y0 >= 32.0 / k) {
         return None;
     }
     let outer = m.transform_rect_bbox(b).inflate(1e5, 1e5);
@@ -314,7 +319,13 @@ pub(crate) fn solid_core(b: &BlurredBox, sm: Affine) -> Option<(BezPath, Rect)> 
         return None;
     }
     let inset = b.radius * (1.0 - std::f64::consts::FRAC_1_SQRT_2) + 3.5 * b.sigma;
-    let px = sm.transform_rect_bbox(b.rect.inflate(-inset, -inset));
+    let inner = b.rect.inflate(-inset, -inset);
+    // A blur wider than the box leaves no full-colour part: the transform would turn the
+    // inside-out box the right way round.
+    if !(inner.x1 > inner.x0 && inner.y1 > inner.y0) {
+        return None;
+    }
+    let px = sm.transform_rect_bbox(inner);
     let core = Rect::new(px.x0.ceil(), px.y0.ceil(), px.x1.floor(), px.y1.floor());
     if !(core.is_finite() && core.width() >= 32.0 && core.height() >= 32.0) {
         return None;
@@ -324,8 +335,11 @@ pub(crate) fn solid_core(b: &BlurredBox, sm: Affine) -> Option<(BezPath, Rect)> 
     Some((path, core))
 }
 
+/// The widest blur drawn, as a standard deviation in pixels.
+const MAX_BLUR: f64 = 500.0;
+
 pub(crate) fn blur(sigma: f64) -> Filter {
-    Filter::from_primitive(FilterPrimitive::GaussianBlur { std_deviation: sigma.clamp(0.0, 500.0) as f32, edge_mode: EdgeMode::None })
+    Filter::from_primitive(FilterPrimitive::GaussianBlur { std_deviation: sigma.clamp(0.0, MAX_BLUR) as f32, edge_mode: EdgeMode::None })
 }
 
 /// The widest a shape may reach on screen, in pixels, and still be drawn: ten thousand screens
