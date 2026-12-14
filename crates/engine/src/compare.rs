@@ -517,7 +517,7 @@ pub fn accept(doc: &mut Presentation, rev: &Presentation, change: &Change) -> cr
             let id = sl.id;
             doc.slides.insert(at, Arc::new(sl));
             // The new slide joins the section of the slide before it, as slide.new does.
-            crate::cmd::slide::reassign_sections(doc, &[id], at);
+            crate::cmd::slide::reassign_sections(doc, &[id], at, None);
             Ok(Some(at))
         }
         ChangeKind::Deleted => {

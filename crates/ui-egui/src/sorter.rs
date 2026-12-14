@@ -203,9 +203,18 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                     let _ = app.run("view.normal", json!({}));
                 }
                 CollectionEvent::Reorder(edit) => {
-                    if let Some(movement) = edit.value()
-                        && let Some(movement) = make_grid().tile_reorder(&source, movement)
+                    if let Some(outline_move) = edit.value()
+                        && let Some(movement) = make_grid().tile_reorder(&source, outline_move)
                     {
+                        let sections: Vec<_> = heads
+                            .iter()
+                            .filter_map(|head| match head.key {
+                                Key::Section(index) => Some((head.start, index)),
+                                Key::Slide(_) => None,
+                            })
+                            .collect();
+                        let moving: Vec<_> = outline_move.keys.iter().filter_map(|key| keys.iter().position(|held| held == key)).collect();
+                        let section = crate::thumbs::section_at_drop(&sections, &moving, outline_move.to);
                         // In [hA,A,hB,B,C], A after C has outline to=4 and tile to=2.
                         let ids: Vec<_> = movement
                             .keys
@@ -215,7 +224,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                                 Key::Section(_) => None,
                             })
                             .collect();
-                        let _ = app.run("slide.move", json!({"ids": ids, "to": movement.to}));
+                        let _ = app.run("slide.move", json!({"ids": ids, "to": movement.to, "section": section}));
                     }
                 }
                 _ => {}
