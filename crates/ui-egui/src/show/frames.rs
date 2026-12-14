@@ -2318,7 +2318,7 @@ mod tests {
             let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
             let frame = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
             keys.push(frame.key.clone());
-            parts.push(frame.parts);
+            parts.push(frame.parts.clone());
         }
         assert_eq!(keys[0], keys[1], "the frame must not re-key between passes before the step starts");
         assert_eq!(keys[1], keys[2], "the frame must not re-key between passes before the step starts");
