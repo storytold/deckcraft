@@ -422,7 +422,11 @@ pub(crate) fn prepare(
         .map(|clip| clip.0)
         .collect();
     let animating = show.state.playing || show.state.trigger_playing();
-    let t = if show.state.playing { now - show.step_start } else { 0.0 };
+    // A slide whose first step Begins After Previous starts its clock when the transition ends
+    // (#2089), so elapsed is negative until then. The elapsed time feeds the frame's identity:
+    // clamp it so every pass before the step starts hashes the same key instead of re-keying the
+    // frame on each pass while the transition plays.
+    let t = if show.state.playing { (now - show.step_start).max(0.0) } else { 0.0 };
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
@@ -2265,6 +2269,58 @@ mod tests {
         let dropped = render(deckcraft_render::ParaState { visible: false, ..Default::default() });
         assert_ne!(faded.pixels, dropped.pixels, "fixture: the paragraph must draw at both states");
         assert_eq!(source.image.pixels, faded.pixels, "the merged pair must fade its paragraphs between the slides' states");
+        Ok(())
+    }
+
+    /// A slide whose first step Begins After Previous starts its clock when the transition ends
+    /// (#2089): until then the elapsed time stays clamped at zero, so every pass of the running
+    /// transition hashes the same frame key and part keys instead of re-keying them each pass.
+    #[test]
+    fn pre_start_elapsed_does_not_rekey_the_transition_layers() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{AnimClass, AnimStart, Animation, Shape, ShapeKind, TextBody};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.edit(|doc, _| {
+            let b = Arc::make_mut(&mut doc.slides[1]);
+            b.shapes = vec![Shape {
+                id: ShapeId(6),
+                name: "t".into(),
+                xfrm: Some(Xfrm::new(60.0, 60.0, 300.0, 120.0)),
+                kind: ShapeKind::Shape,
+                text: Some(TextBody::from_text("Alpha")),
+                ..Default::default()
+            }];
+            // Begins After Previous: an auto step whose clock starts when the slide's transition
+            // has finished, so the slide plays while the step has not started yet.
+            b.animations = vec![Animation { shape: ShapeId(6), class: AnimClass::Entrance, start: AnimStart::AfterPrevious, ..Default::default() }];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "pan", "index": 1, "duration": 800}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.0, &[], egui::vec2(480.0, 270.0));
+        let go = show.state.goto(&doc, 1);
+        assert!(show.apply(go, &doc, 0.05));
+        // The transition runs to 0.85 and the step's clock starts then, so the elapsed time is
+        // negative on every pass until the transition ends.
+        let mut keys = Vec::new();
+        let mut parts = Vec::new();
+        for now in [0.1, 0.2, 0.3] {
+            let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, now, &[], egui::vec2(480.0, 270.0));
+            let frame = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+            keys.push(frame.key.clone());
+            parts.push(frame.parts);
+        }
+        assert_eq!(keys[0], keys[1], "the frame must not re-key between passes before the step starts");
+        assert_eq!(keys[1], keys[2], "the frame must not re-key between passes before the step starts");
+        assert_eq!(parts[0], parts[1], "the part keys must not re-key between passes before the step starts");
+        assert_eq!(parts[1], parts[2], "the part keys must not re-key between passes before the step starts");
+        assert_eq!(keys[0].elapsed, 0f64.to_bits(), "elapsed must clamp at zero before the step starts");
         Ok(())
     }
 }
