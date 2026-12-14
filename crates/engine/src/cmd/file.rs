@@ -276,6 +276,13 @@ pub fn add_opened(s: &mut Session, name: &str, path: Option<String>, p: Presenta
     s.add_document(st)
 }
 
+/// The source family of a presentation whose original path may be retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedFileFormat {
+    DeckCraft,
+    OpenXml,
+}
+
 /// A presentation read from disk, not yet added to a session: [`read_presentation_file`] needs no
 /// session, so a host can run it on a background thread, hand the result to
 /// [`Session::stage_loaded`] and add it with `file.adopt`.
@@ -283,37 +290,54 @@ pub fn add_opened(s: &mut Session, name: &str, path: Option<String>, p: Presenta
 pub struct LoadedFile {
     pub path: String,
     pub doc: Presentation,
-    /// A native or PPTX file (saving goes back to it); an outline import has no file to save to.
-    pub native: bool,
+    /// A native or Open XML presentation can keep its path; imported outlines cannot.
+    pub format: Option<OpenedFileFormat>,
     /// What the file had lost or damaged.
     pub damaged: Damage,
+    /// The source parent from a path-based PowerPoint open, separate from its write destination.
+    pub(crate) powerpoint_source_directory: Option<std::path::PathBuf>,
 }
 
 /// Read and parse the presentation at `path`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
-    loaded_file(path, &bytes)
+    load_presentation(path, &bytes, true)
 }
 
 /// Parse `bytes` as the presentation file `path`, as [`read_presentation_file`] does after
 /// reading it. The web host bridge uses it for a file its page sent, which then saves back to
 /// that name like a file opened on the desktop.
 pub fn loaded_file(path: &str, bytes: &[u8]) -> Result<LoadedFile> {
+    load_presentation(path, bytes, false)
+}
+
+fn load_presentation(path: &str, bytes: &[u8], from_disk: bool) -> Result<LoadedFile> {
     let (doc, damaged) = open_checked(path, bytes)?;
-    let native = deckcraft_format::sniff(bytes) || deckcraft_pptx::sniff(bytes);
-    Ok(LoadedFile { path: path.to_string(), doc, native, damaged })
+    let format = if deckcraft_format::sniff(bytes) {
+        Some(OpenedFileFormat::DeckCraft)
+    } else {
+        deckcraft_pptx::sniff(bytes).then_some(OpenedFileFormat::OpenXml)
+    };
+    let powerpoint_source_directory = if from_disk && (format == Some(OpenedFileFormat::OpenXml) || format.is_none() && deckcraft_ppt::sniff(bytes)) {
+        std::path::absolute(path).ok().and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+    } else {
+        None
+    };
+    Ok(LoadedFile { path: path.to_string(), doc, format, powerpoint_source_directory, damaged })
 }
 
 /// Add a loaded presentation as the active document: the shared end of `file.open` and
 /// `file.adopt`. A damaged file opens as an untitled repaired copy, so Save can't overwrite the
 /// original with the empty media.
 fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
-    let LoadedFile { path, doc, native, damaged } = f;
-    let keep_path = native && damaged.is_empty();
+    let LoadedFile { path, doc, format, powerpoint_source_directory, damaged } = f;
+    let keep_path = format.is_some() && damaged.is_empty();
     let i = add_opened(s, &path, keep_path.then(|| path.clone()), doc);
+    s.doc_mut()?.opened_format = format.filter(|_| keep_path);
     report_damage(s, &damaged)?;
-    let st = s.doc()?;
+    let st = s.doc_mut()?;
+    st.powerpoint_source_directory = powerpoint_source_directory;
     Ok(json!({
         "document": i, "slides": st.doc.slides.len(), "missingFonts": st.missing_fonts,
         "damagedMedia": damaged.media, "lostSlides": damaged.slides, "importWarnings": damaged.warnings,
@@ -956,7 +980,7 @@ where
     R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
 {
     let bytes = crate::io::read_file_with(path, metadata, read).map_err(EngineError::Other)?;
-    loaded_file(path, &bytes)
+    load_presentation(path, &bytes, true)
 }
 
 /// Records the serialized snapshot as the saved state of its originating document.
@@ -966,6 +990,7 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
     st.saved_doc = snapshot;
     if path.is_some() {
         st.path = path;
+        st.opened_format = None;
     }
     st.revision += 1;
     if !st.is_dirty()
