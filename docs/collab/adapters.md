@@ -1485,8 +1485,9 @@ frame is answered with the identity `ServerMsg::Welcome` and then the join `Host
 and a second tunnel sees `peers: 1`; a plain-TCP probe on the TLS listener gets no HTTP byte and no
 peer. `tls.rs` unit cases cover the missing-file error
 (naming the path, not the content), a certificate where a key belongs (`NoKey`), and an empty file
-(`NoCertificate`). Media over `wss://` is still the page's fetch (the native build has no TLS
-client), as recorded above; that boundary is the client's, not the listener's.
+(`NoCertificate`). Media over `wss://` started as the page's fetch (the native build had no TLS
+client), as recorded above; increments 21 and 23 later gave the desktop its own tunnel and a fetch
+for that route (below), so the boundary was the client's, not the listener's.
 
 ## The native `wss` client (2026-12-14)
 
@@ -1521,9 +1522,10 @@ at version 2; an expired ticket, a foreign document and a foreign signature are 
 their code over the same tunnel. Five unit cases cover the endpoint's scheme/redaction and an empty
 trust bundle.
 
-**Boundary.** The browser host still owns its `WebSocket`, and the desktop's media fetch is still
-plain HTTP (the media route inside `wss://` stays the page's fetch). Wiring the app's `ClientFeed`
-to this endpoint is the next slice; this one only proves the transport and the cabinet's join.
+**Boundary.** The browser host still owns its `WebSocket`. Media did not stay outside this tunnel
+for long: the pump's own dial (next section) and `Tls::media_fetch` (increment 23, below) put
+`GET /rooms/<room>/media/<id>` on the same trust bundle, so a secure desktop fetches its pictures
+over `wss://` too. This slice itself only proves the transport and the cabinet's join.
 
 ## The desktop dials its own `wss` room (2026-12-14)
 
@@ -1553,7 +1555,8 @@ slice closes that: the desktop dials the listener itself.
   The test waits on `SessionPump::joined()` (the room's snapshot is in the window) as well as on
   `Synced`, because the adapter reports `Synced` at the auth welcome, one frame before the snapshot.
 
-**Boundary.** The media fetch remains plain HTTP on the native side and stays the page's fetch on
-the web; the deployment's media route inside the tunnel is read by the browser. Making the native
-fetch trust the same bundle is a separate slice.
+**Boundary.** The media fetch rides the same tunnel: `Tls::media_fetch` opens the deployment's trust
+bundle for `GET /rooms/<room>/media/<id>`, and `a_picture_arrives_over_the_wss_tunnel` proves both
+windows install the bytes the route serves (increment 23, above). On the web the page keeps its own
+`fetch`; a plain `ws://` room keeps the default native connector.
 
