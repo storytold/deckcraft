@@ -223,7 +223,7 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
-    /// Hide only the community link in the About dialog and File page for embedded Web startup.
+    /// Hide only the community links in the About dialog and the File view's About and Home pages for embedded Web startup.
     pub(crate) hide_about_community_link: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
