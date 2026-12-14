@@ -37,11 +37,19 @@ fn replace_grid(fields: &mut DialogFields, key: &str, value: Value) -> Result<()
     Ok(())
 }
 
+/// The values the grid editor works over: the sheet, its live draft and its revision.
+fn grid_fields(fields: &DialogFields) -> [Option<FieldValue>; 3] {
+    ["grid", GRID_DRAFT, GRID_REVISION].map(|key| fields.get(key).cloned())
+}
+
 #[derive(Default)]
 struct ChartGridEditor {
     grid: GridState,
     editing_cell: Option<CellAt<u32>>,
-    revision: i64,
+    /// The values as the last real draw left them.
+    left: Option<[Option<FieldValue>; 3]>,
+    /// The grid widget's identity; it only counts up, so a retired cell editor cannot come back.
+    generation: u64,
 }
 
 impl ChartGridEditor {
@@ -161,15 +169,16 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 let mut model = ChartGrid::new(cells, &Env::of(ui));
                 let mut changed = false;
                 let mut editor = editor.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let revision = fields.int(GRID_REVISION).unwrap_or_default();
-                if editor.revision != revision {
+                // Automation and Reset write the fields between draws. Either retires the open cell editor.
+                if editor.left.as_ref().is_some_and(|left| *left != grid_fields(fields)) {
                     editor.editing_cell = None;
-                    editor.revision = revision;
+                    editor.generation = editor.generation.wrapping_add(1);
                 }
                 let lead_before = editor.grid.selection.active().copied();
+                let generation = editor.generation;
                 // Every row shows, as the dialog's other rows do; the dialog's body scrolls a long sheet.
                 let out = CellGrid::new(Word::plain("Chart data"), &model, &mut editor.grid)
-                    .id_salt(("chart-data-grid", revision))
+                    .id_salt(("chart-data-grid", generation))
                     .headings(false)
                     .natural_height(true)
                     .show_sheet(ui);
@@ -196,6 +205,9 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 });
                 if changed {
                     fields.set("grid", FieldValue::Json(json!(model.cells)));
+                }
+                if !craft::ui::runtime::measure::active(ui.ctx()) {
+                    editor.left = Some(grid_fields(fields));
                 }
             })
             .output

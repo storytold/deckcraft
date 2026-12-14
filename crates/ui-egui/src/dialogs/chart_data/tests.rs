@@ -163,6 +163,32 @@ fn chart_data_selection_change_keeps_each_edit_with_its_cell() {
     assert_eq!(active_values(&h), [Some(50.57), Some(30.27), ORIGINAL[2]]);
 }
 
+/// Holds Alt, which turns Cancel into Reset, and clicks it.
+fn reset(h: &mut Harness<'_, SlideApp>) {
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Dialog, "Chart Data").get_by_role_and_label(Role::Button, "Reset").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(3);
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+}
+
+#[test]
+fn chart_data_reset_discards_the_live_edit_before_ok() {
+    // A live edit alone, one after a committed cell, and an unchanged editor reopened on a committed cell.
+    for edits in [&[("30.2", "30.27")][..], &[("50.5", "50.57"), ("30.2", "30.27")], &[("30.2", "30.27"), ("50.5", "50.5"), ("30.27", "30.27")]] {
+        let mut h = harness();
+        open(&mut h);
+        for (cell, text) in edits {
+            draft(&mut h, cell, text);
+        }
+        reset(&mut h);
+        assert_eq!(staged_draft(&h), None);
+        press(&mut h, "OK");
+        assert_eq!(active_values(&h), ORIGINAL);
+    }
+}
+
 #[test]
 fn chart_data_automation_replaces_a_draft_before_confirm_and_after_repaint() {
     for (replacement, expected) in [("99", 99.0), ("50.5", 50.5)] {
