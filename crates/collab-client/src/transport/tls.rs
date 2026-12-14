@@ -1,0 +1,132 @@
+//! The `wss://` half of the link: a `rustls` client that trusts the deployment's own root.
+//!
+//! The listener crate terminates TLS with a certificate chain from files; a client therefore
+//! cannot use a relaxed verifier and must be handed the anchors its chain leads to. [`Tls`] reads
+//! one PEM bundle of trust anchors and dials a `wss://` url through [`WsLink::dial`], so the RFC
+//! 6455 codec and the frame types are the adapter's, not a second copy. The handshake completes
+//! before the first HTTP byte is written and its failure is a closed link, exactly as a refused
+//! plain socket is; a certificate, a key or a token never reaches a message.
+
+use std::io::{self, Cursor, Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+
+use deckcraft_collab_adapter::{LinkError, ReadWrite, WsLink};
+
+/// How long the TCP connect and the TLS handshake may take before the link reports a close.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why the trust anchors could not be loaded. No variant carries PEM bytes or a key.
+#[derive(Debug, thiserror::Error)]
+pub enum TlsError {
+    /// The PEM bundle has no certificate at all.
+    #[error("the trust file carries no certificate")]
+    Empty,
+    /// A PEM block could not be read.
+    #[error("the trust file's certificates cannot be read: {0}")]
+    Pem(String),
+    /// A certificate is not a trust anchor rustls can use.
+    #[error("the certificate is not a trust anchor: {0}")]
+    Root(String),
+    /// The selected crypto provider cannot build a client configuration.
+    #[error("the TLS provider is not usable: {0}")]
+    Config(String),
+}
+
+/// The trust anchors a `wss://` dial verifies the listener's chain against.
+#[derive(Clone)]
+pub struct Tls {
+    config: Arc<ClientConfig>,
+}
+
+impl Tls {
+    /// Read one PEM bundle of root certificates. The deployment ships its own root next to the
+    /// listener's certificate; a public chain is the same shape, only with different anchors.
+    pub fn from_pem(pem: &[u8]) -> Result<Self, TlsError> {
+        let mut roots = RootCertStore::empty();
+        let mut seen = 0usize;
+        for certificate in rustls_pemfile::certs(&mut Cursor::new(pem)) {
+            let certificate = certificate.map_err(|error| TlsError::Pem(error.to_string()))?;
+            roots.add(certificate).map_err(|error| TlsError::Root(error.to_string()))?;
+            seen += 1;
+        }
+        if seen == 0 {
+            return Err(TlsError::Empty);
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| TlsError::Config(error.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Tls { config: Arc::new(config) })
+    }
+
+    /// Dial a `wss://host[:port]/path`. The worker opens the socket and completes the handshake on
+    /// its own thread; a refusal arrives as [`LinkError`] to the caller of the native link, which
+    /// reports it as a closed link, and no auth frame is ever written over a failed tunnel.
+    pub fn dial(&self, url: &str) -> Result<WsLink, LinkError> {
+        let config = Arc::clone(&self.config);
+        WsLink::dial(url, move |host, port| {
+            let address = TcpStream::connect((host, port)).map_err(|error| io::Error::other(format!("connect failed: {error}")))?;
+            let _ = address.set_nodelay(true);
+            address.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+            address.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+            let name = ServerName::try_from(host.to_string())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the endpoint's host is not a TLS server name"))?;
+            let connection = ClientConnection::new(config, name).map_err(|error| io::Error::other(error.to_string()))?;
+            let mut stream = StreamOwned::new(connection, address);
+            while stream.conn.is_handshaking() {
+                stream.conn.complete_io(&mut stream.sock).map_err(|error| io::Error::other(format!("the TLS handshake failed: {error}")))?;
+            }
+            Ok(Box::new(TlsStream(stream)) as Box<dyn ReadWrite>)
+        })
+    }
+}
+
+impl std::fmt::Debug for Tls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tls").finish_non_exhaustive()
+    }
+}
+
+/// The rustls stream as the RFC 6455 worker sees it: the read timeout is forwarded to the socket
+/// underneath, so the worker's poll window is the same as on a plain link.
+struct TlsStream(StreamOwned<ClientConnection, TcpStream>);
+
+impl Read for TlsStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for TlsStream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl ReadWrite for TlsStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.sock.set_read_timeout(timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_bundle_is_refused() {
+        assert!(matches!(Tls::from_pem(b""), Err(TlsError::Empty)));
+        assert!(matches!(Tls::from_pem(b"not a certificate"), Err(TlsError::Empty)));
+    }
+}

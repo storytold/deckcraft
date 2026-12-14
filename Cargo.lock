@@ -2566,6 +2566,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckcraft-collab-client"
+version = "0.20.0"
+dependencies = [
+ "deckcraft-collab-adapter",
+ "deckcraft-collab-server",
+ "deckcraft-engine",
+ "deckcraft-model",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "deckcraft-collab-server"
 version = "0.20.0"
 dependencies = [

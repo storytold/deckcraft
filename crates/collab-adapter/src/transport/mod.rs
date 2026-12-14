@@ -35,4 +35,4 @@ pub use relay::NativeDial;
 #[cfg(all(feature = "ws", target_arch = "wasm32"))]
 pub use web::WsLink;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
-pub use ws::WsLink;
+pub use ws::{ReadWrite, WsLink};

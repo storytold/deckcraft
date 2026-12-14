@@ -71,6 +71,8 @@ pub use session::{Applied, AppliedRecord, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub use transport::NativeDial;
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub use transport::ReadWrite;
 #[cfg(feature = "ws")]
 pub use transport::WsLink;
 #[cfg(not(target_arch = "wasm32"))]
