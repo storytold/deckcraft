@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::SlideApp;
 use crate::app::files::SaveOutcome;
+use crate::show::Show;
 
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
@@ -180,8 +181,7 @@ impl SlideApp {
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
-        !self.session.documents().iter().any(|doc| doc.is_dirty())
-            && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
+        !self.session.documents().iter().any(|doc| doc.is_dirty()) && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
             || self
                 .dialogs
                 .closing

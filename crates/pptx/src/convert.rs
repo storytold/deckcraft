@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 thread_local! {
-    static EXPORT_MEDIA: std::cell::RefCell<Vec<deckcraft_model::MediaItem>> = std::cell::RefCell::new(Vec::new());
+    static EXPORT_MEDIA: std::cell::RefCell<Vec<deckcraft_model::MediaItem>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 use craft_drawingml::chart as cd_chart;

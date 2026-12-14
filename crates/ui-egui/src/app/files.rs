@@ -9,6 +9,7 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::show::Show;
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -199,7 +200,9 @@ impl SlideApp {
     pub fn close_presentation(&mut self) {
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take) => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
+            Some(d) if d.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take) => {
+                self.start_closing(craft::quit::CloseScope::Close, vec![d.uid])
+            }
             Some(_) => {
                 let _ = self.run("file.close", json!({}));
             }

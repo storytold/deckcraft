@@ -9,6 +9,7 @@ use super::{
     AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
     media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
+use crate::show::Show;
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
 use craft::ui::runtime::env::{Scale, WindowKey};
@@ -233,7 +234,13 @@ impl SlideApp {
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         crate::panels::flush_alt_text(self);
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take)).map(|doc| doc.uid).collect();
+        let dirty: Vec<_> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|doc| doc.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take))
+            .map(|doc| doc.uid)
+            .collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);

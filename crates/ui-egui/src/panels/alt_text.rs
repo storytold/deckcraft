@@ -48,8 +48,10 @@ pub(crate) fn flush(app: &mut SlideApp) {
         }
         // Commit against the slide that actually owns the object, so a navigation does not drop
         // the typed description.
-        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(id).is_some()) {
-            st.selection.slide = slide;
+        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(id).is_some())
+            && let Some(active) = app.session.active_mut()
+        {
+            active.selection.slide = slide;
         }
         return;
     };
@@ -64,8 +66,11 @@ pub(crate) fn flush(app: &mut SlideApp) {
     // flushing still commits its text.
     let target = deckcraft_model::ShapeId(draft.shape);
     if st.shape(target).is_none() {
-        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(target).is_some()) {
-            st.selection.slide = slide;
+        let slide = st.doc.slides.iter().position(|sl| sl.shape(target).is_some());
+        if let Some(slide) = slide
+            && let Some(active) = app.session.active_mut()
+        {
+            active.selection.slide = slide;
         } else {
             app.ui.alt_text_draft = None;
             return;
