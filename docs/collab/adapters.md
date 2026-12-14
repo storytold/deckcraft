@@ -1468,3 +1468,40 @@ peer. `tls.rs` unit cases cover the missing-file error
 (naming the path, not the content), a certificate where a key belongs (`NoKey`), and an empty file
 (`NoCertificate`). Media over `wss://` is still the page's fetch (the native build has no TLS
 client), as recorded above; that boundary is the client's, not the listener's.
+
+## The native `wss` client (2026-12-14)
+
+The listener terminates TLS; the desktop had no client that could dial it. `crates/collab-client`
+is that half, shaped after the sibling `cadcraft crates/collab-client`: a transport, an endpoint
+and a cabinet test, while the state machine and the wire stay the adapter's. Nothing in the
+contract or the listener moved.
+
+**One codec.** The adapter's native `WsLink` gained `dial(url, connect)`: the caller opens the byte
+stream (a plain socket or a TLS tunnel) and the same RFC 6455 worker masks, answers pings and treats
+a close as a disconnect over it. `ReadWrite` (Read + Write + a read timeout) is the seam, so the
+adapter still owns every frame and there is no second codec. `WsLink::connect` keeps its `ws://`
+contract and now refuses `wss://` with a named error instead of dialling port 443 in the clear.
+
+**The TLS dial.** `deckcraft_collab_client::Tls::from_pem` reads the deployment's root bundle,
+names the ring provider explicitly (as the listener does) and dials `wss://` through
+`WsLink::dial`. The handshake completes before the first HTTP byte; a failure is a closed link and
+no auth frame is written. The stream forwards the worker's read timeout to the socket underneath,
+so the poll window and a partial TLS record behave exactly as on a plain socket.
+
+**The endpoint.** `Endpoint` is the window's place — `url`, `token`, `client_id`, `doc` — with the
+token redacted from `Debug`. `connect(Some(tls))` dials `wss://`, `connect(None)` a plain `ws://`,
+and `client()` builds the adapter's `Client` for the next slice; the adapter's `Client`,
+`ClientEvent`, `Status`, wire types and backoff constants are re-exported so an application has one
+import for the client half.
+
+**Tests.** `crates/collab-client/tests/it/cabinet.rs` (3, loopback): a throwaway root signs the
+listener's certificate for `localhost` and two clients dial `wss://` with HS256 tickets — the
+second joins with the room's snapshot and adopts an accepted set, and both replicas rebuild one
+deck; a dropped socket reconnects under the same window id after the adapter's backoff and authors
+at version 2; an expired ticket, a foreign document and a foreign signature are each refused with
+their code over the same tunnel. Five unit cases cover the endpoint's scheme/redaction and an empty
+trust bundle.
+
+**Boundary.** The browser host still owns its `WebSocket`, and the desktop's media fetch is still
+plain HTTP (the media route inside `wss://` stays the page's fetch). Wiring the app's `ClientFeed`
+to this endpoint is the next slice; this one only proves the transport and the cabinet's join.

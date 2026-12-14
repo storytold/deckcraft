@@ -1868,3 +1868,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded; `.github`
   and the four `craft-*` pins are untouched. TASK §7 is closed; no TASK item is open.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — increment 21: the native `wss` client and its cabinet test
+
+- **The gap.** The listener terminated `wss://` (inc20) while the only client link was the adapter's
+  plain `ws://`: the desktop could not dial the deployment's own chain.
+- **The link.** `WsLink::dial(url, connect)` runs the same RFC 6455 worker over a caller-opened
+  `ReadWrite` (socket or TLS tunnel); `WsLink::connect` still serves `ws://` and refuses `wss://`
+  with a named error. The adapter keeps one codec; `crates/collab-client` owns only the dial.
+- **The client crate.** `Endpoint` (url/ticket/window/doc, redacting `Debug`, `connect`/`client`),
+  `Tls::from_pem` (deployment roots, explicit ring provider, handshake before the first HTTP byte)
+  and re-exports of the adapter's `Client`/`ClientEvent`/`Status`/wire. Layered beside the adapter
+  (`collab-client` L6, order adapter → client → ui-egui); the server crate is a test-only dev
+  exception.
+- **Tests.** `crates/collab-client/tests/it/cabinet.rs` (3, loopback, HS256): two clients over
+  `wss` take the join snapshot and converge on an accepted set; a cut socket reconnects under the
+  same id and authors at version 2; expired/foreign-document/foreign-signature tickets are refused.
+  Five unit cases cover the endpoint and an empty trust bundle. Adapter 179 passed, server 27
+  passed, client 8 passed.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `7eecbcd1` — fmt, pdf-deps, clippy,
+  test **2632 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-inc21-7eecbcd1.log`.
+- **Board.** Truth `collab/integration` carries this record; #2791 fast-forwarded and `MERGEABLE`;
+  `.github` and the four `craft-*` pins untouched. Single-user mode and the `collab` feature are
+  unchanged.
+- **Next.** Wire the app's `ClientFeed` to `Endpoint` + `WsLink`/`Tls` so the desktop dials the
+  listener; one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
