@@ -184,6 +184,7 @@ impl SlideApp {
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
+            hide_about_community_link: false,
             show: None,
             anim_preview: None,
             reuse_target: None,
@@ -219,6 +220,11 @@ impl SlideApp {
             app.notify(format!("{}: {}", error.section, error.message));
         }
         Ok(app)
+    }
+
+    /// Hide the community link in About for an embedding Web page.
+    pub fn hide_about_community_link(&mut self) {
+        self.hide_about_community_link = true;
     }
 
     /// Removes temporary PDFs created for printing.
