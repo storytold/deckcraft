@@ -526,12 +526,7 @@ pub fn accept(doc: &mut Presentation, rev: &Presentation, change: &Change) -> cr
             }
             let gone = doc.slides.remove(change.slide).id;
             // As in slide.delete: the slide leaves its section and every custom show.
-            for sec in &mut doc.sections {
-                sec.slides.retain(|x| *x != gone);
-            }
-            for show in &mut doc.custom_shows {
-                show.slides.retain(|x| *x != gone);
-            }
+            crate::cmd::slide::prune_deleted_slides(doc, &[gone]);
             Ok(Some(change.slide.min(doc.slides.len().saturating_sub(1))))
         }
     }
