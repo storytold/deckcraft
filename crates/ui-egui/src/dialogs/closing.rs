@@ -57,6 +57,10 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     loop {
         step = match step {
             GuardStep::Save(uid) => {
+                // Save must write the recorded take too, not just the document state the show was
+                // opened over. Cancel at the question never reaches this branch, so the take stays
+                // intact until the user has chosen Save.
+                finalize_take(app, uid, ctx.input(|input| input.time));
                 closing.pending_uid = Some(uid);
                 closing.pending_snapshot = live_snapshot(app, uid);
                 app.dialogs.closing = Some(closing);
@@ -199,6 +203,35 @@ impl Closing {
     }
 }
 
+/// Commits the show's unsaved take into `uid`'s document before a closing save snapshots it.
+/// The take belongs to the presentation the show was opened over, even if another document is
+/// active when the closing prompt is answered.
+fn finalize_take(app: &mut SlideApp, uid: u64, now: f64) {
+    if !app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) {
+        return;
+    }
+    let Some(mut show) = app.show.take() else { return };
+    let previous = app.session.active().map(|doc| doc.uid);
+    if previous != Some(uid) {
+        let Some(index) = app.session.documents().iter().position(|doc| doc.uid == uid) else {
+            app.show = Some(show);
+            return;
+        };
+        app.session.set_active(index);
+    }
+    let Some(doc) = app.session.active().filter(|doc| doc.uid == uid).map(|doc| doc.doc.clone()) else {
+        app.show = Some(show);
+        return;
+    };
+    crate::show::save_take(app, &mut show, &doc, now);
+    app.show = Some(show);
+    if previous != Some(uid)
+        && let Some(index) = previous.and_then(|uid| app.session.documents().iter().position(|doc| doc.uid == uid))
+    {
+        app.session.set_active(index);
+    }
+}
+
 fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardStep<u64>> {
     let (uid, outcome) = closing.completion.take()?;
     closing.pending_uid = None;
@@ -251,8 +284,10 @@ fn close_document(app: &mut SlideApp, uid: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
+    use craft::host::ScriptedFiles;
     use craft::ui::shell::embed::CloseDecision;
     use deckcraft_engine::Session;
 
@@ -400,6 +435,66 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the later edit keeps the presentation open");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the later edit is asked about");
+    }
+
+    #[test]
+    fn a_take_is_asked_about_only_on_its_own_presentation() {
+        let (mut session, uids) = two_unsaved();
+        session.set_active(0);
+        // Both presentations are clean; the first one's unsaved work is only the take.
+        let snapshots: Vec<_> = session.documents().iter().map(|doc| doc.doc.clone()).collect();
+        deckcraft_engine::cmd::file::mark_saved_snapshot(&mut session, uids[0], snapshots[0].clone(), None).unwrap();
+        deckcraft_engine::cmd::file::mark_saved_snapshot(&mut session, uids[1], snapshots[1].clone(), None).unwrap();
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+        }
+        h.state_mut().session.set_active(1);
+        assert_eq!(h.state_mut().close_decision(), CloseDecision::Hold);
+        let closing = h.state().dialogs.closing.as_ref().expect("the take is asked about");
+        assert_eq!(closing.guard.current(), Some(&uids[0]), "only the take's presentation is in the guard");
+        assert_eq!(closing.guard.remaining(), 1);
+    }
+
+    #[test]
+    fn saving_before_close_writes_the_recorded_take() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Recorded.pptx");
+        let mut session = Session::with_new();
+        session.active_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+        let uid = session.active().unwrap().uid;
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(session, Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed);
+        });
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+            show.begin_recording(10.0);
+            show.end_take_timing(12.5);
+            show.end_recording();
+        }
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(8);
+        let bytes = files.file(&path).expect("the close Save wrote the presentation");
+        let back = deckcraft_engine::cmd::file::loaded_file("Recorded.pptx", &bytes).expect("the saved file reopens");
+        assert_eq!(
+            back.doc.slides[0].transition.as_ref().and_then(|transition| transition.advance_after_ms),
+            Some(2500),
+            "Save wrote the take's recorded timing, not just the clean document"
+        );
+        let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap_or(Path::new(".")));
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

@@ -79,7 +79,7 @@ mod tests {
     use deckcraft_model::ShapeId;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use crate::{Services, SlideApp};
 
@@ -98,6 +98,18 @@ mod tests {
 
     fn xfrm(app: &SlideApp, id: ShapeId) -> deckcraft_geom::Xfrm {
         app.session.active().and_then(|st| st.shape(id)).and_then(|s| s.xfrm).unwrap()
+    }
+
+    fn dialog(h: &mut Harness<'static, SlideApp>, key: &str, value: Value) {
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": key, "value": value})).unwrap().unwrap();
+        h.run_steps(2);
+    }
+
+    fn confirm(h: &mut Harness<'static, SlideApp>) {
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+        h.run_steps(3);
     }
 
     #[test]
@@ -184,5 +196,77 @@ mod tests {
         let dialogs = crate::dialogs::inspect(&h.ctx);
         let fields = &dialogs.as_array().expect("dialogs").iter().find(|d| d["key"] == "sizePosition").expect("sizePosition")["fields"];
         assert_eq!(fields["lock"].as_bool(), Some(true), "the Cameo aspect is locked");
+    }
+
+    #[test]
+    fn an_unchanged_spinner_focus_does_not_resize_the_cameo() {
+        let (mut h, id) = cameo_app(1600.0);
+        let before = xfrm(h.state(), id);
+        h.get_by_label("Height value").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(xfrm(h.state(), id), before, "focusing and leaving an unchanged field is not an edit");
+    }
+
+    #[test]
+    fn a_spinner_keeps_exponent_notation_meaning() {
+        let (mut h, id) = cameo_app(1600.0);
+        h.get_by_label("Height value").focus();
+        h.run_steps(1);
+        h.get_by_label("Height value").set_text_value_accesskit("1e0\"");
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let after = xfrm(h.state(), id);
+        assert!((after.h - 72.0).abs() < 1e-6, "1e0 inches is 72 points, got {}", after.h);
+        assert!((after.w - 72.0).abs() < 1e-6, "the locked square follows, got {}", after.w);
+    }
+
+    #[test]
+    fn a_multi_cameo_dialog_sends_only_the_edited_properties() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.cameo", &json!({"rect": [520, 300, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
+        h.run_steps(4);
+        let (a, b) = (ShapeId(u32::try_from(a).unwrap()), ShapeId(u32::try_from(b).unwrap()));
+        let (a_before, b_before) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        h.get_by_label("Size and Position…").click();
+        h.run_steps(2);
+        dialog(&mut h, "rot", json!(30.0));
+        confirm(&mut h);
+        let (a_after, b_after) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        assert_eq!((a_after.x, a_after.y, a_after.w, a_after.h), (a_before.x, a_before.y, a_before.w, a_before.h));
+        assert_eq!((b_after.x, b_after.y, b_after.w, b_after.h), (b_before.x, b_before.y, b_before.w, b_before.h), "the other Cameo stays put");
+        assert_eq!((a_after.rot, b_after.rot), (30.0, 30.0), "the edited rotation reaches both targets");
+    }
+
+    #[test]
+    fn a_multi_cameo_scale_edit_keeps_each_targets_own_size() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.cameo", &json!({"rect": [200, 100, 160, 160]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.cameo", &json!({"rect": [520, 300, 80, 80]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
+        h.run_steps(4);
+        let (a, b) = (ShapeId(u32::try_from(a).unwrap()), ShapeId(u32::try_from(b).unwrap()));
+        let (a_before, b_before) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        h.get_by_label("Size and Position…").click();
+        h.run_steps(2);
+        dialog(&mut h, "scaleW", json!(150.0));
+        confirm(&mut h);
+        let (a_after, b_after) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        assert_eq!((a_after.x, a_after.y), (a_before.x, a_before.y));
+        assert_eq!((b_after.x, b_after.y), (b_before.x, b_before.y), "a scale edit does not move either Cameo");
+        assert!((a_after.w - a_before.w * 1.5).abs() < 1e-6, "each Cameo keeps its own width ratio");
+        assert!((b_after.w - b_before.w * 1.5).abs() < 1e-6, "the smaller Cameo is not resized to the larger one");
     }
 }

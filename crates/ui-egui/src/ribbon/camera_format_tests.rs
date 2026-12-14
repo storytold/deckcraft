@@ -80,6 +80,29 @@ fn the_tab_wires_the_camera_and_picture_commands() {
 }
 
 #[test]
+fn every_camera_section_is_reachable_at_the_minimum_window_width() {
+    // The app's minimum window is 900 px wide. Each section is its own ribbon group, so the
+    // horizontal scroll arrow must be able to bring every one of them fully into the row.
+    for label in ["Enable Camera Preview", "Apply to All Slides", "Alt Text", "Bring Forward", "Crop"] {
+        let (mut h, _) = cameo_app(900.0);
+        let mut visible = false;
+        for _ in 0..16 {
+            if let Some(node) = h.query_by_label(label) {
+                let rect = node.rect();
+                if rect.min.x >= -0.5 && rect.max.x <= 900.5 {
+                    visible = true;
+                    break;
+                }
+            }
+            let Some(arrow) = h.query_by_label("Scroll ribbon right") else { break };
+            arrow.click();
+            h.run_steps(2);
+        }
+        assert!(visible, "{label} is unreachable at the minimum window width");
+    }
+}
+
+#[test]
 fn the_styles_gallery_applies_a_preset_once_and_undoably() {
     let (mut h, id) = cameo_app(1920.0);
     let undo = h.state().session.active().unwrap().history.undo.len();

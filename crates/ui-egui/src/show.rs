@@ -80,6 +80,9 @@ pub struct Show {
     /// Monotonic identity of this show instance. Starting a show again (even at the same slide
     /// and step) is a new instance, so a queued click cannot cross an ABA transition.
     pub(crate) instance: u64,
+    /// The presentation this show was opened over. A recorded take is unsaved work of that
+    /// document, not of every document in the session.
+    pub(crate) doc_uid: Option<u64>,
     pub state: ShowState,
     pub reading: bool,
     pub presenter: bool,
@@ -286,6 +289,7 @@ impl Show {
             remote_images: Default::default(),
             hold: None,
             instance: 0,
+            doc_uid: None,
             state: ShowState::start_at(doc, from),
             reading,
             presenter,
@@ -566,6 +570,11 @@ impl Show {
             return false;
         }
         self.rehearse || (self.record && (self.capturing || self.record_view.captured))
+    }
+
+    /// Whether this show holds an unsaved take owned by the presentation `uid`.
+    pub(crate) fn has_unsaved_take_for(&self, uid: u64) -> bool {
+        self.doc_uid == Some(uid) && self.has_unsaved_take()
     }
 
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.

@@ -8,6 +8,7 @@ mod camera;
 mod size;
 mod styles;
 use super::{Icon, SlideApp, Ui};
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use serde_json::{Value, json};
 
 /// The Cameos in the selection, in selection order. The tab also shows for a mixed selection, so a
@@ -16,18 +17,20 @@ pub(super) fn cameo_ids(app: &SlideApp) -> Vec<u32> {
     app.session.active().map(|st| st.selected_shapes().iter().filter(|s| s.is_cameo()).map(|s| s.id.0).collect()).unwrap_or_default()
 }
 
-/// The Camera Format tab, in PowerPoint's group order.
-pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui) {
-    camera::camera_section(app, ui);
-    styles::styles_section(app, ui);
-    accessibility::accessibility_section(app, ui);
-    arrange::arrange_section(app, ui);
-    size::size_section(app, ui);
+/// The Camera Format tab, in PowerPoint's group order. Each section is its own ribbon group so
+/// the scrolling row can bring any one of them into view instead of clipping one wide group.
+pub(super) fn camera_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("cameraFormat.camera", "Camera", Icon::Cameo.id().into()), |ui| camera::camera_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| styles::styles_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
+        accessibility::accessibility_section(app, ui);
+    });
+    row.group(RibbonGroup::new("cameraFormat.arrange", "Arrange", Icon::AlignObjects.id().into()), |ui| arrange::arrange_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.size", "Size", Icon::SlideSize.id().into()), |ui| size::size_section(app, ui));
 }
 
-// The Camera Format sections paint their own groups with the ribbon's original egui widgets. The
-// upstream shell wraps the tab's body in one `RibbonGroup`; these helpers reproduce the original
-// group layout, split arrows, accessible names and steppers the section tests exercise.
+// The sections paint their own controls with the ribbon's original egui widgets. These helpers
+// reproduce the original layouts, split arrows, accessible names and steppers.
 
 pub(super) fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     widgets::group(ui, add)
@@ -268,6 +271,10 @@ pub(super) mod widgets {
             let chevron_y = rect.min.y + 39.0 + 12.5 * lines.len().saturating_sub(1) as f32 + 7.0;
             chevron(&painter, pos2(rect.max.x - 7.0, chevron_y), 3.0, col);
         }
+        focus_ring(&painter, label_rect, &main_resp, &t);
+        if let (Some(ar), Some(a)) = (arrow_rect, &arrow_resp) {
+            focus_ring(&painter, ar, a, &t);
+        }
         (if split { main_resp } else { resp }, arrow_resp)
     }
 
@@ -299,6 +306,14 @@ pub(super) mod widgets {
     fn chevron(p: &egui::Painter, c: egui::Pos2, s: f32, col: Color32) {
         p.line_segment([pos2(c.x - s, c.y - s * 0.5), pos2(c.x, c.y + s * 0.5)], Stroke::new(1.2, col));
         p.line_segment([pos2(c.x, c.y + s * 0.5), pos2(c.x + s, c.y - s * 0.5)], Stroke::new(1.2, col));
+    }
+
+    /// The custom controls paint themselves, so they must paint the keyboard-focus ring the
+    /// standard egui buttons would have drawn.
+    fn focus_ring(painter: &egui::Painter, rect: Rect, response: &Response, t: &Tokens) {
+        if response.has_focus() {
+            painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+        }
     }
 
     pub(super) fn small_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> Response {
@@ -352,6 +367,10 @@ pub(super) mod widgets {
         {
             painter.rect_filled(Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), CornerRadius::same(4), c);
         }
+        focus_ring(&painter, main_rect, &main_resp, &t);
+        if let Some(a) = &arrow_resp {
+            focus_ring(&painter, Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), a, &t);
+        }
         icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), icon, t.text, !enabled);
         if !label.is_empty() {
             painter.text(pos2(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, if enabled { t.text } else { t.text_faint });
@@ -390,6 +409,7 @@ pub(super) mod widgets {
         if let Some(c) = bg(ui, &resp, false, &t) {
             painter.rect_filled(rect, CornerRadius::same(4), c);
         }
+        focus_ring(&painter, rect, &resp, &t);
         if on {
             icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), Icon::Check, t.text, !enabled);
         }
@@ -398,18 +418,11 @@ pub(super) mod widgets {
     }
 
     pub(super) fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let r = ui.horizontal_top(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             add(ui)
-        });
-        separator(ui);
-        r.inner
-    }
-
-    fn separator(ui: &mut Ui) {
-        let t = Tokens::get(ui.ctx());
-        let (rect, _) = ui.allocate_exact_size(vec2(4.0, RIBBON_H - 6.0), Sense::hover());
-        ui.painter().line_segment([pos2(rect.center().x, rect.min.y + 6.0), pos2(rect.center().x, rect.max.y - 4.0)], Stroke::new(1.0, t.separator));
+        })
+        .inner
     }
 
     pub(super) fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -436,10 +449,7 @@ pub(super) mod widgets {
                 ui.data_mut(|d| d.remove::<String>(key));
             }
             if r.lost_focus() {
-                let num: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
-                if let Ok(v) = num.parse::<f64>() {
-                    out = Some(v);
-                }
+                out = changed_spinner_value(&text, value, suffix);
             }
             let (rect, _) = ui.allocate_exact_size(vec2(12.0, 22.0), Sense::hover());
             let up = ui.interact(Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y)), key.with("up"), Sense::click());
@@ -447,6 +457,8 @@ pub(super) mod widgets {
             let down = ui.interact(Rect::from_min_max(pos2(rect.min.x, rect.center().y), rect.max), key.with("dn"), Sense::click());
             down.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Decrease {label}")));
             let p = ui.painter();
+            focus_ring(p, up.rect, &up, &t);
+            focus_ring(p, down.rect, &down, &t);
             let c = rect.center();
             p.line_segment([pos2(c.x - 3.0, c.y - 3.0), pos2(c.x, c.y - 6.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x, c.y - 6.0), pos2(c.x + 3.0, c.y - 3.0)], Stroke::new(1.0, t.text_dim));
@@ -460,6 +472,16 @@ pub(super) mod widgets {
             }
         });
         out
+    }
+
+    /// The value a spinner draft changes to, or `None` when it was not actually edited (a focus
+    /// visit or a retyped value that still formats identically). Only the shown unit suffix is
+    /// removed; the rest must parse as one finite number, so exponent notation stays significant.
+    fn changed_spinner_value(text: &str, current: f64, suffix: &str) -> Option<f64> {
+        let trimmed = text.trim();
+        let number = trimmed.strip_suffix(suffix.trim()).unwrap_or(trimmed).trim();
+        let value = number.parse::<f64>().ok().filter(|value| value.is_finite())?;
+        (fmt_num(value, suffix) != fmt_num(current, suffix)).then_some(value)
     }
 
     fn fmt_num(v: f64, suffix: &str) -> String {

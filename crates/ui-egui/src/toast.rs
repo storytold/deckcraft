@@ -41,16 +41,22 @@ pub fn note_missing_fonts(app: &mut SlideApp) {
     }
 }
 /// Show `text` for a few seconds, unless a sticky notice is up. A transient note then waits
-/// behind the failure the user must read, so it is not lost unseen.
-pub fn note(app: &mut SlideApp, text: impl Into<String>) {
+/// behind the failure the user must read, so it is not lost unseen. Returns `false` only when
+/// that waiting queue is full; the caller can then keep the notice in the notice center.
+pub(crate) fn note(app: &mut SlideApp, text: impl Into<String>) -> bool {
     let text = text.into();
     if app.toast.as_ref().is_some_and(|t| t.sticky) {
-        if app.toast_queue.len() < 8 && !app.toast_queue.contains(&text) {
-            app.toast_queue.push(text);
+        if app.toast_queue.contains(&text) {
+            return true;
         }
-        return;
+        if app.toast_queue.len() < 8 {
+            app.toast_queue.push(text);
+            return true;
+        }
+        return false;
     }
     app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false });
+    true
 }
 
 /// Show the notice that waited behind a sticky one, oldest first.
@@ -104,5 +110,31 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         show_queued(app);
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::ui::runtime::env::WindowKey;
+
+    use super::*;
+
+    #[test]
+    fn notices_that_overflow_the_sticky_queue_stay_visible() {
+        let mut h = crate::test_harness::harness(crate::Session::with_new(), crate::Services::default());
+        h.run_steps(2);
+        let app = h.state_mut();
+        app.toast = Some(Toast { text: "Microphone unavailable".into(), at: crate::now_ms(), sticky: true });
+        for i in 0..8 {
+            app.toast_queue.push(format!("queued {i}"));
+        }
+        app.notify("the file could not be opened");
+        h.run_steps(2);
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &WindowKey::main());
+        assert!(
+            cards.iter().any(|card| card.toast.title.as_ref().is_some_and(|title| title.as_str() == "the file could not be opened")),
+            "the overflow reached the notice center: {cards:?}"
+        );
+        assert_eq!(h.state().toast.as_ref().map(|toast| toast.text.as_str()), Some("Microphone unavailable"), "the sticky failure stays up");
     }
 }

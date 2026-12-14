@@ -36,6 +36,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         // whatever the selection happens to be by then. No row reads this host-only key.
         fields.set("ids", FieldValue::Json(ids.clone()));
     }
+    // Host-only opening values let OK send just what the user edited. Sending every field would
+    // move each further target onto the first one's position and absolute size.
+    for (key, value) in [("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleW", 100.0), ("scaleH", 100.0)] {
+        fields.set(format!("open_{key}"), value);
+    }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
         fields.set(key, value);
@@ -125,9 +130,48 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
-    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
-    if let Some(FieldValue::Json(ids)) = fields.get("ids") {
-        params["ids"] = ids.clone();
+    let changed = |key: &str| {
+        let open = fields.number(&format!("open_{key}"));
+        fields.number(key).is_some_and(|value| open.is_none_or(|old| (value - old).abs() > 1e-9))
+    };
+    let ids = match fields.get("ids") {
+        Some(FieldValue::Json(ids)) if ids.is_array() => Some(ids.clone()),
+        _ => None,
+    };
+    let multiple = ids.as_ref().and_then(Value::as_array).is_some_and(|ids| ids.len() > 1);
+    let mut params = serde_json::Map::new();
+    for key in ["x", "y", "rot"] {
+        if changed(key)
+            && let Some(value) = fields.number(key)
+        {
+            params.insert(key.into(), json!(value));
+        }
     }
-    app.run("shape.sizePosition", params).map(|_| ())
+    // A single target can take the absolute width and height. With several targets, sending the
+    // first one's absolute dimensions stacks them on each other; their own percentage scales keep
+    // each target's ratio and position instead.
+    if multiple {
+        for key in ["scaleW", "scaleH"] {
+            if (changed(key) || changed(if key == "scaleW" { "w" } else { "h" }))
+                && let Some(value) = fields.number(key)
+            {
+                params.insert(key.into(), json!(value));
+            }
+        }
+    } else {
+        for key in ["w", "h"] {
+            if changed(key)
+                && let Some(value) = fields.number(key)
+            {
+                params.insert(key.into(), json!(value));
+            }
+        }
+    }
+    if params.is_empty() {
+        return Ok(());
+    }
+    if let Some(ids) = ids {
+        params.insert("ids".into(), ids);
+    }
+    app.run("shape.sizePosition", Value::Object(params)).map(|_| ())
 }

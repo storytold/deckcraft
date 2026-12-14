@@ -9,7 +9,6 @@ use super::{
     AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
     media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
-use crate::show::Show;
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
 use craft::ui::runtime::env::{Scale, WindowKey};
@@ -234,13 +233,14 @@ impl SlideApp {
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         crate::panels::flush_alt_text(self);
-        let dirty: Vec<_> = self
-            .session
-            .documents()
-            .iter()
-            .filter(|doc| doc.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take))
-            .map(|doc| doc.uid)
-            .collect();
+        // A recorded take belongs to the presentation the show was opened over. Other clean
+        // presentations need no question just because that one has unsaved recording work.
+        let take_uid = self
+            .show
+            .as_ref()
+            .filter(|show| show.has_unsaved_take())
+            .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
+        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid)).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
@@ -292,7 +292,11 @@ impl SlideApp {
         let msg = msg.into();
         if self.toast.as_ref().is_some_and(|t| t.sticky) {
             // A failure the user must read stays up; this notice waits behind it.
-            crate::toast::note(self, msg);
+            if !crate::toast::note(self, msg.clone()) {
+                // The waiting queue is bounded; hand the overflow to the notice center rather
+                // than dropping a message such as a later file-opening error.
+                self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+            }
         } else {
             self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
         }
