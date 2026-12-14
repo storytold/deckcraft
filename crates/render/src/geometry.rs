@@ -1,4 +1,5 @@
 use super::*;
+use kurbo::ParamCurve;
 
 pub(crate) fn color(c: Rgba, alpha: f64) -> peniko::Color {
     let a = (c.a as f64 * alpha.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8;
@@ -194,6 +195,133 @@ pub(crate) fn pre_translate(m: Affine, d: Vec2) -> Affine {
 
 pub(crate) fn scale_of(m: Affine) -> f64 {
     m.determinant().abs().sqrt()
+}
+
+/// The box and corner radius, in shape space, of a geometry that is one filled rectangle, rounded
+/// rectangle or circle, read from the path itself (so a preset's adjust values and a Morph's
+/// in-between outlines need no special case); `None` for any other outline. Its blurred shadow
+/// has a closed form ([`vello_cpu::RenderContext::fill_blurred_rounded_rect`]), far cheaper than
+/// blurring a layer.
+pub(crate) fn rounded_box(geo: &Geometry) -> Option<(Rect, f64)> {
+    let [sp] = geo.paths.as_slice() else { return None };
+    if sp.fill == FillMode::None || sp.even_odd || !sp.path.is_finite() {
+        return None;
+    }
+    let b = sp.path.bounding_box();
+    let (w, h) = (b.width(), b.height());
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    // The corners cut (4 − π) r² from the box: the radius that leaves the path's area.
+    let cut = (w * h - sp.path.area().abs()) / (4.0 - std::f64::consts::PI);
+    let r = cut.max(0.0).sqrt();
+    if r > w.min(h) / 2.0 * 1.001 {
+        return None;
+    }
+    let r = r.min(w.min(h) / 2.0);
+    // Every point of the outline lies on that rounded box's edge.
+    let tol = 1e-3 * w.max(h);
+    let (c, half) = (b.center(), Vec2::new(w / 2.0, h / 2.0));
+    let edge = |p: Point| {
+        let q = Vec2::new((p.x - c.x).abs() - half.x + r, (p.y - c.y).abs() - half.y + r);
+        Vec2::new(q.x.max(0.0), q.y.max(0.0)).hypot() + q.x.max(q.y).min(0.0) - r
+    };
+    sp.path.segments().all(|seg| (0..=8).all(|i| edge(seg.eval(i as f64 / 8.0)).abs() <= tol)).then_some((b, r))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Draws every shadow by blurring a layer, so that tests can hold the closed form to it.
+    pub(crate) static LAYER_SHADOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A shadow drawn as one blurred box, in shape space.
+pub(crate) struct BlurredBox {
+    pub(crate) rect: Rect,
+    pub(crate) radius: f64,
+    /// The blur's standard deviation.
+    pub(crate) sigma: f64,
+    pub(crate) alpha: f64,
+}
+
+/// The shadow `geo` casts under `sm` (shape space to pixels), blurred by `sigma` pixels, as one
+/// blurred box. Only for what that draws exactly: a rectangle, rounded rectangle or circle, under
+/// a turn and an even scale (a Gaussian blur is the same in every direction), cast by its fill (as
+/// see-through as the fill) and, around an opaque fill, by a plain opaque outline, which only
+/// widens a smooth box. `None` otherwise, and for a blur under half a pixel.
+pub(crate) fn blurred_box(geo: &Geometry, fill_alpha: Option<f64>, outline: Option<&Caster>, sm: Affine, sigma: f64) -> Option<BlurredBox> {
+    #[cfg(test)]
+    if LAYER_SHADOWS.get() {
+        return None;
+    }
+    let mut alpha = fill_alpha?;
+    if !(sigma.is_finite() && sigma >= 0.5 && alpha > 0.0 && sm.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d, _, _] = sm.as_coeffs();
+    let k = a.hypot(b);
+    if k <= 0.0 || (c.hypot(d) - k).abs() > 1e-6 * k || (a * c + b * d).abs() > 1e-6 * k * k {
+        return None;
+    }
+    let (mut rect, mut radius) = rounded_box(geo)?;
+    if let Some(o) = outline.filter(|_| geo.paths.iter().any(|sp| sp.stroke)) {
+        let line = o.line.as_ref();
+        let plain = matches!(line.fill, Some(Fill::Solid { .. }))
+            && line.dash.as_ref().is_none_or(|d| matches!(d, deckcraft_model::style::Dash::Preset { name } if name == "solid"))
+            && line.compound.is_none_or(|c| c == deckcraft_model::style::Compound::Single)
+            && line.align.is_none_or(|a| a == deckcraft_model::style::LineAlign::Center);
+        let rel = o.rel.as_coeffs();
+        let flat = rel.iter().zip(Affine::IDENTITY.as_coeffs()).all(|(x, y)| (x - y).abs() < 1e-9);
+        if !(plain && flat && radius > 0.0 && alpha >= 0.999 && o.alpha >= 0.999) {
+            return None;
+        }
+        // The line is as wide in pixels as under its own space, `o.base`.
+        let half = line.width.unwrap_or(0.75).max(0.0) * scale_of(o.base) / k / 2.0;
+        rect = rect.inflate(half, half);
+        radius += half;
+        alpha = 1.0;
+    }
+    rect.is_finite().then_some(BlurredBox { rect, radius, sigma: sigma / k, alpha })
+}
+
+/// In pixels, everything but a box well inside the rounded box `geo` draws under `m` (it keeps
+/// clear of the rounded corners and of the antialiased edge), as an even-odd path: what an opaque
+/// fill leaves of the shadow under it. `None` when no such box is worth leaving out.
+pub(crate) fn hidden_inside(geo: &Geometry, m: Affine) -> Option<BezPath> {
+    let (b, r) = rounded_box(geo)?;
+    let k = scale_of(m);
+    if !(k > 0.0 && m.is_finite()) {
+        return None;
+    }
+    // The box through the corners' midpoints lies inside them; 2 px more keeps off the edge.
+    let inset = r * (1.0 - std::f64::consts::FRAC_1_SQRT_2) + 2.0 / k;
+    let inner = b.inflate(-inset, -inset);
+    if inner.width() * k < 32.0 || inner.height() * k < 32.0 {
+        return None;
+    }
+    let outer = m.transform_rect_bbox(b).inflate(1e5, 1e5);
+    let mut path = outer.to_path(0.1);
+    path.extend((m * inner.to_path(0.1)).iter());
+    Some(path)
+}
+
+/// The part of blurred box `b` drawn under `sm` where the blur is the full colour, in whole
+/// pixels (3.5 standard deviations inside the edge, where it is within 0.05% of it), and the even-odd
+/// path of everything else; `None` when `sm` turns the box or that part is small.
+pub(crate) fn solid_core(b: &BlurredBox, sm: Affine) -> Option<(BezPath, Rect)> {
+    let [_, skew_y, skew_x, _, _, _] = sm.as_coeffs();
+    if skew_x != 0.0 || skew_y != 0.0 {
+        return None;
+    }
+    let inset = b.radius * (1.0 - std::f64::consts::FRAC_1_SQRT_2) + 3.5 * b.sigma;
+    let px = sm.transform_rect_bbox(b.rect.inflate(-inset, -inset));
+    let core = Rect::new(px.x0.ceil(), px.y0.ceil(), px.x1.floor(), px.y1.floor());
+    if !(core.is_finite() && core.width() >= 32.0 && core.height() >= 32.0) {
+        return None;
+    }
+    let mut path = sm.transform_rect_bbox(b.rect).inflate(1e5, 1e5).to_path(0.1);
+    path.extend(core.to_path(0.1).iter());
+    Some((path, core))
 }
 
 pub(crate) fn blur(sigma: f64) -> Filter {

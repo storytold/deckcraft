@@ -142,6 +142,9 @@ fn donut_reflection_matches_golden() {
 
 #[test]
 fn ellipse_shadow_matches_golden() {
+    // The circle's shadow is drawn in closed form, a Gaussian of a third of the blur: 2.5 and
+    // 3.5 px out from the edge it reads 211 and 231, as the normal distribution gives (210.6 and
+    // 230.9), where blurring a layer read 214 and 233.
     assert_golden(
         "ellipse",
         Effect::Shadow,
@@ -149,8 +152,8 @@ fn ellipse_shadow_matches_golden() {
             [255, 255, 255, 255],
             [32, 96, 224, 255],
             [32, 96, 224, 255],
-            [214, 214, 214, 255],
-            [233, 233, 233, 255],
+            [211, 211, 211, 255],
+            [231, 231, 231, 255],
             [32, 96, 224, 255],
             [255, 255, 255, 255],
             [255, 255, 255, 255],
