@@ -1,9 +1,13 @@
 use super::{
-    Arc, BTreeSet, Background, Fill, NO_ID_SPACE, Presentation, Result, Session, Target, Value, bad, bool_or, bool_param, color_param, color_value,
-    f64_param, ok, opt_usize_param, usize_param, with_param,
+    Arc, BTreeSet, Background, Fill, NO_ID_SPACE, Presentation, Result, Session, Target, Value, bad, bool_or, bool_param, color_param, f64_param, ok,
+    opt_usize_param, usize_param, with_param,
 };
 
 pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
+    let color = color_param(p, "color");
+    if color.is_none() && p.get("color").is_some() {
+        return Err(bad("design.background", "`color` is not a valid color"));
+    }
     if bool_or(p, "copy", false) {
         return copy_slide_background(s);
     }
@@ -12,7 +16,6 @@ pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
     let props = p.get("pictureProps").filter(|v| v.is_object()).cloned();
     let transparency = f64_param(p, "transparency");
     let reset = bool_or(p, "reset", false);
-    let color = color_param(p, "color");
     let style = usize_param(p, "style");
     let op = if reset {
         BgOp::Set(None)
@@ -31,17 +34,12 @@ pub(super) fn background(s: &mut Session, p: &Value) -> Result<Value> {
             color: deckcraft_model::ColorRef::scheme(slots.get(i % 4).copied().unwrap_or(deckcraft_color::SchemeSlot::Bg1)),
         }))
     } else if let Some(g) = p.get("gradient") {
-        let mut g = crate::cmd::shape::gradient_param(g).ok_or_else(|| bad("design.background", "gradient needs two or more `stops`"))?;
+        let mut g = crate::cmd::shape::gradient_param(g)
+            .ok_or_else(|| bad("design.background", "gradient needs two or more `stops`, each a position and a valid color"))?;
         g.rotate_with_shape = false;
         BgOp::Set(Some(Background::Fill { fill: Fill::Gradient(g) }))
     } else if let Some(pt) = p.get("pattern") {
-        BgOp::Set(Some(Background::Fill {
-            fill: Fill::Pattern(deckcraft_model::style::PatternFill {
-                preset: pt.get("preset").and_then(Value::as_str).unwrap_or("pct50").to_string(),
-                fg: pt.get("fg").and_then(color_value).unwrap_or(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Accent1)),
-                bg: pt.get("bg").and_then(color_value).unwrap_or(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Bg1)),
-            }),
-        }))
+        BgOp::Set(Some(Background::Fill { fill: Fill::Pattern(crate::cmd::shape::pattern_param(pt, "design.background")?) }))
     } else if p.get("picture").is_some() {
         let (name, bytes) =
             crate::cmd::insert::media_bytes(&with_param(p, "data", p.get("picture").cloned().unwrap_or_default()), "design.background")?;

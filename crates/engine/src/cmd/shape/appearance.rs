@@ -79,15 +79,17 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
 /// rotateWithShape?}`. The renderer keeps only linear and radial gradients upright when
 /// `rotateWithShape` is false; rectangular and path gradients turn with the shape.
 pub(crate) fn gradient_param(v: &Value) -> Option<Gradient> {
+    // A stop that cannot be read rejects the whole gradient, so a gradient is never applied
+    // with fewer stops than were sent.
     let stops: Vec<GradientStop> = v
         .get("stops")?
         .as_array()?
         .iter()
-        .filter_map(|s| {
+        .map(|s| {
             let a = s.as_array()?;
             Some(GradientStop { pos: a.first()?.as_f64()?.clamp(0.0, 1.0), color: color_value(a.get(1)?)? })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     if stops.len() < 2 {
         return None;
     }
@@ -243,6 +245,9 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
     let reset = bool_or(p, "reset", false);
     let none = bool_or(p, "none", false);
     let color = color_param(p, "color");
+    if color.is_none() && p.get("color").is_some() {
+        return Err(bad("shape.line", "`color` is not a valid color"));
+    }
     let width = f64_param(p, "width").map(|w| w.clamp(0.0, 1584.0));
     let dash = str_param(p, "dash").map(|d| Dash::Preset { name: d.to_string() });
     let head = str_param(p, "head").map(line_end);

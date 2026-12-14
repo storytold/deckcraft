@@ -240,6 +240,19 @@ fn fonts_dialog_custom_overrides(s: &mut Session) {
 }
 
 #[test]
+fn background_rejects_a_color_it_cannot_read() {
+    let mut s = Session::with_new();
+    s.execute("design.background", &json!({"color": "#0000c8"})).unwrap();
+    let before = s.doc().unwrap().doc.slides[0].background.clone();
+    let n = undo_len(&s);
+    for color in [json!(null), json!("notAColor"), json!("#12345"), json!({"preset": "red", "mods": vec![json!({"op": "inv"}); 257]})] {
+        assert!(s.execute("design.background", &json!({"color": color, "transparency": 0.5})).is_err(), "{color}");
+    }
+    assert_eq!(s.doc().unwrap().doc.slides[0].background, before);
+    assert_eq!(undo_len(&s), n);
+}
+
+#[test]
 fn background_picture_options_tile_transparency_and_copy() {
     let mut s = Session::with_new();
     let n = undo_len(&s);

@@ -388,14 +388,14 @@ pub(crate) fn ok() -> Result<Value> {
 /// Parse a colour param: `"#RRGGBB"`, `"accent1"`…, or `{"scheme":"accent2","lumMod":75000}`.
 /// A preset or system colour keeps its base: `{"preset":"red"}`,
 /// `{"system":"windowText","last":"#000000"}`. `"mods"` lists transforms in order:
-/// `{"preset":"red","mods":[{"op":"inv"},{"op":"inv"}]}`. A list longer than [`MAX_COLOR_MODS`]
-/// makes the color invalid.
+/// `{"preset":"red","mods":[{"op":"inv"},{"op":"inv"}]}`. A color whose keyed and listed transforms
+/// together number more than [`MAX_COLOR_MODS`] is invalid.
 pub(crate) fn color_param(p: &Value, key: &str) -> Option<deckcraft_model::ColorRef> {
     let v = p.get(key)?;
     color_value(v)
 }
 
-/// Most transforms a color param's `"mods"` list may hold.
+/// Most transforms a color param may hold, keyed transforms and the `"mods"` list together.
 pub(crate) const MAX_COLOR_MODS: usize = 256;
 
 pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
@@ -439,7 +439,7 @@ pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
             // `mods` lists transforms in order, repeats included: `[{"op":"inv"},{"op":"lumMod","val":50000}]`.
             if let Some(list) = o.get("mods") {
                 let list = list.as_array()?;
-                if list.len() > MAX_COLOR_MODS {
+                if c.mods.len() + list.len() > MAX_COLOR_MODS {
                     return None;
                 }
                 for m in list {
@@ -449,6 +449,49 @@ pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
             Some(c)
         }
         _ => None,
+    }
+}
+
+/// A colour as a command colour parameter, including transforms: the form [`color_value`] reads back
+/// into the same colour.
+pub fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
+    use deckcraft_model::ColorBase;
+    let mut o = serde_json::Map::new();
+    // An ordered list, so the order of the transforms and repeated ones such as `[inv, inv]` are kept.
+    // Every transform is written. A color with more than `MAX_COLOR_MODS` is rejected by `color_value`
+    // with an error, so a command never applies it with transforms silently dropped.
+    if !c.mods.is_empty() {
+        o.insert("mods".into(), serde_json::json!(c.mods));
+    }
+    // `#RRGGBB`, or `#RRGGBBAA` for a color that is not opaque.
+    let hex = |c: &deckcraft_color::Rgba| if c.a == 255 { format!("#{}", c.hex()) } else { format!("#{}{:02X}", c.hex(), c.a) };
+    // A preset or system name that `color_value` does not know (kept from an opened file) is given as
+    // the color it is drawn with, so a caller that sends this `color` back gets a valid color. The
+    // Font dialog sends no `color` when its Color field is untouched, so the run keeps the stored name.
+    let base = match &c.base {
+        ColorBase::Preset { name } if !deckcraft_color::is_preset_name(name) => ColorBase::Rgb { rgb: deckcraft_color::Rgba::BLACK },
+        ColorBase::System { name, last } if !deckcraft_color::is_system_name(name) => ColorBase::Rgb { rgb: *last },
+        b => b.clone(),
+    };
+    match &base {
+        ColorBase::Rgb { rgb } if o.is_empty() => Value::String(hex(rgb)),
+        ColorBase::Rgb { rgb } => {
+            o.insert("rgb".into(), Value::String(hex(rgb)));
+            Value::Object(o)
+        }
+        ColorBase::Scheme { slot } => {
+            o.insert("scheme".into(), Value::String(slot.xml_name().to_string()));
+            Value::Object(o)
+        }
+        ColorBase::Preset { name } => {
+            o.insert("preset".into(), Value::String(name.clone()));
+            Value::Object(o)
+        }
+        ColorBase::System { name, last } => {
+            o.insert("system".into(), Value::String(name.clone()));
+            o.insert("last".into(), Value::String(hex(last)));
+            Value::Object(o)
+        }
     }
 }
 
@@ -862,5 +905,29 @@ mod tests {
         let at_cap = color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS]}));
         assert_eq!(at_cap.map(|c| c.mods), Some(vec![ColorTransform::Inv; MAX_COLOR_MODS]));
         assert_eq!(color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS + 1]})), None);
+    }
+
+    #[test]
+    fn color_mods_cap_counts_keyed_transforms_and_survives_a_round_trip() {
+        use deckcraft_color::ColorTransform;
+        use serde_json::json;
+        // One keyed transform plus a full list is 257 transforms, which the cap rejects.
+        assert_eq!(color_value(&json!({"preset": "red", "inv": true, "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS]})), None);
+        // A keyed transform plus a list that totals the cap is accepted and reads back unchanged.
+        let mixed = color_value(&json!({"preset": "red", "inv": true, "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS - 1]}));
+        let mixed = mixed.unwrap_or_else(|| panic!("a color at the cap is valid"));
+        assert_eq!(mixed.mods, vec![ColorTransform::Inv; MAX_COLOR_MODS]);
+        assert_eq!(color_value(&color_command_value(&mixed)), Some(mixed));
+    }
+
+    #[test]
+    fn color_command_value_keeps_every_transform_so_an_over_cap_color_is_rejected_not_truncated() {
+        use deckcraft_color::ColorTransform;
+        use deckcraft_model::{ColorBase, ColorRef};
+        let at_cap = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![ColorTransform::Inv; MAX_COLOR_MODS] };
+        assert_eq!(color_value(&color_command_value(&at_cap)), Some(at_cap));
+        let over = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![ColorTransform::Inv; MAX_COLOR_MODS + 1] };
+        assert_eq!(color_command_value(&over)["mods"].as_array().map(Vec::len), Some(MAX_COLOR_MODS + 1));
+        assert_eq!(color_value(&color_command_value(&over)), None);
     }
 }
