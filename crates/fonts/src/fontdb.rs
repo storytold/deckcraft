@@ -77,7 +77,9 @@ fn script_substitutes(f: &str) -> Option<(char, &'static [&'static str])> {
             ('中', &["Noto Sans TC", "Noto Sans CJK TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei"])
         } else if any(&["宋体", "仿宋", "楷体", "simsun", "fangsong", "kaiti", "stsong", "songti"]) || ends(&["serif sc", "serif cjk sc"]) {
             ('中', &["Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun"])
-        } else if any(&["黑体", "雅黑", "等线", "simhei", "yahei", "dengxian", "pingfang", "heiti"]) || ends(&["sans sc", "sans cjk sc"]) {
+        } else if any(&["黑体", "雅黑", "等线", "simhei", "yahei", "dengxian", "pingfang", "heiti", "hiragino sans gb"])
+            || ends(&["sans sc", "sans cjk sc"])
+        {
             ('中', &["Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "SimHei"])
         } else if any(&["明朝", "mincho"]) || ends(&["serif jp", "serif cjk jp"]) {
             (
@@ -128,10 +130,11 @@ fn script_substitutes(f: &str) -> Option<(char, &'static [&'static str])> {
                     "IPAexGothic",
                 ],
             )
-        } else if any(&["바탕", "명조", "궁서", "batang", "myeongjo", "myungjo", "gungsuh"]) || ends(&["serif kr", "serif cjk kr"]) {
+        } else if any(&["바탕", "명조", "궁서", "batang", "myeongjo", "myungjo", "gungsuh"]) || ends(&["serif kr", "serif cjk kr", "han serif k"])
+        {
             ('가', &["Noto Serif KR", "Noto Serif CJK KR", "Source Han Serif K", "NanumMyeongjo", "Nanum Myeongjo", "AppleMyungjo", "Batang"])
         } else if any(&["고딕", "굴림", "돋움", "gulim", "dotum", "malgun", "nanum gothic", "nanumgothic", "apple sd gothic"])
-            || ends(&["sans kr", "sans cjk kr"])
+            || ends(&["sans kr", "sans cjk kr", "han sans k"])
         {
             ('가', &["Noto Sans KR", "Noto Sans CJK KR", "Source Han Sans K", "NanumGothic", "Nanum Gothic", "Apple SD Gothic Neo", "Malgun Gothic"])
         } else if any(&["nastaliq", "nastaleeq"]) {
@@ -1271,13 +1274,19 @@ impl FontDb {
     /// language and kind its name says ([`script_substitutes`]) that has its script's letters, so a
     /// slide's text in a Mincho, Song, Batang or Naskh font keeps its look beside text in a Gothic,
     /// Hei or sans one instead of both coming out in whichever face fallback finds first. `None`
-    /// when `family` is available, its name says no kind, or no face of its kind is.
-    pub fn script_stand_in(&self, family: &str) -> Option<&'static str> {
+    /// when `family` is available, its name says no kind, or no face of its kind in `style` is.
+    pub fn script_stand_in(&self, family: &str, style: &str) -> Option<&'static str> {
         let (letter, faces) = script_substitutes(&family.trim().to_lowercase())?;
         if self.has_family(family) {
             return None;
         }
-        faces.iter().copied().find(|s| self.has_family(s) && self.face(s, "Regular").covers(letter))
+        // In the style the run draws it in, and a face that loads as that family, not the fallback.
+        faces.iter().copied().find(|s| {
+            self.has_family(s) && {
+                let face = self.face(s, style);
+                face.family.eq_ignore_ascii_case(s) && face.covers(letter)
+            }
+        })
     }
 
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
@@ -1969,6 +1978,10 @@ mod script_font_tests {
             ("함초롬바탕", "Noto Serif KR"),
             ("맑은 고딕", "Noto Sans KR"),
             ("Malgun Gothic", "Noto Sans KR"),
+            ("Source Han Serif K", "Noto Serif KR"),
+            ("Source Han Sans K", "Noto Sans KR"),
+            ("Hiragino Sans GB", "Noto Sans SC"),
+            ("Hiragino Sans", "Noto Sans JP"),
             ("Traditional Arabic", "Noto Naskh Arabic"),
             ("B Nazanin", "Noto Naskh Arabic"),
             ("B Yekan", "Noto Sans Arabic"),

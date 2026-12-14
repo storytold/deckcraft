@@ -192,7 +192,7 @@ pub(crate) fn face_chain(ctx: &Ctx, st: &Style, slot: FontSlot, script: Option<S
     let mut chain: Vec<Arc<FontFace>> = Vec::with_capacity(3);
     let mut push = |family: &str| {
         // A missing East Asian or complex-script font: an installed face of its kind stands in.
-        let family = db.script_stand_in(family).unwrap_or(family);
+        let family = db.script_stand_in(family, st.style_name).unwrap_or(family);
         // Only families that exist: `FontDb::face` would substitute the default face.
         if db.has_family(family) {
             let f = db.face(family, st.style_name);
