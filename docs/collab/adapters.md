@@ -1526,7 +1526,7 @@ slice closes that: the desktop dials the listener itself.
   `SessionPump::default()`.
 - **The trust file.** `Tls::from_file` reads the same PEM bundle `Tls::from_pem` takes, and its
   read error names the path and the failure, never a byte.
-- **Tests.** `crates/ui-egui/tests/live_wss.rs` (2, loopback, HS256): a throwaway root signs a
+- **Tests.** `apps/deckcraft/tests/live_wss.rs` (2, loopback, HS256): a throwaway root signs a
   `localhost` certificate for the deployment's own listener, two windows each own a context and a
   `SlideApp`, join over `wss://` and show `Synced`; an edit inserted by one is accepted by the room
   and reaches the other as the same deck, and the pane lists the peer. A secure session built with

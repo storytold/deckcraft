@@ -1894,3 +1894,32 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   unchanged.
 - **Next.** Wire the app's `ClientFeed` to `Endpoint` + `WsLink`/`Tls` so the desktop dials the
   listener; one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — increment 22: the desktop dials its own `wss` room
+
+- **The gap.** The pump opened every host-bridge session through the adapter's plain link, so the
+  deployment's TLS listener could serve the browser (the page owns its `WebSocket`) but not the
+  desktop.
+- **The seam.** `SessionPump` takes an optional `Dial` — a session to the `Client` and `Link` it
+  writes to; `Live::open_with` and `ClientFeed::join` take the pair, so the identity the auth frame
+  carries and the endpoint the tunnel was opened from cannot drift. Without a dial nothing changes:
+  the browser and the native plain `ws://` path still use the adapter's `WsLink`.
+- **The desktop's dial.** `SessionPump::deployment()` dials `ws://` plainly and `wss://` through the
+  deployment's own trust bundle, `DECKCRAFT_COLLAB_ROOTS`, read with `Tls::from_file` when a secure
+  room opens (a plain room and a launch without a session never touch it); a missing variable or an
+  unreadable bundle is a named refusal on the status bar. `apps/deckcraft/src/main.rs` builds this
+  pump; the web shell keeps `SessionPump::default()`.
+- **Tests.** `apps/deckcraft/tests/live_wss.rs` (2, loopback, HS256): a throwaway root signs the
+  listener's certificate, two windows with their own contexts join over `wss://` and show `Synced`,
+  an edit inserted by one reaches the other as the same deck, and the pane lists the peer; a secure
+  session without roots is refused with "trust anchors", not dialed in clear text. The test waits on
+  `SessionPump::joined()`, because the adapter reports `Synced` at the auth welcome, one frame before
+  the snapshot. The test lives in the app crate: the layering table lets an app's dev-dependencies
+  reach the server crate, while the UI crate may not.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `9636689c` — fmt, pdf-deps, clippy,
+  test **2635 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-inc22-9636689c.log`.
+- **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded; `.github` and
+  the four `craft-*` pins are untouched. The §9 trace re-anchors to the same head.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land; the desktop's
+  media fetch stays plain HTTP (the page fetches through the tunnel).
