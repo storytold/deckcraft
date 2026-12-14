@@ -4947,6 +4947,25 @@ fn a_png_export_records_the_slide_resolution() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_picture_export_adds_the_formats_extension_when_the_path_has_none() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("deckcraft-no-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, format, ext) in [("slide", "png", "png"), ("picture", "jpeg", "jpeg"), ("clip", "jpg", "jpg"), ("dot.", "png", "png")] {
+        let answer = s.execute("file.export", &json!({"path": dir.join(name).to_str().unwrap(), "format": format, "scale": 0.1})).unwrap();
+        let written = answer["files"][0].as_str().unwrap();
+        assert!(written.ends_with(&format!(".{ext}")), "{format}: {written}");
+        assert!(!written.contains(".."), "{format}: {written} keeps one dot before the extension");
+        assert!(std::path::Path::new(written).is_file(), "{format}: {written} was not written");
+    }
+    // A path that names its extension keeps it.
+    let named = dir.join("slide.png");
+    let answer = s.execute("file.export", &json!({"path": named.to_str().unwrap(), "format": "png", "scale": 0.1})).unwrap();
+    assert_eq!(answer["files"][0], json!(named.to_str().unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #784: `transparentBackground` leaves the slide background out of a PNG export, so only the
 /// slide's content is opaque; formats without transparency refuse it and write nothing.
 #[test]
@@ -8283,7 +8302,9 @@ fn extensionless_export_with_an_explicit_format_still_writes() {
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("out").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": path, "format": "png", "slide": 0})).unwrap();
-    assert!(std::path::Path::new(&path).exists());
+    let written = dir.join("out.png");
+    assert!(std::fs::read(&written).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "the extensionless png export writes out.png");
+    assert!(!std::path::Path::new(&path).exists(), "nothing is written under the bare name");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -8345,7 +8366,8 @@ fn extensionless_and_alias_export_formats_still_write() {
 
     let out = dir.join("out").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": out, "format": "png", "slide": 0})).unwrap();
-    assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "an extensionless png export writes PNG bytes");
+    assert!(std::fs::read(dir.join("out.png")).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "an extensionless png export writes PNG bytes to out.png");
+    assert!(!std::path::Path::new(&out).exists(), "nothing is written under the bare name");
 
     let jpg = dir.join("photo.jpeg").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": jpg, "format": "jpg", "slide": 0})).unwrap();
