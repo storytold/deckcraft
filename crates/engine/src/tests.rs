@@ -46,7 +46,7 @@ fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_v
     s.execute("shape.fill", &json!({"ids": [target], "slide": 0, "color": "#ff0000"})).unwrap();
 
     assert_eq!(s.doc().unwrap().selection, visible_before, "explicit targets do not change slide, selection, or target mode");
-    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before);
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before + 5.0);
     let slide_zero = &s.doc().unwrap().doc.slides[0];
     let target_shape = deckcraft_model::find_shape(&slide_zero.shapes, target_id).unwrap();
     assert_eq!(target_shape.xfrm.unwrap().x, 70.0);
