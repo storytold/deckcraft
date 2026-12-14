@@ -4,11 +4,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
+use craft::ui::runtime::commands::ClipboardHandle;
 use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+
+fn clipboard_format_has_image(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.starts_with("image/")
+        || format.contains("public.png")
+        || format.contains("public.jpeg")
+        || format.contains("public.tiff")
+        || format.contains("public.heic")
+        || format.contains("cf_dib")
+        || format.contains("dib")
+        || format.contains("bitmap")
+        || matches!(format.as_str(), "png" | "jpg" | "jpeg" | "tif" | "tiff" | "gif" | "bmp" | "webp" | "avif" | "heif" | "heic")
+}
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -159,6 +173,28 @@ fn command_for(purpose: FilePurpose, name: &str, bytes: &[u8]) -> Result<&'stati
 }
 
 impl SlideApp {
+    /// Cheap clipboard-format inspection: do not decode image pixels while merely drawing the menu.
+    fn clipboard_formats_have_image(ctx: &egui::Context) -> bool {
+        ClipboardHandle::of(ctx).formats().iter().any(|format| clipboard_format_has_image(format))
+    }
+
+    /// Whether the pass clipboard has an image that can replace the selected picture.
+    pub(crate) fn clipboard_has_image(&self, ctx: &egui::Context) -> bool {
+        Self::clipboard_formats_have_image(ctx)
+    }
+
+    /// Change the selected picture from the pass's system clipboard.
+    pub(crate) fn change_picture_from_clipboard(&mut self, ctx: &egui::Context) -> Result<Value, String> {
+        let image =
+            ClipboardHandle::of(ctx).read_image().map_err(|error| error.to_string())?.ok_or_else(|| "The clipboard has no picture".to_string())?;
+        let size = [image.width as usize, image.height as usize];
+        let color = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
+        let png = super::keys::color_image_png(&color).map_err(|error| error.to_string())?;
+        self.session
+            .execute("picture.change", &json!({"name": "clipboard.png", "data": deckcraft_engine::cmd::base64_encode(&png)}))
+            .map_err(|error| error.to_string())
+    }
+
     /// Does this recent path exist on disk? Probed once per path per session and only on
     /// desktop (the web build has no file system to ask): a stat on a dead network share can
     /// block for seconds, so it must not repeat on every frame. A stale answer is harmless —
@@ -1082,4 +1118,24 @@ pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static 
 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
+
+#[cfg(test)]
+mod clipboard_format_tests {
+    use super::clipboard_format_has_image;
+
+    #[test]
+    fn recognizes_native_image_formats() {
+        assert!(clipboard_format_has_image("image/png"));
+        assert!(clipboard_format_has_image("PNG"));
+        assert!(clipboard_format_has_image("public.jpeg"));
+        assert!(clipboard_format_has_image("CF_DIB"));
+        assert!(clipboard_format_has_image("image/x-win-bitmap"));
+    }
+
+    #[test]
+    fn ignores_text_formats() {
+        assert!(!clipboard_format_has_image("text/plain"));
+        assert!(!clipboard_format_has_image("text/html"));
+    }
 }

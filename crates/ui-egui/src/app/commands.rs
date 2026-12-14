@@ -417,6 +417,11 @@ impl SlideApp {
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }
+            "app.changePictureFromClipboard" => {
+                if let Err(error) = self.change_picture_from_clipboard(ctx) {
+                    self.set_status(error);
+                }
+            }
             "file.save" if fired.command.params.get("path").is_none() => self.save(),
             "show.fromStart" => self.start_show(self.show_start_index(), false),
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
