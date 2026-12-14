@@ -562,6 +562,7 @@ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::
             next: QueueOptions { lanes: 0, ..Default::default() },
             backdrops: QueueOptions { lanes: 0, ..Default::default() },
             previews: QueueOptions { lanes: 0, ..Default::default() },
+            morphs: QueueOptions { lanes: 0, ..Default::default() },
         },
     );
 }

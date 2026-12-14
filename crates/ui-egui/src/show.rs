@@ -156,8 +156,22 @@ impl Transition {
     /// one that renders the new slide and the transition's pictures and the second one starts the
     /// clock, so a slow render never eats the transition's duration (#1385).
     fn progress(&mut self, now: f64) -> f64 {
+        self.progress_held(now, true)
+    }
+
+    /// Whether the drawn transition has run its course (its clock started a duration ago).
+    fn finished(&self, now: f64) -> bool {
+        self.clock.is_some_and(|clock| now - clock >= self.dur.max(0.01))
+    }
+
+    /// [`progress`](Self::progress), except that the clock does not start before `ready`: Morph
+    /// waits for its first frames rendered ahead, so playback starts with the lanes ahead of it.
+    fn progress_held(&mut self, now: f64, ready: bool) -> f64 {
         if !self.primed {
             self.primed = true;
+            return 0.0;
+        }
+        if self.clock.is_none() && !ready {
             return 0.0;
         }
         let clock = *self.clock.get_or_insert(now);

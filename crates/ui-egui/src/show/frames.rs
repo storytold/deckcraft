@@ -6,9 +6,10 @@ use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, 
 use crate::media::MediaHost;
 use craft::behavior::{CanvasView, kurbo};
 use craft::host::Wake;
-use craft::host::queue::{JobQueue, Priority, QueueOptions};
+use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::ui::primitives::{CachedTexture, ContentPainterCx, Revision, TextureStore, TextureStoreOptions, texture_side};
 use egui::{Color32, ColorImage, Context, Rect, Vec2};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,6 +93,62 @@ struct Queues {
     next: JobQueue<Key, Prefetch>,
     backdrops: JobQueue<BackKey, Backdrop>,
     previews: JobQueue<NextPreview, PreviewFrame>,
+    morphs: JobQueue<MorphJob, ColorImage>,
+    /// Lanes of `morphs`: with none, Morph renders each frame in the pass that shows it.
+    morph_lanes: usize,
+}
+
+/// Frames per second at which a Morph is rendered ahead on worker lanes.
+const MORPH_FPS: f64 = 60.0;
+/// The longest a Morph waits, after its first frame, for frames rendered ahead before its clock
+/// starts anyway.
+const MORPH_LEAD_WAIT: f64 = 0.35;
+/// Memory for Morph frames rendered ahead and not yet shown.
+const MORPH_AHEAD_BYTES: usize = 384 << 20;
+
+/// What a Morph's frames are rendered for. A frame of another Morph, or of this one at another
+/// size, is never shown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MorphId {
+    doc: usize,
+    from: usize,
+    to: usize,
+    size: (u32, u32),
+    /// Shapes of the arriving slide left out of the frame (entrance animations, hidden media).
+    hidden: Arc<[ShapeId]>,
+}
+
+/// One frame of a Morph rendered on a worker lane.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MorphJob {
+    id: MorphId,
+    index: usize,
+}
+
+/// A Morph rendered ahead: drawing a frame takes far longer than a display refresh, so each pass
+/// shows the frame due by the clock from those worker lanes have finished, instead of rendering
+/// one itself and dropping the refreshes it takes.
+struct MorphPlan {
+    id: MorphId,
+    /// Frames from the start (0) to just before the end; frame `i` is at progress `i / frames`.
+    frames: usize,
+    /// Frames submitted so far, in order.
+    submitted: usize,
+    /// How many frames may be rendered ahead of the one shown.
+    ahead: usize,
+    /// Finished frames not shown yet.
+    ready: BTreeMap<usize, ColorImage>,
+    /// The frame on screen.
+    shown: usize,
+    /// When the first frame was shown.
+    since: f64,
+}
+
+impl MorphPlan {
+    /// Frames rendered ahead of the one shown, one after another with none missing.
+    fn lead(&self) -> usize {
+        (self.shown + 1..self.frames).take_while(|i| self.ready.contains_key(i)).count()
+    }
 }
 
 struct WantedPreview {
@@ -120,6 +177,9 @@ pub(crate) struct ShowFrames {
     next: Option<(FrameKey, CachedTexture)>,
     prepared: Option<PaintFrame>,
     shown: Option<usize>,
+    morph: Option<MorphPlan>,
+    /// The current frame shows a slide whose step waits for its transition (see `prepare`).
+    still: Option<FrameKey>,
 }
 
 /// Scheduling options for the independent frame, backdrop and preview queues.
@@ -130,12 +190,25 @@ pub(crate) struct ShowFrameOptions {
     pub backdrops: QueueOptions,
     /// Presenter preview scheduling.
     pub previews: QueueOptions,
+    /// Morph frames rendered ahead, one per lane, in order.
+    pub morphs: QueueOptions,
 }
 
 impl Default for ShowFrameOptions {
     fn default() -> Self {
         let options = |name| QueueOptions { name, lanes: usize::from(!cfg!(target_arch = "wasm32")), ..QueueOptions::default() };
-        Self { next: options("show-next"), backdrops: options("show-backdrops"), previews: options("show-previews") }
+        Self {
+            next: options("show-next"),
+            backdrops: options("show-backdrops"),
+            previews: options("show-previews"),
+            // One lane fewer than the default leaves a core to the UI thread and the compositor,
+            // which show the frames the lanes render.
+            morphs: QueueOptions {
+                lanes: QueueOptions::default_lanes().saturating_sub(1).max(1),
+                name: "show-morph",
+                order: QueueOrder::OldestFirst,
+            },
+        }
     }
 }
 
@@ -153,7 +226,9 @@ impl ShowFrames {
             self.queues = Some(Queues {
                 next: JobQueue::new(host.jobs_shared().clone(), wake.clone(), options.next),
                 backdrops: JobQueue::new(host.jobs_shared().clone(), wake.clone(), options.backdrops),
-                previews: JobQueue::new(host.jobs_shared().clone(), wake, options.previews),
+                previews: JobQueue::new(host.jobs_shared().clone(), wake.clone(), options.previews),
+                morph_lanes: options.morphs.lanes,
+                morphs: JobQueue::new(host.jobs_shared().clone(), wake, options.morphs),
             });
         }
     }
@@ -190,6 +265,16 @@ impl ShowFrames {
         queues.previews.resume();
         if self.next.is_none() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Forgets the Morph rendered ahead and cancels the frames still rendering.
+    fn drop_morph(&mut self) {
+        if self.morph.take().is_some()
+            && let Some(queues) = &self.queues
+        {
+            queues.morphs.reprioritize(|_, _| None);
+            while queues.morphs.try_recv().is_some() {}
         }
     }
 
@@ -423,6 +508,12 @@ pub(crate) fn prepare(
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
     let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
+    // A step that waits for the slide's transition to end does not move yet: the slide drawn when
+    // the wait began stays right, so a Morph is not slowed by redrawing it on every pass.
+    let waiting = show.state.playing && !show.state.trigger_playing() && t < 0.0 && show.trans.is_some();
+    if texture.is_none() && waiting && show.frames.still.as_ref() == Some(&frame_key) {
+        texture = show.frames.current.as_ref().filter(|(current, _)| current == &frame_key).map(|(_, texture)| *texture);
+    }
     if texture.is_none()
         && !animating
         && let Some(queues) = &show.frames.queues
@@ -442,6 +533,7 @@ pub(crate) fn prepare(
             render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
+    show.frames.still = waiting.then(|| frame_key.clone());
     show.frames.current = Some((frame_key, texture));
     show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
@@ -498,81 +590,164 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
-    let Some(tr) = &mut show.trans else { return };
+    let Some(tr) = &mut show.trans else {
+        show.frames.drop_morph();
+        return;
+    };
+    let (slide, size) = (frame.key.slide, frame.key.size);
+    if tr.kind == "morph"
+        && let Some(from) = tr.from
+        && let Some(b) = doc.slides.get(slide)
+        && from < doc.slides.len()
+    {
+        let mut hidden = vec![];
+        deckcraft_model::walk(&b.shapes, &mut |s, _| {
+            let state = state_for(tl, s.id, 0, 0.0, &[], &[]);
+            if !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&s.id) {
+                hidden.push(s.id);
+            }
+        });
+        if tr.finished(now) {
+            show.frames.drop_morph();
+            return;
+        }
+        let id = MorphId { doc: frame.key.doc, from, to: slide, size, hidden: hidden.into() };
+        let texture = FrameKey::Morph(frame.key.clone(), from);
+        let lanes = show.frames.queues.as_ref().map_or(0, |queues| queues.morph_lanes);
+        let playing = if lanes == 0 {
+            // No worker lanes (wasm32, tests): each pass renders the frame it shows.
+            let p = tr.progress(now);
+            if p < 1.0 {
+                put_picture(store, ctx, texture.clone(), doc, render_morph(doc, &id, p, render_threads()));
+            }
+            p < 1.0
+        } else {
+            play_morph(&mut show.frames, tr, id, now, doc, ctx, &texture)
+        };
+        if playing {
+            frame.morph = Some(texture);
+            ctx.request_repaint();
+        }
+        return;
+    }
+    show.frames.drop_morph();
     let p = tr.progress(now);
     if p >= 1.0 {
         return;
     }
-    let (slide, size) = (frame.key.slide, frame.key.size);
-    if tr.kind == "morph"
-        && let Some(from) = tr.from
-        && let Some(a) = doc.slides.get(from)
-        && let Some(b) = doc.slides.get(slide)
-    {
-        let hidden = |id| {
-            let state = state_for(tl, id, 0, 0.0, &[], &[]);
-            !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
-        };
-        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
-        let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
-        let opts = RenderOpts {
-            scale: size.0 as f64 / doc.slide_size.width.max(1.0),
-            size: Some(size),
-            state: Some(&state),
-            threads: render_threads(),
-            ..Default::default()
-        };
-        let text: Vec<_> = morph
-            .text
-            .iter()
-            .map(|text| deckcraft_render::TextMorph { old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: morph.mix })
-            .collect();
-        let paths: Vec<_> = morph
-            .paths
-            .iter()
-            .map(|path| deckcraft_render::PathMorph {
-                id: path.id,
-                from: path.from.clone(),
-                from_box: path.from_box,
-                to_box: path.to_box,
-                t: morph.mix,
-            })
-            .collect();
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
-        let key = FrameKey::Morph(frame.key.clone(), from);
-        put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
-        frame.morph = Some(key);
-    } else {
-        if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
-            let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
-            let missing = keys
-                .iter()
-                .enumerate()
-                .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
-            if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
-                    if let Some(image) = image {
-                        put_picture(store, ctx, key.clone(), doc, image);
-                    }
+    if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
+        let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
+        let missing =
+            keys.iter().enumerate().any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
+        if missing {
+            for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
+                if let Some(image) = image {
+                    put_picture(store, ctx, key.clone(), doc, image);
                 }
             }
-            frame.parts = std::array::from_fn(|part| (part >= 2 || tr.from.is_some()).then(|| keys[part].clone()));
-        } else if let Some(from) = tr.from {
-            let timeline = ShowState::timeline(doc, from);
-            let step = timeline.steps();
-            let mut key = entry_key(doc, from, size);
-            key.step = step;
-            let key = FrameKey::Frame(key);
-            if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let hidden = hidden_on_entry(doc, from);
-                let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &[], &[], None);
-                put_frame(store, ctx, key.clone(), doc.clone(), image);
-            }
-            frame.old = Some(key);
         }
-        frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
+        frame.parts = std::array::from_fn(|part| (part >= 2 || tr.from.is_some()).then(|| keys[part].clone()));
+    } else if let Some(from) = tr.from {
+        let timeline = ShowState::timeline(doc, from);
+        let step = timeline.steps();
+        let mut key = entry_key(doc, from, size);
+        key.step = step;
+        let key = FrameKey::Frame(key);
+        if store.state(ctx, &key, key.revision()).shown().is_none() {
+            let hidden = hidden_on_entry(doc, from);
+            let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &[], &[], None);
+            put_frame(store, ctx, key.clone(), doc.clone(), image);
+        }
+        frame.old = Some(key);
     }
+    frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
     ctx.request_repaint();
+}
+
+/// Morph frame `id` at progress `p`, rendered with `threads` (0: on the calling thread alone).
+fn render_morph(doc: &Presentation, id: &MorphId, p: f64, threads: u16) -> ColorImage {
+    let (Some(a), Some(b)) = (doc.slides.get(id.from), doc.slides.get(id.to)) else { return ColorImage::default() };
+    let morph = deckcraft_anim::morph_frame(doc, a, b, p, &|shape| id.hidden.contains(&shape));
+    let state = |shape| ShapeState { opacity: morph.opacity_of(shape), ..Default::default() };
+    let opts = RenderOpts {
+        scale: id.size.0 as f64 / doc.slide_size.width.max(1.0),
+        size: Some(id.size),
+        state: Some(&state),
+        threads,
+        ..Default::default()
+    };
+    let text: Vec<_> = morph
+        .text
+        .iter()
+        .map(|text| deckcraft_render::TextMorph { old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: morph.mix })
+        .collect();
+    let paths: Vec<_> = morph
+        .paths
+        .iter()
+        .map(|path| deckcraft_render::PathMorph { id: path.id, from: path.from.clone(), from_box: path.from_box, to_box: path.to_box, t: morph.mix })
+        .collect();
+    let image = deckcraft_render::render_blend(doc, (id.from, id.to), morph.mix, &morph.shapes, &text, &paths, &opts);
+    crate::textures::to_color_image(&image, false)
+}
+
+/// Puts the frame of Morph `id` due at `now` under `texture`, rendering the frames after it on
+/// worker lanes. The first frame renders here, so the departed slide stays on screen; the clock
+/// waits for a few frames to be ready, at most [`MORPH_LEAD_WAIT`], so playback starts ahead of
+/// the lanes. Returns whether the Morph is still playing.
+fn play_morph(
+    frames: &mut ShowFrames,
+    tr: &mut super::Transition,
+    id: MorphId,
+    now: f64,
+    doc: &Arc<Presentation>,
+    ctx: &Context,
+    texture: &FrameKey,
+) -> bool {
+    let store = frames.store(ctx);
+    let Some(queues) = &frames.queues else { return false };
+    if frames.morph.as_ref().is_none_or(|plan| plan.id != id) {
+        queues.morphs.reprioritize(|_, _| None);
+        while queues.morphs.try_recv().is_some() {}
+        put_picture(&store, ctx, texture.clone(), doc, render_morph(doc, &id, 0.0, render_threads()));
+        let count = ((tr.dur * MORPH_FPS).ceil() as usize).max(2);
+        let bytes = (id.size.0 as usize * id.size.1 as usize * 4).max(1);
+        let ahead = (MORPH_AHEAD_BYTES / bytes).clamp(4, count);
+        frames.morph = Some(MorphPlan { id, frames: count, submitted: 1, ahead, ready: BTreeMap::new(), shown: 0, since: now });
+    }
+    let Some(plan) = frames.morph.as_mut() else { return false };
+    while let Some(done) = queues.morphs.try_recv() {
+        if done.key.id == plan.id && done.key.index > plan.shown {
+            plan.ready.insert(done.key.index, done.result);
+        }
+    }
+    while plan.submitted < plan.frames && plan.submitted <= plan.shown + plan.ahead {
+        let job = MorphJob { id: plan.id.clone(), index: plan.submitted };
+        let p = plan.submitted as f64 / plan.frames as f64;
+        let (doc, id) = (doc.clone(), plan.id.clone());
+        // Lanes render frames side by side, so each one renders alone.
+        queues.morphs.submit(
+            job,
+            Priority::NEAR,
+            move |cancel| if cancel.is_cancelled() { ColorImage::default() } else { render_morph(&doc, &id, p, 0) },
+        );
+        plan.submitted += 1;
+    }
+    queues.morphs.resume();
+    let wanted = (queues.morph_lanes * 2).min(plan.frames - 1 - plan.shown);
+    let p = tr.progress_held(now, plan.lead() >= wanted || now - plan.since >= MORPH_LEAD_WAIT);
+    if p >= 1.0 {
+        frames.drop_morph();
+        return false;
+    }
+    let due = ((p * plan.frames as f64) as usize).min(plan.frames - 1);
+    if let Some(index) = plan.ready.range(..=due).next_back().map(|(index, _)| *index) {
+        plan.ready.retain(|&i, _| i >= index);
+        if let Some(image) = plan.ready.remove(&index) {
+            put_picture(&store, ctx, texture.clone(), doc, image);
+            plan.shown = index;
+        }
+    }
+    true
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
