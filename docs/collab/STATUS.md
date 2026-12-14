@@ -2041,3 +2041,20 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — docs: the Boundary insets name the native `wss` media fetch
+
+- **The staleness.** `adapters.md` carried boundary notes from increments 21 and 22 saying the
+  desktop's media fetch stayed plain HTTP / the page's fetch, and the increment-20 section repeated
+  it. Increment 23 (`f1f354b1`) closed that with `Tls::media_fetch` and
+  `a_picture_arrives_over_the_wss_tunnel`.
+- **The edit.** `docs/collab/adapters.md` only: the inc-21 Boundary, the inc-22 Boundary and the
+  inc-20 closing sentence now say that `GET /rooms/<room>/media/<id>` rides the deployment's trust
+  bundle, the test proves both windows install the bytes the route serves, the web page keeps its
+  own `fetch`, and a plain `ws://` room keeps the default native connector.
+- **No gate.** Docs-only commit `4e66747f` on truth; no code, test, `.github` or pin touched,
+  `Cargo.lock` unmoved. The gate for this tree is the 8/8 on code head `31ca4e73` above.
+- **Board.** Truth `collab/integration` pushed to `copoka/deckcraft`; #2791
+  (`collab/adapter-increment1`) fast-forwarded to the same head and `MERGEABLE`. The queue item
+  "two Boundary insets vs increment 23" is closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
