@@ -292,6 +292,131 @@ fn silent_wav(secs: u32) -> Vec<u8> {
     b
 }
 
+/// Generate and import the three-slide timing control with original, synthesized silence.
+fn show_with_imported_audio_timing(with_stop: bool) -> (egui_kittest::Harness<'static, SlideApp>, ShapeId) {
+    let mut session = deckcraft_engine::Session::with_new();
+    let audio = deckcraft_engine::cmd::base64_encode(&silent_wav(3));
+    let inserted = session.execute("insert.audio", &json!({"name": "silence.wav", "data": audio})).unwrap();
+    session
+        .execute("animation.add", &json!({"effect": "play", "class": "media", "ids": [inserted["id"]], "start": "withPrevious", "duration": 3000}))
+        .unwrap();
+    for index in 0..2 {
+        session.execute("transition.timing", &json!({"index": index, "after": 1000, "onClick": false})).unwrap();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    }
+    let saved = session.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+    session.execute("file.openBytes", &json!({"name": "audio-timing.pptx", "data": saved["data"]})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let clips = crate::media::slide_media(doc, 0);
+    let [(id, _, clip)] = clips.as_slice() else { panic!("expected one imported audio clip") };
+    let id = *id;
+    assert!(!clip.video);
+    assert!(doc.slides[0].animations.iter().any(|anim| anim.shape == id && anim.effect == "play"));
+    assert_eq!(ShowState::start_at(doc, 0).advance_after(doc), Some(1.0));
+    assert!(crate::media::slide_media(doc, 1).is_empty());
+    if with_stop {
+        session.execute("animation.add", &json!({"effect": "stop", "class": "media", "ids": [id.0], "start": "onClick", "delay": 500})).unwrap();
+    }
+
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, true);
+    harness.run_steps(2);
+    assert!(harness.state().media.wait_for_audio(id), "the embedded PCM decodes");
+    assert_eq!(harness.state().media.status(id).unwrap().state, deckcraft_media::PlayState::Playing);
+    (harness, id)
+}
+
+#[test]
+fn imported_audio_timing_waits_until_playback_ends() {
+    use deckcraft_media::PlayState;
+
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    assert!(!show.state.playing, "the media cue has completed its animation step");
+    let idle_start = show.step_end.max(show.slide_start);
+    let media_start = app.clock.now();
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 0.5), Some(idle_start + 1.0), "the future After wake stays scheduled");
+
+    // Advance the real, device-free player in the same intervals as the show clock.
+    for step in 1..=5 {
+        app.media.tick_clock(media_start + f64::from(step) * 0.25);
+    }
+    assert_eq!(app.media.status(id).unwrap().state, PlayState::Playing);
+    let held_at = idle_start + 1.25;
+    assert!(show.advance_hidden(&doc, &app.media, held_at));
+    assert_eq!(show.state.slide, 0, "the After timing elapsed while the audio was still playing");
+    assert!(show.next_wake(&doc, &app.media, held_at).is_none_or(|deadline| deadline > held_at), "the expired After wake does not spin");
+    assert!(app.media.publish_status(&mut app.session), "the media clock still schedules its wake");
+
+    for step in 6..=13 {
+        let elapsed = f64::from(step) * 0.25;
+        app.media.tick_clock(media_start + elapsed);
+        let ended = app.media.status(id).is_none_or(|status| status.state == PlayState::Ended);
+        if ended {
+            assert_eq!(show.next_wake(&doc, &app.media, idle_start + elapsed), Some(idle_start + elapsed));
+        }
+        assert!(show.advance_hidden(&doc, &app.media, idle_start + elapsed));
+        assert_eq!(show.state.slide, if ended { 1 } else { 0 }, "the elapsed timing advances on the first tick at playback end");
+        if ended {
+            break;
+        }
+    }
+    assert_eq!(show.state.slide, 1);
+    let no_media_start = show.slide_start;
+    assert!(show.advance_hidden(&doc, &app.media, no_media_start + 0.75));
+    assert_eq!(show.state.slide, 1, "the no-media slide still gets its own full delay");
+    assert!(show.advance_hidden(&doc, &app.media, no_media_start + 1.0));
+    assert_eq!(show.state.slide, 2, "the no-media slide advances at its authored time");
+}
+
+#[test]
+fn imported_audio_timing_keeps_manual_next_available() {
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+    assert!(harness.state().media.status(id).is_none(), "manual departure still stops the slide's audio");
+}
+
+#[test]
+fn hidden_show_applies_authored_stop_before_timed_departure() {
+    let (mut harness, id) = show_with_imported_audio_timing(true);
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    let idle_start = show.step_end.max(show.slide_start);
+    let anchor = web_time::Instant::now();
+    show.observe_visible_frame(idle_start, anchor);
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 1.0), Some(idle_start + 1.0), "the pending authored step still wakes immediately");
+
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(true), occluded: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let tick = |app: &mut SlideApp, ms| {
+        let _ = ctx.run_logic(&raw, |ctx| app.tick_hidden_show(ctx, anchor + std::time::Duration::from_millis(ms)));
+    };
+    tick(app, 1000);
+    assert!(app.show.as_ref().unwrap().state.playing, "After starts the next authored step");
+    tick(app, 1250);
+    assert!(app.media.is_playing(id), "the delayed Stop is not applied early");
+    tick(app, 1500);
+    assert!(app.media.status(id).is_none(), "the hidden step applies the authored Stop");
+    assert!(app.show.as_ref().unwrap().media_cues.is_empty(), "the cue was consumed in the hidden pass");
+    assert!(!app.media.publish_status(&mut app.session), "stopped audio no longer needs a wake");
+    tick(app, 2250);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 0, "After still gives the completed step its normal delay");
+    tick(app, 2500);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "the elapsed timer advances before natural audio completion");
+}
+
 /// A running show with a seekable clip and a point on its seek track.
 fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) {
     let size = vec2(1000.0, 700.0);
@@ -663,7 +788,7 @@ fn animations_start_after_the_slides_transition() {
     assert!(at(10.6).visible && at(10.6).opacity < 1.0, "fading in after it");
     // The step is not cut short by the time the transition took.
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, 10.8, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &crate::media::MediaHost::new(None), 10.8, &mut actions));
     assert!(actions.is_empty(), "0.4 s into a 0.5 s step: still playing");
 
     // Without a transition the step starts at once, as before.
@@ -851,6 +976,59 @@ fn a_first_animation_after_or_with_previous_plays_when_the_slide_appears() {
     show.after_enter(&doc, 5.0);
     assert_eq!((show.state.step, show.state.playing), (0, false));
     assert!(matches!(show.state.next(&doc), ShowAction::PlayStep(0)));
+}
+
+#[test]
+fn cutting_a_transition_starts_the_deferred_entrance_and_media_clock() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let entered = 10.0;
+    let cut = 10.5;
+    for (start, delay_ms) in [(AnimStart::WithPrevious, 0), (AnimStart::AfterPrevious, 250)] {
+        let mut doc = deck_with_first_animation(start);
+        let sound = ShapeId(doc.alloc_id().unwrap());
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 3000, ..Default::default() });
+        let id = slide.animations[0].shape;
+        slide.animations[0] =
+            Animation { shape: id, class: AnimClass::Entrance, effect: "fade".into(), start, duration_ms: 500, delay_ms, ..Default::default() };
+        slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+        slide.animations.push(Animation {
+            shape: sound,
+            class: AnimClass::Media,
+            effect: "play".into(),
+            start: AnimStart::WithPrevious,
+            duration_ms: 5000,
+            ..Default::default()
+        });
+
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, entered));
+        assert_eq!(show.step_start, 13.0);
+        show.cue_media(&doc, 0, 10.25 - show.step_start);
+        assert!(show.media_cues.is_empty(), "the cue waits while the transition plays");
+
+        assert!(show.finish_transition(cut));
+        assert!(show.trans.is_none(), "the slide is revealed in the cut pass");
+        assert_eq!((show.state.slide, show.state.step, show.state.playing), (1, 0, true));
+        assert_eq!(show.step_start, cut);
+        assert_eq!(show.slide_start, entered);
+        show.cue_media(&doc, 0, cut - show.step_start);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the due cue fires in the cut pass");
+
+        let tl = ShowState::timeline(&doc, 1);
+        let at = |now: f64| state_for(&tl, id, show.state.step, now - show.step_start, &[], &[]);
+        let starts_at = cut + f64::from(delay_ms) / 1000.0;
+        assert!(!at(starts_at - 0.125).visible, "the authored delay still belongs to this step");
+        let partial = at(starts_at + 0.125);
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is in progress before the original deadline");
+        let done = show.state.step_done(&doc);
+        assert!(show.apply(done, &doc, starts_at + 0.5));
+        assert!(show.media_cues.is_empty(), "reaching the end of the step does not replay the cue");
+        assert!(!show.state.playing);
+    }
 }
 
 /// A running show on the first of three slides, with presenter view off.
@@ -1939,9 +2117,10 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     let show = harness.state_mut().show.as_mut().unwrap();
     let now = show.trans.as_ref().unwrap().start + 1.0;
     assert!(show.finish_transition(now));
+    let media = crate::media::MediaHost::new(None);
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, now, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
     assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
-    assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }

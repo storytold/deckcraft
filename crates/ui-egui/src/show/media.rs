@@ -1,4 +1,5 @@
-use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
+use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, pos2, vec2};
+use crate::media::{MediaHost, Owner};
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CanvasView, Proposal};
 use craft::timeline::ui::transport::MediaControls;
@@ -10,9 +11,17 @@ use deckcraft_anim::AnimState;
 /// The media-host voice for slide transition sounds (no shape has this id).
 pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
 
+impl Show {
+    /// Bind voices to the current slide before applying that tick's authored media cues.
+    pub(crate) fn sync_media(&mut self, media: &mut MediaHost, doc_uid: u64, doc: &Presentation) {
+        show_media(media, self, doc_uid, doc);
+        run_media_cues(media, self, doc_uid, doc);
+    }
+}
+
 /// Start the media of a newly shown slide: media from the previous slide stops unless it plays
 /// across slides; media set to start automatically plays. Everything stops at the end.
-pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
+fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation) {
     let cur = if show.ended { None } else { Some(show.state.slide) };
     if show.media_slide == cur {
         return;
@@ -24,30 +33,29 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
     // [Stop Previous Sound] ends a transition sound still playing.
     let stop_previous = trans.is_some_and(|t| t.stop_sound);
     let keep: Vec<ShapeId> = match cur {
-        Some(i) => app
-            .media
+        Some(i) => media
             .ids()
             .into_iter()
-            .filter(|id| app.media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
+            .filter(|id| media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
             // A transition sound plays to its end, as in PowerPoint, unless the new slide has its own.
-            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| app.media.is_playing(*id)))
+            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| media.is_playing(*id)))
             .collect(),
         None => vec![],
     };
-    for id in app.media.ids() {
+    for id in media.ids() {
         if !keep.contains(&id) {
-            app.media.stop(id);
+            media.stop(id);
         }
     }
-    if let Some(media) = sound {
+    if let Some(sound_id) = sound {
         // Loop Until Next Sound: it repeats until another slide's sound or Stop Previous Sound.
-        let clip = deckcraft_model::MediaClip { media, volume: 1.0, loop_play: sound_loop, ..Default::default() };
-        app.media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
+        let clip = deckcraft_model::MediaClip { media: sound_id, volume: 1.0, loop_play: sound_loop, ..Default::default() };
+        media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, Owner::Show);
     }
     if let Some(i) = cur {
         for (id, _, clip) in crate::media::slide_media(doc, i) {
             if clip.autoplay && !keep.contains(&id) {
-                app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show);
+                media.play(doc_uid, doc, id, &clip, None, Owner::Show);
             }
         }
     }
@@ -55,15 +63,15 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
 /// the clip is already playing, Pause toggles, Stop stops.
-pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
+fn run_media_cues(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation) {
     for (id, effect) in std::mem::take(&mut show.media_cues) {
         let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
         match effect.as_str() {
-            "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
-            "stop" => app.media.stop(id),
+            "pause" => media.toggle(doc_uid, doc, id, &clip, Owner::Show),
+            "stop" => media.stop(id),
             // Already playing (it also starts automatically): leave it running.
-            _ if app.media.is_playing(id) => {}
-            _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),
+            _ if media.is_playing(id) => {}
+            _ => media.play(doc_uid, doc, id, &clip, Some(0.0), Owner::Show),
         }
     }
 }

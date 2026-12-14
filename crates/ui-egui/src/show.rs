@@ -11,7 +11,7 @@ use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeStat
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
-use crate::SlideApp;
+use crate::{SlideApp, media::MediaHost};
 
 mod media;
 mod presenter;
@@ -322,7 +322,7 @@ impl Show {
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
-    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
+    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, media: &MediaHost, now: f64) -> bool {
         let now = self.clock(now);
         self.tick_triggers(doc, now);
         self.expire_goto(now);
@@ -330,7 +330,7 @@ impl Show {
             self.trans = None;
         }
         let mut actions = Vec::new();
-        let mut keep = self.queue_clock_actions(doc, now, &mut actions);
+        let mut keep = self.queue_clock_actions(doc, media, now, &mut actions);
         for action in actions {
             if !self.apply(action, doc, now) {
                 keep = false;
@@ -345,7 +345,7 @@ impl Show {
 
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
-    fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<ShowAction>) -> bool {
+    fn queue_clock_actions(&mut self, doc: &Presentation, media: &MediaHost, now: f64, actions: &mut Vec<ShowAction>) -> bool {
         let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
@@ -365,7 +365,11 @@ impl Show {
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
-                actions.push(self.state.next(doc));
+                // After timings still start pending animation steps. Only leaving the slide waits
+                // for its playing audio, without restarting an already elapsed timer.
+                if !self.audio_holds_departure(doc, media, n_steps) {
+                    actions.push(self.state.next(doc));
+                }
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
             }
@@ -375,11 +379,14 @@ impl Show {
 
     /// A click, a forward key, the wheel or a Next button while the slide's transition is still
     /// playing finishes the transition instead of going on, as PowerPoint does (#2084): the slide
-    /// shows in full and the next animation waits for another input. Returns whether a transition
-    /// was cut short.
+    /// shows in full and a first step deferred by the transition starts from the cut.
+    /// An On Click step still waits for another input. Returns whether a transition was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
         let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
         if playing {
+            if self.state.playing && self.state.step == 0 && self.step_start > now {
+                self.step_start = now;
+            }
             self.trans = None;
             self.trans_cut = Some(now);
         }
@@ -623,7 +630,7 @@ impl Show {
 
 impl Show {
     /// The next show wake deadline.
-    pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+    pub(crate) fn next_wake(&self, doc: &Presentation, media: &MediaHost, now: f64) -> Option<f64> {
         if self.hold.is_some() || !now.is_finite() {
             return None;
         }
@@ -657,11 +664,13 @@ impl Show {
                 if self.autoplay && self.state.step < timeline.steps() {
                     consider(idle_from + AUTOPLAY_DELAY);
                 }
+                // The media clock already wakes the show while the expired timer waits.
                 if !self.rehearse
                     && !self.ended
-                    && let Some(after) = self.state.advance_after(doc)
+                    && let Some(deadline) = self.state.advance_after(doc).map(|after| idle_from + after)
+                    && (deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
                 {
-                    consider(idle_from + after);
+                    consider(deadline);
                 }
             }
             if self.preview_only && self.state.step >= timeline.steps() {
@@ -692,6 +701,13 @@ impl Show {
 
     fn clock_navigation_held(&self) -> bool {
         self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+    }
+
+    fn audio_holds_departure(&self, doc: &Presentation, media: &MediaHost, steps: usize) -> bool {
+        (doc.show.without_animation || self.state.step >= steps)
+            && !self.preview_only
+            && self.media_slide == Some(self.state.slide)
+            && media.playing_slide_audio(doc, self.state.slide)
     }
 }
 
