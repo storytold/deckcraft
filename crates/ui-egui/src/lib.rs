@@ -231,6 +231,9 @@ pub struct SlideApp {
     pub media: media::MediaHost,
     /// A transient status message and its monotonic timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// A notice that stays while nothing fresher is in `status` (opening a file clears `status`,
+    /// not this): the app runs where Finder can't make it the default app (#1305).
+    standing_status: Option<String>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,

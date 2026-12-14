@@ -35,7 +35,8 @@ PowerPoint opens and saves; Viewer = opens only).
 | Print | yes | n/a | no | PR #66 (browser) open | none |
 
 Desktop Save As and Export append the chosen extension when the picked name has no extension
-(#1929). Explicit suffixes stay unchanged: writable types retain their format, while unsupported
+(#1929); an empty trailing extension (`Quarterly.`) becomes `Quarterly.pptx`, not `Quarterly..pptx`.
+Explicit suffixes stay unchanged: writable types retain their format, while unsupported
 types (including `.pptm` or a version suffix such as `.1`) are refused by the existing format
 validation instead of silently acquiring another suffix. If appending the extension finds an
 existing file, the status bar asks for the full name. For single-file outputs, the picker can
