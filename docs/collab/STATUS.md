@@ -2002,3 +2002,23 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` e3e4c73b merged into truth
+
+- **The drift.** `origin/main` moved eight commits past truth `ae761b09`, seven of them work under
+  PRs #2949/#2950/#2972/#2973: `d3372e1d` + `0fc516e8` "Decode VML before stripping conditional
+  preview markers" (`pptx/src/lib.rs`, `pptx/tests/it/ole_vml.rs`), `9a978032` "Start the deferred
+  entrance when its transition is cut" (`ui-egui/src/show.rs` + tests), `2c424d81` "Exercise the real
+  freeform point cap in the pointer regression" (`engine/src/tools*`, tests) and `985e76a6`
+  "Desaturate painted text shadow, glow and highlight" (`render/src/text_draw.rs` + tests).
+  `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` → `ed1617cf`, nine files
+  (+254/−41). `.github` is not in the commit, the four `craft-*` pins are untouched (`craft-live`,
+  `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at `c87184c6`), and `Cargo.lock`
+  does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `ed1617cf` — fmt, pdf-deps, clippy,
+  test **2646 passed, 0 failed, 2 skipped** (four more than the pre-drift run), doctest, assets,
+  layers, wasm — log `../.craft/artifacts/20261214/deckcraft-gate-drift-e3e4c73b.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
