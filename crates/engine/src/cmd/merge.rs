@@ -45,7 +45,7 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
 
 /// The filled outline of `s` in slide points (curves flattened). A text box with no fill and no
 /// outline is its letters, as in PowerPoint (merging text with a picture fills the letters).
-fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shape, fragment: bool) -> Area {
+fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shape) -> Area {
     if let Some((letters, _)) = letters_of(doc, sel, s) {
         return letters;
     }
@@ -54,9 +54,9 @@ fn area_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, s: &Shap
     let a = x.affine();
     let mut out: Area = vec![];
     let filled = geo.paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None);
-    if fragment && filled.clone().any(|p| p.even_odd) {
+    if filled.clone().any(|p| p.even_odd) {
         // Convert each independently filled path to consistent exterior/hole winding before
-        // Fragment combines the contours under its nonzero fill rule.
+        // the operation combines the contours under its nonzero fill rule.
         for sp in filled {
             let mut contours = Area::new();
             flatten(&sp.path, a, &mut contours);
@@ -247,7 +247,7 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if shapes.len() < 2 || !shapes.iter().all(mergeable) {
         return Err(bad("shape.merge", "select two or more shapes (not lines, groups, tables or charts)"));
     }
-    let areas: Vec<Area> = shapes.iter().map(|x| area_of(&st.doc, &st.selection, x, op == "fragment")).collect();
+    let areas: Vec<Area> = shapes.iter().map(|x| area_of(&st.doc, &st.selection, x)).collect();
     let results = merge_areas(&op, &areas);
     let mut template = shapes[0].clone();
     let template_box = xfrm_of(&st.doc, &st.selection, &template);
@@ -446,6 +446,31 @@ mod tests {
         assert!(s.hit_test(center, 1.0).is_none(), "the Fragment hole clicks through; source preset hit: {source_hit:?}");
     }
 
+    #[test]
+    fn every_operation_keeps_a_donut_hole_empty() {
+        for (op, cutter) in [
+            ("union", [400, 100, 40, 40]),
+            ("combine", [400, 100, 40, 40]),
+            ("subtract", [400, 100, 40, 40]),
+            ("intersect", [50, 50, 300, 300]),
+            ("fragment", [400, 100, 40, 40]),
+        ] {
+            let mut s = Session::with_new();
+            s.execute("slide.new", &json!({"layout": "blank"})).expect("blank slide");
+            let ring = filled_shape(&mut s, "donut", [100, 100, 200, 200]);
+            let rect = filled_shape(&mut s, "rect", cutter);
+            s.execute("shape.merge", &json!({"op": op, "ids": [ring.0, rect.0]})).expect("merge");
+            s.execute("edit.select", &json!({"ids": []})).expect("clear selection");
+            assert!(matches!(s.hit_test(Point::new(135.0, 135.0), 1.0), Some(Hit::Shape { .. })), "{op}: the outer ring stays solid");
+            assert!(s.hit_test(Point::new(200.0, 200.0), 1.0).is_none(), "{op}: the hole clicks through");
+            let st = s.doc().expect("doc");
+            let image =
+                deckcraft_render::render_slide(&st.doc, st.selection.slide, &deckcraft_render::RenderOpts { scale: 1.0, ..Default::default() });
+            assert_eq!(image.pixel(200, 200), image.pixel(350, 350), "{op}: the renderer leaves the hole empty");
+            assert_ne!(image.pixel(135, 135), image.pixel(350, 350), "{op}: the outer ring still paints");
+        }
+    }
+
     fn assert_ring_geometry_and_fill(s: &Session, id: ShapeId, center_winding: i32) {
         let st = s.doc().expect("doc");
         let ring = st.shape(id).expect("ring");
@@ -498,7 +523,7 @@ mod tests {
         // The result is the letters' outline, well inside the text box.
         let x = out.xfrm.expect("box");
         assert!(x.x >= 150.0 && x.y >= 120.0 && x.x + x.w <= 450.0 && x.y + x.h <= 220.0, "{x:?}");
-        let merged = area_of(&st.doc, &st.selection, &out, false);
+        let merged = area_of(&st.doc, &st.selection, &out);
         assert!((area_size(&merged) - area_size(&letters)).abs() < area_size(&letters) * 0.05, "{} vs {}", area_size(&merged), area_size(&letters));
         // The picture stays where it was on the slide: cropped to the new box.
         let [l, t, rr, b] = fill.crop;
