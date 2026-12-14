@@ -1290,8 +1290,10 @@ fn body_has_slide_number(body: &TextBody) -> bool {
 }
 
 fn shape_has_slide_number(s: &Shape, depth: usize) -> bool {
+    // Past the depth limit, assume a number: the shared backdrop is then not reused, which
+    // costs speed but never shows the wrong slide's number.
     if depth > 64 {
-        return false;
+        return true;
     }
     if s.text.as_ref().is_some_and(body_has_slide_number) {
         return true;
