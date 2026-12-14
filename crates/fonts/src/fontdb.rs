@@ -1280,17 +1280,14 @@ impl FontDb {
         if self.has_family(family) {
             return None;
         }
-        // Where system fonts aren't fallbacks, only the faces already loaded stand in.
-        let present = |s: &str| if self.system_fallback_enabled() { self.has_family(s) } else { self.is_loaded(s) };
-        let (bold, italic) = (style.contains("Bold"), style.contains("Italic"));
-        // A face of the run's style, as its family, with the script's letter: one that would need
-        // its bold or italic synthesised doesn't get it here (the run's own face decides that), so
-        // the run keeps the faces it had.
+        // Where system fonts aren't fallbacks, only the faces already loaded stand in, and none is
+        // loaded for it.
+        let system = self.system_fallback_enabled();
         faces.iter().copied().find(|s| {
-            present(s) && {
-                let face = self.face(s, style);
-                face.family.eq_ignore_ascii_case(s) && face.covers(letter) && (!bold || face.weight >= 550.0) && (!italic || face.italic)
-            }
+            let face = if system { self.has_family(s).then(|| self.face(s, style)) } else { self.find(s, style) };
+            // The face in the run's style, as its family (not the fallback a face that fails to
+            // load comes back as), with the script's letter.
+            face.is_some_and(|face| face.family.eq_ignore_ascii_case(s) && face.covers(letter))
         })
     }
 

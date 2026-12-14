@@ -36,8 +36,6 @@ pub(crate) struct Style {
     pub(crate) size: f64,
     pub(crate) color: Rgba,
     pub(crate) alpha: f64,
-    pub(crate) fake_bold: bool,
-    pub(crate) fake_italic: bool,
     pub(crate) baseline: f64,
     pub(crate) spacing: f64,
     pub(crate) caps: Caps,
@@ -124,8 +122,6 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
     let bold = r.bold.unwrap_or(false);
     let italic = r.italic.unwrap_or(false);
     let face = FontDb::global().document_face(&family, style_name(bold, italic));
-    let fake_bold = bold && face.weight < 550.0;
-    let fake_italic = italic && !face.italic;
     let size = (r.size.unwrap_or(18.0) * scale).clamp(0.5, 4000.0);
     let (mut color, alpha, gradient) = match &r.fill {
         // The resolved colour carries the fill's transparency (`a:alpha`): it is applied once.
@@ -163,8 +159,6 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
         size,
         color,
         alpha,
-        fake_bold,
-        fake_italic,
         baseline: r.baseline.unwrap_or(0.0),
         spacing: r.spacing.unwrap_or(0.0) * scale,
         caps: r.caps.unwrap_or(Caps::None),

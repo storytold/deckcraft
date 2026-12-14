@@ -691,8 +691,10 @@ fn new_run(cell: &Cell, st: &Style, face: &Arc<FontFace>, para: usize, pos: &Cel
         color: st.color,
         glyphs: vec![],
         cells: vec![],
-        fake_bold: st.fake_bold,
-        fake_italic: st.fake_italic,
+        // Synthesised where the face drawn lacks the style asked for: a stand-in or fallback face
+        // may have a bold or italic the run's own face doesn't, or lack one it has.
+        fake_bold: st.style_name.contains("Bold") && face.weight < 550.0,
+        fake_italic: st.style_name.contains("Italic") && !face.italic,
         outline: st.outline,
         para,
         chars: (pos.ci, pos.ci + 1),
