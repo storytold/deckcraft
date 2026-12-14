@@ -774,8 +774,12 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                if self.rehearse {
-                    self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
+                if self.rehearse || (self.record && self.capturing && !self.recording_preview) {
+                    let outgoing = self.timeline.as_ref().map(|t| t.0).unwrap_or(self.state.slide);
+                    let secs = now - self.slide_start;
+                    if secs.is_finite() && secs >= 0.0 {
+                        self.timings.push((outgoing, secs));
+                    }
                 }
                 let from = self.frames.shown_slide();
                 if from != Some(i) {

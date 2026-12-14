@@ -783,6 +783,44 @@ fn pictures_media_and_ink_round_trip() {
 }
 
 #[test]
+fn timed_and_untimed_ink_strokes_both_round_trip() {
+    let mut p = Presentation::default();
+    let id = ShapeId(p.alloc_id().expect("id"));
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.push(Shape {
+        id,
+        name: "Ink".into(),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 960.0, 540.0)),
+        kind: ShapeKind::Ink {
+            strokes: vec![
+                InkStroke {
+                    points: vec![(10.0, 10.0, 0.5), (40.0, 40.0, 0.5)],
+                    color: Rgba::rgb(200, 0, 0),
+                    width: 2.0,
+                    highlighter: false,
+                    at_ms: Some(500),
+                },
+                InkStroke {
+                    points: vec![(60.0, 60.0, 0.5), (90.0, 90.0, 0.5)],
+                    color: Rgba::rgb(0, 0, 200),
+                    width: 3.0,
+                    highlighter: true,
+                    at_ms: None,
+                },
+            ],
+        },
+        ..Default::default()
+    });
+    let q = round(&p);
+    let ink = by_name(&q.slides[0], "Ink");
+    let ShapeKind::Ink { strokes } = &ink.kind else { panic!("{:?}", ink.kind) };
+    assert_eq!(strokes.len(), 2, "both timed and untimed strokes survive");
+    assert_eq!(strokes[0].at_ms, Some(500));
+    assert_eq!(strokes[1].at_ms, None);
+    assert!(strokes[1].highlighter);
+}
+
+#[test]
 fn pressured_ink_exports_at_its_mean_width() {
     let mut p = Presentation::default();
     let id = ShapeId(p.alloc_id().expect("id"));

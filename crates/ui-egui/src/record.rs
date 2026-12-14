@@ -183,7 +183,6 @@ impl Recorder {
 
 impl SlideApp {
     /// Whether the host supplies a microphone (false in the browser and with `DECKCRAFT_NO_AUDIO`).
-    #[allow(dead_code)]
     pub(crate) fn has_mic(&self) -> bool {
         self.services.mic.is_some()
     }
@@ -200,7 +199,6 @@ impl SlideApp {
     }
 
     /// Record ▸ Audio ▸ Audio: open the microphone and show the record bar.
-    #[allow(dead_code)]
     pub(crate) fn start_audio_recording(&mut self) -> Result<(), String> {
         if self.session.active().is_none() {
             self.set_status("Open a presentation first");

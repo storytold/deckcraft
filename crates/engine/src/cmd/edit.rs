@@ -868,8 +868,15 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // from under the later entries (the outer rollback cannot restore a closed document,
         // and later entries would run against whatever document became active): report such
         // entries and carry on with the still-open document.
-        if matches!(id, "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert") {
+        if matches!(
+            id,
+            "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert" | "window.next"
+        ) {
             failed.push(format!("{id}: a batch cannot change the open document"));
+            continue;
+        }
+        if matches!(id, "edit.undo" | "edit.redo") {
+            failed.push(format!("{id}: a batch cannot change history"));
             continue;
         }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
@@ -914,6 +921,34 @@ mod batch_tests {
         assert!(err.to_string().contains("10,000"), "{err}");
         assert_eq!(s.doc().unwrap().revision, before, "nothing ran before the refusal");
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "no slide was added");
+    }
+
+    #[test]
+    fn a_batch_cannot_switch_documents_or_change_history() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        let first = s.documents()[0].uid;
+        s.set_active(0);
+        let before = s.doc().unwrap().doc.slides.len();
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"commands": [
+                    {"id": "window.next", "params": {"index": 1}},
+                    {"id": "slide.new", "params": {"layout": "blank"}},
+                    {"id": "edit.undo"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(s.active().unwrap().uid, first, "the batch stays on its document");
+        assert_eq!(v["ran"], 1);
+        let failed = v["failed"].as_array().unwrap();
+        assert!(failed.iter().any(|f| f.as_str().unwrap().contains("window.next")), "{failed:?}");
+        assert!(failed.iter().any(|f| f.as_str().unwrap().contains("edit.undo")), "{failed:?}");
+        assert_eq!(s.doc().unwrap().doc.slides.len(), before + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), before, "the batch is one undo step");
     }
 
     /// Every entry needs an `id`: the old `command` alias is not read.

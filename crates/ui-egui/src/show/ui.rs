@@ -95,7 +95,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
-    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+    if out.keep && !record_owns_escape(&show) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
@@ -523,6 +523,12 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     run_media_cues(app, show, doc_uid, doc);
 }
 
+/// Whether the Record shell owns Escape this frame: a running or paused take, or its
+/// end-recording confirmation, must not be closed by the show's plain Cancel command.
+pub(super) fn record_owns_escape(show: &Show) -> bool {
+    show.record && !show.recording_preview && (show.record_view.status != super::record::RecordStatus::Idle || show.record_view.close_confirm)
+}
+
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
@@ -538,7 +544,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             }
             app.set_status("Slide timings recorded.");
         }
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        if !show.recording_preview {
+            let last = show.state.slide;
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

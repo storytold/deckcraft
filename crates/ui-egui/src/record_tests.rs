@@ -133,6 +133,31 @@ fn start_needs_a_presentation_and_a_microphone() {
 }
 
 #[test]
+fn record_actions_are_registered_and_recording_starts_capture() {
+    let mut app = crate::test_harness::test_app(Session::with_new(), Services::default());
+    let states = crate::app::catalog::command_states(&mut app);
+    let state = states.get(&craft::keymap::CommandRef::new("audio.record")).expect("audio.record is catalogued");
+    assert!(!state.is_enabled(), "Record Audio is disabled with no microphone");
+    assert!(app.run("audio.record", json!({})).is_err());
+
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let services = Services { mic: Some(Box::new(FakeMic::ok(8_000, tone(8_000, 0.5)))), ..Default::default() };
+    let mut app = crate::test_harness::test_app(s, services);
+    let states = crate::app::catalog::command_states(&mut app);
+    let state = states.get(&craft::keymap::CommandRef::new("audio.record")).expect("audio.record is catalogued");
+    assert!(state.is_enabled(), "Record Audio is enabled with a microphone");
+    app.run("audio.record", json!({})).expect("Record Audio starts the take");
+    assert!(app.audio_recording());
+    app.cancel_audio_recording();
+
+    app.run("show.record", json!({"from": 0})).expect("Record Slide Show");
+    let show = app.show.as_ref().expect("the show started");
+    assert!(show.record, "show.record starts the Record view");
+    assert!(show.record_view.captured, "the take is initialized as captured");
+}
+
+#[test]
 fn recording_inserts_one_undoable_audio_shape() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");

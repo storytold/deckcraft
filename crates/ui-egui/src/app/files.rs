@@ -236,6 +236,7 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
+            "ppsx" => ("ppsx", "ppsx", false),
             "outline" | "txt" => ("txt", "outline", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
@@ -546,9 +547,14 @@ impl SlideApp {
                         continue;
                     }
                     self.start_show(from, false);
+                    let now = self.frame_time;
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;
                         show.record = record && !preview;
+                        if show.record {
+                            show.start_record_view(now);
+                            crate::show::start_show_mic(&mut self.services.mic, show);
+                        }
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {

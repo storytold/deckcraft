@@ -179,7 +179,7 @@ pub(super) fn ink_to_shape(s: &mut Session, _p: &Value) -> Result<Value> {
     use crate::inkshape::{Recognized, recognize};
     use deckcraft_model::{Shape, ShapeId, ShapeKind};
     let shapes = s.doc()?.shapes();
-    let Some(ink) = shapes.iter().find(|sh| matches!(sh.kind, ShapeKind::Ink { .. })) else {
+    let Some(ink) = shapes.iter().find(|sh| matches!(sh.kind, ShapeKind::Ink { .. }) && !crate::cmd::is_recorded_ink(sh)) else {
         return Ok(json!({"shapes": [], "kept": 0}));
     };
     let (ink_id, off) = (ink.id, ink.xfrm.map(|x| (x.x, x.y)).unwrap_or((0.0, 0.0)));

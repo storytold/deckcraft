@@ -323,6 +323,10 @@ impl SlideApp {
             }
             "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
+            "audio.record" => {
+                self.start_audio_recording()?;
+                return Ok(json!({"recording": self.audio_recording()}));
+            }
             "app.reuseSlidesDialog" => {
                 let keep = p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false);
                 if let Some(path) = p.get("path").and_then(Value::as_str) {
@@ -334,6 +338,10 @@ impl SlideApp {
             }
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
             "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
+            "app.saveAsShowDialog" => {
+                let ok = self.export_as("ppsx", json!({}));
+                return Ok(json!({"exported": ok}));
+            }
             "app.exportDialog" => self.open_dialog("export", p.clone()),
             "app.pasteSpecial" => self.open_dialog("pasteSpecial", p.clone()),
             "app.browseThemeDialog" => {
@@ -384,6 +392,10 @@ impl SlideApp {
             return;
         }
         let id = edit_command_of(&fired.command.id);
+        if matches!(id, "edit.undo" | "edit.redo") && ctx.text_edit_focused() {
+            // A focused text field owns undo/redo; the document must not step back underneath it.
+            return;
+        }
         if self.session.active().is_none() && !START_SCREEN.contains(&id) {
             return;
         }

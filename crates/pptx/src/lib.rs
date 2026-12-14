@@ -819,9 +819,8 @@ type SlideInk<'a> = Vec<(u32, Vec<&'a deckcraft_model::InkStroke>)>;
 fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], out: &mut SlideInk<'a>) {
     for s in shapes {
         if let ShapeKind::Ink { strokes } = &s.kind {
-            let timed: Vec<&deckcraft_model::InkStroke> = strokes.iter().filter(|st| st.at_ms.is_some()).collect();
-            if !timed.is_empty() {
-                out.push((s.id.0, timed));
+            if strokes.iter().any(|st| st.at_ms.is_some()) {
+                out.push((s.id.0, strokes.iter().collect()));
             }
         }
         if let ShapeKind::Group { children, .. } = &s.kind {
@@ -867,7 +866,6 @@ fn patch_slide_ink(bytes: &[u8], inks: &[(u32, Vec<&deckcraft_model::InkStroke>)
         }
         let mut body = String::new();
         for st in strokes {
-            let Some(at_ms) = st.at_ms else { continue };
             let mut pts = String::new();
             for (x, y, p) in st.points.iter().take(4096) {
                 if !x.is_finite() || !y.is_finite() {
@@ -880,9 +878,10 @@ fn patch_slide_ink(bytes: &[u8], inks: &[(u32, Vec<&deckcraft_model::InkStroke>)
                 continue;
             }
             let width = if st.width.is_finite() { st.width.clamp(0.0, 1.0e6) } else { 0.0 };
+            let at_attr = st.at_ms.map(|t| format!(" at=\"{t}\"")).unwrap_or_default();
             let _ = write!(
                 body,
-                "<dc:stroke r=\"{}\" g=\"{}\" b=\"{}\" w=\"{width:.2}\" hl=\"{}\" at=\"{at_ms}\">{pts}</dc:stroke>",
+                "<dc:stroke r=\"{}\" g=\"{}\" b=\"{}\" w=\"{width:.2}\" hl=\"{}\"{at_attr}>{pts}</dc:stroke>",
                 st.color.r,
                 st.color.g,
                 st.color.b,

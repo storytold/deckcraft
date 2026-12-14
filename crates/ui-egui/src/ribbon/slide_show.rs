@@ -81,15 +81,23 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enabled(false)
             .tooltip(TooltipSpec::new(tl!("Cameo")).disabled_text(tl!("Camera capture is not available yet")))
             .show(ui);
-        Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+        Button::command("show.record")
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("From Beginning"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
         let from = app.session.active().map_or(0, |d| d.selection.slide);
-        Button::command(CommandRef::with_params("show.start", json!({"from": from, "rehearse": true})))
+        Button::command(CommandRef::with_params("show.record", json!({"from": from})))
             .icon(Icon::PlayFromCurrent.id())
             .label(crate::i18n::t_flat("From Current Slide"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command("audio.record").icon(Icon::Audio.id()).label(crate::i18n::t_flat("Record Audio")).arrangement(Arrangement::Stacked).show(ui);
+    });
+    row.group(RibbonGroup::new("record.export", "Export", Icon::Export.id().into()), |ui| {
+        Button::command("app.saveAsShowDialog")
+            .icon(Icon::SaveAs.id())
+            .label(crate::i18n::t_flat("Save as Show"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

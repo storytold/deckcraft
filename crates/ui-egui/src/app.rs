@@ -156,6 +156,7 @@ impl SlideApp {
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
+            frame_time: 0.0,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
@@ -355,8 +356,11 @@ impl SlideApp {
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.withdraw_if_retargeted(ctx);
-        if !Self::root_viewport_admitted(ctx) {
+        if !Self::root_viewport_admitted(&ctx) {
             return;
+        }
+        if let Some(time) = raw.time.filter(|time| time.is_finite()) {
+            self.frame_time = time;
         }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
@@ -448,6 +452,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+        self.frame_time = ctx.input(|input| input.time);
         // The language every label this pass draws is looked up in (Preferences › Language).
         let lang = crate::i18n::Lang::from_pref(&self.ui.language);
         crate::i18n::set_current(lang);

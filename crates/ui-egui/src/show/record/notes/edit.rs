@@ -27,6 +27,8 @@ pub(crate) struct State {
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
+    /// The slide the egui editor state (and its undo history) was last cleared for.
+    undo_for: Option<(Option<u64>, Option<deckcraft_model::SlideId>)>,
     draft: Draft,
 }
 
@@ -66,6 +68,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     if rec.notes_edit.slide != slide_id || changed_elsewhere {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
+    }
+    // The editor id is shared by every slide so focus survives navigation; its undo history is
+    // not, because undo restores whole-text snapshots from the previous slide.
+    let undo_for = Some((rec.notes_edit.doc, slide_id));
+    if rec.notes_edit.undo_for != undo_for {
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id()) {
+            state.clear_undoer();
+            egui::TextEdit::store_state(ui.ctx(), editor_id(), state);
+        }
+        rec.notes_edit.undo_for = undo_for;
     }
     // Escape leaves the field; it must not leave the Record view or stop the take.
     if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -187,7 +199,7 @@ mod tests {
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State { slide: Some(first), doc: None, undo_for: None, draft: Draft::new(&TextBody::from_text("first")) },
             ..Default::default()
         };
 

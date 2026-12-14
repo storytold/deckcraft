@@ -162,6 +162,40 @@ fn teleprompter_speed_and_overlay_are_controls() {
 }
 
 #[test]
+fn undo_after_changing_slides_does_not_restore_the_previous_slides_notes() {
+    let mut h = harness(session_with(&["First", "Second"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" slide");
+    h.run_steps(10);
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("First slide"));
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let now = h.ctx.input(|i| i.time);
+    let editor = super::editor_id_for_tests();
+    h.ctx.memory_mut(|m| m.surrender_focus(editor));
+    {
+        let show = h.state_mut().show.as_mut().unwrap();
+        let action = show.state.next(&doc);
+        let _ = show.apply(action, &doc, now);
+    }
+    h.run_steps(3);
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("Second"));
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), "First slide");
+    notes_editor(&h).focus();
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.has_focus(super::editor_id_for_tests())), "the notes editor owns the keyboard");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("Second"), "Ctrl+Z cannot pull the previous slide's text in");
+    h.get_by_label("A+").click();
+    h.run_steps(3);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].notes_text(), "First slide");
+    assert_eq!(doc.slides[1].notes_text(), "Second", "the second slide's notes are not overwritten");
+}
+
+#[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(session_with(&["Keep this"]));
     open_record(&mut h, 0);

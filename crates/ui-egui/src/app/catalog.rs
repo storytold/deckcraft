@@ -71,6 +71,8 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.smartArtPictureDialog", label: "Insert Picture in Diagram…", params: "{id?, index}" },
     UiCommand { id: "app.changePictureDialog", label: "Change Picture…", params: "{}" },
     UiCommand { id: "app.insertAudioDialog", label: "Audio from File…", params: "{}" },
+    UiCommand { id: "audio.record", label: "Record Audio", params: "{}" },
+    UiCommand { id: "app.saveAsShowDialog", label: "Save as Show", params: "{}" },
     UiCommand { id: "app.reuseSlidesDialog", label: "Reuse Slides…", params: "{keepFormatting?: bool, path?: string}" },
     UiCommand { id: "app.insertVideoDialog", label: "Video from File…", params: "{}" },
     UiCommand { id: "app.saveAsDialog", label: "Save As…", params: "{}" },
@@ -240,7 +242,12 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
         if matches!(row.id, "app.find" | "show.start") {
             continue;
         }
-        states.set(CommandRef::new(row.id), CommandState::new().enabled(has_document || START_SCREEN.contains(&row.id)));
+        let enabled = if row.id == "audio.record" {
+            has_document && app.has_mic() && !app.audio_recording()
+        } else {
+            has_document || START_SCREEN.contains(&row.id)
+        };
+        states.set(CommandRef::new(row.id), CommandState::new().enabled(enabled));
     }
     for def in app.catalog.defs() {
         if def.command.key_text().as_ref() == def.command.id.as_str() {
