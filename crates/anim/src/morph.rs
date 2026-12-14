@@ -85,21 +85,28 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
         if index.is_empty() {
             return;
         }
-        for (i, sa) in a.shapes.iter().enumerate() {
-            if used_a.get(i).copied().unwrap_or(true) {
-                continue;
+        // Connectors with an exact endpoint match go first, so a connector with an unsupported
+        // endpoint cannot take the candidate that one of them is waiting for.
+        for exact_only in [true, false] {
+            for (i, sa) in a.shapes.iter().enumerate() {
+                if used_a.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                let Some(attachment) = scope.attachment(sa, true) else { continue };
+                if exact_only && !matches!(attachment, Attachment::Ends(_)) {
+                    continue;
+                }
+                let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
+                let Some(j) = index.take(k, attachment, exact_only, sa, b, &used_b) else { continue };
+                let Some(sb) = b.shapes.get(j) else { continue };
+                if let Some(u) = used_a.get_mut(i) {
+                    *u = true;
+                }
+                if let Some(u) = used_b.get_mut(j) {
+                    *u = true;
+                }
+                pairs.push((sa.id, sb.id));
             }
-            let Some(attachment) = scope.attachment(sa, true) else { continue };
-            let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-            let Some(j) = index.take(k, attachment, sa, b, &used_b) else { continue };
-            let Some(sb) = b.shapes.get(j) else { continue };
-            if let Some(u) = used_a.get_mut(i) {
-                *u = true;
-            }
-            if let Some(u) = used_b.get_mut(j) {
-                *u = true;
-            }
-            pairs.push((sa.id, sb.id));
         }
     };
     run_pass(&forced, false, MatchScope::Forced, &mut pairs);
@@ -255,15 +262,16 @@ impl MatchIndex {
         }
     }
 
-    fn take(&mut self, key: MorphKey, attachment: Attachment, shape: &Shape, slide: &Slide, used: &[bool]) -> Option<usize> {
+    /// With `exact_only`, a connector with paired endpoints looks only for the same endpoints and
+    /// never falls back to an unsupported candidate.
+    fn take(&mut self, key: MorphKey, attachment: Attachment, exact_only: bool, shape: &Shape, slide: &Slide, used: &[bool]) -> Option<usize> {
         match attachment {
             Attachment::Any | Attachment::Unsupported => self.take_key((key, Attachment::Any), shape, slide, used),
             Attachment::Unpaired => self.take_key((key, Attachment::Unsupported), shape, slide, used),
-            Attachment::Ends(_) => self
-                .take_key((key.clone(), attachment), shape, slide, used)
-                .into_iter()
-                .chain(self.take_key((key, Attachment::Unsupported), shape, slide, used))
-                .min(),
+            Attachment::Ends(_) => {
+                let exact = self.take_key((key.clone(), attachment), shape, slide, used);
+                if exact.is_some() || exact_only { exact } else { self.take_key((key, Attachment::Unsupported), shape, slide, used) }
+            }
         }
     }
 

@@ -794,6 +794,25 @@ fn morph_connector_follows_an_attached_shape_whose_text_changed() {
     assert!(!morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(13))));
 }
 
+#[test]
+fn morph_connector_with_matching_ends_wins_over_an_unresolved_one() {
+    let boxes = |base: u32| vec![shape(base + 1, "X"), shape(base + 2, "Y")];
+    let with = |base: u32, connectors: Vec<Shape>| Slide { shapes: boxes(base).into_iter().chain(connectors).collect(), ..Default::default() };
+
+    // An earlier candidate glued to a missing shape cannot take the one glued to the same boxes.
+    let a = with(0, vec![morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))]);
+    let b = with(10, vec![morph_connector(13, 100.0, Some((11, 2)), Some((101, 0))), morph_connector(14, 360.0, Some((11, 2)), Some((12, 0)))]);
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(3), ShapeId(14))), "{pairs:?}");
+
+    // An earlier connector with an unresolved end cannot take the one a later connector matches exactly.
+    let a = with(0, vec![morph_connector(3, 40.0, Some((1, 2)), Some((102, 0))), morph_connector(4, 40.0, Some((1, 2)), Some((2, 0)))]);
+    let b = with(10, vec![morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)))]);
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(4), ShapeId(13))), "{pairs:?}");
+    assert!(!pairs.iter().any(|&(from, _)| from == ShapeId(3)), "{pairs:?}");
+}
+
 fn morph_connector(id: u32, x: f64, start: Option<(u32, u32)>, end: Option<(u32, u32)>) -> Shape {
     Shape {
         kind: deckcraft_model::ShapeKind::Connector {
