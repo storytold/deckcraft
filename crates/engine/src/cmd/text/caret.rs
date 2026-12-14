@@ -20,12 +20,13 @@ pub(super) fn cell_on_slide(st: &DocState, id: ShapeId, row: usize, col: usize) 
         body.paragraphs.push(deckcraft_model::text::Paragraph::default());
     }
     let tmp = deckcraft_model::Shape::table_cell(body.clone());
-    let layout = deckcraft_text::layout(
+    let layout = (*deckcraft_text::layout_cached(
         &ctx,
         &tmp,
         &body,
         &deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
-    );
+    ))
+    .clone();
     let x = xfrm_of(&st.doc, &st.selection, sh);
     let to_slide = deckcraft_render::text_transform(x.affine(), rect, layout.rotation);
     Some(CellText { layout, to_slide })

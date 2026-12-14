@@ -65,7 +65,7 @@ pub(crate) fn glyph(face: &deckcraft_fonts::FontFace, gid: u32) -> Arc<BezPath> 
 
 /// Draw a text body into shape space `m` within the text rect `opts.rect`.
 pub fn draw_text(ctx: &mut RenderContext, rctx: &Ctx, s: &Shape, body: &TextBody, m: Affine, opts: &Opts) {
-    let l = deckcraft_text::layout(rctx, s, body, opts);
+    let l = deckcraft_text::layout_cached(rctx, s, body, opts);
     draw_layout(ctx, &l, opts.rect, m);
 }
 
@@ -161,12 +161,24 @@ pub(crate) fn draw_animated_layout(
     let para = |i: usize| paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
     let m = text_transform(m, tr, l.rotation);
     let lines_of = LineIndex::new(l);
+    let view = Rect::new(0.0, 0.0, f64::from(ctx.width()), f64::from(ctx.height()));
+    let px_scale = scale_of(m);
+    let glyph_in_view = |at: Affine, size: f64, pad: f64| {
+        let p = at * kurbo::Point::ZERO;
+        let reach = (size * 2.0 + pad) * px_scale.max(1.0);
+        !p.x.is_finite() || !p.y.is_finite() || (p.x + reach >= view.x0 && p.x - reach <= view.x1 && p.y + reach >= view.y0 && p.y - reach <= view.y1)
+    };
     let deco = |ctx: &mut RenderContext, d: &deckcraft_text::Deco| {
         let ps = para(d.para);
         if !ps.visible || ps.opacity <= 0.001 {
             return;
         }
-        ctx.set_transform(m * Affine::translate(ps.offset));
+        let dm = m * Affine::translate(ps.offset);
+        let db = dm.transform_rect_bbox(d.rect).inflate(4.0, 4.0);
+        if db.is_finite() && (db.x1 < view.x0 || db.y1 < view.y0 || db.x0 > view.x1 || db.y0 > view.y1) {
+            return;
+        }
+        ctx.set_transform(dm);
         ctx.set_paint(color(d.color, ps.opacity));
         fill_deco(ctx, d);
     };
@@ -197,6 +209,9 @@ pub(crate) fn draw_animated_layout(
         let mut grads: Vec<(usize, peniko::Gradient)> = Vec::new();
         for (gid, x, y) in &run.glyphs {
             let at = m * glyph_place(run, *gid, *x, *y);
+            if !glyph_in_view(at, run.size, 8.0) {
+                continue;
+            }
             let Some(g) = run.gradient.as_ref().filter(|g| !g.stops.is_empty()) else {
                 draw_glyph_with(ctx, run, *gid, at, ps.opacity, None, desaturation);
                 continue;

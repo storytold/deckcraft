@@ -272,7 +272,7 @@ pub fn cell_range_underlines(
     };
     let body = deckcraft_render::table_cell_body(&ctx, tb, row, col, cell);
     let tmp = deckcraft_model::Shape::table_cell(body.clone());
-    let l = deckcraft_text::layout(
+    let l = deckcraft_text::layout_cached(
         &ctx,
         &tmp,
         &body,
@@ -284,6 +284,72 @@ pub fn cell_range_underlines(
     for &(para, a, b) in ranges {
         for (x0, x1, y) in l.composition_underlines(deckcraft_text::Pos { para, ch: a }, deckcraft_text::Pos { para, ch: b }) {
             out.push((m * deckcraft_geom::Point::new(x0, y), m * deckcraft_geom::Point::new(x1, y)));
+        }
+    }
+    out
+}
+
+/// Batched shape underlines: lays out shape `id` once (via the shared layout cache) for all
+/// `(para, start, end)` ranges, preserving each range tag alongside its underline segment.
+pub fn range_underlines_tagged(
+    st: &DocState,
+    id: deckcraft_model::ShapeId,
+    ranges: &[(usize, usize, usize)],
+) -> Vec<((usize, usize, usize), deckcraft_geom::Point, deckcraft_geom::Point)> {
+    let Some(sh) = st.shape(id) else { return vec![] };
+    let (Some(body), Some(ctx)) = (sh.text.as_ref(), ctx_for(&st.doc, &st.selection)) else { return vec![] };
+    let x = xfrm_of(&st.doc, &st.selection, sh);
+    let tr = deckcraft_render::shape_geometry(sh, x.w, x.h).text_rect;
+    let l = deckcraft_text::layout_cached(
+        &ctx,
+        sh,
+        body,
+        &deckcraft_text::Opts { rect: tr, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
+    );
+    let m = deckcraft_render::text_transform(x.affine(), tr, l.rotation);
+    let mut out = Vec::with_capacity(ranges.len());
+    for &(para, a, b) in ranges {
+        for (x0, x1, y) in l.composition_underlines(deckcraft_text::Pos { para, ch: a }, deckcraft_text::Pos { para, ch: b }) {
+            out.push(((para, a, b), m * deckcraft_geom::Point::new(x0, y), m * deckcraft_geom::Point::new(x1, y)));
+        }
+    }
+    out
+}
+
+/// Batched table underlines: computes row heights and cell rects once for table `id` and lays out
+/// each referenced cell once (via the shared layout cache).
+pub fn table_range_underlines(
+    st: &DocState,
+    id: deckcraft_model::ShapeId,
+    entries: &[(usize, usize, usize, usize, usize)],
+) -> Vec<((usize, usize, usize, usize, usize), deckcraft_geom::Point, deckcraft_geom::Point)> {
+    let Some(sh) = st.shape(id) else { return vec![] };
+    let deckcraft_model::ShapeKind::Table(tb) = &sh.kind else { return vec![] };
+    let Some(ctx) = ctx_for(&st.doc, &st.selection) else { return vec![] };
+    let heights = crate::cmd::table_drawn_heights(&st.doc, &st.selection, tb);
+    let rects: std::collections::HashMap<(usize, usize), deckcraft_geom::Rect> =
+        deckcraft_render::table_cell_rects(tb, &heights).into_iter().map(|(r, c, rect)| ((r, c), rect)).collect();
+    let x = xfrm_of(&st.doc, &st.selection, sh);
+    let mut by_cell: std::collections::HashMap<(usize, usize), Vec<(usize, usize, usize)>> = std::collections::HashMap::new();
+    for &(row, col, para, a, b) in entries {
+        by_cell.entry((row, col)).or_default().push((para, a, b));
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    for ((row, col), cell_ranges) in by_cell {
+        let (Some(cell), Some(&rect)) = (tb.cell(row, col), rects.get(&(row, col))) else { continue };
+        let body = deckcraft_render::table_cell_body(&ctx, tb, row, col, cell);
+        let tmp = deckcraft_model::Shape::table_cell(body.clone());
+        let l = deckcraft_text::layout_cached(
+            &ctx,
+            &tmp,
+            &body,
+            &deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
+        );
+        let m = deckcraft_render::text_transform(x.affine(), rect, l.rotation);
+        for (para, a, b) in cell_ranges {
+            for (x0, x1, y) in l.composition_underlines(deckcraft_text::Pos { para, ch: a }, deckcraft_text::Pos { para, ch: b }) {
+                out.push(((row, col, para, a, b), m * deckcraft_geom::Point::new(x0, y), m * deckcraft_geom::Point::new(x1, y)));
+            }
         }
     }
     out

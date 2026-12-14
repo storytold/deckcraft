@@ -221,7 +221,7 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
     let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
     let image = vello_cpu::Image {
         image: vello_cpu::ImageSource::Pixmap(pm.clone()),
-        sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
+        sampler: peniko::ImageSampler { quality: peniko::ImageQuality::Medium, ..Default::default() },
     };
     if let PictureMode::Tile { sx, sy, tx, ty, flip, align } = &pf.mode {
         // The tile's size: the picture's own size (96 dpi) scaled. A scale of zero or less draws
@@ -248,7 +248,7 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
             sampler: peniko::ImageSampler {
                 x_extend: ext(matches!(flip.as_str(), "x" | "xy")),
                 y_extend: ext(matches!(flip.as_str(), "y" | "xy")),
-                quality: peniko::ImageQuality::High,
+                quality: peniko::ImageQuality::Medium,
                 alpha: 1.0,
             },
         };

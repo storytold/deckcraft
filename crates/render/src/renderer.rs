@@ -35,6 +35,9 @@ pub struct Renderer {
     /// Visits spent on outer-shadow silhouette passes, kept apart so they cannot use up the budget
     /// of the normal drawing that follows.
     shadow_work: usize,
+    /// Reusable single-threaded `RenderContext` kept across frames/tiles/strips to avoid
+    /// reallocating vello_cpu's internal strip, wide-tile and alpha buffers on every draw.
+    cached_ctx: Option<RenderContext>,
     /// `RenderOpts::skip` as a set, with the slice (address, length) it was built from: the
     /// slice can be as long as the slide, and is tested for every shape drawn. Forgotten when a
     /// frame starts, so another frame's slice at the same address is never mistaken for it.
@@ -54,6 +57,7 @@ impl Default for Renderer {
             in_shadow_pass: false,
             render_work: 0,
             shadow_work: 0,
+            cached_ctx: None,
             skip: None,
         }
     }
@@ -114,19 +118,37 @@ struct FxSource<'a> {
 }
 
 impl Renderer {
-    fn canvas(pres: &Presentation, opts: &RenderOpts, filters: bool) -> (RenderContext, u16, u16, Affine) {
+    fn canvas(&mut self, pres: &Presentation, opts: &RenderOpts, filters: bool) -> (RenderContext, u16, u16, Affine) {
         let (w, h) = output_size(pres, opts);
-        let mut ctx = RenderContext::new_with(
-            w,
-            h,
-            vello_cpu::RenderSettings { num_threads: if cfg!(target_arch = "wasm32") || filters { 0 } else { opts.threads }, ..Default::default() },
-        );
+        let num_threads = if cfg!(target_arch = "wasm32") || filters { 0 } else { opts.threads };
+        let mut ctx = if num_threads == 0 {
+            if let Some(mut reused) = self.cached_ctx.take() {
+                reused.reset_and_resize(w, h);
+                reused
+            } else {
+                RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() })
+            }
+        } else {
+            RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads, ..Default::default() })
+        };
         if let Some(c) = opts.clear {
             ctx.set_paint(color(c, 1.0));
             ctx.fill_rect(&Rect::new(0.0, 0.0, w as f64, h as f64));
         }
         let view = Affine::translate((opts.offset.0, opts.offset.1)) * Affine::scale(opts.scale);
         (ctx, w, h, view)
+    }
+
+    fn view_rect(ctx: &RenderContext) -> Rect {
+        Rect::new(0.0, 0.0, f64::from(ctx.width()), f64::from(ctx.height()))
+    }
+
+    fn overlaps_view(ctx: &RenderContext, r: Rect) -> bool {
+        if !r.is_finite() {
+            return true;
+        }
+        let v = Self::view_rect(ctx);
+        r.x1 >= v.x0 && r.y1 >= v.y0 && r.x0 <= v.x1 && r.y0 <= v.y1
     }
 
     /// Note that `r` (local space, placed by `m`) was drawn.
@@ -172,7 +194,8 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
-        let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
+        let filters = opts.threads > 0 && needs_filters(pres, slide);
+        let (mut ctx, w, h, view) = self.canvas(pres, opts, filters);
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
             self.backdrop(&mut ctx, &f, &rctx, slide, view);
@@ -188,7 +211,8 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
-        let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
+        let filters = opts.threads > 0 && needs_filters(pres, slide);
+        let (mut ctx, w, h, view) = self.canvas(pres, opts, filters);
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
             match part {
@@ -223,7 +247,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
-        let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
+        let (mut ctx, w, h, view) = self.canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
         let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
         if mix < 1.0 {
             let f = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
@@ -308,6 +332,11 @@ impl Renderer {
         let mut pixels = vec![0u8; w as usize * h as usize * 4];
         if let Some(pm) = vello_cpu::PixmapMut::new(w, h, &mut pixels) {
             ctx.render(pm, &mut self.resources);
+        }
+        // Keep tile-sized single-threaded contexts warm for subsequent tiles without pinning huge
+        // full-slide buffers across worker threads.
+        if w <= 768 && h <= 768 && ctx.render_settings().num_threads == 0 {
+            self.cached_ctx = Some(ctx);
         }
         Image { width: w as u32, height: h as u32, pixels }
     }
@@ -500,16 +529,25 @@ impl Renderer {
                 self.track(m, cells.unwrap_or(Rect::new(0.0, 0.0, x.w, x.h)).inflate(2.0, 2.0));
             }
             ShapeKind::Chart(c) => {
-                self.track(m, Rect::new(0.0, 0.0, x.w, x.h));
-                chart::draw(ctx, rctx, c, m, x.w, x.h)
+                let bounds = Rect::new(0.0, 0.0, x.w, x.h);
+                self.track(m, bounds);
+                if Self::overlaps_view(ctx, m.transform_rect_bbox(bounds).inflate(32.0, 32.0)) {
+                    chart::draw(ctx, rctx, c, m, x.w, x.h);
+                }
             }
             ShapeKind::Ink { strokes } => {
                 for sk in strokes {
                     let legacy = deckcraft_model::ink_pressure_is_legacy(&sk.points);
                     let pen = if sk.width.is_finite() { sk.width.abs() } else { 0.0 };
+                    let mut stroke_box: Option<Rect> = None;
                     for (px, py, pr) in &sk.points {
                         let w = deckcraft_model::ink_sample_width(pen, *pr, legacy);
-                        self.track(parent, Rect::new(*px, *py, *px, *py).inflate(w, w));
+                        let b = Rect::new(*px, *py, *px, *py).inflate(w, w);
+                        self.track(parent, b);
+                        stroke_box = Some(stroke_box.map_or(b, |acc| acc.union(b)));
+                    }
+                    if stroke_box.is_some_and(|b| !Self::overlaps_view(ctx, parent.transform_rect_bbox(b).inflate(4.0, 4.0))) {
+                        continue;
                     }
                     let pts: Vec<(f64, f64, f32)> = sk.points.iter().copied().filter(|p| p.0.is_finite() && p.1.is_finite()).collect();
                     if pts.len() < 2 {
@@ -616,6 +654,49 @@ impl Renderer {
         st: &ShapeState,
         depth: usize,
     ) {
+        let (fill, fill_ph) = resolve::fill(rctx, s);
+        let (line, line_ph) = resolve::line(rctx, s);
+        let (effects, fx_ph) = resolve::effects(rctx, s);
+        let reach = extent::spill(Some(&line), effects.as_ref(), w, h);
+        let box_with_spill = Rect::new(0.0, 0.0, w, h).inflate(reach, reach);
+        self.track(m, box_with_spill);
+        let has_3d = effects.as_ref().is_some_and(|e| e.raw3d.is_some());
+        let morphing = self.paths.iter().any(|p| p.id == s.id);
+        let dev_box = m.transform_rect_bbox(box_with_spill).inflate(4.0, 4.0);
+        let shape_visible = has_3d || morphing || Self::overlaps_view(ctx, dev_box);
+        if !shape_visible {
+            // Shape geometry, fills, outlines and effects lie outside the render target.
+            // Still check overflowing text (and record its drawn extent) when text is present.
+            if s.text.is_some() && f.opts.skip_text != Some(s.id) {
+                let geo = self.scaled_geometry(s, m, depth, w, h);
+                if drawable(&geo, m, w, h) {
+                    let empty_ph = false;
+                    let d = ShapeDraw {
+                        f,
+                        rctx,
+                        s,
+                        st,
+                        m,
+                        w,
+                        h,
+                        depth,
+                        geo,
+                        fades: Vec::new(),
+                        fill,
+                        fill_ph,
+                        line,
+                        line_ph,
+                        effects,
+                        fx_ph,
+                        outline: BezPath::new(),
+                        is_pic: false,
+                        empty_ph,
+                    };
+                    self.draw_text_body(ctx, &d);
+                }
+            }
+            return;
+        }
         let (geo, fades) = match self.paths.iter().find(|p| p.id == s.id) {
             Some(pm) => self.morphs.geometry(pm, s, w, h),
             None => (self.scaled_geometry(s, m, depth, w, h), Vec::new()),
@@ -624,11 +705,6 @@ impl Renderer {
             log::warn!("render: shape {} skipped: its outline is not finite or far larger than any screen", s.id.0);
             return;
         }
-        let (fill, fill_ph) = resolve::fill(rctx, s);
-        let (line, line_ph) = resolve::line(rctx, s);
-        let (effects, fx_ph) = resolve::effects(rctx, s);
-        let reach = extent::spill(Some(&line), effects.as_ref(), w, h);
-        self.track(m, Rect::new(0.0, 0.0, w, h).inflate(reach, reach));
         let is_pic = matches!(s.kind, ShapeKind::Picture { .. });
         let outline = geo.outline();
         // Placeholders in the editor: dashed outline and prompt, nothing else when empty.
@@ -791,11 +867,19 @@ impl Renderer {
                 }
                 ctx.set_transform(m);
                 let bounds = Rect::new(0.0, 0.0, w, h);
-                ctx.push_clip_layer(outline);
+                let plain_rect_pic = d.fades.is_empty()
+                    && matches!(&s.geom, Geom::Preset { name, adj } if name == "rect" && adj.is_empty())
+                    && pf.crop == [0.0; 4]
+                    && matches!(pf.mode, deckcraft_model::style::PictureMode::Stretch { fill_rect } if fill_rect == [0.0; 4]);
                 let t = f.opts.gif_times.iter().find(|g| g.0 == s.id).map(|g| g.1);
                 let pf = paint::tiled_picture_per_point(pf, pt_xy);
-                paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
-                ctx.pop_layer();
+                if plain_rect_pic {
+                    paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
+                } else {
+                    ctx.push_clip_layer(outline);
+                    paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
+                    ctx.pop_layer();
+                }
             }
             // An object DeckCraft doesn't model (an embedded OLE object, an unknown graphic): its
             // preview picture, stretched over the frame, as PowerPoint draws it.
@@ -1090,20 +1174,45 @@ impl Renderer {
                 } else {
                     body
                 };
-                let mut l = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields: &f.fields, prompt_color: None, no_shrink: false });
-                if editing {
-                    preview_empty_bullets(&mut l);
-                }
-                desaturate_layout(&mut l, st, rctx);
+                let cached =
+                    deckcraft_text::layout_cached(rctx, s, body, &Opts { rect: tr, fields: &f.fields, prompt_color: None, no_shrink: false });
+                let needs_desat = st.text_desaturation > 0.0 || st.paras.iter().any(|(_, p)| p.text_desaturation > 0.0);
+                let needs_mut = (editing && !cached.empty_bullets.is_empty()) || needs_desat;
+                let mut owned;
+                let l: &deckcraft_text::TextLayout = if needs_mut {
+                    owned = (*cached).clone();
+                    if editing {
+                        preview_empty_bullets(&mut owned);
+                    }
+                    desaturate_layout(&mut owned, st, rctx);
+                    &owned
+                } else {
+                    &cached
+                };
                 let tm = text_transform(m, tr, l.rotation);
+                let mut text_dev: Option<Rect> = None;
                 for b in l.lines.iter().filter_map(line_bounds) {
                     // Glyphs reach a little past their carets and line box (italics, swashes).
                     let pad = b.height() * 0.3;
-                    self.track(tm, b.inflate(pad, pad));
+                    let padded = b.inflate(pad, pad);
+                    self.track(tm, padded);
+                    let db = tm.transform_rect_bbox(padded);
+                    if db.is_finite() {
+                        text_dev = Some(text_dev.map_or(db, |acc| acc.union(db)));
+                    }
                 }
-                match text_warp(rctx, s, tr).filter(|_| l.rotation == 0.0) {
-                    Some(w) => warp::draw(ctx, &l, tr, m, &st.paras, &w),
-                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation),
+                let text_has_fx = l.runs.iter().any(|r| r.effects.is_some());
+                let warp = text_warp(rctx, s, tr).filter(|_| l.rotation == 0.0);
+                let draw_it = warp.is_some()
+                    || text_dev.is_none_or(|db| {
+                        let extra = if text_has_fx { 48.0 * scale_of(tm).max(1.0) } else { 8.0 };
+                        Self::overlaps_view(ctx, db.inflate(extra, extra))
+                    });
+                if draw_it {
+                    match warp {
+                        Some(w) => warp::draw(ctx, l, tr, m, &st.paras, &w),
+                        None => draw_animated_layout(ctx, l, tr, m, &st.paras, st.text_desaturation),
+                    }
                 }
             } else if f.opts.edit && s.ph.is_some() {
                 let kind = s.ph_type().unwrap_or(PhType::Body);

@@ -323,7 +323,7 @@ fn row_heights_with_def(rctx: &Ctx, style_def: Option<&TableStyleDef>, t: &Table
             let (Some(x0), Some(x1)) = (xs.get(ci), xs.get(c1)) else { continue };
             let body = cell_body_with_def(rctx, style_def, t, ri, ci, cell);
             let tmp = Shape::table_cell(body.clone());
-            let need = deckcraft_text::fit_height(rctx, &tmp, &body, Rect::new(*x0, 0.0, *x1, h.max(1.0)), fields);
+            let need = deckcraft_text::fit_height_cached(rctx, &tmp, &body, Rect::new(*x0, 0.0, *x1, h.max(1.0)), fields);
             if need.is_finite() {
                 h = h.max(need.min(20_000.0));
             }
@@ -391,13 +391,25 @@ pub fn draw(
     let covered = rects.iter().map(|(_, _, r)| *r).reduce(|a, b| a.union(b));
     let style_bg = style_def.and_then(|d| d.background.as_ref()).and_then(|b| style_fill(rctx, b));
     let own_bg = t.background.clone().map(|f| (f, None));
-    if let Some(all) = rects.iter().map(|(_, _, r)| *r).reduce(|a, b| a.union(b)) {
+    let target = (ctx.width(), ctx.height());
+    let view = Rect::new(0.0, 0.0, f64::from(target.0), f64::from(target.1));
+    let cell_visible = |rect: Rect, pad: f64| {
+        let b = m.transform_rect_bbox(rect).inflate(pad, pad);
+        !b.is_finite() || (b.x1 >= view.x0 && b.y1 >= view.y0 && b.x0 <= view.x1 && b.y0 <= view.y1)
+    };
+    if let Some(all) = covered {
+        if !cell_visible(all, 64.0) {
+            return covered;
+        }
         for (bg, ph) in style_bg.into_iter().chain(own_bg) {
             ctx.set_transform(m);
             crate::paint::fill_path(ctx, rctx, &bg, ph, &all.to_path(0.1), all, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
         }
     }
     for (r, c, rect) in &rects {
+        if !cell_visible(*rect, 8.0) {
+            continue;
+        }
         let Some(cell) = t.cell(*r, *c) else { continue };
         let lk = look_with_def(rctx, style_def, t, *r, *c);
         ctx.set_transform(m);
@@ -420,6 +432,9 @@ pub fn draw(
     }
     // Diagonal borders, under the edges: drawn like any line (dashes, compound, caps).
     for (r, c, rect) in &rects {
+        if !cell_visible(*rect, 16.0) {
+            continue;
+        }
         let Some(cell) = t.cell(*r, *c) else { continue };
         for (line, a, b) in [(&cell.diag_down, (rect.x0, rect.y0), (rect.x1, rect.y1)), (&cell.diag_up, (rect.x0, rect.y1), (rect.x1, rect.y0))] {
             let Some(l) = line.as_ref().filter(|l| l.fill.as_ref().is_some_and(|f| !f.is_none())) else { continue };
@@ -431,6 +446,9 @@ pub fn draw(
     }
     // Borders: explicit cell borders, else the style's grid.
     for (r, c, rect) in &rects {
+        if !cell_visible(*rect, 16.0) {
+            continue;
+        }
         let Some(cell) = t.cell(*r, *c) else { continue };
         let lk = look_with_def(rctx, style_def, t, *r, *c);
         let edges = [
@@ -476,11 +494,15 @@ pub fn draw(
         let tmp = Shape::table_cell(body.clone());
         #[cfg(test)]
         TEXT_CELLS_DRAWN.with(|n| n.set(n.get() + 1));
-        let mut l = deckcraft_text::layout(rctx, &tmp, &body, &deckcraft_text::Opts { rect: *rect, fields, prompt_color: None, no_shrink: false });
-        if editing {
+        let cached =
+            deckcraft_text::layout_cached(rctx, &tmp, &body, &deckcraft_text::Opts { rect: *rect, fields, prompt_color: None, no_shrink: false });
+        if editing && !cached.empty_bullets.is_empty() {
+            let mut l = (*cached).clone();
             crate::preview_empty_bullets(&mut l);
+            crate::draw_layout(ctx, &l, *rect, m);
+        } else {
+            crate::draw_layout(ctx, &cached, *rect, m);
         }
-        crate::draw_layout(ctx, &l, *rect, m);
         let _ = peniko::Fill::NonZero;
     }
     covered
