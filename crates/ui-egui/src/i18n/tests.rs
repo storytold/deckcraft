@@ -199,6 +199,12 @@ fn embedded_catalogs_parse_cleanly() {
     assert!(problems.is_empty(), "{problems:?}");
     let rows = i18n.check_all();
     assert!(rows.is_empty(), "{rows:#?}");
+    let sk = Lang::from_code("sk").expect("Slovak catalog");
+    assert_eq!(sk.name(), "Slovenčina");
+    for tag in ["sk-SK", "sk_SK.UTF-8"] {
+        assert_eq!(lang_from_tag(tag).map(Lang::code), Some("sk"));
+    }
+    assert_eq!(tr(sk, "Save"), "Uložiť");
     for (code, ..) in CRAFT_I18N {
         if !LANGUAGES.contains(code) {
             assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
