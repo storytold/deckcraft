@@ -63,7 +63,9 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     let (lang, no_proof) = crate::dialogs::selected_language(app);
     let language = crate::squiggles::display_lang_name(ui.ctx(), &lang);
     let language = if no_proof { words.language_unchecked.fill(&[("language", &language)]) } else { language };
-    let message = app.fresh_status().map(str::to_owned);
+    let message = app.shown_status();
+    // Only a transient message needs waking to expire; the standing notice stays.
+    let expiring = app.fresh_status().is_some();
     let mut open_language = false;
     Bar::new(words.status_bar.clone(), BarKind::Status)
         .trailing(|ui, _| {
@@ -82,7 +84,9 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
             open_language |= link.clicked();
             if let Some(message) = &message {
                 StatusMessage::new(message.clone()).tone(Tone::Accent).show(ui);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                if expiring {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
             }
         });
     if open_language {

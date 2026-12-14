@@ -41,7 +41,7 @@ pub(crate) enum FileOperation {
 /// Serialized files and the completion shared by every copy in an export.
 #[derive(Clone)]
 pub(crate) struct SaveTransfer {
-    snapshot: Option<Arc<Presentation>>,
+    source: SaveSource,
     export_source: Option<ExportSource>,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
@@ -55,6 +55,22 @@ struct ExportSource {
     path: Option<String>,
     resolved_path: Option<String>,
     fingerprint: Option<u64>,
+}
+
+#[derive(Clone)]
+enum SaveSource {
+    Document(Arc<Presentation>),
+    Outline(Arc<Presentation>),
+    Copy,
+}
+
+impl SaveSource {
+    fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
+        match self {
+            Self::Document(snapshot) => Some(snapshot),
+            Self::Outline(_) | Self::Copy => None,
+        }
+    }
 }
 
 struct SaveBatch {
@@ -244,7 +260,7 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
-            "outline" | "txt" => ("txt", "outline", false),
+            "outline" | "txt" => ("txt", "txt", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
             "gif" => ("gif", "gif", false),
@@ -268,7 +284,8 @@ impl SlideApp {
                 }
             }
         };
-        self.submit_save(uid, None, files, &suggested, false, instance)
+        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
+        self.submit_save(uid, source, files, &suggested, false, instance)
     }
 
     /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
@@ -471,13 +488,14 @@ impl SlideApp {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
         };
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
     }
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
-        let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
+        let mut complete =
+            !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some()));
         for uid in dirty {
             if !succeeded(&self.save_document(uid)) {
                 complete = false;
@@ -509,9 +527,10 @@ impl SlideApp {
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
         let opened = deckcraft_engine::cmd::file::loaded_file(shown, bytes).and_then(|mut f| {
-            // `file.adopt` keeps the path only for a native file; a name the page didn't send
-            // for a presentation must not become one.
-            f.native &= named;
+            // `file.adopt` only retains a presentation path when the page supplied such a name.
+            if !named {
+                f.format = None;
+            }
             let token = self.session.stage_loaded(f);
             self.session.execute("file.adopt", &json!({"path": shown, "token": token}))
         });
@@ -858,8 +877,7 @@ impl SlideApp {
         };
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
-        let title = d.title();
-        let (name, format, refused) = save_target(own.as_deref(), &title);
+        let (name, format, refused) = save_target(d);
         if let Some(original) = refused {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
@@ -880,7 +898,7 @@ impl SlideApp {
         {
             let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
             let transfer = SaveTransfer {
-                snapshot: Some(snapshot),
+                source: SaveSource::Document(snapshot),
                 export_source: None,
                 files: vec![(name, bytes)],
                 write_on_answer: true,
@@ -890,7 +908,7 @@ impl SlideApp {
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
             return batch.borrow().outcome.clone();
         }
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
@@ -913,7 +931,9 @@ impl SlideApp {
     }
 
     fn document_save_pending(&self, uid: u64) -> bool {
-        self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
+        self.pending_files
+            .iter()
+            .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
     }
 
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
@@ -924,7 +944,7 @@ impl SlideApp {
     fn submit_save(
         &mut self,
         uid: u64,
-        snapshot: Option<Arc<Presentation>>,
+        source: SaveSource,
         files: Vec<(String, Vec<u8>)>,
         suggested: &str,
         save_as: bool,
@@ -934,7 +954,7 @@ impl SlideApp {
             return self.file_failure("There are no slides to export".into());
         }
         let browser = self.host.files().browser_saves();
-        let export_source = if snapshot.is_none() && !browser {
+        let export_source = if source.document_snapshot().is_none() && !browser {
             self.session.documents().iter().find(|d| d.uid == uid).map(|d| ExportSource {
                 path: d.path.clone(),
                 resolved_path: d.file_resolved_path.clone(),
@@ -963,7 +983,7 @@ impl SlideApp {
                     ticket,
                     target,
                     operation: FileOperation::Save(SaveTransfer {
-                        snapshot: snapshot.clone(),
+                        source: source.clone(),
                         export_source: None,
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
@@ -978,7 +998,7 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { snapshot, export_source, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { source, export_source, files, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -1002,7 +1022,7 @@ impl SlideApp {
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
-                    if records && let Some(snapshot) = transfer.snapshot.as_ref() {
+                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
                         mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
                             .map_err(|e| e.to_string())?;
                         let path = path.to_string_lossy().to_string();
@@ -1028,7 +1048,7 @@ impl SlideApp {
             Picked::Cancelled => SaveOutcome::Cancelled,
             _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
         };
-        if transfer.snapshot.is_some() {
+        if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
         }
         let mut batch = transfer.batch.borrow_mut();
@@ -1064,12 +1084,15 @@ impl SlideApp {
                 path.to_path_buf()
             };
             let encoded;
-            let bytes = match &transfer.snapshot {
-                Some(snapshot) => {
-                    // A document is never written under a name whose type DeckCraft can't write
-                    // (a Save As typed back to .pptm): its bytes would not be that type.
-                    let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
-                        format!("DeckCraft can't save the file type of {}; it saves as .{}", out.display(), WRITABLE_EXTENSIONS.join(", ."))
+            let bytes = match &transfer.source {
+                SaveSource::Document(snapshot) => {
+                    let format = presentation_save_format(&out.to_string_lossy()).ok_or_else(|| {
+                        let allowed = WRITABLE_EXTENSIONS.iter().copied().filter(|format| is_presentation_save_format(format)).collect::<Vec<_>>();
+                        format!(
+                            "DeckCraft can't save the file type of {} as a presentation. Choose .{} or use Export to make a copy.",
+                            out.display(),
+                            allowed.join(", .")
+                        )
                     })?;
                     if format == format_for_path(name) {
                         bytes
@@ -1079,10 +1102,16 @@ impl SlideApp {
                         &encoded
                     }
                 }
-                None => bytes,
+                // Only a .txt outline needs CRLF. Keep LF when the desktop picker gives it another name.
+                SaveSource::Outline(snapshot) if format_for_path(&out.to_string_lossy()) != "txt" => {
+                    encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
+                    &encoded
+                }
+                SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
+            let document_save = transfer.source.document_snapshot().is_some();
             let protects_presentation =
-                transfer.snapshot.is_some() || matches!(format_for_path(name), "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf");
+                document_save || matches!(format_for_path(name), "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf");
             let uid = transfer.batch.borrow().uid;
             let same_open_file = if protects_presentation {
                 let check = |open_path: Option<&str>, resolved_path: Option<&str>, fingerprint| {
@@ -1096,24 +1125,27 @@ impl SlideApp {
                     .map_err(|e| e.to_string())
                 };
                 let live = self.session.documents().iter().find(|d| d.uid == uid);
-                if transfer.snapshot.is_some() {
+                if document_save {
                     let st = live.ok_or("the presentation is closed")?;
                     check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?
                 } else {
                     let source = transfer.export_source.as_ref().ok_or("the export has no source baseline")?;
-                    // Save As can move the live document while the export picker is open.
-                    // Either identity can still name the destination; neither may be overwritten unchecked.
-                    check(source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)?;
-                    match live {
+                    // A successful Save supersedes the captured baseline for the same destination.
+                    // After Save As, the captured and live identities still protect their own files.
+                    let same_live_file = match live {
                         Some(st) => check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?,
                         None => false,
+                    };
+                    if !same_live_file {
+                        check(source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)?;
                     }
+                    same_live_file
                 }
             } else {
                 false
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
-            if transfer.snapshot.is_some() || same_open_file {
+            if document_save || same_open_file {
                 record_file_baseline(&mut self.session, uid, &out.to_string_lossy(), bytes).map_err(|e| e.to_string())?;
             }
         }
@@ -1121,23 +1153,32 @@ impl SlideApp {
     }
 }
 
-/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` is of a type DeckCraft can't write, that file's
-/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
-/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
-pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
-    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
-        let name = format!("{title}.deckcraft");
-        let format = format_for_path(&name);
-        return (name, format, None);
+fn is_presentation_save_format(format: &str) -> bool {
+    matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
+}
+
+fn presentation_save_format(path: &str) -> Option<&'static str> {
+    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
+}
+
+/// The name and format for Save, plus the original filename when it needs a separate destination.
+/// If the original suffix cannot be written, use the detected family to suggest a copy.
+pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static str, Option<String>) {
+    use deckcraft_engine::cmd::file::OpenedFileFormat;
+
+    let Some(current) = doc.path.as_deref().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
+        return (format!("{}.deckcraft", doc.title()), "deckcraft", None);
     };
-    match writable_format_for_path(&current) {
+    match presentation_save_format(&current) {
         Some(format) => (current, format, None),
         None => {
-            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
-            let name = format!("{title}.{ext}");
-            let format = format_for_path(&name);
-            (name, format, Some(current))
+            let format = match doc.opened_format {
+                Some(OpenedFileFormat::DeckCraft) => "deckcraft",
+                Some(OpenedFileFormat::OpenXml) => "pptx",
+                None if current.to_ascii_lowercase().ends_with(".slidecraft") => "deckcraft",
+                None => "pptx",
+            };
+            (format!("{}.{format}", doc.title()), format, Some(current))
         }
     }
 }

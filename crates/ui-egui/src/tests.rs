@@ -108,6 +108,43 @@ fn deferred_presentation_exports_finish_after_the_source_closes() {
     }
 }
 
+/// A save while an export picker is open supersedes that export's captured baseline.
+#[test]
+fn deferred_exports_use_the_latest_save_baseline_for_the_same_file() {
+    use craft::host::{Files, WriteIntent};
+    let path = std::path::Path::new("source.pptx");
+    for external_edit in [false, true] {
+        let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(path, original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path(path.to_str().unwrap()).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        app.export_as("pptx", json!({}));
+        let ticket = app.pending_files.last().unwrap().ticket;
+        app.session.execute("slide.new", &json!({})).unwrap();
+        assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Saved));
+        let saved = files.file(path).unwrap();
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        if external_edit {
+            files.write(path, b"external version", WriteIntent::Save).unwrap();
+        }
+        files.answer_to(ticket, Picked::Saved { path: path.into(), file_type: None });
+        app.take_file_answers();
+        if external_edit {
+            assert_eq!(files.file(path).unwrap(), b"external version");
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
+            assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+        } else {
+            let exported = files.file(path).unwrap();
+            assert_ne!(exported, saved, "the queued export must replace DeckCraft's own later save");
+            let reopened = deckcraft_engine::cmd::file::loaded_file(path.to_str().unwrap(), &exported).unwrap();
+            assert_eq!(reopened.doc.slides.len(), 1, "the export retains the snapshot captured before the edit");
+            assert_eq!(app.session.active().unwrap().file_fingerprint, Some(deckcraft_engine::io::fingerprint(&exported)));
+        }
+    }
+}
+
 /// A picker queued at A protects both A and the live B after an intervening engine Save As.
 #[test]
 fn deferred_exports_check_captured_and_live_baselines_after_save_as() {
@@ -254,6 +291,42 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
         })
         .filter(|path| files.file(path).is_some())
         .collect()
+}
+
+#[test]
+fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+    fn two_slide_outline() -> Session {
+        let mut session = Session::with_new();
+        for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
+            session.execute("slide.new", &json!({"layout": "titleAndContent", "title": title, "body": body})).unwrap();
+        }
+        session.execute("slide.delete", &json!({"index": 0})).unwrap();
+        session
+    }
+
+    let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
+    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
+    let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut h = files_harness(two_slide_outline(), browser.clone());
+    assert!(h.state_mut().export_as("outline", json!({})));
+    h.run_steps(2);
+    let paths = downloaded(&browser);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].extension().unwrap(), "txt");
+    assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
+
+    let names = ["outline.TXT", "outline.md", "outline"];
+    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut h = files_harness(two_slide_outline(), desktop.clone());
+    let original = h.state().session.active().unwrap().path.clone();
+    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+        let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
+        assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
+        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+    }
+    let active = h.state().session.active().unwrap();
+    assert_eq!(active.path, original);
+    assert!(active.is_dirty());
 }
 
 /// A PNG may omit the background; JPEG remains opaque.
@@ -2217,4 +2290,18 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     }
     assert!(!started, "a drag on the zoom slider does not move the window");
     assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
+}
+
+#[test]
+fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
+    // #1305: the install-location hint was a status message, which opening the file Finder
+    // launched the app with clears.
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    let app = harness.state_mut();
+    app.set_standing_status("move me to Applications");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
+    app.set_status("Recovered 1 unsaved presentation");
+    assert_eq!(app.shown_status().as_deref(), Some("Recovered 1 unsaved presentation"));
+    app.note_recent("/tmp/talk.pptx");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
 }

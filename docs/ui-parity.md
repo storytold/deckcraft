@@ -79,16 +79,22 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Options | Opens the PowerPoint Options dialog | Opens Preferences |
 
 Native Save and presentation-format export compare the destination with the opened or last-saved
-baseline. Engine path writes use write authority for internal comparisons without returning output
-bytes through public reads; they compare again after writing the temporary sibling, immediately before
-rename. Native UI presentation Save performs one comparison before calling the file service's
-`Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends from that check
-through replacement; the engine's window extends from its final recheck through rename.
+baseline only when it matches the open presentation's path or recorded resolved identity. An export
+to a different existing file retains the normal explicit-overwrite behavior without a baseline check.
+For matching destinations, engine path writes use write authority for internal comparisons without
+returning output bytes through public reads; they compare again after writing the temporary sibling,
+immediately before rename. Native UI presentation Save performs one comparison before calling the
+file service's `Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends
+from that check through replacement; the engine's window extends from its final recheck through rename.
 **An external write within either window can still be overwritten.** Maintainers must accept this
 data-loss risk or require conditional replacement before merge. Normal in-place Save remains enabled.
-Successful writes refresh a live source document's baseline. Deferred presentation exports retain
-their source path and baseline, so a separate-path copy can finish after the source closes without
-updating another document's baseline; snapshot saves still reject a closed source.
+Document saves refresh their baseline after successful writes. Presentation exports refresh a live
+source document's baseline only when the destination matches its live identity; separate-path copies
+leave it unchanged. Deferred presentation exports retain their source path and baseline, so a
+separate-path copy can finish after the source closes without updating another document's baseline;
+snapshot saves still reject a closed source. If the source is still open at the same destination,
+the latest successful Save baseline supersedes the captured export baseline. After Save As moves
+the live document, each distinct destination retains its own baseline protection.
 
 ## Panes and dialogs
 

@@ -1,3 +1,4 @@
+use super::symbol::symbol_fallback_char;
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
@@ -1259,6 +1260,17 @@ fn symbol_unicode_table_covers_the_adobe_encoding() {
     ] {
         assert_eq!(symbol_unicode(code), None, "CUS code 0x{code:02X} has no standard Unicode remap");
     }
+}
+
+#[test]
+fn symbol_fallback_does_not_draw_fragment_codes_as_ascii() {
+    // 0x60 is the Symbol font's radical-extender fragment: it has no standard Unicode
+    // character, so the fallback must leave it unmapped instead of drawing it as the
+    // grave accent at its ASCII code. The ASCII codes either side still pass through
+    // as themselves, and a table code still takes its real Unicode character.
+    assert_eq!(symbol_fallback_char('\u{F060}', Some("Symbol")), None);
+    assert_eq!(symbol_fallback_char('\u{F03C}', Some("Symbol")), Some('<'));
+    assert_eq!(symbol_fallback_char('\u{F061}', Some("Symbol")), Some('\u{03B1}'));
 }
 
 #[test]
