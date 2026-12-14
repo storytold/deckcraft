@@ -28,8 +28,11 @@ pub(crate) fn shape_para(
             props: ParaProps::default(),
             lead_size: 18.0,
             lead_face: face.clone(),
-            end_size: 18.0,
-            end_face: face,
+            end_style: {
+                let mut st = make_style(ctx, &RunProps::default(), scale, opts.prompt_color);
+                (st.face, st.size) = (face, 18.0);
+                st
+            },
             bullet: None,
             level: 0,
             rtl: false,
@@ -63,7 +66,6 @@ pub(crate) fn shape_para(
     let lead_face = lead_style.face.clone();
     // The paragraph mark, which ends the last line when no break does.
     let end_style = make_style(ctx, &resolve::run(ctx, shape, para, &para.end_props), scale, opts.prompt_color);
-    let (end_size, end_face) = (end_style.size, end_style.face.clone());
     // Bullet.
     let bullet = match &props.bullet {
         Some(Bullet::Char { char }) => {
@@ -114,7 +116,7 @@ pub(crate) fn shape_para(
         }
         _ => None,
     };
-    ParaShaped { cells, styles, faces, props, lead_size, lead_face, end_size, end_face, bullet, level: para.level, rtl }
+    ParaShaped { cells, styles, faces, props, lead_size, lead_face, end_style, bullet, level: para.level, rtl }
 }
 
 /// A face that draws the bullet `label` when the bullet's own can't (circled numbers ①, arrows

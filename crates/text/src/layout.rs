@@ -3,8 +3,8 @@ use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout, bidi,
-    joins_following, joins_preceding, resolve,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontDb, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir,
+    TextLayout, TextOverflow, bidi, joins_following, joins_preceding, resolve,
 };
 
 #[cfg(test)]
@@ -259,16 +259,28 @@ pub(crate) fn layout_scaled(ctx: &Ctx, shape: &Shape, body: &TextBody, bp: &Body
     out.content_height = total;
     let mut lines = flow.lines;
     assign_columns(&mut lines, &g);
-    let used_h = if g.ncols > 1 { lines.iter().map(|l| l.info.bottom).fold(0.0, f64::max) } else { total };
+    let mut used_h = if g.ncols > 1 { lines.iter().map(|l| l.info.bottom).fold(0.0, f64::max) } else { total };
     out.overflow = used_h > g.inner.height() + 0.5 || (g.ncols > 1 && lines.last().is_some_and(|l| l.info.bottom > g.inner.height() + 0.5));
-    let (ox, oy) = text_origin(&lines, &g, bp, used_h);
-    // Emit runs, in visual order.
-    for mut pl in lines {
+    let shown = shown_lines(&lines, &g, bp);
+    let ellipsis = shown < lines.len() && bp.vert_overflow == Some(TextOverflow::Ellipsis);
+    let shown_bottom = shown.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.info.bottom);
+    if let Some(bottom) = shown_bottom
+        && shown < lines.len()
+    {
+        used_h = bottom;
+    }
+    let (ox, oy) = text_origin(lines.get(..shown).unwrap_or(&lines), &g, bp, used_h);
+    // Emit runs, in visual order. Lines that clip or ellipsis hide keep their caret geometry.
+    for (i, mut pl) in lines.into_iter().enumerate() {
         position_line(&mut pl.info, ox, oy, &g);
-        if let Some(p) = shaped_paras.get(pl.info.para) {
+        if let Some(p) = shaped_paras.get(pl.info.para).filter(|_| i < shown) {
             let to_empty = body.paragraphs.get(pl.info.para).is_some_and(|p| p.is_empty()) && opts.prompt_color.is_none();
             emit_bullet(&mut out, p, &pl, ox + g.col_x(pl.info.column), to_empty);
-            emit_line_runs(&mut out, p, &pl.info, &pl.place);
+            if ellipsis && i + 1 == shown {
+                emit_ellipsis_line(&mut out, p, &pl, &g);
+            } else {
+                emit_line_runs(&mut out, p, &pl.info, &pl.place);
+            }
         }
         out.lines.push(pl.info);
     }
@@ -370,10 +382,8 @@ fn line_extent(p: &ParaShaped, rl: &RawLine) -> (f64, f64, f64) {
         // `a:br` that closes it, or `a:endParaRPr` for the paragraph's last line -- not
         // by the paragraph's first run (#780). An empty *paragraph* already lands on
         // `end_props` through `lead`, and keeps the same height here.
-        let brk = p.cells.get(rl.end).filter(|c| c.ch == '\u{b}').and_then(|c| p.styles.get(c.style));
-        let (face, sz) = match brk {
+        let (face, sz) = match mark_style(p, rl.end) {
             Some(st) => (&st.face, st.size),
-            None if rl.end >= p.cells.len() => (&p.end_face, p.end_size),
             // Anything else empty (a line of tabs alone) keeps the old measure.
             None => (&p.lead_face, p.lead_size),
         };
@@ -381,6 +391,16 @@ fn line_extent(p: &ParaShaped, rl: &RawLine) -> (f64, f64, f64) {
         return (a, d, sz);
     }
     (asc, desc, size)
+}
+
+/// The style of the mark that ends an empty line ending at cell `end`: its `a:br`, or
+/// `a:endParaRPr` when the line ends the paragraph.
+fn mark_style(p: &ParaShaped, end: usize) -> Option<&Style> {
+    match p.cells.get(end) {
+        Some(c) if c.ch == '\u{b}' => p.styles.get(c.style),
+        None => Some(&p.end_style),
+        Some(_) => None,
+    }
 }
 
 /// Logical advance of each cell on the line (tabs measure from the start edge) and their sum.
@@ -624,6 +644,86 @@ fn text_origin(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps, used_h: f64) -
         inner.x0
     };
     (ox, inner.y0 + dy)
+}
+
+/// How many leading lines are drawn: all of them, or with `vertOverflow` clip or ellipsis
+/// (ECMA-376 Part 1, 21.1.2.1.1 `bodyPr`) those that end inside the box, and at least the first.
+/// ponytail: single-column bodies only; columns keep overflowing, add when a deck needs it.
+fn shown_lines(lines: &[PlacedLine], g: &BoxGeom, bp: &BodyProps) -> usize {
+    let hides = matches!(bp.vert_overflow, Some(TextOverflow::Clip | TextOverflow::Ellipsis)) && g.ncols == 1;
+    if !hides {
+        return lines.len();
+    }
+    let fitting = lines.iter().take_while(|l| l.info.bottom <= g.inner.height() + 0.5).count();
+    fitting.max(1).min(lines.len())
+}
+
+/// Emits the last line `vertOverflow="ellipsis"` leaves drawn: its text up to the last whole word
+/// that leaves room for "…" (any grapheme when no word does), then the ellipsis.
+/// ponytail: the cut text keeps the place its alignment gave the full line.
+fn emit_ellipsis_line(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, g: &BoxGeom) {
+    let line = &pl.info;
+    let (col_x, col_w) = (g.inner.x0 + g.col_x(line.column), g.col_w);
+    let cells = p.cells.get(line.start..line.end).unwrap_or(&[]);
+    let text_style = if cells.is_empty() {
+        mark_style(p, line.end)
+    } else {
+        let last = cells.iter().rev().find(|c| !c.ch.is_whitespace()).or(cells.last());
+        last.and_then(|c| p.styles.get(c.style))
+    };
+    let st = text_style.or(p.styles.first()).unwrap_or(&p.end_style);
+    let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
+    let base_y = line.baseline - st.baseline * st.size;
+    // A Latin-slot cluster with no script: the chain `face_chain` builds is the style's face alone.
+    let face = FontDb::global().cascade(&['\u{2026}'], std::slice::from_ref(&st.face), st.style_name);
+    let (ell_w, glyphs) = measure_str(&face, size, "\u{2026}");
+    let mr = p.props.margin_right.unwrap_or(0.0).max(0.0);
+    // The marker's x after the first `cut` cells, which keep their visual places: in mixed
+    // direction text a kept cell can sit right of a cut one.
+    let (mut right, mut left) = (line.extent.0, line.extent.1);
+    let mut marker_x = vec![if line.rtl { left - ell_w } else { right }];
+    for e in &line.edges {
+        (right, left) = (right.max(e.1), left.min(e.0));
+        marker_x.push(if line.rtl { left - ell_w } else { right });
+    }
+    let fits = |cut: &usize| {
+        let x = marker_x.get(*cut).or(marker_x.last()).copied().unwrap_or(0.0);
+        if line.rtl { x >= col_x + mr - 0.01 } else { x + ell_w <= col_x + col_w - mr + 0.01 }
+    };
+    let is_space = |k: usize| cells.get(k).is_some_and(|c| c.ch.is_whitespace());
+    // The line's spaces at its end don't count: the marker follows the last word, not them (a
+    // line of only spaces keeps them).
+    let text_end = cells.iter().rposition(|c| !c.ch.is_whitespace()).map_or(cells.len(), |i| i + 1);
+    let is_word_end = |k: usize| k == text_end || (is_space(k) && !is_space(k - 1));
+    let is_grapheme_start = |k: usize| cells.get(k).is_some_and(|c| c.breakable(line.start + k));
+    let cut = (1..=cells.len())
+        .rev()
+        .filter(|&k| is_word_end(k))
+        .find(fits)
+        .or_else(|| (1..cells.len()).rev().filter(|&k| is_grapheme_start(k)).find(fits))
+        .unwrap_or(0);
+    let place = LinePlace { order: pl.place.order.iter().copied().filter(|&k| k < cut).collect(), kashida: pl.place.kashida.clone() };
+    emit_line_runs(out, p, line, &place);
+    let x = marker_x.get(cut).or(marker_x.last()).copied().unwrap_or(0.0);
+    // When no cut fits, nothing of the line is drawn: the marker moves in from the far edge.
+    let x = if line.rtl { x.max(col_x + mr) } else { x.min(col_x + col_w - mr - ell_w) };
+    out.runs.push(GlyphRun {
+        face,
+        size,
+        color: st.color,
+        glyphs: glyphs.into_iter().map(|(gid, gx)| (gid, x + gx, base_y)).collect(),
+        cells: vec![],
+        fake_bold: st.fake_bold,
+        fake_italic: st.fake_italic,
+        outline: st.outline,
+        para: line.para,
+        chars: (0, 0),
+        link: false,
+        alpha: st.alpha,
+        gradient: st.gradient.clone(),
+        effects: st.effects,
+        upright: g.upright() == Upright::All,
+    });
 }
 
 /// Moves a line from column coordinates into shape-local ones.

@@ -30,7 +30,9 @@ use deckcraft_fonts::script::{self, joins_following, joins_preceding};
 use deckcraft_fonts::{FontDb, FontFace, FontSlot, ScriptTag, ShapeParams};
 use deckcraft_geom::{Point, Rect};
 use deckcraft_model::resolve::{self, Ctx};
-use deckcraft_model::text::{Align, Anchor, AutoFit, BodyProps, Bullet, Caps, ParaProps, RunKind, RunProps, Spacing, Strike, TextBody, TextDir};
+use deckcraft_model::text::{
+    Align, Anchor, AutoFit, BodyProps, Bullet, Caps, ParaProps, RunKind, RunProps, Spacing, Strike, TextBody, TextDir, TextOverflow,
+};
 use deckcraft_model::{Fill, Shape};
 use unicode_segmentation::UnicodeSegmentation;
 
