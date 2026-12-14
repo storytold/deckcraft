@@ -2128,3 +2128,20 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 8b800154 merged into truth
+
+- **The drift.** `origin/main` moved two commits past the previous merge base `1b34ac07` (PR #2977):
+  `abe92d35` "Start PowerPoint copy saves in the source folder" — `crates/engine/src/cmd/file.rs`,
+  `crates/engine/src/lib.rs`, `crates/engine/src/tests.rs`, `crates/ui-egui/src/app/files.rs` and a
+  new backstage test file `crates/ui-egui/src/backstage/tests.rs`. `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `66b70d3d`) →
+  `a1f03fc4`, five files (+170/−6). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `a1f03fc4` — fmt, pdf-deps, clippy,
+  test **2675 tests, 2 skipped** (three more than the pre-drift run), doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261214/deckcraft-gate-drift-8b800154.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
