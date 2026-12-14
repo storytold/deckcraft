@@ -2058,3 +2058,24 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   (`collab/adapter-increment1`) fast-forwarded to the same head and `MERGEABLE`. The queue item
   "two Boundary insets vs increment 23" is closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 932cec9f merged into truth
+
+- **The drift.** `origin/main` moved thirteen commits past truth `04b1ee21`, ten of them work under
+  PRs #2944/#2937/#2956: picture bullets drawn in WordArt text boxes and table cells
+  (`render/src/{images,paint,renderer,table,text_draw,warp}.rs`, `pptx/tests/it/picture_bullets.rs`),
+  picture bullets carried through morph and empty markers (`render/src/morph_text.rs`), the
+  `crates/text` layout taking an `image` dependency, the Ribbon keeping the table width on column
+  insert (`ui-egui/src/ribbon/{table,drawtable_tests}.rs`), hidden slideshow media cues, expired
+  timer wakes and current-slide audio before automatic advance (`ui-egui/src/{show,media}.rs`).
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` → `85e2dcda`, 24 files
+  (+858/−98). `.github` is not in the commit, the four `craft-*` pins are untouched (`craft-live`,
+  `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at `c87184c6`), and `Cargo.lock`
+  gains only the upstream `image` dependency of `crates/text`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `85e2dcda` — fmt, pdf-deps, clippy,
+  test **2658 passed, 0 failed, 2 skipped** (ten more than the pre-drift run: the picture-bullet and
+  show-timer changes carry their own tests), doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-drift-932cec9f.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
