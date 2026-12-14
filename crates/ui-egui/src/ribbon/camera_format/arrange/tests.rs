@@ -19,15 +19,9 @@ fn harness(build: impl FnOnce(&mut Session) -> Vec<u32>, select: &[u32]) -> (Har
     let ids = build(&mut s);
     let picked: Vec<u32> = select.iter().map(|&i| ids[usize::try_from(i).unwrap()]).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-    let mut app = crate::test_harness::test_app(s, Services::default());
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |app| {
+        app.ui.tab = "Camera Format".into();
+    });
     h.run_steps(4);
     (h, ids)
 }
@@ -68,15 +62,9 @@ fn the_arrange_section_draws_every_control_for_a_cameo() {
             s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
             let id = cameo(&mut s, 200.0);
             s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-            let mut app = crate::test_harness::test_app(s, Services::default());
-            app.ui.tab = "Camera Format".into();
-            let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-                |ui, app: &mut SlideApp| {
-                    app.logic(ui.ctx());
-                    app.ui(ui);
-                },
-                app,
-            );
+            let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+                app.ui.tab = "Camera Format".into();
+            });
             h.run_steps(4);
             (h, id)
         };
@@ -154,15 +142,9 @@ fn the_selection_pane_opens_on_the_cameo_and_lists_it() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
         h.run_steps(4);
         (h, id)
     };
@@ -185,15 +167,9 @@ fn align_moves_the_cameo_to_the_slide_edges() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
         h.run_steps(4);
         (h, id)
     };
@@ -242,15 +218,9 @@ fn rotate_turns_the_cameo_and_the_menu_flips_it() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
         h.run_steps(4);
         (h, id)
     };

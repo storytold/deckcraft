@@ -9,7 +9,7 @@ use crate::theme::Tokens;
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-const TILE: egui::Vec2 = vec2(36.0, 34.0);
+const TILE: egui::Vec2 = vec2(34.0, 34.0);
 
 pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
     // Empty means "no preset tile matches", which covers both No Style and a hand-picked
@@ -152,15 +152,9 @@ mod tests {
         }
         let id = s.execute("insert.cameo", &json!({"slide": 0, "all": true})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let app = crate::test_harness::test_app(s, Services::default());
-        let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-        h.state_mut().ui.tab = "Camera Format".into();
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(id).unwrap()))
     }

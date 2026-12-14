@@ -249,7 +249,12 @@ impl SlideApp {
         // Inserted where the take started, not where the user happens to be now. When that slide
         // or its presentation has gone the audio is still real, so keep the take on the slide in
         // view; any other failure keeps its own error.
-        match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
+        let result = if self.viewing_target(&target) {
+            self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            self.execute_on_target(&target, "The recording", "insert.audio", &params)
+        };
+        match result {
             Ok(()) => self.set_status("Recording inserted on the slide it was made for"),
             Err(e) if target_gone(&e) => {
                 if let Err(again) = self.session.execute("insert.audio", &params).map(|_| ()) {

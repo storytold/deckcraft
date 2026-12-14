@@ -289,7 +289,13 @@ impl SlideApp {
 
     /// Posts a notice through the next shell pass, including over the File and show pages.
     pub fn notify(&mut self, msg: impl Into<String>) {
-        self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+        let msg = msg.into();
+        if self.toast.as_ref().is_some_and(|t| t.sticky) {
+            // A failure the user must read stays up; this notice waits behind it.
+            crate::toast::note(self, msg);
+        } else {
+            self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+        }
     }
 
     /// Returns a status message only while its six-second linger is active.

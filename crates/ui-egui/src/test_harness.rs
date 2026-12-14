@@ -74,6 +74,21 @@ pub(crate) fn harness_framed(
     builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
 }
 
+/// Builds a harness for a test-prepared app, running the production input, logic and UI passes as
+/// the window does.
+pub(crate) fn harness_ui(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<SlideApp>,
+    adjust: impl FnOnce(&mut SlideApp),
+) -> egui_kittest::Harness<'static, SlideApp> {
+    builder.build_eframe(move |cc| {
+        let mut app = window(cc, session, services, |_| {});
+        adjust(&mut app);
+        app
+    })
+}
+
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
 pub(crate) fn harness_with(
     session: Session,

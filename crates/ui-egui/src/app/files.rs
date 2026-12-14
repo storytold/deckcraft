@@ -603,7 +603,7 @@ impl SlideApp {
     }
 
     /// True when the user is still looking at the place this request captured.
-    fn viewing_target(&self, target: &FileTarget) -> bool {
+    pub(crate) fn viewing_target(&self, target: &FileTarget) -> bool {
         let FileTarget::Document { doc, place } = target else {
             return false;
         };

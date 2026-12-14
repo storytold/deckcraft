@@ -15,15 +15,9 @@ fn cameo_app(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     let id = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut app = crate::test_harness::test_app(s, Services::default());
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+        app.ui.tab = "Camera Format".into();
+    });
     h.run_steps(4);
     (h, ShapeId(u32::try_from(id).unwrap()))
 }
@@ -55,7 +49,7 @@ fn a_cameo_shows_camera_format_and_not_picture_format() {
     let tabs = super::contextual(h.state());
     assert!(tabs.contains(&"Camera Format"), "{tabs:?}");
     assert!(!tabs.contains(&"Picture Format"), "{tabs:?}");
-    assert!(h.query_by_label("Camera Format").is_some(), "the tab is drawn");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Tab, "Camera Format").is_some(), "the tab is drawn");
 }
 
 #[test]
@@ -104,15 +98,9 @@ fn apply_to_all_slides_styles_every_cameo() {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("insert.cameo", &json!({"all": true})).unwrap();
-    let mut app = crate::test_harness::test_app(s, Services::default());
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |app| {
+        app.ui.tab = "Camera Format".into();
+    });
     h.run_steps(4);
     h.get_by_label("Center Shadow Rectangle").click();
     h.run_steps(2);
