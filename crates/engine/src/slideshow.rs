@@ -157,31 +157,42 @@ impl Slideshow {
         if !self.streaming() || elapsed.is_zero() {
             return;
         }
-        self.now += elapsed.as_secs_f64();
-        if let Some(run) = &self.transition {
-            self.frame = None;
-            if self.progress(run) < 1.0 {
+        let end = self.now + elapsed.as_secs_f64();
+        // Each automatic step or slide happens at its own time and the rest carries over, so the state
+        // depends only on the total time. Zero-length loops stop at the bound; the rest waits for the next call.
+        for _ in 0..1024 {
+            self.now = end;
+            if let Some(run) = &self.transition {
+                self.frame = None;
+                if self.progress(run) < 1.0 {
+                    return;
+                }
+                self.finish_transition(run.start + transition_seconds(&run.spec));
+            }
+            if self.show.ended {
                 return;
             }
-            self.finish_transition(run.start + transition_seconds(&run.spec));
-        }
-        if self.show.ended {
-            return;
-        }
-        if self.show.trigger_playing() || self.show.playing {
-            self.frame = None;
-        }
-        self.show.tick(&self.timeline, self.now);
-        if self.show.playing {
-            if self.step_elapsed() >= self.timeline.step_duration(self.show.step) {
+            if self.show.trigger_playing() || self.show.playing {
+                self.frame = None;
+            }
+            self.show.tick(&self.timeline, self.now);
+            let duration = self.timeline.step_duration(self.show.step);
+            if self.show.playing && self.step_elapsed() >= duration {
+                self.now = self.step_start + duration;
                 self.show.step_done(&self.doc);
                 self.idle_since = self.now;
+            } else if let Some(after) = self.show.advance_after(&self.doc)
+                && self.show.auto_advance_due(&self.doc, self.now - self.idle_since)
+            {
+                self.now = self.idle_since + after;
+                let from = self.position();
+                let action = self.show.next(&self.doc);
+                self.apply(action, from);
+            } else {
+                return;
             }
-        } else if self.show.auto_advance_due(&self.doc, self.now - self.idle_since) {
-            let from = self.position();
-            let action = self.show.next(&self.doc);
-            self.apply(action, from);
         }
+        self.now = end;
     }
 
     /// Advance the build or slide, finishing an in-flight transition first.
@@ -227,7 +238,7 @@ impl Slideshow {
         let hits = if matches!(target, ClickTarget::Background) {
             Vec::new()
         } else {
-            let shapes = self.shapes.get_or_insert_with(|| render::place_slide(&self.doc, from.slide).shapes);
+            let shapes = &*self.shapes.get_or_insert_with(|| render::place_slide(&self.doc, from.slide).shapes);
             if let ClickTarget::Shape(id) = target
                 && !shapes.iter().any(|s| s.id == id)
             {
@@ -235,14 +246,11 @@ impl Slideshow {
             }
             let hits: Vec<_> = shapes
                 .iter()
-                .map(|s| {
+                .enumerate()
+                .map(|(i, s)| {
                     let under_pointer = match target {
                         ClickTarget::Shape(id) => s.id == id,
-                        ClickTarget::Point(x, y) => {
-                            let center = s.rect.center();
-                            playback::inverse_animation_point((x, y), (center.x, center.y), animated(s.id))
-                                .is_some_and(|(x, y)| s.rect.x0 <= x && x <= s.rect.x1 && s.rect.y0 <= y && y <= s.rect.y1)
-                        }
+                        ClickTarget::Point(x, y) => playback::hit(&self.doc, from.slide, shapes, i, (x, y), animated(s.id)),
                         ClickTarget::Background => false,
                     };
                     HitShape {
@@ -404,7 +412,7 @@ impl Slideshow {
         let progress = ((self.now - run.start) / transition_seconds(&run.spec)).clamp(0.0, 1.0);
         if run.spec.kind == "morph"
             && let Some(from) = &run.from
-            && let Some(frame) = playback::render_morph(&self.doc, (from.slide, slide), progress, opts(), &|id| {
+            && let Some(frame) = playback::render_morph(&self.doc, (from.slide, slide), &run.spec, progress, opts(), &|id| {
                 let state = state(id);
                 !state.visible || state.opacity <= 0.0
             })

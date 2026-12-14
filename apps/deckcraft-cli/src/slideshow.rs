@@ -159,12 +159,12 @@ fn run(receive: &mpsc::Receiver<Input>, out: &mut impl Write) -> io::Result<()> 
         };
         let now = Instant::now();
         match incoming {
-            Ok(message) => {
+            Ok(message) => 'request: {
                 let request = match message?.map_err(|e| e.to_string()) {
                     Ok(request) => request,
                     Err(error) => {
                         header(out, &json!({"type":"reply", "id":null, "error":error}))?;
-                        continue;
+                        break 'request;
                     }
                 };
                 server.advance(now);
@@ -262,6 +262,44 @@ mod tests {
         assert!(server.doc.is_some());
         server.command(&json!({"method":"unload"}))?;
         assert!(server.command(&start).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_requests_do_not_starve_frames() -> io::Result<()> {
+        /// Stdout that takes a millisecond per message, so the input queue is never empty.
+        struct SlowPipe(Vec<u8>);
+        impl Write for SlowPipe {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                std::thread::sleep(Duration::from_millis(1));
+                Ok(())
+            }
+        }
+        let (send, receive) = mpsc::sync_channel(8);
+        let input = std::thread::spawn(move || {
+            send.send(Ok(serde_json::from_str(r#"{"method":"load","sample":true}"#))).ok();
+            send.send(Ok(serde_json::from_str(r#"{"method":"start","width":16,"height":9,"fps":120}"#))).ok();
+            for _ in 0..100 {
+                send.send(Ok(serde_json::from_str("{"))).ok();
+            }
+        });
+        let mut out = SlowPipe(Vec::new());
+        run(&receive, &mut out)?;
+        input.join().map_err(|_| io::Error::other("input thread panicked"))?;
+        let mut stream = io::Cursor::new(out.0);
+        let (mut frames, mut text) = (0, String::new());
+        while stream.read_line(&mut text)? > 0 {
+            let message: Value = serde_json::from_str(&text)?;
+            if message["type"] == "frame" {
+                frames += 1;
+                stream.read_exact(&mut vec![0; message["bytes"].as_u64().unwrap_or_default() as usize])?;
+            }
+            text.clear();
+        }
+        assert!(frames > 1, "frames kept coming between malformed requests");
         Ok(())
     }
 }

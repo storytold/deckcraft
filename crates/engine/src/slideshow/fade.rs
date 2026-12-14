@@ -8,12 +8,12 @@ use deckcraft_render::Image;
 /// Composite `layers` over black like `composite_transition` without slide parts, or `None` when a
 /// layer moves, warps or shows a slide part, or an image is not the size of `new`.
 pub(super) fn composite(old: Option<&Image>, new: &Image, layers: &[Layer]) -> Option<Image> {
+    if layers.iter().any(|layer| *layer != Layer::full(layer.source, layer.alpha)) {
+        return None;
+    }
     let pixels = (new.width as usize).checked_mul(new.height as usize)?;
     let mut out = Image { width: new.width, height: new.height, pixels: [0u8, 0, 0, 255].repeat(pixels) };
     for layer in layers {
-        if *layer != Layer::full(layer.source, layer.alpha) {
-            return None;
-        }
         if !(layer.alpha.is_finite() && layer.alpha > 0.0) {
             continue;
         }

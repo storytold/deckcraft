@@ -4,8 +4,9 @@
 //! animation APIs only.
 
 use deckcraft_anim::{AnimState, Layer, Source, StepStamp, Timeline, TriggerPlay};
-use deckcraft_model::{Presentation, ShapeId};
-use deckcraft_render::{self as render, Image, ParaState, PathMorph, RenderOpts, ShapeState, TextMorph};
+use deckcraft_geom::{Affine, Point, Rect, Vec2, Xfrm, group_child_affine};
+use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, Slide, anim::Transition, find_shape, resolve, resolve::Ctx};
+use deckcraft_render::{self as render, Image, ParaState, PathMorph, PlacedShape, RenderOpts, ShapeState, TextMorph};
 
 /// A shape and its paragraph builds at the slideshow's ordered playheads.
 pub(super) fn shape_state(timeline: &Timeline, id: ShapeId, step: usize, elapsed: f64, plays: &[TriggerPlay], stamps: &[StepStamp]) -> ShapeState {
@@ -16,22 +17,48 @@ pub(super) fn shape_state(timeline: &Timeline, id: ShapeId, step: usize, elapsed
     }
 }
 
-/// Undo a shape animation relative to its slide-space center for pointer hit testing.
-pub(super) fn inverse_animation_point(p: (f64, f64), center: (f64, f64), state: AnimState) -> Option<(f64, f64)> {
+/// Whether slide point `p` is on placed shape `i` drawn with `state`, inverting the renderer's
+/// `parent · offset · xfrm · (center · rotate · scale · center⁻¹)` into the shape's own box.
+pub(super) fn hit(pres: &Presentation, slide: usize, shapes: &[PlacedShape], i: usize, p: (f64, f64), state: AnimState) -> bool {
+    let Some(slide) = pres.slides.get(slide) else { return false };
+    let Some(ctx) = Ctx::for_slide(pres, slide) else { return false };
+    let Some((parent, x, _)) = placement(&ctx, slide, shapes, i, 0) else { return false };
     if state.scale_x.abs() <= f64::EPSILON || state.scale_y.abs() <= f64::EPSILON {
-        return None;
+        return false;
     }
-    let (x, y) = (p.0 - center.0 - state.offset_x, p.1 - center.1 - state.offset_y);
-    let angle = -state.rotate.to_radians();
-    let (x, y) = (x * angle.cos() - y * angle.sin(), x * angle.sin() + y * angle.cos());
-    Some((center.0 + x / state.scale_x, center.1 + y / state.scale_y))
+    let c = Vec2::new(x.w / 2.0, x.h / 2.0);
+    let around = Affine::translate(c)
+        * Affine::rotate(state.rotate.to_radians())
+        * Affine::scale_non_uniform(state.scale_x, state.scale_y)
+        * Affine::translate(-c);
+    let m = parent * Affine::translate((state.offset_x, state.offset_y)) * x.affine() * around;
+    let local = m.inverse() * Point::new(p.0, p.1);
+    0.0 <= local.x && local.x <= x.w && 0.0 <= local.y && local.y <= x.h
+}
+
+/// Placed shape `i`'s parent-to-slide transform, its frame and the shape, as the renderer places it.
+fn placement<'a>(ctx: &Ctx, slide: &'a Slide, shapes: &[PlacedShape], i: usize, depth: usize) -> Option<(Affine, Xfrm, &'a Shape)> {
+    let placed = shapes.get(i)?;
+    let shape = find_shape(&slide.shapes, placed.id)?;
+    let parent = match placed.parent {
+        Some(group) if depth <= 32 => {
+            let (outer, gx, group) = placement(ctx, slide, shapes, group, depth + 1)?;
+            let ShapeKind::Group { child, .. } = &group.kind else { return None };
+            outer * group_child_affine(&gx, Rect::new(child.x, child.y, child.x + child.w, child.y + child.h))
+        }
+        Some(_) => return None,
+        None => Affine::IDENTITY,
+    };
+    Some((parent, resolve::xfrm(ctx, shape), shape))
 }
 
 /// Draw a Morph between the two visited slide indices, including non-adjacent slides. `None` once
-/// the Morph has finished (`t` at 1), when the new slide is drawn as it is.
+/// the Morph has finished (`t` at 1), when the new slide is drawn as it is. `spec` is the running
+/// transition, which going back takes from the departed slide.
 pub(super) fn render_morph(
     pres: &Presentation,
     (from, to): (usize, usize),
+    spec: &Transition,
     t: f64,
     opts: RenderOpts,
     hidden: &dyn Fn(ShapeId) -> bool,
@@ -42,6 +69,14 @@ pub(super) fn render_morph(
     if t >= 1.0 {
         return None;
     }
+    // `morph_frame` reads the Morph option from the slide it arrives at.
+    let retimed;
+    let new = if new.transition.as_ref().map_or("", |tr| tr.option.as_str()) == spec.option {
+        new
+    } else {
+        retimed = Slide { transition: Some(spec.clone()), ..Slide::clone(new) };
+        &retimed
+    };
     let m = deckcraft_anim::morph_frame(pres, old, new, t, hidden);
     let state = |id: ShapeId| ShapeState { opacity: m.opacity_of(id), ..Default::default() };
     let opts = RenderOpts { state: Some(&state), ..opts };

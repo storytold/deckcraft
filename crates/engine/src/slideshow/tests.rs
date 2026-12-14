@@ -175,3 +175,122 @@ fn whole_slide_fades_match_the_renderer() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn automatic_playback_depends_only_on_total_time() -> Result<(), String> {
+    let timed =
+        |kind: &str, duration_ms, after| Some(Transition { kind: kind.into(), duration_ms, advance_after_ms: Some(after), ..Transition::default() });
+    let build =
+        |start| Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), start, duration_ms: 250, ..Animation::default() };
+    let doc = Arc::new(Presentation {
+        slides: vec![
+            Arc::new(Slide {
+                shapes: vec![shape(1, 64.0)],
+                transition: timed("none", 0, 1000),
+                animations: vec![build(AnimStart::WithPrevious)],
+                ..Slide::default()
+            }),
+            Arc::new(Slide {
+                shapes: vec![shape(1, 64.0)],
+                transition: timed("fade", 500, 750),
+                animations: vec![build(AnimStart::OnClick)],
+                ..Slide::default()
+            }),
+            Arc::new(Slide { transition: timed("none", 0, 0), ..Slide::default() }),
+        ],
+        show: deckcraft_model::ShowSettings { use_timings: true, ..Default::default() },
+        ..Presentation::default()
+    });
+    for total in (125..=5000).step_by(125) {
+        let mut whole = Slideshow::start(doc.clone(), FrameSize::new(48, 27)?)?;
+        advance(&mut whole, total);
+        let mut split = Slideshow::start(doc.clone(), FrameSize::new(48, 27)?)?;
+        for (i, part) in [125, 375]
+            .into_iter()
+            .cycle()
+            .scan(0, |sum, ms| {
+                (*sum < total).then(|| {
+                    let ms = ms.min(total - *sum);
+                    *sum += ms;
+                    ms
+                })
+            })
+            .enumerate()
+        {
+            advance(&mut split, part);
+            if i % 3 == 0 {
+                split.pause();
+                advance(&mut split, 1000);
+                split.resume();
+            }
+        }
+        assert_eq!(whole.state(), split.state(), "{total} ms");
+        assert!(frame(&mut whole)? == frame(&mut split)?, "{total} ms");
+    }
+    let mut looping = Slideshow::start(
+        Arc::new(Presentation { show: deckcraft_model::ShowSettings { loop_until_esc: true, ..doc.show.clone() }, ..Presentation::clone(&doc) }),
+        FrameSize::new(48, 27)?,
+    )?;
+    advance(&mut looping, 5000);
+    assert_eq!(looping.state()["ended"], false, "zero-length slides loop within a bounded call");
+    Ok(())
+}
+
+#[test]
+fn point_hits_follow_rotation_scale_and_offset() -> Result<(), String> {
+    use deckcraft_anim::AnimState;
+    // 40 × 20 at the center (100, 100).
+    let doc = |rot| Presentation {
+        slides: vec![Arc::new(Slide {
+            shapes: vec![Shape { xfrm: Some(Xfrm { rot, ..Xfrm::new(80.0, 90.0, 40.0, 20.0) }), ..shape(1, 0.0) }],
+            ..Slide::default()
+        })],
+        ..Presentation::default()
+    };
+    let cases = [
+        // The bounding box corner of a 45° shape is off the shape.
+        (45.0, AnimState::default(), (114.0, 114.0), true),
+        (45.0, AnimState::default(), (119.0, 119.0), false),
+        // Growing along the shape's own width runs vertically once the shape is turned.
+        (90.0, AnimState { scale_x: 1.5, ..AnimState::default() }, (100.0, 128.0), true),
+        (90.0, AnimState { scale_x: 1.5, ..AnimState::default() }, (113.0, 100.0), false),
+        (0.0, AnimState { scale_y: 2.0, ..AnimState::default() }, (118.0, 118.0), true),
+        (0.0, AnimState { rotate: 90.0, ..AnimState::default() }, (100.0, 118.0), true),
+        (45.0, AnimState { rotate: 45.0, ..AnimState::default() }, (115.0, 100.0), false),
+        (0.0, AnimState { offset_x: 50.0, ..AnimState::default() }, (165.0, 100.0), true),
+        (0.0, AnimState { offset_x: 50.0, ..AnimState::default() }, (100.0, 100.0), false),
+        (0.0, AnimState { scale_x: 0.0, ..AnimState::default() }, (100.0, 100.0), false),
+    ];
+    for (rot, state, p, want) in cases {
+        let doc = doc(rot);
+        let placed = render::place_slide(&doc, 0).shapes;
+        assert_eq!(playback::hit(&doc, 0, &placed, 0, p, state), want, "rot {rot} {state:?} at {p:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn going_back_morphs_with_the_departed_slides_option() -> Result<(), String> {
+    use deckcraft_model::TextBody;
+    let morph = Transition { kind: "morph".into(), option: "characters".into(), duration_ms: 600, ..Transition::default() };
+    let title = |text| Shape { name: "!!T".into(), text: Some(TextBody::from_text(text)), ..shape(1, 64.0) };
+    let show = |first: Option<Transition>| -> Result<Vec<u8>, String> {
+        let doc = Arc::new(Presentation {
+            slides: vec![
+                Arc::new(Slide { shapes: vec![title("The Science")], transition: first, ..Slide::default() }),
+                Arc::new(Slide { shapes: vec![title("Science rocks")], transition: Some(morph.clone()), ..Slide::default() }),
+            ],
+            ..Presentation::default()
+        });
+        let mut show = Slideshow::start(doc, FrameSize::new(240, 135)?)?;
+        advance(&mut show, 700);
+        show.next();
+        advance(&mut show, 700);
+        show.previous();
+        advance(&mut show, 300);
+        frame(&mut show)
+    };
+    // The first slide's own option must not decide how the second slide's Morph runs backwards.
+    assert!(show(None)? == show(Some(morph.clone()))?);
+    Ok(())
+}
