@@ -299,8 +299,9 @@ fn is_file_name_with(alt: &str, file: Option<&str>, extensions: &[&str], mention
 
 /// Whether a stem that ends in a known file extension has a file name's shape rather than a
 /// sentence's. A path is a name even when a folder has spaces. Otherwise a stem of three words or
-/// fewer is a name, and a longer stem must have at least two name parts: digits, `_`, `-`, an
-/// internal `.`, an uppercase after the first letter, or a multi-letter all-caps word.
+/// fewer is a name, and a longer stem must have at least two name parts and at least two fifths of
+/// its words be name parts: digits, `_`, `-`, an internal `.`, an uppercase after the first letter,
+/// or a multi-letter all-caps word.
 fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     // A path is a file name even when a folder has spaces; a slash inside a descriptive clause is
     // not, so the clause check still follows for non-path stems.
@@ -319,7 +320,8 @@ fn is_spaced_file_name(stem: &str, mentioned: &[&[&str]]) -> bool {
     if words.len() <= 3 {
         return !words.is_empty();
     }
-    words.iter().filter(|word| is_name_part(word)).count() >= 2
+    let parts = words.iter().filter(|word| is_name_part(word)).count();
+    parts >= 2 && parts * 5 >= words.len() * 2
 }
 
 /// Whether the stem starts like a path: a root (`/`, `\`, `~`), a drive letter, or one unspaced
@@ -1379,6 +1381,8 @@ mod accessibility_contrast_tests {
             "Portrait of Dr. A. Smith.png",
             "Three markers in the upper corner of caption alt.png",
             "The chart shows revenue in 2024.png",
+            "Sales chart for 2023 and 2024 from report.png",
+            "Photo of the NASA team in 2024 by jane.png",
             "Version 2.0",
             ".png",
             "A red square",
