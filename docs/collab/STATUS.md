@@ -2022,3 +2022,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` d989c461 merged into truth
+
+- **The drift.** `origin/main` moved four commits past the previous merge base `e3e4c73b`, all
+  Find work under PR #2951: `1ccf0828` "Highlight the current Find match on the slide canvas"
+  (`crates/ui-egui/src/canvas.rs`, new `canvas/find.rs`, `dialogs/find.rs`), `82b80793` "Scope the
+  Find close assertion to its dialog action" and `0eaee435` "Remove the unused Find test import"
+  (new `canvas/find/tests.rs`). `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `cd1eeaf9`) →
+  `31ca4e73`, four files (+261/−1). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `31ca4e73` — fmt, pdf-deps, clippy,
+  test **2648 passed, 0 failed, 2 skipped** (two more than the pre-drift run: the Find match carries
+  its own canvas tests), doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-drift-d989c461.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
