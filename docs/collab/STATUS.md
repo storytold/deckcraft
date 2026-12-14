@@ -1948,3 +1948,18 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded; `.github`
   and the four `craft-*` pins are untouched. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 52152eb7 merged into truth
+
+- **The drift.** `origin/main` moved one commit past truth `2c1e0210`: `52152eb7` "Recommend X11 and
+  Wayland EGL libraries in Debian packages" — `packaging/linux/nfpm.yaml` gains two `recommends`
+  entries (`libwayland-egl1`, `libxkbcommon-x11-0`). `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff 52152eb7` on `collab/integration`: one file, +2 lines. `.github`
+  is not in the commit, and the four `craft-*` pins (`craft-live` 83724dbd, `craft-crdt`,
+  `craft-live-relay`, `craft-structure` c87184c6) are untouched; `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `abf6b92e` — fmt, pdf-deps, clippy,
+  test **2636 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-drift-52152eb7.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the merge head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
