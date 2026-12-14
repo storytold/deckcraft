@@ -6131,8 +6131,12 @@ fn background_loads_are_adopted_through_a_command() {
     replay.execute(&id, &params).unwrap();
     assert_eq!(replay.doc().unwrap().doc.slides.len(), 2);
     // A token staged for another path is not taken for this one.
-    let other =
-        s.stage_loaded(cmd::file::LoadedFile { path: "/elsewhere.pptx".into(), doc: Default::default(), native: true, damaged: Default::default() });
+    let other = s.stage_loaded(cmd::file::LoadedFile {
+        path: "/elsewhere.pptx".into(),
+        doc: Default::default(),
+        format: Some(cmd::file::OpenedFileFormat::OpenXml),
+        damaged: Default::default(),
+    });
     s.execute("file.adopt", &json!({"path": path, "token": other})).unwrap();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
     assert!(s.execute("file.adopt", &json!({})).is_err());
@@ -8650,6 +8654,13 @@ fn editor_replacements_report_autocorrection_and_cancel_only_the_open_session() 
     assert_eq!(s.doc().unwrap().history.undo.len(), undo);
 }
 
+fn smartart_child_ids(s: &Session, id: &Value) -> Vec<u32> {
+    let gid = deckcraft_model::ShapeId(id.as_u64().expect("diagram group id") as u32);
+    let g = s.doc().unwrap().shape(gid).expect("diagram group");
+    let deckcraft_model::ShapeKind::Group { children, .. } = &g.kind else { panic!("group") };
+    children.iter().map(|c| c.id.0).collect()
+}
+
 #[test]
 fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
     let mut s = session();
@@ -8662,15 +8673,16 @@ fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
     ] {
         let a = s.execute(cmd, &params).unwrap();
         assert_eq!(a["id"], gid, "{cmd}: {a}");
-        let st = s.doc().unwrap();
-        let g = st
-            .doc
-            .slides
-            .iter()
-            .find_map(|sl| deckcraft_model::find_shape(&sl.shapes, deckcraft_model::ShapeId(gid.as_u64().unwrap() as u32)))
-            .unwrap();
-        let deckcraft_model::ShapeKind::Group { children, .. } = &g.kind else { panic!("group") };
-        let kids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
+        let kids = smartart_child_ids(&s, &gid);
         assert_eq!(a["ids"], json!(kids), "{cmd}: {a}");
     }
+}
+
+#[test]
+fn insert_smartart_answers_the_generated_shape_ids() {
+    let mut s = session();
+    let r = s.execute("insert.smartArt", &json!({"kind": "process"})).unwrap();
+    let kids = smartart_child_ids(&s, &r["id"]);
+    assert!(!kids.is_empty(), "{r}");
+    assert_eq!(r["ids"], json!(kids), "{r}");
 }
