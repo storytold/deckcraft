@@ -168,8 +168,10 @@ fn query_flag(key: &str) -> bool {
 }
 
 fn query_flag_in(search: &str, key: &str) -> bool {
-    web_sys::UrlSearchParams::new_with_str(search)
-        .is_ok_and(|q| q.has(key) && q.get(key).as_deref() != Some("0") && q.get(key).as_deref() != Some("false"))
+    web_sys::UrlSearchParams::new_with_str(search).is_ok_and(|q| {
+        let first_value = q.has(key).then(|| q.get(key)).flatten();
+        crate::query_flag::first_value_enables(first_value.as_deref())
+    })
 }
 
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
