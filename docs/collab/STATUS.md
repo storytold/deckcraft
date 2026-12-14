@@ -2110,3 +2110,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth and #2791 fast-forwarded, `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github`
   untouched. A peer row shows the room identity (ticket `sub`); display names label the local row.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 1b34ac07 merged into truth
+
+- **The drift.** `origin/main` moved five commits past the previous merge base `f6060fbf` (PR #2945):
+  `268c989c` "Make disconnected Fragment pieces selectable separately", `f03c1bc0` "Preserve
+  even-odd holes when fragmenting shapes", `aa43f55b` "Separate uncut Fragment components",
+  `ea6ddf70` "Union, Combine, Intersect and Subtract now keep a donut's hole empty" and the merge
+  `1b34ac07` — all in `crates/engine/src/cmd/merge.rs`. `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `2632f7ce`) →
+  `88deca8a`, one file (+193/−13). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `88deca8a` — fmt, pdf-deps, clippy,
+  test **2672 passed, 0 failed, 2 skipped** (four more than the pre-drift run), doctest, assets,
+  layers, wasm — log `../.craft/artifacts/20261214/deckcraft-gate-drift-1b34ac07.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
