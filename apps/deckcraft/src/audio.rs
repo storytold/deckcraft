@@ -116,9 +116,9 @@ pub struct CpalIn {
     dead: Arc<AtomicBool>,
     /// The buffer hit its cap and later samples were dropped: `take` cannot see them.
     dropped: Arc<AtomicBool>,
-    /// The worker's start handshake, polled from the UI loop so opening a device (and any
-    /// permission prompt) never blocks a frame. Failure reaches the UI through `failure()`.
-    #[allow(dead_code)]
+    /// The worker's start handshake: `Ok` once the stream is running, `Err` when it failed to
+    /// open. `stop` reads it so a running stream is joined and only one still opening is
+    /// detached; failures also reach the UI through `failure()`.
     startup: Option<mpsc::Receiver<Result<(), String>>>,
     stop: Option<Arc<(Mutex<bool>, Condvar)>>,
     worker: Option<JoinHandle<()>>,
@@ -159,10 +159,11 @@ fn open_capture_into(
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
-    // stream errors must not fail the take that replaced it.
-    let is_current = move || live.load(Ordering::Relaxed) == generation;
+    // A stale worker's stream errors and samples must not reach the take that replaced it: every
+    // realtime callback checks the generation the attempt was opened with.
+    let err_live = live.clone();
     let err = move |e: cpal::StreamError| {
-        if !is_current() {
+        if err_live.load(Ordering::Relaxed) != generation {
             return;
         }
         if matches!(e, cpal::StreamError::DeviceNotAvailable) {
@@ -173,9 +174,15 @@ fn open_capture_into(
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
+            let data_live = live.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
+                    // A worker detached while opening can finish after a new take cleared the
+                    // buffer: its samples must not join the new take.
+                    if data_live.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -191,9 +198,13 @@ fn open_capture_into(
         }
         cpal::SampleFormat::I16 => {
             let mut spill: Vec<f32> = Vec::new();
+            let data_live = live.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
+                    if data_live.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -212,8 +223,11 @@ fn open_capture_into(
     .map_err(|e| e.to_string())?;
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
-    // which `Recorder::tick` discards and the take loses its beginning.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    // which `Recorder::tick` discards and the take loses its beginning. A stale worker publishes
+    // nothing: the take that replaced it has its own worker and rate.
+    if live.load(Ordering::Relaxed) == generation {
+        rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    }
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
@@ -287,6 +301,10 @@ impl MicIn for CpalIn {
                 let opened = open_capture(&this);
                 match opened {
                     Ok((stream, _rate)) => {
+                        // Report the open before anything else: `stop` joins a stream that is
+                        // running and detaches only one still opening. A stale worker's send
+                        // finds its channel gone, which is harmless.
+                        let _ = tx.send(Ok(()));
                         // A take that started after this worker was detached owns the buffer
                         // now: a late success must not feed it samples. (The rate is already
                         // published by `open_capture_into` before `play()`.)

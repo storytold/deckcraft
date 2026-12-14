@@ -580,10 +580,11 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
-            show.begin_recording(ctx.input(|input| input.time));
-            // The shell's Record button sets this too: save_take gates on it, so a control-only
-            // take would otherwise be discarded at show.end.
-            show.record_view.captured = true;
+            // Start through the Record view: its status, clock and captured flag must match the
+            // capture, or the shell shows Idle while the show records and `save_take` has to rely
+            // on a flag only the shell otherwise sets.
+            show.start_record_view(ctx.input(|input| input.time));
+            crate::show::start_show_mic(&mut app.services.mic, show);
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));

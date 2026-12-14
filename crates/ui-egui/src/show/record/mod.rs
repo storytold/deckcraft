@@ -340,6 +340,32 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
+    // A live take owns the microphone. The host's services only say a device exists; the stream
+    // itself starts here, once the Record button has started capture, and follows the toggle.
+    if rec.status == RecordStatus::Recording && !rec.devices.mic.is_on() && show.mic_tried {
+        // Keep what was said before the user switched the device off, then stop the stream so a
+        // later switch-on starts a fresh buffer.
+        super::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        app.stop_mic();
+        show.mic_ok = false;
+        show.mic_tried = false;
+    }
+    if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
+        super::start_show_mic(&mut app.services.mic, show);
+    }
+    if rec.status == RecordStatus::Recording && show.mic_tried {
+        if show.mic_ok
+            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+        {
+            show.mic_ok = false;
+            show.mic_error = Some(e);
+        }
+        if !show.mic_ok && show.mic_error.is_some() {
+            // A refused or lost device says so; the microphone button retries on the next click.
+            rec.devices.mic.status = devices::DeviceStatus::Unavailable;
+            rec.devices.mic.failed = true;
+        }
+    }
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
@@ -357,6 +383,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         app.stop_mic();
+        show.mic_ok = false;
         show.stash_ink(doc, show.state.slide, true, now);
         show.stash_laser(show.state.slide, true);
         show.end_take_timing(now);

@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+thread_local! {
+    static EXPORT_MEDIA: std::cell::RefCell<Vec<deckcraft_model::MediaItem>> = std::cell::RefCell::new(Vec::new());
+}
+
 use craft_drawingml::chart as cd_chart;
 use craft_drawingml::diagram as cd_dgm;
 use craft_drawingml::style as cd_style;
@@ -179,9 +183,10 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 }
 
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
+    let is_svg = EXPORT_MEDIA.with(|m| m.borrow().iter().any(|mi| mi.id == p.media && mi.content_type == "image/svg+xml"));
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: None,
+        svg: if is_svg { Some(media_id_to(p.media)) } else { None },
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -2115,6 +2120,7 @@ fn media_item_to(m: &deckcraft_model::MediaItem) -> craft_pptx::MediaItem {
 }
 
 pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Presentation {
+    EXPORT_MEDIA.with(|m| *m.borrow_mut() = p.media.clone());
     craft_pptx::Presentation {
         slide_size: p.slide_size,
         notes_size: p.notes_size,

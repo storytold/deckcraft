@@ -232,10 +232,10 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
+        crate::panels::flush_alt_text(self);
+        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take)).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
-                self.show = None;
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold

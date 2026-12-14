@@ -164,7 +164,8 @@ impl SlideApp {
         if self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
             return;
         }
-        self.show = None;
+        // Keep the take alive until the user confirms or the save finishes; dropping it here
+        // loses narration, timings, ink and laser.
         self.dialogs.closing = Some(Closing {
             guard: CloseGuard::new(scope, uids),
             scope,
@@ -180,6 +181,7 @@ impl SlideApp {
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
         !self.session.documents().iter().any(|doc| doc.is_dirty())
+            && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
             || self
                 .dialogs
                 .closing

@@ -44,6 +44,12 @@ pub(crate) fn flush(app: &mut SlideApp) {
         // draft for the pass that is back on it, and drop it only once the object is gone.
         if !st.doc.slides.iter().any(|sl| sl.shape(id).is_some()) {
             app.ui.alt_text_draft = None;
+            return;
+        }
+        // Commit against the slide that actually owns the object, so a navigation does not drop
+        // the typed description.
+        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(id).is_some()) {
+            st.selection.slide = slide;
         }
         return;
     };
@@ -52,6 +58,18 @@ pub(crate) fn flush(app: &mut SlideApp) {
     if sh.descr != draft.base || draft.text == draft.base {
         app.ui.alt_text_draft = None;
         return;
+    }
+    // The typed description must follow the object the draft belongs to, not only the one open
+    // now. Resolve the original target by identity, so a pane that was navigated away before
+    // flushing still commits its text.
+    let target = deckcraft_model::ShapeId(draft.shape);
+    if st.shape(target).is_none() {
+        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(target).is_some()) {
+            st.selection.slide = slide;
+        } else {
+            app.ui.alt_text_draft = None;
+            return;
+        }
     }
     app.ui.alt_text_draft = None;
     run(app, "shape.altText", json!({ "text": draft.text, "ids": [draft.shape] }));

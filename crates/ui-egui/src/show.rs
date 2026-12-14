@@ -30,7 +30,6 @@ impl InkMode {
         matches!(self, Self::Pen | Self::Highlighter)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn width_scale(self) -> f64 {
         if self == Self::Highlighter { 3.0 } else { 1.0 }
     }
@@ -595,6 +594,14 @@ impl Show {
         self.laser_live.clear();
     }
 
+    /// Start a control-requested take through the Record view, so its status, clock and captured
+    /// flag match the capture the show is running.
+    pub(crate) fn start_record_view(&mut self, now: f64) {
+        let mut rec = std::mem::take(&mut self.record_view);
+        rec.start(self, now);
+        self.record_view = rec;
+    }
+
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
     pub(crate) fn pause_recording(&mut self, now: f64) {
         self.capturing = false;
@@ -700,7 +707,6 @@ impl Show {
         }
     }
 
-    #[allow(dead_code)]
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
         if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
             return;
@@ -788,6 +794,9 @@ impl Show {
                 self.step_end = now;
                 self.media_clock = None;
                 self.strokes.clear();
+                // The live ink was already stashed for the slide being left by the navigation
+                // hook; nothing drawn there may paint or save on the slide that arrives.
+                self.ink_strokes.clear();
                 if self.preview_only {
                     return false;
                 }
@@ -1102,16 +1111,41 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
     media::show_media(app, show, doc_uid, doc, now);
 }
 
-/// The same navigation hook for a section that holds the microphone rather than the app.
-pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
+/// The same navigation hook for a section that holds the microphone rather than the app. A slide
+/// change drains everything the take gathered on the slide being left: narration, ink and laser.
+pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        take_narration(mic.as_deref_mut(), show, show.state.slide);
+        let left = show.state.slide;
+        take_narration(mic.as_deref_mut(), show, left);
+        show.stash_ink(doc, left, true, now);
+        show.stash_laser(left, true);
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, action: &ShowAction) {
-    before_slide_change_with(&mut app.services.mic, show, action);
+pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction) {
+    before_slide_change_with(&mut app.services.mic, show, doc, now, action);
+}
+
+/// Open the microphone for a live slide-show take. The Record view shows its device as on from
+/// the host's services alone; the stream must actually start, or a recorded show quietly saves
+/// timings and ink with no narration.
+pub(crate) fn start_show_mic(mic: &mut MicSlot, show: &mut Show) {
+    show.mic_tried = true;
+    let Some(mic) = mic.as_mut() else {
+        show.mic_ok = false;
+        show.mic_error = Some("The microphone is not available".to_string());
+        return;
+    };
+    match mic.start() {
+        Ok(()) => {
+            show.mic_ok = true;
+            show.mic_error = None;
+        }
+        Err(e) => {
+            show.mic_ok = false;
+            show.mic_error = Some(e);
+        }
+    }
 }
 
 /// Hand the microphone's buffer to the show's current slide.
@@ -1166,6 +1200,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     if show.mic_tried {
         app.stop_mic();
+        show.mic_ok = false;
     }
     show.stash_ink(doc, show.state.slide, live, now);
     show.stash_laser(show.state.slide, live);

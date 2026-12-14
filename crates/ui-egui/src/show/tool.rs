@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkStroke, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -132,6 +132,13 @@ impl CanvasTool for ShowTool<'_> {
         }
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
+            // The laser is a live pointer, not a shape: sample it while the take records so a
+            // Preview or a later export can replay the trace on its recorded time.
+            if self.show.laser && !self.show.ended && self.show.keeps_recording() {
+                let at = self.show.view.to_doc(pointer.pos);
+                let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+                self.show.note_laser(at.x, at.y, t_ms);
+            }
         } else {
             self.under = None;
         }
@@ -153,7 +160,22 @@ impl CanvasTool for ShowTool<'_> {
             if !self.slide_point(at) {
                 return ToolAction::Ignored;
             }
+            let now = self.time(cx);
+            let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
+            let mode = self.show.ink_mode;
             self.show.strokes.push(vec![at]);
+            if w > 0.0 && h > 0.0 {
+                // The take keeps the stroke's tool, colour, width and draw time; the free
+                // `strokes` above are only what this pass paints.
+                self.show.ink_strokes.push(InkStroke {
+                    points: vec![pos2((at.x / w) as f32, (at.y / h) as f32)],
+                    mode,
+                    color: self.show.ink_color,
+                    width: INK_WIDTH as f64 * mode.width_scale(),
+                    at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                    in_take: self.show.keeps_recording(),
+                });
+            }
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -169,6 +191,13 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
+            let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
+            if w > 0.0
+                && h > 0.0
+                && let Some(ink) = self.show.ink_strokes.last_mut()
+            {
+                ink.points.push(pos2((at.x / w) as f32, (at.y / h) as f32));
+            }
             cx.request_repaint();
         }
     }
@@ -190,6 +219,9 @@ impl CanvasTool for ShowTool<'_> {
             // A press without movement leaves no ink geometry behind.
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
+                if self.show.ink_strokes.len() > self.show.strokes.len() {
+                    self.show.ink_strokes.pop();
+                }
             }
             return;
         }
@@ -256,6 +288,9 @@ impl CanvasTool for ShowTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
+            if self.show.ink_strokes.len() > self.show.strokes.len() {
+                self.show.ink_strokes.pop();
+            }
             cx.request_repaint();
         }
     }

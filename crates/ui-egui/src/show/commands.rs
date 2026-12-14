@@ -200,6 +200,7 @@ pub(crate) fn run_command(
         }
         EraseInk => {
             show.strokes.clear();
+            show.ink_strokes.clear();
             None
         }
         Grid => {

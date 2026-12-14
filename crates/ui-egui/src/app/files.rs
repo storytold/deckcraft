@@ -199,7 +199,7 @@ impl SlideApp {
     pub fn close_presentation(&mut self) {
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
+            Some(d) if d.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take) => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
             Some(_) => {
                 let _ = self.run("file.close", json!({}));
             }

@@ -58,9 +58,7 @@ fn cameo_round_trip_writes_the_live_feed_marker_and_svg_blip() {
         "{xml}"
     );
     assert!(
-        xml.contains(
-            "<a:blip><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rId"
-        ),
+        xml.contains("<a:blip r:embed=\"rId") && xml.contains("<asvg:svgBlip"),
         "{xml}"
     );
     // The placeholder is its own image part, related from the slide.
