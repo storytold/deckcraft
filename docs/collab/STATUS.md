@@ -1923,3 +1923,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   the four `craft-*` pins are untouched. The §9 trace re-anchors to the same head.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land; the desktop's
   media fetch stays plain HTTP (the page fetches through the tunnel).
+
+## 2026-12-14 — increment 23: the desktop fetches a room's pictures through its `wss` tunnel
+
+- **The gap.** Increment 22 let the desktop dial the deployment's `wss` listener, but the room's
+  media route is `https://` and the native fetch spoke plain HTTP only: the browser showed a
+  joining replica's pictures, the desktop joined and left them as placeholders.
+- **The seam.** `media_fetch_over(url, token, connect)` in the adapter keeps the HTTP framing and
+  the ticket, and takes the caller's transport (`MediaLink`/`MediaConnect`); `media_fetch` still
+  returns the plain connector and refuses `https://` with a named reason. The client crate's
+  `Tls::media_fetch` opens the same rustls stream the socket dialed and completes the handshake
+  before the `GET` is written.
+- **The wiring.** `Joined` carries an optional fetch; `Live::open_with` passes it to
+  `ClientFeed::join_with`, so a `wss://` session fetches `GET /rooms/<room>/media/<id>` inside the
+  tunnel and a `ws://` room (and the browser) keeps its own path. A secure session without
+  `DECKCRAFT_COLLAB_ROOTS` still refuses with the trust anchors named on the status bar.
+- **Test.** `a_picture_arrives_over_the_wss_tunnel` (`apps/deckcraft/tests/live_wss.rs`): a durable
+  loopback listener holds one picture the document names, two windows join over `wss://` and both
+  install the exact bytes the media route serves; the existing two-window and refusal cases stay
+  green.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `f1f354b1` — fmt, pdf-deps, clippy,
+  test **2636 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-inc23-f1f354b1.log`.
+- **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded; `.github`
+  and the four `craft-*` pins are untouched. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.

@@ -3,10 +3,11 @@
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration`.
 Line numbers are the ones at the audited head; the last green gate is the code head
-`9636689c` — the desktop's `wss` dial moved it past `ed187a42`, `ca88764b`, `7735a583`
-and `866d2160`, and all older citations are superseded (8/8: fmt, pdf-deps, clippy, test
-**2635 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm; log
-`../.craft/artifacts/20261214/deckcraft-gate-inc22-9636689c.log`). This file is a docs
+`f1f354b1` — the desktop's media fetch over the `wss` tunnel moved it past `9636689c`,
+`ed187a42`, `ca88764b`, `7735a583` and `866d2160`, and all older citations are
+superseded (8/8: fmt, pdf-deps, clippy, test **2636 passed, 0 failed, 2 skipped**,
+doctest, assets, layers, wasm; log
+`../.craft/artifacts/20261214/deckcraft-gate-inc23-f1f354b1.log`). This file is a docs
 commit above that head and changes no code.
 
 | # | Criterion | Evidence (test → file) | Verdict |
@@ -19,7 +20,7 @@ commit above that head and changes no code.
 | 6 | A viewer cannot edit | `a_viewer_is_refused_at_the_session_and_still_receives` (conformance.rs:194); `a_viewer_is_refused_on_the_wire_but_reads` (transport.rs:304); `a_viewer_is_refused_over_the_relay_and_an_editor_takes_the_lock` (relay.rs:412); `a_viewer_is_read_only_through_the_contract` (conformance.rs:2739); media `PUT` is `403` for a viewer (room.rs:723); a demoted editor's next frame is refused (transport.rs:321) | met |
 | 7 | Commit creates a new version, the original survives | `Session::commit` builds the package with `deckcraft_pptx::export` and applies the etag compare-and-set (session.rs:1418, contract.rs:195–240); `a_commit_conflict_keeps_the_original` (conformance.rs:213) — a `409` accepts no etag and writes nothing; the built `.pptx` re-imports and opens in a reader (`a_room_of_two_clients_commits_a_pptx_a_reader_opens`, open_in_reader.rs:118); the sink seam round-trips (`a_snapshot_travels_through_the_commit_sink`, conformance.rs:1182). The cabinet's version store is the host's `CommitSink` (adapters.md, "Commit and the cabinet") | met at the seam; the cabinet callback is outside this repository |
 | 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:14–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<Session>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:1823), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2116), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` turns the feature on so `cargo xtask ci` compiles and tests it; behaviour without a session is single-user | met, with the flag nuance below |
-| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`, `collab-server/tests/tls.rs`, `collab-client/tests/it/cabinet.rs`, `apps/deckcraft/tests/live_wss.rs`; 8/8 gate at `9636689c` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
+| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`, `collab-server/tests/tls.rs`, `collab-client/tests/it/cabinet.rs`, `apps/deckcraft/tests/live_wss.rs`; 8/8 gate at `f1f354b1` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
 | 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE` (live read 2026-12-13; read the head, don't carry it). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
 
 ## Boundaries and the next increment
@@ -40,10 +41,13 @@ commit above that head and changes no code.
   the etag; a `409` keeps the original. The cabinet callback that stores a new version
   and the desktop "save to cabinet" command are host-side and outside this repository
   by design (`CommitSink` is the seam).
-- **Media over `wss`.** The native build's TLS client dials the room (`SessionPump::deployment`
-  over `deckcraft-collab-client`), but the media fetch is still plain HTTP, so a desktop
-  `wss://` session does not fetch a media blob; the web page does. Named ids the store does
-  not hold stay placeholders.
+- **Media over `wss`.** Closed 2026-12-14: the native build's TLS client dials the room and
+  now also fetches its media through the same tunnel (`media_fetch_over` over the adapter's
+  HTTP framing, `Tls::media_fetch` in `deckcraft-collab-client`), so a desktop `wss://` session
+  reads `GET /rooms/<room>/media/<id>` inside the tunnel; `a_picture_arrives_over_the_wss_tunnel`
+  (`apps/deckcraft/tests/live_wss.rs`) proves two windows install the room's picture. The browser
+  keeps its own `fetch`, and a `ws://` room keeps plain HTTP. An id the store does not hold still
+  stays a placeholder.
 - **Flag nuance (docs).** `apps/deckcraft/Cargo.toml` turns `collab` on by default so
   the gate builds and tests it; `apps/deckcraft/src/collab.rs` now says the feature
   gates the room rather than that it is off by default. The runtime is still
