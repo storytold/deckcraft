@@ -768,6 +768,32 @@ fn morph_uses_paired_shapes_for_connector_endpoints() {
     assert!(morph_pairs(&a, &b).contains(&(ShapeId(5), ShapeId(16))));
 }
 
+#[test]
+fn morph_connector_follows_an_attached_shape_whose_text_changed() {
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let labelled = |id, name: &str, text: &str| Shape { text: Some(TextBody::from_text(text)), ..shape(id, name) };
+    let a = Slide {
+        shapes: vec![labelled(1, "First", "Draft"), labelled(2, "Second", "Draft"), morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))],
+        ..Default::default()
+    };
+    let mut b = Slide {
+        shapes: vec![labelled(11, "First", "Draft"), labelled(12, "Second", "Final"), morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)))],
+        ..Default::default()
+    };
+    let pairs = morph_pairs(&a, &b);
+    assert!(!pairs.contains(&(ShapeId(2), ShapeId(12))), "the edited box has no partner");
+    assert!(pairs.contains(&(ShapeId(3), ShapeId(13))), "the connector is still attached to the same boxes");
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(200.0, 1.0)]);
+
+    // A different glue site, or a box that is a different object, still separates them.
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 2)), Some((12, 1)));
+    assert!(!morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(13))));
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)));
+    b.shapes[1].name = "Other".into();
+    assert!(!morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(13))));
+}
+
 fn morph_connector(id: u32, x: f64, start: Option<(u32, u32)>, end: Option<(u32, u32)>) -> Shape {
     Shape {
         kind: deckcraft_model::ShapeKind::Connector {

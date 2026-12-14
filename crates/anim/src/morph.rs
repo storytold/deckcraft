@@ -115,6 +115,25 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 *b_target = Some(from);
             }
         }
+        // An edited shape (new text, outline or effects) has no partner, but a connector glued to
+        // it is not reattached: shapes left over on both slides still correspond when they share
+        // their kind and name. They are not paired for morphing, only as connector endpoints.
+        let mut leftovers: HashMap<(&'static str, &str), VecDeque<ShapeId>> = HashMap::new();
+        for sa in a.shapes.iter().filter(|s| !connector(s) && !s.name.is_empty()) {
+            if a_targets.get(&sa.id) == Some(&None) {
+                leftovers.entry((sa.kind_name(), sa.name.as_str())).or_default().push_back(sa.id);
+            }
+        }
+        for sb in b.shapes.iter().filter(|s| !connector(s) && !s.name.is_empty()) {
+            if b_targets.get(&sb.id) != Some(&None) {
+                continue;
+            }
+            let Some(from) = leftovers.get_mut(&(sb.kind_name(), sb.name.as_str())).and_then(VecDeque::pop_front) else { continue };
+            if let (Some(a_target), Some(b_target)) = (a_targets.get_mut(&from), b_targets.get_mut(&sb.id)) {
+                *a_target = Some(from);
+                *b_target = Some(from);
+            }
+        }
         for (key, strict) in passes {
             run_pass(key, strict, MatchScope::Connectors(&a_targets, &b_targets), &mut pairs);
         }
