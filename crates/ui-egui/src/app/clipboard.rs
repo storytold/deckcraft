@@ -4,6 +4,10 @@ use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 use std::sync::Arc;
 
+fn media_dimensions(data: &[u8]) -> Option<(usize, usize)> {
+    deckcraft_render::raster_dimensions(data).map(|(w, h)| (w as usize, h as usize))
+}
+
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
 /// text, or HTML that is a lone `<img>`. Then Ctrl+V pastes the picture, as PowerPoint does.
@@ -85,6 +89,11 @@ impl SlideApp {
             let Some(media) = self.session.clipboard.media.iter().find(|media| media.id == fill.media) else {
                 return;
             };
+            if let Some((width, height)) = media_dimensions(&media.data)
+                && (width == 0 || height == 0 || width > 16_000 || height > 16_000 || width.saturating_mul(height) > 64_000_000)
+            {
+                return;
+            }
             let Some(image) = deckcraft_render::decode_image(&media.data) else {
                 return;
             };
@@ -216,5 +225,16 @@ impl SlideApp {
     pub(super) fn paste_picture(&mut self, image: &egui::ColorImage) -> Result<(), String> {
         let png = color_image_png(image)?;
         self.run("insert.picture", json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::media_dimensions;
+
+    #[test]
+    fn media_dimensions_reads_raster_header_before_decode() {
+        let png = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
+        assert_eq!(media_dimensions(&png), Some((40, 20)));
     }
 }

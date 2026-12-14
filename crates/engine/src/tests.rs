@@ -73,6 +73,53 @@ fn picture_change_keeps_width_and_takes_replacement_aspect() {
 }
 
 #[test]
+fn picture_change_resizes_only_selected_pictures_not_mixed_targets() {
+    let mut s = session();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let picture = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap()["id"].as_u64().unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300.0, 50.0, 200.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [picture, rect]})).unwrap();
+    s.execute(
+        "picture.change",
+        &json!({
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let st = s.doc().unwrap();
+    assert!((st.shape(ShapeId(picture as u32)).unwrap().xfrm.unwrap().h - 400.0).abs() < 1e-6);
+    assert!((st.shape(ShapeId(rect as u32)).unwrap().xfrm.unwrap().h - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn picture_change_keeps_locked_picture_geometry() {
+    let mut s = session();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap();
+    let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    s.execute("shape.lock", &json!({"ids": [id.0], "locked": true})).unwrap();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [id.0],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    assert!((s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().h - 100.0).abs() < 1e-6);
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);

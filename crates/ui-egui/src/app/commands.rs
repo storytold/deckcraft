@@ -23,6 +23,13 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 }
 
 impl SlideApp {
+    pub(crate) fn run_control(&mut self, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+        if id == "app.changePictureFromClipboard" {
+            return self.change_picture_from_clipboard(ctx);
+        }
+        self.run(id, params)
+    }
+
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {

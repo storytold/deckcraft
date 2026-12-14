@@ -182,6 +182,7 @@ impl SlideApp {
             session,
             clipboard_owned_picture: None,
             clipboard_owned_revision: 0,
+            clipboard_format_check: None,
             services: Services::default(),
             ui: saved.ui,
             squiggles,

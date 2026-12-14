@@ -189,14 +189,18 @@ fn command_for(purpose: FilePurpose, name: &str, bytes: &[u8]) -> Result<&'stati
 }
 
 impl SlideApp {
-    /// Cheap clipboard-format inspection: do not decode image pixels while merely drawing the menu.
-    fn clipboard_formats_have_image(ctx: &egui::Context) -> bool {
-        ClipboardHandle::of(ctx).formats().iter().any(|format| clipboard_format_has_image(format))
-    }
-
     /// Whether the pass clipboard has an image that can replace the selected picture.
-    pub(crate) fn clipboard_has_image(&self, ctx: &egui::Context) -> bool {
-        Self::clipboard_formats_have_image(ctx)
+    pub(crate) fn clipboard_has_image(&mut self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|input| input.time);
+        if let Some((checked_at, has_image)) = self.clipboard_format_check
+            && now - checked_at < 1.0
+        {
+            return has_image;
+        }
+        let has_image = ClipboardHandle::of(ctx).formats().iter().any(|format| clipboard_format_has_image(format));
+        self.clipboard_format_check = Some((now, has_image));
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        has_image
     }
 
     /// Change the selected picture from the pass's system clipboard.
@@ -204,6 +208,7 @@ impl SlideApp {
         let image =
             ClipboardHandle::of(ctx).read_image().map_err(|error| error.to_string())?.ok_or_else(|| "The clipboard has no picture".to_string())?;
         let size = [image.width as usize, image.height as usize];
+        super::keys::paste_image_pixels(size)?;
         let color = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
         let png = super::keys::color_image_png(&color).map_err(|error| error.to_string())?;
         self.session
