@@ -43,17 +43,23 @@ pub fn editor_texture_options() -> TextureOptions {
 pub fn to_color_image(img: &Image, grayscale: bool) -> ColorImage {
     let w = img.width as usize;
     let h = img.height as usize;
-    let mut px = Vec::with_capacity(w * h);
-    for c in img.pixels.as_chunks::<4>().0 {
-        let (r, g, b, a) = (c[0], c[1], c[2], c[3]);
-        if grayscale {
-            let y = ((r as u32 * 77 + g as u32 * 150 + b as u32 * 29) >> 8) as u8;
-            px.push(egui::Color32::from_rgba_premultiplied(y, y, y, a));
-        } else {
-            px.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
-        }
+    let count = w.saturating_mul(h);
+    let chunks = img.pixels.as_chunks::<4>().0;
+    let mut px: Vec<egui::Color32> = if grayscale {
+        chunks
+            .iter()
+            .take(count)
+            .map(|c| {
+                let y = ((u32::from(c[0]) * 77 + u32::from(c[1]) * 150 + u32::from(c[2]) * 29) >> 8) as u8;
+                egui::Color32::from_rgba_premultiplied(y, y, y, c[3])
+            })
+            .collect()
+    } else {
+        chunks.iter().take(count).map(|c| egui::Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect()
+    };
+    if px.len() < count {
+        px.resize(count, egui::Color32::TRANSPARENT);
     }
-    px.resize(w * h, egui::Color32::TRANSPARENT);
     ColorImage::new([w, h], px)
 }
 

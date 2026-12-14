@@ -224,7 +224,8 @@ impl Squiggles {
         }
         let user = self.prepare();
         let key = (Arc::as_ptr(&st.doc) as usize, st.revision, st.selection.slide, user);
-        if self.lines_for != Some(key) {
+        // Never recompute whole-slide spell-check underlines mid-drag; keep cached lines until release.
+        if self.lines_for != Some(key) && st.interaction.is_none() {
             self.lines.clear();
             self.lines_for = None;
             let mut paras = vec![];
@@ -250,13 +251,24 @@ impl Squiggles {
                 });
             }
             let Some(ranges) = self.check(paras, &default_lang(st)) else { return vec![] };
+            let mut by_shape: HashMap<ShapeId, Vec<(usize, usize, usize)>> = HashMap::new();
+            let mut by_table: HashMap<ShapeId, Vec<(usize, usize, usize, usize, usize)>> = HashMap::new();
             for (tag, a, b) in ranges {
-                let under = match tag {
-                    Tag::Shape { id, para } => deckcraft_engine::cmd::text::range_underlines(st, id, &[(para, a, b)]),
-                    Tag::Cell { id, row, col, para } => deckcraft_engine::cmd::text::cell_range_underlines(st, id, row, col, &[(para, a, b)]),
-                    Tag::Notes { .. } => vec![],
-                };
-                self.lines.extend(under.into_iter().map(|(p, q)| ((tag, a, b), p, q)));
+                match tag {
+                    Tag::Shape { id, para } => by_shape.entry(id).or_default().push((para, a, b)),
+                    Tag::Cell { id, row, col, para } => by_table.entry(id).or_default().push((row, col, para, a, b)),
+                    Tag::Notes { .. } => {}
+                }
+            }
+            for (id, entries) in by_shape {
+                for ((para, a, b), p, q) in deckcraft_engine::cmd::text::range_underlines_tagged(st, id, &entries) {
+                    self.lines.push(((Tag::Shape { id, para }, a, b), p, q));
+                }
+            }
+            for (id, entries) in by_table {
+                for ((row, col, para, a, b), p, q) in deckcraft_engine::cmd::text::table_range_underlines(st, id, &entries) {
+                    self.lines.push(((Tag::Cell { id, row, col, para }, a, b), p, q));
+                }
             }
             self.lines_for = Some(key);
         }

@@ -372,6 +372,8 @@ pub struct FontDb {
     sys: Mutex<SysFallback>,
     #[cfg(not(target_arch = "wasm32"))]
     coverage: Mutex<CoverageIndex>,
+    /// Monotonic counter bumped whenever user fonts are added or catalog/fallback state changes.
+    epoch: std::sync::atomic::AtomicU64,
     /// Serializes broad coverage searches so parallel misses do not repeat file loads.
     #[cfg(not(target_arch = "wasm32"))]
     loading: Mutex<()>,
@@ -884,9 +886,15 @@ impl FontDb {
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
             coverage: Mutex::new(CoverageIndex::default()),
+            epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             loading: Mutex::new(()),
         }
+    }
+
+    /// Monotonic generation combining catalog updates and user/fallback mutations.
+    pub fn generation(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Relaxed).wrapping_add(self.catalog.generation())
     }
 
     /// Enable or disable the lazy system-font fallback for characters the loaded fonts lack
@@ -896,6 +904,7 @@ impl FontDb {
         {
             self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).enabled = on;
         }
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_arch = "wasm32")]
         let _ = on;
     }
@@ -985,6 +994,9 @@ impl FontDb {
                 added += 1;
             }
         }
+        if added > 0 {
+            self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         added
     }
 
@@ -1010,6 +1022,7 @@ impl FontDb {
 
     /// Invalidates derived family lookups and coverage misses after catalogue changes.
     pub fn invalidate_catalog(&self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             (self.catalog.generation(), std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]

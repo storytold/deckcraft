@@ -640,7 +640,8 @@ pub fn render_png(doc: &Presentation, index: usize, scale: f64, edit: bool) -> (
 /// [`render_png`]; `transparent` leaves the slide background out (#784).
 pub fn render_png_with(doc: &Presentation, index: usize, scale: f64, edit: bool, transparent: bool) -> (Vec<u8>, u32, u32) {
     let scale = image_scale(doc, scale);
-    let opts = deckcraft_render::RenderOpts { scale, edit, transparent_background: transparent, ..Default::default() };
+    let threads = if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(16) as u16).unwrap_or(0) };
+    let opts = deckcraft_render::RenderOpts { scale, edit, threads, transparent_background: transparent, ..Default::default() };
     let img = deckcraft_render::render_slide(doc, index, &opts);
     (img.to_png_at(deckcraft_render::dpi_for_scale(scale)), img.width, img.height)
 }
@@ -679,11 +680,27 @@ fn color_at(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (x, y) = (coord("x")?, coord("y")?);
     let scale = f64_or(p, "scale", 2.0).clamp(0.01, 16.0);
-    let img = deckcraft_render::render_slide(&st.doc, i, &deckcraft_render::RenderOpts { scale, ..Default::default() });
+    let full_w = (st.doc.slide_size.width * scale).round().max(1.0).min(f64::from(deckcraft_render::MAX_SIDE));
+    let full_h = (st.doc.slide_size.height * scale).round().max(1.0).min(f64::from(deckcraft_render::MAX_SIDE));
     let (px, py) = (x * scale, y * scale);
-    let inside = px >= 0.0 && py >= 0.0 && px < f64::from(img.width) && py < f64::from(img.height);
-    let [r, g, b, a] =
-        img.straight_at(px as u32, py as u32).filter(|_| inside).ok_or_else(|| bad("slide.colorAt", "the point is outside the slide"))?;
+    if !(px >= 0.0 && py >= 0.0 && px < full_w && py < full_h) {
+        return Err(bad("slide.colorAt", "the point is outside the slide"));
+    }
+    let (ix, iy) = (px as u32, py as u32);
+    // Render only a small patch around the sampled pixel (with blur margin for effects) instead of the whole slide.
+    let pad = 64u32;
+    let x0 = ix.saturating_sub(pad);
+    let y0 = iy.saturating_sub(pad);
+    let x1 = (ix + pad + 1).min(full_w as u32);
+    let y1 = (iy + pad + 1).min(full_h as u32);
+    let opts = deckcraft_render::RenderOpts {
+        scale,
+        offset: (-f64::from(x0), -f64::from(y0)),
+        size: Some((x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))),
+        ..Default::default()
+    };
+    let img = deckcraft_render::render_slide(&st.doc, i, &opts);
+    let [r, g, b, a] = img.straight_at(ix - x0, iy - y0).ok_or_else(|| bad("slide.colorAt", "the point is outside the slide"))?;
     Ok(json!({"color": format!("{r:02X}{g:02X}{b:02X}"), "alpha": a, "x": x, "y": y}))
 }
 
