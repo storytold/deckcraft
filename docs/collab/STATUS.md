@@ -2082,31 +2082,31 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 
 ## 2026-12-14 — browser acceptance of the web half; five live-path fixes
 
-- **The run.** Two tabs of the head's `apps/deckcraft-web` bundle (trunk release, default `collab`
-  feature) on one room behind a same-origin cabinet stand-in, headless Chromium (Playwright
-  `chromium-1255`), against the real `deckcraft-collab-serve` listener and its disk store. Green:
-  join with the Welcome snapshot (8 slides) and the seeded picture (74 bytes) through
-  `GET /rooms/<room>/media/<id>`; the second peer in each pane; Ana's shape and Bob's new slide +
-  shape converge (8 → 9 on both); with the client→room bytes frozen a submitted edit is
+- **The run.** Two tabs of `apps/deckcraft-web` (trunk release, default `collab`) on one room
+  behind a same-origin cabinet stand-in, headless Chromium (Playwright `chromium-1255`), against
+  the real `deckcraft-collab-serve` listener and its disk store (head `9257fc71`, before the drift
+  merge below). Green: join with the Welcome snapshot (8 slides) and the seeded picture (74 bytes)
+  via `GET /rooms/<room>/media/<id>`; the second peer in each pane; Ana's shape and Bob's new
+  slide + shape converge (8 → 9 both); with the client→room bytes frozen an edit stays
   unconfirmed, the cut socket redials and the set is resent (**version 3 → 4**, one copy);
   `file.saveBytes {format:"pptx"}` is a 38 616-byte package with `ppt/presentation.xml` and
   `ppt/slides/slide1.xml` (Save hands the host the `.deckcraft` package; the cabinet's
-  `CommitSink` stays host-side); the presenter window opens and throws nothing; a viewer changes
+  `CommitSink` is host-side); the presenter window opens and throws nothing; a viewer changes
   nothing (`Not shared: a viewer cannot edit the deck.`) and still receives the editor's edit. No
   tab threw or logged a console error. Harness, fixtures, screenshots, transcript:
   `.craft/artifacts/20261214/deckcraft-browser-acceptance/`; evidence in `docs/collab/acceptance.md`.
-- **Fixed in the slice** (`9257fc71`). The browser auth was written before the socket's `open` and
-  lost (held now); the feed never redialed after a close, stranding the outbox (`Redial`);
-  presence was published before the room was live and recorded as announced, so only the local row
-  showed until the next selection (publish reports whether the frame left; a reconnect announces
-  again); the presenter popup panicked on wasm32 (`time not implemented on this platform`) and now
-  reads `web_time`; `ui.inspect` carries the room and `view` marks the local row by the room
-  identity. `crates/collab-server` gained `deckcraft-collab-serve` (`17c3c95b`): bind address,
-  HS256 secret, app/room, durable store, optional `.pptx`/`.png` seed, TLS files, idle TTL.
-- **Gate.** `cargo xtask ci` on `agents` **8/8** on `9257fc71` — fmt, pdf-deps, clippy, test
-  **2665 passed, 0 failed, 2 skipped** (seven more than the pre-run 2658), doctest, assets,
-  layers, wasm — log `../.craft/artifacts/20261214/deckcraft-gate-browser-9257fc71.log`.
-- **Board.** Truth pushed to `copoka/deckcraft`; #2791 fast-forwarded, `MERGEABLE`; pins
-  `83724dbd`/`c87184c6` and `.github` untouched. A peer row shows the room identity (ticket
-  `sub`); the page's display name labels the local row only.
+- **Fixed in the slice** (`9257fc71`). Browser auth was written before the socket's `open` and lost
+  (held now); the feed never redialed after a close, stranding the outbox (`Redial`); presence was
+  published before the room was live and recorded as announced (publish reports whether it left; a
+  reconnect announces again); the presenter popup panicked on wasm32 (`time not implemented on
+  this platform`) — it reads `web_time` now; `ui.inspect` carries the room and `view` marks the
+  local row by the room identity. `crates/collab-server` gained `deckcraft-collab-serve`
+  (`17c3c95b`): bind address, HS256 secret, app/room, durable store, `.pptx`/`.png` seed, TLS, TTL.
+- **Drift and gate.** `origin/main f6060fbf` merged as `23739aca` (10 files; no `.github`, pin or
+  `Cargo.lock` change). `cargo xtask ci` on `agents`: **8/8** on `9257fc71` (2665 passed, 2
+  skipped) and **8/8** on `23739aca` (2668 passed, 2 skipped). The first run on the merge head hit
+  one pre-existing probe flake (`health_and_metrics_answer_before_the_upgrade`, passes alone 5/5).
+  Logs `../.craft/artifacts/20261214/deckcraft-gate-{browser-9257fc71,drift-f6060fbf-rerun}.log`.
+- **Board.** Truth and #2791 fast-forwarded, `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github`
+  untouched. A peer row shows the room identity (ticket `sub`); display names label the local row.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.

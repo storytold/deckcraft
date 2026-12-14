@@ -2,11 +2,13 @@
 
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration`.
-Line numbers are the ones at the audited head; the last green gate is the code head
-`9257fc71` — the browser acceptance of the web half and its live-path fixes moved it past
-`f1f354b1`, `9636689c`, `ed187a42`, `ca88764b`, `7735a583` and `866d2160`, and all older
-citations are superseded (8/8: fmt, pdf-deps, clippy, test **2665 passed, 0 failed, 2 skipped**,
-doctest, assets, layers, wasm; log
+Line numbers are the ones at the audited head; the last green gate is the merge head
+`23739aca` — `origin/main f6060fbf` merged over the browser-acceptance head `9257fc71`, which
+moved past `f1f354b1`, `9636689c`, `ed187a42`, `ca88764b`, `7735a583` and `866d2160`, and all
+older citations are superseded (8/8: fmt, pdf-deps, clippy, test **2668 passed, 0 failed,
+2 skipped**, doctest, assets, layers, wasm; log
+`../.craft/artifacts/20261214/deckcraft-gate-drift-f6060fbf-rerun.log`; the pre-merge head
+`9257fc71` gated 8/8 with 2665 passed — log
 `../.craft/artifacts/20261214/deckcraft-gate-browser-9257fc71.log`). This file is a docs
 commit above that head and changes no code.
 
@@ -55,10 +57,11 @@ commit above that head and changes no code.
 
 ## Browser run of the web half (2026-12-14)
 
-Two tabs of the head's own `apps/deckcraft-web` bundle (`trunk build --release`, the default
-`collab` feature) on one room behind a same-origin cabinet stand-in, in headless Chromium
-(Playwright's `chromium-1255`), against the real `deckcraft-collab-serve` listener and its disk
-store. Ana and Bob (editors) join the same `sessionId`; the seeded sample deck and its one picture
+Two tabs of the `apps/deckcraft-web` bundle (`trunk build --release`, the default `collab`
+feature) on one room behind a same-origin cabinet stand-in, in headless Chromium (Playwright's
+`chromium-1255`), against the real `deckcraft-collab-serve` listener and its disk store, on
+`9257fc71` (before `origin/main f6060fbf` merged as `23739aca`; the drift touches no live-path
+file). Ana and Bob (editors) join the same `sessionId`; the seeded sample deck and its one picture
 arrive as the Welcome snapshot plus `GET /rooms/<room>/media/<id>` behind the session's ticket
 (74 bytes installed into the replica); Ana's shape insert reaches Bob, Bob's new slide and shape
 reach Ana (8 → 9 slides on both); the second peer appears in each pane. With the page server
