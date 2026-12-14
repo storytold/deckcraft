@@ -2079,3 +2079,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — browser acceptance of the web half; five live-path fixes
+
+- **The run.** Two tabs of the head's `apps/deckcraft-web` bundle (trunk release, default `collab`
+  feature) on one room behind a same-origin cabinet stand-in, headless Chromium (Playwright
+  `chromium-1255`), against the real `deckcraft-collab-serve` listener and its disk store. Green:
+  join with the Welcome snapshot (8 slides) and the seeded picture (74 bytes) through
+  `GET /rooms/<room>/media/<id>`; the second peer in each pane; Ana's shape and Bob's new slide +
+  shape converge (8 → 9 on both); with the client→room bytes frozen a submitted edit is
+  unconfirmed, the cut socket redials and the set is resent (**version 3 → 4**, one copy);
+  `file.saveBytes {format:"pptx"}` is a 38 616-byte package with `ppt/presentation.xml` and
+  `ppt/slides/slide1.xml` (Save hands the host the `.deckcraft` package; the cabinet's
+  `CommitSink` stays host-side); the presenter window opens and throws nothing; a viewer changes
+  nothing (`Not shared: a viewer cannot edit the deck.`) and still receives the editor's edit. No
+  tab threw or logged a console error. Harness, fixtures, screenshots, transcript:
+  `.craft/artifacts/20261214/deckcraft-browser-acceptance/`; evidence in `docs/collab/acceptance.md`.
+- **Fixed in the slice** (`9257fc71`). The browser auth was written before the socket's `open` and
+  lost (held now); the feed never redialed after a close, stranding the outbox (`Redial`);
+  presence was published before the room was live and recorded as announced, so only the local row
+  showed until the next selection (publish reports whether the frame left; a reconnect announces
+  again); the presenter popup panicked on wasm32 (`time not implemented on this platform`) and now
+  reads `web_time`; `ui.inspect` carries the room and `view` marks the local row by the room
+  identity. `crates/collab-server` gained `deckcraft-collab-serve` (`17c3c95b`): bind address,
+  HS256 secret, app/room, durable store, optional `.pptx`/`.png` seed, TLS files, idle TTL.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on `9257fc71` — fmt, pdf-deps, clippy, test
+  **2665 passed, 0 failed, 2 skipped** (seven more than the pre-run 2658), doctest, assets,
+  layers, wasm — log `../.craft/artifacts/20261214/deckcraft-gate-browser-9257fc71.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 fast-forwarded, `MERGEABLE`; pins
+  `83724dbd`/`c87184c6` and `.github` untouched. A peer row shows the room identity (ticket
+  `sub`); the page's display name labels the local row only.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.

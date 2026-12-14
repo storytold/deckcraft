@@ -3,11 +3,11 @@
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration`.
 Line numbers are the ones at the audited head; the last green gate is the code head
-`f1f354b1` — the desktop's media fetch over the `wss` tunnel moved it past `9636689c`,
-`ed187a42`, `ca88764b`, `7735a583` and `866d2160`, and all older citations are
-superseded (8/8: fmt, pdf-deps, clippy, test **2636 passed, 0 failed, 2 skipped**,
+`9257fc71` — the browser acceptance of the web half and its live-path fixes moved it past
+`f1f354b1`, `9636689c`, `ed187a42`, `ca88764b`, `7735a583` and `866d2160`, and all older
+citations are superseded (8/8: fmt, pdf-deps, clippy, test **2665 passed, 0 failed, 2 skipped**,
 doctest, assets, layers, wasm; log
-`../.craft/artifacts/20261214/deckcraft-gate-inc23-f1f354b1.log`). This file is a docs
+`../.craft/artifacts/20261214/deckcraft-gate-browser-9257fc71.log`). This file is a docs
 commit above that head and changes no code.
 
 | # | Criterion | Evidence (test → file) | Verdict |
@@ -52,6 +52,38 @@ commit above that head and changes no code.
   the gate builds and tests it; `apps/deckcraft/src/collab.rs` now says the feature
   gates the room rather than that it is off by default. The runtime is still
   single-user without a session.
+
+## Browser run of the web half (2026-12-14)
+
+Two tabs of the head's own `apps/deckcraft-web` bundle (`trunk build --release`, the default
+`collab` feature) on one room behind a same-origin cabinet stand-in, in headless Chromium
+(Playwright's `chromium-1255`), against the real `deckcraft-collab-serve` listener and its disk
+store. Ana and Bob (editors) join the same `sessionId`; the seeded sample deck and its one picture
+arrive as the Welcome snapshot plus `GET /rooms/<room>/media/<id>` behind the session's ticket
+(74 bytes installed into the replica); Ana's shape insert reaches Bob, Bob's new slide and shape
+reach Ana (8 → 9 slides on both); the second peer appears in each pane. With the page server
+freezing the client→room bytes, an edit is submitted and the socket cut (`Offline`): the client
+redials, the room answers `Welcome` and the unconfirmed set is resent (room version 3 → 4, one
+copy at the peer, no duplicate), the first browser evidence of criterion 4 outside the adapter's
+own mock links. `file.saveBytes {format:"pptx"}` returns a 38 616-byte PK zip with
+`ppt/presentation.xml` and `ppt/slides/slide1.xml`, and Save hands the host bridge the
+presentation's package (the cabinet's `CommitSink` stays host-side). The presenter window
+(`show.presenter` + `show.fromStart`, `#craft-link=`) loads without an exception, and a viewer
+(`role=viewer`) is told `mayWrite=false`, changes nothing (`Not shared: a viewer cannot edit the
+deck. The document was restored.`) and still receives an editor's next edit. No tab throws and no
+tab logs a console error. Harness, fixtures, screenshots and the transcript:
+`.craft/artifacts/20261214/deckcraft-browser-acceptance/`.
+
+The run found five live-path defects, all fixed with this record: the browser auth was written
+before the socket opened and lost; the feed never redialed, so a reconnect stranded its outbox;
+presence was published before the room was live and recorded as announced, leaving the pane with
+only the local row; the presenter popup called `std::time::SystemTime::now()` and panicked on
+wasm32 (`time not implemented on this platform`); and `ui.inspect` carried no room while `view`
+marked the local row by the page's name instead of the room identity. `crates/collab-server` also
+gained the runnable listener (`deckcraft-collab-serve`: bind address, HS256 secret, app/room,
+durable store, optional `.pptx`/`.png` seed and TLS files, idle TTL), because the crate had none.
+A peer row keeps the room identity (the ticket's `sub`); the page's display name labels the local
+row only, because presence frames carry actor ids.
 
 ## Next
 
