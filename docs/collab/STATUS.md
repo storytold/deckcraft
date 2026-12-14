@@ -1842,3 +1842,29 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   `MERGEABLE`; `.github` untouched; the four `craft-*` pins untouched.
 - **Next.** One re-pin of `craft-live`/`craft-crdt`/`craft-live-relay`/`craft-structure` to the
   craft-libs merge commit when #8139/#8201/#345/#8547 land; no TASK item is open.
+
+## 2026-12-14 — increment 20: the listener terminates `wss` itself (TASK §7 closed)
+
+- **The identity.** `crates/collab-server/src/tls.rs`: `Tls::from_files(cert, key)` reads a PEM
+  chain and a PEM key (`rustls` + `rustls-pemfile`), `Tls::from_pem` takes the same bytes from a
+  host's own store, and the ring provider is named explicitly so workspace feature unification
+  cannot turn the config builder into a process-level choice. An error names the file and the
+  step, never a key byte.
+- **The tunnel.** `Server::with_tls(tls)`; the handshake completes under the 100 ms poll window
+  and is cut at 10 s, before any HTTP byte is parsed. A failed handshake closes the socket with
+  no route and no answer, and `/healthz`, `/metrics`, the media route and the upgrade answer
+  inside the tunnel with the same bodies and the same counter meanings. `Limits` is unchanged.
+  `http.rs` and `frame.rs` take `impl Read + Write`, so a plain and a TLS connection share one
+  router and one frame codec; `close_notify` ends the stream.
+- **Tests.** `tests/tls.rs` (3, loopback): a throwaway root signs the listener's certificate and
+  the client trusts only that root; health and metrics answer inside the tunnel; the upgrade
+  answers `101` and the auth frame gets the identity welcome and the join snapshot; a second
+  tunnel sees `peers: 1`; a plain socket on the TLS listener gets no HTTP byte. Four unit cases in
+  `src/tls.rs` cover a missing file, a certificate where a key belongs, an empty file and a
+  matching pair.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `ed187a42` — fmt, pdf-deps, clippy,
+  test **2624 passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261214/deckcraft-gate-inc20-ed187a42.log`. The adapter is unchanged.
+- **Board.** Truth `collab/integration` carries this record; #2791 is fast-forwarded; `.github`
+  and the four `craft-*` pins are untouched. TASK §7 is closed; no TASK item is open.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.

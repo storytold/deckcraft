@@ -1,13 +1,13 @@
-# TASK §9 acceptance audit — 2026-12-13
+# TASK §9 acceptance audit — 2026-12-14
 
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration`.
 Line numbers are the ones at the audited head; the last green gate is the code head
-`ca88764b` — a docs-only comment fix moved it past `7735a583`, so both that and the older
-`866d2160` citation are superseded (8/8: fmt, pdf-deps, clippy, test **2617 passed, 0
-failed, 2 skipped**, doctest, assets, layers, wasm; log
-`../.craft/artifacts/20261213/deckcraft-gate-inc19-ca88764b.log`). This file is a
-docs commit above that head and changes no code.
+`ed187a42` — the TLS increment moved it past `ca88764b`, `7735a583` and `866d2160`, and
+all three older citations are superseded (8/8: fmt, pdf-deps, clippy, test **2624
+passed, 0 failed, 2 skipped**, doctest, assets, layers, wasm; log
+`../.craft/artifacts/20261214/deckcraft-gate-inc20-ed187a42.log`). This file is a docs
+commit above that head and changes no code.
 
 | # | Criterion | Evidence (test → file) | Verdict |
 |---|---|---|---|
@@ -19,7 +19,7 @@ docs commit above that head and changes no code.
 | 6 | A viewer cannot edit | `a_viewer_is_refused_at_the_session_and_still_receives` (conformance.rs:194); `a_viewer_is_refused_on_the_wire_but_reads` (transport.rs:304); `a_viewer_is_refused_over_the_relay_and_an_editor_takes_the_lock` (relay.rs:412); `a_viewer_is_read_only_through_the_contract` (conformance.rs:2739); media `PUT` is `403` for a viewer (room.rs:723); a demoted editor's next frame is refused (transport.rs:321) | met |
 | 7 | Commit creates a new version, the original survives | `Session::commit` builds the package with `deckcraft_pptx::export` and applies the etag compare-and-set (session.rs:1418, contract.rs:195–240); `a_commit_conflict_keeps_the_original` (conformance.rs:213) — a `409` accepts no etag and writes nothing; the built `.pptx` re-imports and opens in a reader (`a_room_of_two_clients_commits_a_pptx_a_reader_opens`, open_in_reader.rs:118); the sink seam round-trips (`a_snapshot_travels_through_the_commit_sink`, conformance.rs:1182). The cabinet's version store is the host's `CommitSink` (adapters.md, "Commit and the cabinet") | met at the seam; the cabinet callback is outside this repository |
 | 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:14–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<Session>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:1823), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2116), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` turns the feature on so `cargo xtask ci` compiles and tests it; behaviour without a session is single-user | met, with the flag nuance below |
-| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`; 8/8 gate at `ca88764b` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
+| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (2 769 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`, `collab-server/tests/tls.rs`; 8/8 gate at `ed187a42` | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
 | 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE` (live read 2026-12-13; read the head, don't carry it). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
 
 ## Boundaries and the next increment
