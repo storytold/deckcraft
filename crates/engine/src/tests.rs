@@ -1788,6 +1788,49 @@ fn a_vertical_elbow_keeps_its_frame_when_its_middle_leg_passes_an_end() {
 }
 
 #[test]
+fn regluing_a_vertical_elbow_with_its_middle_leg_past_an_end_keeps_it_vertical() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let c = rect(&mut s, [100, 400, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.execute("shape.adjust", &json!({"ids": [elbow], "value": 125_000})).unwrap();
+    s.execute("shape.connect", &json!({"id": elbow, "from": a, "to": c, "fromSite": 2, "toSite": 0})).unwrap();
+    let x = s.doc().unwrap().shape(ShapeId(elbow as u32)).unwrap().xfrm.unwrap();
+    assert!((x.rot - 90.0).abs() < 1e-6);
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - deckcraft_geom::Point::new(300.0, 160.0)).hypot() < 1e-6);
+    assert!((end - deckcraft_geom::Point::new(200.0, 400.0)).hypot() < 1e-6);
+}
+
+#[test]
+fn a_half_glued_vertical_elbow_stays_put_after_pptx_reopen_with_fractional_positions() {
+    for k in 0..12 {
+        let f = f64::from(k) * 0.137;
+        let mut s = session();
+        let rect = |s: &mut Session, bounds: [f64; 4]| {
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap()
+        };
+        let a = rect(&mut s, [200.3 + f, 80.7 + f, 200.1 + f, 80.9 - f]);
+        let b = rect(&mut s, [520.7 - f, 300.3 + f, 200.9 + f, 80.1 + f]);
+        s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap();
+        s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.delete", &json!({})).unwrap();
+        let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+        let mut reopened = session();
+        reopened.execute("file.openBytes", &json!({"name": "connectors.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+        let find = |s: &Session| s.doc().unwrap().shapes().iter().find(|sh| sh.geom.preset_name() == Some("bentConnector3")).unwrap().xfrm.unwrap();
+        let before = find(&reopened);
+        assert!((before.rot - 90.0).abs() < 1e-6);
+        rect(&mut reopened, [40.0, 400.0, 100.0, 80.0]);
+        assert_eq!(find(&reopened), before, "offset {f}");
+    }
+}
+
+#[test]
 fn deleting_one_glued_target_keeps_a_stationary_elbow_until_the_other_moves() {
     let mut s = session();
     let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();

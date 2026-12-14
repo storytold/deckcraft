@@ -118,6 +118,9 @@ fn rect_site_vertical(s: &Shape, x: &Xfrm, to_abs: Affine, index: u32) -> Option
 
 const VERTICAL_BEND_ROTATION: f64 = 90.0;
 
+/// How far (pt) a glued end may sit from its site before the connector counts as moved: four EMUs.
+const MOVED_TOLERANCE: f64 = 4.0 / 12_700.0;
+
 /// A bentConnector3 runs along its local x axis at both ends. Rotate its
 /// ordinary DrawingML frame, swapping extents and reflecting axes to keep its endpoints.
 fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
@@ -157,11 +160,10 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         }
         let x = xfrm_of(&view, sel, s);
         let (old_start, old_end) = endpoints(&x);
-        // An out-of-frame adjustment can reverse an end leg, so it does not start a vertical
-        // route. A vertical elbow keeps its frame: its middle leg can be dragged past an end.
-        let bent = matches!(&s.geom, Geom::Preset { name, adj }
-            if name == "bentConnector3"
-                && ((x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6 || adj.first().is_none_or(|v| (0.0..=100_000.0).contains(v))));
+        // The adjustment does not matter here: dragging an end first writes an unrotated frame,
+        // and the middle leg can be dragged past an end, so facing vertical sites always get
+        // the vertical frame.
+        let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
         let a = start.and_then(|(id, k)| site(id, k, bent));
         let b = end.and_then(|(id, k)| site(id, k, bent));
         let p0 = a.map_or(old_start, |(point, _)| point);
@@ -172,7 +174,8 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
         let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
         let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
-        let moved = (p0 - old_start).hypot() > 1e-6 || (p1 - old_end).hypot() > 1e-6;
+        // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
+        let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
         let both_glued = a.is_some() && b.is_some();
         // A stationary elbow keeps its bends when one or both targets disappear.
         let keep_frame = vertical_frame && !both_glued && !moved;
