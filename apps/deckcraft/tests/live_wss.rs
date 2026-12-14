@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckcraft_collab_adapter::{APP, Host, JwtAuthenticator, JwtClaims, LockTable, Role, RoomServer, Session as CollabSession, Token};
 use deckcraft_collab_client::Tls;
-use deckcraft_collab_server::{Limits, Server, Tls as ServerTls};
+use deckcraft_collab_server::{Limits, Server, Store, Tls as ServerTls};
 use deckcraft_engine::Session as Engine;
 use deckcraft_ui_egui::collab::HostSession;
 use deckcraft_ui_egui::collab::live::SessionPump;
@@ -110,6 +110,37 @@ impl Room {
     }
 }
 
+impl Room {
+    /// A room with a durable store: the document names one picture and its bytes live in the
+    /// store's media directory, so only `GET /rooms/<room>/media/<id>` inside the tunnel serves
+    /// them. The join snapshot names the id and carries no bytes, exactly as a deployment does.
+    fn start_with_media(cert: PathBuf, key: PathBuf) -> (Self, u32, Vec<u8>) {
+        let bytes = b"picture-over-the-wss-tunnel".to_vec();
+        let mut engine = seed();
+        let id = {
+            let state = engine.doc_mut().expect("doc");
+            let document = Arc::make_mut(&mut state.doc);
+            document.add_media("logo.png", "image/png", bytes.clone()).expect("the room holds the picture").0
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir =
+            std::env::temp_dir().join(format!("deckcraft-ui-wss-media-{}-{}-{}", std::process::id(), now(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).expect("the room's directory exists");
+        let store = Store::open(&dir, 1000).expect("a durable store");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local address").port();
+        let auth = JwtAuthenticator::new(SECRET, APP, DOC);
+        let server = Server::open(store, auth.clone(), APP, DOC, Limits::default(), move || CollabSession::new(engine).expect("session"))
+            .expect("the durable room opens");
+        server.media().expect("the room has a media store").put(id, "image/png", &bytes).expect("the payload is stored");
+        let server = server.with_tls(ServerTls::from_files(cert, key).expect("the identity loads"));
+        thread::spawn(move || {
+            let _ = server.serve(listener);
+        });
+        (Room { url: format!("wss://localhost:{port}/ws"), auth }, id, bytes)
+    }
+}
+
 /// A window with its engine, exactly as the desktop builds one.
 fn app(ctx: &egui::Context) -> SlideApp {
     let host = craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: "DeckCraft", version: "test" })
@@ -145,6 +176,15 @@ fn carries(value: &Value, needle: &str) -> bool {
         Value::Object(fields) => fields.values().any(|field| carries(field, needle)),
         _ => false,
     }
+}
+
+/// Whether the window's document now holds the room's picture `id` with exactly `bytes`. The
+/// payload is not in the document's JSON, so the check reads the model the replica installed.
+fn media_is(app: &SlideApp, id: u32, bytes: &[u8]) -> bool {
+    app.session
+        .active()
+        .and_then(|document| document.doc.media.iter().find(|item| item.id.0 == id).map(|item| item.data.as_slice() == bytes))
+        .unwrap_or(false)
 }
 
 /// Tick both windows until `ready`, or give up after ten seconds. The room is a real socket, so
@@ -237,4 +277,36 @@ fn a_secure_session_without_its_root_is_a_named_refusal() {
     let note = ada.status.as_ref().expect("the refusal is on the status bar").0.clone();
     assert!(note.starts_with("Collaboration:"), "{note}");
     assert!(note.contains("trust anchors"), "the reason names the missing anchors: {note}");
+}
+
+#[test]
+fn a_picture_arrives_over_the_wss_tunnel() {
+    // The document names a picture and the room's store holds its bytes; the join snapshot carries
+    // the id and none of the payload, so every window fetches `GET /rooms/<room>/media/<id>` —
+    // which is `https://` here — through the very anchors the socket dialed.
+    let (root, cert, key) = certificate();
+    let tls = Tls::from_pem(root.as_bytes()).expect("the root loads");
+    let (room, id, bytes) = Room::start_with_media(cert, key);
+    let ada_ctx = egui::Context::default();
+    let bo_ctx = egui::Context::default();
+
+    let mut ada = app(&ada_ctx);
+    let mut bo = app(&bo_ctx);
+    ada.apply_collab_session(room.session("ada@example.com"));
+    bo.apply_collab_session(room.session("bo@example.com"));
+
+    let mut ada_pump = SessionPump::with_trust(Some(tls.clone()));
+    let mut bo_pump = SessionPump::with_trust(Some(tls));
+    assert!(
+        settle(&ada_ctx, &mut ada, &mut ada_pump, &bo_ctx, &mut bo, &mut bo_pump, |ada, bo, ada_joined, bo_joined| {
+            ada_joined && bo_joined && media_is(ada, id, &bytes) && media_is(bo, id, &bytes)
+        }),
+        "both windows fetch the room's picture over the tunnel: ada {:?}, bo {:?}; ada has it: {}, bo has it: {}",
+        ada.status,
+        bo.status,
+        media_is(&ada, id, &bytes),
+        media_is(&bo, id, &bytes)
+    );
+    assert!(media_is(&ada, id, &bytes), "ada holds the payload the room served");
+    assert!(media_is(&bo, id, &bytes), "bo holds the payload the room served");
 }

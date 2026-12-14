@@ -65,6 +65,8 @@ pub use keys::{ShapeKey, SlideKey};
 pub use live::{ContractSession, adapter_role, live_role, presence_kind};
 pub use locks::{HeldLock, LockError, LockTable};
 pub use media::{MAX_MEDIA_BYTES, MediaBlob, MediaError, MediaFetch, MediaUrl, media_fetch};
+#[cfg(not(target_arch = "wasm32"))]
+pub use media::{MediaConnect, MediaLink, media_fetch_over};
 pub use ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, ZOrder};
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};
 pub use session::{Applied, AppliedRecord, Session};

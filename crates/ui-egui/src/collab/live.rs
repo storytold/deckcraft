@@ -312,6 +312,10 @@ impl MediaSide {
 pub struct Joined {
     pub client: Client,
     pub link: Box<dyn Link>,
+    /// The room's pictures, when the dial opened a transport the default fetch cannot speak (a
+    /// `wss://` session behind the deployment's chain). `None` lets the feed derive its own: a
+    /// plain `ws://` room fetches over plain HTTP, and the browser keeps its own `fetch`.
+    pub media: Option<Box<dyn MediaFetch>>,
 }
 
 /// How the pump opens a session's socket. `None` on [`SessionPump`] is the adapter's own
@@ -362,7 +366,18 @@ impl ClientFeed {
     /// deployment's own `wss` dial builds both together ([`ClientEndpoint`]), so the identity the
     /// auth frame carries and the id the endpoint was configured with cannot drift apart.
     pub fn join(session: &HostSession, client: Client, link: Box<dyn Link>) -> Self {
+        Self::join_with(session, client, link, None)
+    }
+
+    /// The same feed with the pictures' fetch decided by whoever opened the transport. A `wss://`
+    /// dial hands in a fetch over its TLS tunnel; `None` derives the default from the session's
+    /// address, so a plain room and the browser are unchanged.
+    pub fn join_with(session: &HostSession, client: Client, link: Box<dyn Link>, media: Option<Box<dyn MediaFetch>>) -> Self {
         let actor = session.local_actor();
+        let mut media_side = MediaSide::new(session);
+        if let Some(fetch) = media {
+            media_side.fetch = Some(fetch);
+        }
         Self {
             client,
             link,
@@ -381,7 +396,7 @@ impl ClientFeed {
             changed: false,
             refused: None,
             history_error: None,
-            media: MediaSide::new(session),
+            media: media_side,
         }
     }
 
@@ -709,8 +724,8 @@ impl Live {
     pub fn open_with(session: &HostSession, uid: u64, dial: Option<&mut Dial>) -> Result<Self, String> {
         let feed = match dial {
             Some(dial) => {
-                let Joined { client, link } = dial(session)?;
-                ClientFeed::join(session, client, link)
+                let Joined { client, link, media } = dial(session)?;
+                ClientFeed::join_with(session, client, link, media)
             }
             None => {
                 let link = deckcraft_collab_adapter::WsLink::connect(&session.ws_url).map_err(|error| error.to_string())?;
@@ -986,12 +1001,23 @@ fn session_endpoint(session: &HostSession) -> ClientEndpoint {
 }
 
 /// Dial one endpoint through the native client: `ws://` needs no anchors, `wss://` runs the
-/// handshake against them. The link and the client state machine come from the same endpoint.
+/// handshake against them. The link and the client state machine come from the same endpoint, and
+/// a secure room also hands in a media fetch over the same anchors: its asset route is `https://`,
+/// so the desktop reads the pictures inside the very tunnel the socket dialed rather than refusing
+/// a route it cannot speak. A plain room hands in none and the feed derives its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn dial_endpoint(endpoint: ClientEndpoint, tls: Option<&Tls>) -> Result<Joined, String> {
     let link = endpoint.connect(tls).map_err(|error| error.to_string())?;
     let client = endpoint.client();
-    Ok(Joined { client, link: Box::new(link) })
+    let media = if endpoint.is_secure() {
+        match (tls, MediaUrl::from_sync(endpoint.url(), endpoint.doc())) {
+            (Some(tls), Ok(url)) => Some(tls.media_fetch(url, endpoint.token().clone())),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok(Joined { client, link: Box::new(link), media })
 }
 
 /// The deployment's roots as the desktop is configured with them. A missing variable or an

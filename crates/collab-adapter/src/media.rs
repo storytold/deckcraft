@@ -26,6 +26,20 @@ const MAX_HEAD: usize = 16 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// One byte stream a native fetch reads a single HTTP answer from: a plain socket, or a TLS
+/// tunnel a caller opened (the deployment's own `wss` client). The fetch owns the HTTP framing;
+/// the caller owns only the transport.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MediaLink: std::io::Read + std::io::Write + Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: std::io::Read + std::io::Write + Send> MediaLink for T {}
+
+/// How a native fetch opens the room's authority. A plain `ws://` room passes the default socket
+/// connector; a `wss://` room passes one that completes the deployment's TLS handshake first, so
+/// `GET /rooms/<room>/media/<id>` travels inside the same tunnel as the room's socket.
+#[cfg(not(target_arch = "wasm32"))]
+pub type MediaConnect = Box<dyn Fn(&str, u16) -> Result<Box<dyn MediaLink>, MediaError> + Send + Sync>;
+
 /// Why an asset did not arrive. The variants carry no ticket and no payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaError {
@@ -118,11 +132,13 @@ pub trait MediaFetch {
     fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)>;
 }
 
-/// The platform's fetch: native threads over plain HTTP, the browser's `fetch` in the page.
+/// The platform's fetch: native threads over plain HTTP, the browser's `fetch` in the page. A
+/// `wss://` room on the desktop uses [`media_fetch_over`] instead, with the deployment's own TLS
+/// connector, so the asset travels the same tunnel as the socket.
 pub fn media_fetch(url: MediaUrl, token: Token) -> Box<dyn MediaFetch> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Box::new(NativeFetch::new(url, token))
+        Box::new(NativeFetch::plain(url, token))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -130,27 +146,55 @@ pub fn media_fetch(url: MediaUrl, token: Token) -> Box<dyn MediaFetch> {
     }
 }
 
+/// A native fetch over the caller's transport: the HTTP framing and the ticket are this module's,
+/// only the stream is the caller's. A deployment that terminates `wss://` itself hands its
+/// [`MediaConnect`] straight to the `Tls` trust anchors, so one asset route and one ticket serve
+/// both the socket and its pictures.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn media_fetch_over(url: MediaUrl, token: Token, connect: MediaConnect) -> Box<dyn MediaFetch> {
+    Box::new(NativeFetch::over(url, token, connect))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
+    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use super::{DEFAULT_TYPE, MAX_HEAD, MAX_MEDIA_BYTES, MediaBlob, MediaError, MediaFetch, MediaUrl, TIMEOUT};
+    use super::{DEFAULT_TYPE, MAX_HEAD, MAX_MEDIA_BYTES, MediaBlob, MediaConnect, MediaError, MediaFetch, MediaLink, MediaUrl, TIMEOUT};
     use crate::transport::Token;
+
+    type Connector = Arc<dyn Fn(&str, u16) -> Result<Box<dyn MediaLink>, MediaError> + Send + Sync>;
 
     /// The desktop fetch: one thread per asset, so the caller's frame never waits on a socket.
     pub struct NativeFetch {
         url: MediaUrl,
         token: Token,
+        connect: Connector,
+        /// Whether the fetch will read an `https://` route. The plain connector reads `http://`
+        /// only and says so, exactly as before; the TLS connector reads either scheme.
+        allow_secure: bool,
         sender: Sender<(u32, Result<MediaBlob, MediaError>)>,
         answers: Receiver<(u32, Result<MediaBlob, MediaError>)>,
     }
 
     impl NativeFetch {
-        pub fn new(url: MediaUrl, token: Token) -> Self {
+        /// The plain fetch: no TLS, so an `https://` asset route is a named refusal rather than a
+        /// silent plain-text dial.
+        pub fn plain(url: MediaUrl, token: Token) -> Self {
+            Self::build(url, token, Box::new(plain_connect), false)
+        }
+
+        /// A fetch over the caller's transport. Only the stream is the caller's; the request and
+        /// the answer parsing stay here.
+        pub fn over(url: MediaUrl, token: Token, connect: MediaConnect) -> Self {
+            Self::build(url, token, connect, true)
+        }
+
+        fn build(url: MediaUrl, token: Token, connect: MediaConnect, allow_secure: bool) -> Self {
             let (sender, answers) = mpsc::channel();
-            Self { url, token, sender, answers }
+            Self { url, token, connect: Arc::from(connect), allow_secure, sender, answers }
         }
     }
 
@@ -159,8 +203,10 @@ mod native {
             let url = self.url.asset(id);
             let token = self.token.expose().to_string();
             let sender = self.sender.clone();
+            let connect = Arc::clone(&self.connect);
+            let allow_secure = self.allow_secure;
             std::thread::spawn(move || {
-                let result = http_get(&url, &token);
+                let result = http_get(&url, &token, allow_secure, &*connect);
                 let _ = sender.send((id, result));
             });
         }
@@ -170,12 +216,18 @@ mod native {
         }
     }
 
-    /// One plain-HTTP GET of an asset. Only `http://` is spoken natively: a `wss://` room behind
-    /// TLS is fetched by the page, where the browser owns the TLS stack, and the native build says
-    /// so instead of pretending the address is reachable.
-    fn http_get(url: &str, token: &str) -> Result<MediaBlob, MediaError> {
-        let (authority, target) = split(url)?;
-        let mut stream = connect(authority)?;
+    /// One HTTP GET of an asset over the caller's transport. Only `http://` is spoken by the plain
+    /// fetch; a `wss://` room behind TLS hands in a connector that completes the handshake and
+    /// reads the same `GET` inside the tunnel.
+    fn http_get(
+        url: &str,
+        token: &str,
+        allow_secure: bool,
+        connect: &(dyn Fn(&str, u16) -> Result<Box<dyn MediaLink>, MediaError> + Send + Sync),
+    ) -> Result<MediaBlob, MediaError> {
+        let Route { authority, target, secure } = split(url, allow_secure)?;
+        let (host, port) = host_port(authority, secure)?;
+        let mut stream = connect(host, port)?;
         let request =
             format!("GET {target} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {token}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).map_err(|error| MediaError::Transport(error.to_string()))?;
@@ -188,27 +240,64 @@ mod native {
         parse(&response)
     }
 
-    /// Split the asset address into the authority to connect to and the request target.
-    fn split(url: &str) -> Result<(&str, &str), MediaError> {
-        let rest = url
-            .strip_prefix("http://")
-            .ok_or_else(|| MediaError::Url("the native fetch speaks plain http:// only; a TLS room is fetched in the browser".into()))?;
+    /// One asset address split into the authority to reach, the request target and whether the
+    /// route is secure. A secure route needs a connector that speaks it; the plain fetch refuses.
+    struct Route<'a> {
+        authority: &'a str,
+        target: &'a str,
+        secure: bool,
+    }
+
+    fn split(url: &str, allow_secure: bool) -> Result<Route<'_>, MediaError> {
+        let (rest, secure) = if let Some(rest) = url.strip_prefix("http://") {
+            (rest, false)
+        } else if let Some(rest) = url.strip_prefix("https://") {
+            (rest, true)
+        } else {
+            return Err(MediaError::Url("the asset address is not http:// or https://".into()));
+        };
+        if secure && !allow_secure {
+            return Err(MediaError::Url("the native fetch speaks plain http:// only; a TLS room needs its deployment's connector".into()));
+        }
         match rest.split_once('/') {
-            Some((authority, _)) if !authority.is_empty() => Ok((authority, &rest[authority.len()..])),
+            Some((authority, _)) if !authority.is_empty() => Ok(Route { authority, target: &rest[authority.len()..], secure }),
             _ => Err(MediaError::Url("the asset address has no host".into())),
         }
     }
 
-    /// Connect to the route's authority, defaulting to port 80 when none is named.
-    fn connect(authority: &str) -> Result<TcpStream, MediaError> {
-        let address = if authority.contains(':') { authority.to_string() } else { format!("{authority}:80") };
+    /// The host and port of an authority, defaulting to the scheme's port when none is named. A
+    /// bracketed IPv6 literal keeps its colons; everything else splits on the last colon.
+    fn host_port(authority: &str, secure: bool) -> Result<(&str, u16), MediaError> {
+        let default = if secure { 443 } else { 80 };
+        if let Some(rest) = authority.strip_prefix('[') {
+            let (host, tail) = rest.split_once(']').ok_or_else(|| MediaError::Url("the asset address's host is not bracketed".into()))?;
+            let port = match tail.strip_prefix(':') {
+                Some(port) => parse_port(port)?,
+                None if tail.is_empty() => default,
+                None => return Err(MediaError::Url("the asset address follows its host with something that is not a port".into())),
+            };
+            return Ok((host, port));
+        }
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => Ok((host, parse_port(port)?)),
+            _ => Ok((authority, default)),
+        }
+    }
+
+    fn parse_port(port: &str) -> Result<u16, MediaError> {
+        port.parse().map_err(|_| MediaError::Url("the asset address's port is out of range".into()))
+    }
+
+    /// The default connector: a plain socket, defaulting the port from the route. It never speaks
+    /// TLS, so the caller that reads `https://` must hand in its own connector.
+    fn plain_connect(authority: &str, port: u16) -> Result<Box<dyn MediaLink>, MediaError> {
         let mut last = None;
-        for address in address.to_socket_addrs().map_err(|error| MediaError::Transport(error.to_string()))? {
+        for address in (authority, port).to_socket_addrs().map_err(|error| MediaError::Transport(error.to_string()))? {
             match TcpStream::connect_timeout(&address, TIMEOUT) {
                 Ok(stream) => {
                     let _ = stream.set_read_timeout(Some(TIMEOUT));
                     let _ = stream.set_write_timeout(Some(TIMEOUT));
-                    return Ok(stream);
+                    return Ok(Box::new(stream));
                 }
                 Err(error) => last = Some(error),
             }
