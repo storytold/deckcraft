@@ -4053,6 +4053,65 @@ fn edit_points_right_click_on_a_handle_keeps_the_picked_vertex() {
     assert_eq!((s.tool.edit_segment, s.tool.edit_vertex), (None, Some((path, index))));
 }
 
+/// #2576: reopening a file that is already open shows the open copy, unsaved edits and all,
+/// instead of a second clean copy read from disk.
+#[test]
+fn opening_an_already_open_file_shows_the_open_copy_with_its_edits() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("deckcraft-already-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let path = dir.join("deck.deckcraft").to_string_lossy().into_owned();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 100, 50]})).unwrap();
+    let shapes = s.doc().unwrap().doc.slides[0].shapes.len();
+
+    // Another spelling of the same file still matches, and keeps the unsaved edit.
+    let other = dir.join("sub").join("..").join("deck.deckcraft").to_string_lossy().into_owned();
+    let r = s.execute("file.open", &json!({"path": other})).unwrap();
+    assert_eq!(r["alreadyOpen"], true, "{r}");
+    assert_eq!(s.documents().len(), 1, "no second copy");
+    assert_eq!(s.doc().unwrap().doc.slides[0].shapes.len(), shapes, "the unsaved edit is kept");
+    for key in ["document", "slides", "missingFonts", "damagedMedia", "lostSlides", "importWarnings", "title", "path"] {
+        assert!(r.get(key).is_some(), "{key} missing from {r}");
+    }
+    assert!(r["damagedMedia"].is_array(), "{r}");
+
+    // A different file with the same name opens as its own document.
+    let twin = dir.join("sub").join("deck.deckcraft");
+    std::fs::write(&twin, std::fs::read(&path).unwrap()).unwrap();
+    let r = s.execute("file.open", &json!({"path": twin.to_string_lossy()})).unwrap();
+    assert!(r.get("alreadyOpen").is_none(), "{r}");
+    assert_eq!(s.documents().len(), 2, "a different file is a different document");
+
+    // Opening the first one again activates it, not the newer document.
+    let r = s.execute("file.open", &json!({"path": path})).unwrap();
+    assert_eq!(r["alreadyOpen"], true, "{r}");
+    assert_eq!(r["document"], 0, "{r}");
+    assert_eq!(s.active_index(), Some(0), "the open copy is shown");
+
+    // The listing names both open documents, with their state.
+    let list = s.execute("file.list", &json!({})).unwrap();
+    let docs = list["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 2, "{list}");
+    assert_eq!(docs[0]["index"], 0, "{list}");
+    assert_eq!(docs[0]["path"], json!(path), "{list}");
+    assert_eq!(docs[0]["dirty"], true, "{list}");
+    assert_eq!(docs[0]["active"], true, "{list}");
+    assert_eq!(docs[1]["active"], false, "{list}");
+
+    // A path outside the automation read root is refused even when it is open.
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(std::slice::from_ref(&root), &[]).unwrap().unwrap();
+    let refused = crate::file_access::confine(Some(&roots), || s.execute("file.open", &json!({"path": path})));
+    assert!(refused.is_err(), "an open path outside the read root is still refused: {refused:?}");
+    let enclosing = crate::file_access::AutomationRoots::new(std::slice::from_ref(&dir), &[]).unwrap().unwrap();
+    let inside = crate::file_access::confine(Some(&enclosing), || s.execute("file.open", &json!({"path": path})));
+    assert_eq!(inside.unwrap()["alreadyOpen"], true, "a path inside the read root still opens the open copy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #392: a `.deckcraft` whose embedded picture is damaged opens as an untitled "(Repaired)"
 /// copy with a message, so Save can't overwrite the original with the empty media.
 #[test]

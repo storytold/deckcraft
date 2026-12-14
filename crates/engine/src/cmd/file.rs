@@ -22,6 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new
         ),
         cmd!(query "file.templates", "Starter Templates", [], None, "{} → [{name, summary, theme, slides}]", always, templates),
+        cmd!(query "file.list", "List Documents", [], None, "{} → {documents: [{index, title, path?, dirty, active}]} (path is null when the document has no file)", always, list_documents),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path}", always, open),
         cmd!(
             noundo "file.adopt",
@@ -325,6 +326,12 @@ fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
     let i = add_opened(s, &path, keep_path.then(|| path.clone()), doc);
     s.doc_mut()?.opened_format = format.filter(|_| keep_path);
     report_damage(s, &damaged)?;
+    opened_reply(s, i, &damaged)
+}
+
+/// The answer of opening document `i`, with `damaged`'s report. Shared by `file.open`'s fresh
+/// read and `file.adopt` so their replies cannot drift.
+fn opened_reply(s: &Session, i: usize, damaged: &Damage) -> Result<Value> {
     let st = s.doc()?;
     Ok(json!({
         "document": i, "slides": st.doc.slides.len(), "missingFonts": st.missing_fonts,
@@ -332,10 +339,42 @@ fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
     }))
 }
 
+/// The index of the open document whose path names the same file as `path`, as the UI's
+/// `show_if_open` compares them (#2191). Opening it again would show a clean copy without the
+/// unsaved edits (#2576). The active document wins when several name it.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_index(s: &Session, path: &str) -> Option<usize> {
+    let wanted = crate::io::same_file_key(path);
+    let all: Vec<usize> =
+        (0..s.documents().len()).filter(|&i| s.documents()[i].path.as_deref().is_some_and(|p| crate::io::same_file_key(p) == wanted)).collect();
+    s.active_index().filter(|a| all.contains(a)).or_else(|| all.first().copied())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+    crate::file_access::check_read(path).map_err(EngineError::Other)?;
+    if let Some(i) = open_index(s, path) {
+        s.set_active(i);
+        let st = s.doc()?;
+        let (title, saved) = (st.title(), st.path.clone());
+        return Ok(json!({
+            "document": i, "alreadyOpen": true, "title": title, "path": saved, "slides": st.doc.slides.len(),
+            "missingFonts": st.missing_fonts, "damagedMedia": [], "lostSlides": [], "importWarnings": [],
+        }));
+    }
     adopt_loaded(s, read_presentation_file(path)?)
+}
+
+fn list_documents(s: &mut Session, _p: &Value) -> Result<Value> {
+    let active = s.active_index();
+    let docs: Vec<Value> = s
+        .documents()
+        .iter()
+        .enumerate()
+        .map(|(i, d)| json!({"index": i, "title": d.title(), "path": d.path, "dirty": d.is_dirty(), "active": active == Some(i)}))
+        .collect();
+    Ok(json!({"documents": docs}))
 }
 
 /// `file.adopt {path, token?}`: add the presentation a host read in the background and staged
