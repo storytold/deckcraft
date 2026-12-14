@@ -6934,6 +6934,83 @@ fn box_of(s: &mut Session, id: u64) -> serde_json::Value {
     s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone()
 }
 
+fn two_selected_pictures() -> (Session, [u64; 2]) {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.prefs.smart_guides = false;
+    s.prefs.snap_to_grid = false;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 80, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = cmd::base64_encode(&png.into_inner());
+    let ids = [[110, 140, 160, 100], [400, 170, 130, 95]]
+        .map(|rect| s.execute("insert.picture", &json!({"name": "picture.png", "data": data, "rect": rect})).unwrap()["id"].as_u64().unwrap());
+    s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    (s, ids)
+}
+
+#[test]
+fn shift_before_pointer_down_moves_both_selected_pictures() {
+    let (mut s, ids) = two_selected_pictures();
+    let before = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.shapes.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let boxes = ids.map(|id| box_of(&mut s, id));
+
+    for (down_shift, drag_shift) in [(true, true), (false, true), (false, false)] {
+        for (kind, x, y, shift) in [
+            (PointerKind::Down, 178.0, 181.0, down_shift),
+            (PointerKind::Drag, 242.0, 197.0, drag_shift),
+            (PointerKind::Up, 242.0, 197.0, drag_shift),
+        ] {
+            s.pointer(PointerEvent { kind, x, y, mods: Mods { shift, ..Default::default() }, tol: 3.0, pressure: None }).unwrap();
+            assert_eq!(s.doc().unwrap().selection.shapes, selection, "{kind:?} keeps both pictures selected");
+        }
+        for (id, original) in ids.into_iter().zip(&boxes) {
+            let actual = box_of(&mut s, id);
+            assert_eq!(actual["x"].as_f64().unwrap() - original["x"].as_f64().unwrap(), 64.0);
+            let expected_y = if drag_shift { 0.0 } else { 16.0 };
+            assert_eq!(actual["y"].as_f64().unwrap() - original["y"].as_f64().unwrap(), expected_y);
+            assert_eq!((actual["w"].clone(), actual["h"].clone()), (original["w"].clone(), original["h"].clone()));
+        }
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before, "one Undo restores both transforms");
+        assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    }
+}
+
+#[test]
+fn shift_click_deselects_on_release_and_cancel_keeps_the_selection() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let both = [ShapeId(a as u32), ShapeId(b as u32)];
+    let before = s.doc().unwrap().doc.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let shift = Mods { shift: true, ..Default::default() };
+    let event = |kind, x, mods| PointerEvent { kind, x, y: 181.0, mods, tol: 3.0, pressure: None };
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.cancel_drag();
+    s.pointer(event(PointerKind::Up, 178.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, both);
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.pointer(event(PointerKind::Drag, 179.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, both);
+    s.pointer(event(PointerKind::Up, 179.0, Mods::default())).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]]);
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.pointer(event(PointerKind::Up, 178.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1], both[0]]);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    s.pointer(event(PointerKind::Down, 178.0, cmd)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]], "Cmd/Ctrl still toggles on press");
+    s.pointer(event(PointerKind::Up, 178.0, cmd)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]]);
+    assert_eq!(s.doc().unwrap().doc, before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+}
+
 /// Two selected boxes with different sizes and aligned right edges, on a blank slide.
 fn resize_selection_scene() -> (Session, [u64; 2]) {
     let mut s = session();
