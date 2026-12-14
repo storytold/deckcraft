@@ -55,8 +55,9 @@ release may call it outside `edit`, including when a host enables read-only duri
 Viewing, selection and navigation remain available; this flag is session-only.
 The installed file-service paths apply the same session policy before Save/Save As serialization
 and before a hosted export or print renders output. Pending save answers cannot write or record
-a saved baseline after the host switches the session to read-only. Unhosted browser exports
-remain user-side copies.
+a saved baseline after the host switches the session to read-only. Unhosted exports remain
+user-side copies, including outline exports whose captured document is used only to select
+the output line endings, never to record a saved presentation baseline.
 
 ## Rendering and the show
 

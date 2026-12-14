@@ -134,8 +134,17 @@ pub(crate) fn desaturate_layout(layout: &mut deckcraft_text::TextLayout, state: 
                 stop.color = deckcraft_model::ColorRef::rgb(desaturate_color(ctx.color(&stop.color, None), amount));
             }
         }
+        if let Some(effects) = &mut run.effects {
+            if let Some(shadow) = &mut effects.shadow {
+                shadow.color = desaturate_color(shadow.color, amount);
+            }
+            if let Some((color, _)) = &mut effects.glow {
+                *color = desaturate_color(*color, amount);
+            }
+        }
     }
-    for deco in layout.decos.iter_mut().filter(|d| !d.behind) {
+    // The behind-text decorations are authored run highlights.
+    for deco in &mut layout.decos {
         deco.color = desaturate_color(deco.color, amount(deco.para));
     }
 }

@@ -299,6 +299,30 @@ fn read_only_does_not_record_a_pending_save_acknowledgement() {
     assert!(app.session.active().unwrap().is_dirty());
 }
 
+#[test]
+fn read_only_unhosted_outline_copy_can_finish_without_recording_a_save() {
+    let (mut h, files) = host_app_with(ScriptedFiles::held());
+    let app = h.state_mut();
+    app.open_from_host(Some("notes.md"), b"# One\n\n# Two\n");
+    edit(app);
+    let baseline = app.session.active().unwrap().saved_doc.clone();
+    let document = app.session.active().unwrap().doc.clone();
+    let original_path = path(app);
+    app.session.read_only = true;
+    assert!(!app.export_as("outline", json!({})), "the copy waits for its destination");
+    let ticket = app.pending_files.last().unwrap().ticket;
+    let output = Path::new("read-only-copy.md");
+    files.answer_to(ticket, Picked::Saved { path: output.into(), file_type: None });
+    app.take_file_answers();
+    let bytes = files.file(output).expect("an unhosted outline copy remains permitted");
+    assert!(!bytes.is_empty());
+    assert!(!bytes.windows(2).any(|pair| pair == b"\r\n"), "a non-txt outline destination keeps LF");
+    assert_eq!(app.session.active().unwrap().doc, document);
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().saved_doc, &baseline));
+    assert!(app.session.active().unwrap().is_dirty());
+    assert_eq!(path(app), original_path);
+}
+
 /// A late acknowledgement records the bytes sent, preserving edits made while it was pending.
 #[test]
 fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
