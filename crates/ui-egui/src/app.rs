@@ -91,7 +91,7 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
 
 /// The context key holding whether a close request waits for a screen take.
 fn pending_close_key() -> egui::Id {
-    egui::Id::new("deckcraft-pending-close")
+    egui::Id::unique("deckcraft-pending-close")
 }
 
 impl SlideApp {

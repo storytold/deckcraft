@@ -1,5 +1,6 @@
 //! The Alt Text pane: a typed description is committed when the pane stops drawing, and a
 //! save writes the description the pane holds.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeId;
@@ -15,8 +16,7 @@ fn pane() -> (Harness<'static, SlideApp>, ShapeId) {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    let mut h =
-        crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
     h.state_mut().ui.pane = Some("altText".into());
     h.run_steps(3);
     (h, ShapeId(u32::try_from(id).unwrap()))
@@ -32,8 +32,7 @@ fn a_pane_that_is_not_drawn_commits_its_draft() {
     let original = descr(&h, id);
     let uid = h.state().session.active().unwrap().uid;
     // The user typed a description; the pane still holds it and the document does not.
-    h.state_mut().ui.alt_text_draft =
-        Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "A webcam view of the speaker".into() });
+    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "A webcam view of the speaker".into() });
     assert_eq!(descr(&h, id), original);
     // The pane stops drawing: the frame commits what it held.
     h.state_mut().ui.pane = None;
