@@ -337,4 +337,35 @@ fn the_microphone_list_is_enumerated_once() {
     let first: *const String = subs.microphones().as_ptr();
     let second: *const String = subs.microphones().as_ptr();
     assert_eq!(first, second, "the second frame reuses the cached list");
+    subs.refresh_microphones();
+    assert!(!subs.microphones_cached(), "a refresh drops the snapshot so the next ask enumerates the host again");
+}
+
+/// Opening Subtitle Settings leaves a valid language the menu does not list alone (the command
+/// accepts all 99 Whisper codes), refreshes the device list, and Cancel still restores the
+/// values the dialog opened with.
+#[test]
+fn opening_subtitle_settings_keeps_languages_and_cancel_restores_them() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.spoken = "ca".into();
+    session.prefs.subtitles.subtitle = "fi".into();
+    session.prefs.subtitles.on = false;
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    // The harness build has no craft-fonts input; drawing the dialog must not panic on a glyph.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(3);
+    assert!(h.state().subtitles.dialog_open);
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "a valid code outside the menu is kept");
+    assert_eq!(h.state().session.prefs.subtitles.subtitle, "fi");
+    // A change while the window is open; Cancel must put back the baseline it captured.
+    h.state_mut().run("show.subtitles", serde_json::json!({"spoken": "es"})).unwrap();
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "es");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!h.state().subtitles.dialog_open);
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "Cancel restores the language the dialog opened with");
+    assert_eq!(h.state().session.prefs.subtitles.subtitle, "fi");
 }
