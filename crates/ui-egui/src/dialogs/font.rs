@@ -43,14 +43,18 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     let color = params.get("color").cloned().unwrap_or(Value::Null);
     fields.set("color", color_label(&color));
     fields.set("colorWas", FieldValue::Json(color));
-    let theme_rows = Arc::new(crate::ribbon::fonts::theme_font_rows(app));
+    let mut host_rows = crate::ribbon::fonts::theme_font_rows(app);
+    let catalog = crate::ribbon::fonts::catalog();
+    let doc = app.session.active().map(|state| state.doc.as_ref());
+    crate::ribbon::fonts::append_document_font_rows(doc, catalog, &mut host_rows);
+    let host_rows = Arc::new(host_rows);
     HostedParamDialog::new(ctx, "font", fields, move |fields| {
-        let theme_rows = Arc::clone(&theme_rows);
+        let host_rows = Arc::clone(&host_rows);
         let mut rows = vec![
             Param::custom("family", tl!("Font"), move |ui, fields, custom| {
                 let mut family = fields.text("family").unwrap_or_default().to_owned();
-                let groups = [HostFontGroup::new(None, theme_rows.as_slice())];
-                let output = FontPicker::new("Font", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
+                let groups = [HostFontGroup::new(None, host_rows.as_slice())];
+                let output = FontPicker::new("Font", Bind::bound(&mut family), catalog).host(&groups).show(ui);
                 if let Some(picked) = output.host_picked {
                     family = picked;
                 }
