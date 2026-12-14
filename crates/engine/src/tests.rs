@@ -6184,6 +6184,7 @@ fn background_loads_are_adopted_through_a_command() {
         path: "/elsewhere.pptx".into(),
         doc: Default::default(),
         format: Some(cmd::file::OpenedFileFormat::OpenXml),
+        powerpoint_source_directory: None,
         damaged: Default::default(),
     });
     s.execute("file.adopt", &json!({"path": path, "token": other})).unwrap();
