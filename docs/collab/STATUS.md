@@ -2163,3 +2163,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-14 — drift: `origin/main` 6e9185f4 merged into truth
+
+- **The drift.** `origin/main` moved five commits past the previous merge base `ec3b52b055`
+  (PR #2946): write embedded FLAC as PCM WAV in PPTX exports (`crates/pptx/src/audio.rs`,
+  `crates/pptx/src/lib.rs`), convert FLAC used as a slide transition sound, reject empty
+  embedded FLAC and FLAC that would push the export over 64 MiB; tests
+  `crates/pptx/tests/it/media_export_audio.rs`. `merge-tree` was rc 0 before the merge.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `9ed1beea`) →
+  `88b72357`, six files (+379/−4). `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure` at
+  `c87184c6`); `Cargo.lock` gains only the upstream `craft-audio` dependency line of
+  `deckcraft-pptx`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `88b72357` — fmt, pdf-deps, clippy,
+  test **2692 tests, 2 skipped** (eight more than the pre-drift run), doctest, assets, layers,
+  wasm — log `../.craft/artifacts/20261214/deckcraft-gate-drift-6e9185f4.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
