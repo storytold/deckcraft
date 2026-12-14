@@ -4955,8 +4955,9 @@ fn a_picture_export_adds_the_formats_extension_when_the_path_has_none() {
     for (name, format, ext) in [("slide", "png", "png"), ("picture", "jpeg", "jpeg"), ("clip", "jpg", "jpg"), ("dot.", "png", "png")] {
         let answer = s.execute("file.export", &json!({"path": dir.join(name).to_str().unwrap(), "format": format, "scale": 0.1})).unwrap();
         let written = answer["files"][0].as_str().unwrap();
+        let name = std::path::Path::new(written).file_name().unwrap().to_string_lossy().into_owned();
         assert!(written.ends_with(&format!(".{ext}")), "{format}: {written}");
-        assert!(!written.contains(".."), "{format}: {written} keeps one dot before the extension");
+        assert!(!name.contains(".."), "{format}: {name} keeps one dot before the extension");
         assert!(std::path::Path::new(written).is_file(), "{format}: {written} was not written");
     }
     // A path that names its extension keeps it.
