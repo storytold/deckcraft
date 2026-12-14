@@ -6018,22 +6018,71 @@ fn a_long_ink_stroke_is_extended_in_place_and_capped() {
 
 #[test]
 fn double_clicking_a_capped_freeform_keeps_its_vertices() {
+    use deckcraft_geom::Point;
+
     let mut s = session();
-    let ev = |kind, x: f64, y: f64| tools::PointerEvent { kind, x, y, mods: Default::default(), tol: 3.0, pressure: None };
-    let point_cap = 16;
-    s.set_tool(tools::ToolKind::Shape { preset: "freeform".into() });
-    assert_eq!(s.tool.press_point_cap(), tools::MAX_GESTURE_POINTS);
-    s.tool.freeform_press_point_cap = Some(point_cap);
-    s.pointer(ev(tools::PointerKind::Down, 100.0, 100.0)).unwrap();
-    // Densely clicked vertices, each within the double-click tolerance of the last.
-    // The first press counts toward the cap, so 11 of these presses add no point.
-    for i in 0..point_cap + 10 {
-        s.pointer(ev(tools::PointerKind::Down, 300.0 + i as f64 * 0.001, 100.0)).unwrap();
+    let before = s.doc().unwrap().shapes().len();
+    let undo = s.doc().unwrap().history.undo.len();
+    let ev = |kind, p: Point| PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 3.0, pressure: None };
+    let start = Point::new(40.0, 40.0);
+    let last = Point::new(701.0, 350.0);
+    let excess = Point::new(702.0, 350.0);
+    s.set_tool(ToolKind::Shape { preset: "freeform".into() });
+    s.pointer(ev(PointerKind::Down, start)).unwrap();
+    // The last two accepted vertices are close enough to be mistaken for duplicate clicks.
+    tools::seed_freeform_below_point_cap(&mut s.tool, Point::new(700.0, 350.0));
+    s.pointer(ev(PointerKind::Up, start)).unwrap();
+    s.pointer(ev(PointerKind::Down, last)).unwrap();
+    s.pointer(ev(PointerKind::Up, last)).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS);
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    for _ in 0..2 {
+        s.pointer(ev(PointerKind::Down, excess)).unwrap();
+        s.pointer(ev(PointerKind::Up, excess)).unwrap();
     }
-    s.pointer(ev(tools::PointerKind::DoubleClick, 300.0, 100.0)).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS, "excess presses must be rejected before commit");
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    let result = s.pointer(ev(PointerKind::DoubleClick, excess)).unwrap();
+    let id = ShapeId(result["id"].as_u64().unwrap() as u32);
     let st = s.doc().unwrap();
-    let deckcraft_model::Geom::Custom { paths } = &st.shapes().last().unwrap().geom else { panic!("no freeform") };
-    assert_eq!(paths[0].d.matches(" L ").count(), point_cap - 1);
+    let deckcraft_model::Geom::Custom { paths } = &st.shape(id).unwrap().geom else { panic!("no freeform") };
+    assert_eq!(paths[0].d.matches(" L ").count(), tools::MAX_GESTURE_POINTS - 1);
+    assert!(paths[0].d.ends_with(" L 700 350 L 701 350"), "double-click must retain both dense tail vertices");
+    assert!(!s.tool.drawing_freeform());
+    assert!(s.tool.path_preview.is_empty());
+    assert_eq!(st.history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before);
+}
+
+#[test]
+fn cancelling_a_capped_freeform_drag_preserves_the_document() {
+    use deckcraft_geom::Point;
+
+    let mut s = session();
+    let st = s.doc().unwrap();
+    let (revision, undo) = (st.revision, st.history.undo.len());
+    let doc = st.doc.clone();
+    let ev = |kind, p: Point| PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 3.0, pressure: None };
+    let last = Point::new(704.0, 350.0);
+    s.set_tool(ToolKind::Shape { preset: "freeform".into() });
+    s.pointer(ev(PointerKind::Down, Point::new(40.0, 40.0))).unwrap();
+    tools::seed_freeform_below_point_cap(&mut s.tool, Point::new(700.0, 350.0));
+    s.pointer(ev(PointerKind::Drag, last)).unwrap();
+    s.pointer(ev(PointerKind::Drag, Point::new(708.0, 350.0))).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS);
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    s.cancel_drag();
+    s.pointer(ev(PointerKind::Up, last)).unwrap();
+    assert!(!s.tool.drawing_freeform());
+    assert!(s.tool.path_preview.is_empty());
+    let st = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
+    assert_eq!(st.revision, revision);
+    assert_eq!(st.history.undo.len(), undo);
 }
 
 #[test]

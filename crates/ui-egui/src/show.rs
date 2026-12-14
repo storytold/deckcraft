@@ -375,11 +375,14 @@ impl Show {
 
     /// A click, a forward key, the wheel or a Next button while the slide's transition is still
     /// playing finishes the transition instead of going on, as PowerPoint does (#2084): the slide
-    /// shows in full and the next animation waits for another input. Returns whether a transition
-    /// was cut short.
+    /// shows in full and a first step deferred by the transition starts from the cut.
+    /// An On Click step still waits for another input. Returns whether a transition was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
         let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
         if playing {
+            if self.state.playing && self.state.step == 0 && self.step_start > now {
+                self.step_start = now;
+            }
             self.trans = None;
             self.trans_cut = Some(now);
         }

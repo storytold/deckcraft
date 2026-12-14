@@ -729,6 +729,62 @@ fn desaturate_grays_text_box_runs_without_recoloring_the_fill() {
 }
 
 #[test]
+fn desaturate_grays_painted_text_shadow_glow_and_highlight() {
+    use deckcraft_model::style::{Glow, Shadow};
+    use deckcraft_model::{AnimClass, Animation};
+
+    let id = ShapeId(2);
+    let mut text = TextBody::from_text("IIII\nIIII\nIIII");
+    for paragraph in &mut text.paragraphs {
+        let props = &mut paragraph.runs[0].props;
+        props.size = Some(68.0);
+        props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK)));
+    }
+    // Separate the three effects by line and by their dominant color channel.
+    text.paragraphs[0].runs[0].props.shadow = Some(Shadow {
+        color: ColorRef::rgb(Rgba::rgba(255, 0, 0, 192)),
+        blur: 2.0,
+        dist: 24.0,
+        dir: 0.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: String::new(),
+        rotate_with_shape: false,
+    });
+    text.paragraphs[1].runs[0].props.glow = Some(Glow { color: ColorRef::rgb(Rgba::rgba(0, 255, 0, 224)), radius: 10.0 });
+    text.paragraphs[2].runs[0].props.highlight = Some(ColorRef::rgb(Rgba::rgb(0, 0, 255)));
+    let mut deck =
+        deck_with(vec![Shape { id, xfrm: Some(Xfrm::new(80.0, 60.0, 600.0, 360.0)), text_box: true, text: Some(text), ..Default::default() }]);
+    std::sync::Arc::make_mut(&mut deck.slides[0]).animations.push(Animation {
+        shape: id,
+        class: AnimClass::Emphasis,
+        effect: "desaturate".into(),
+        duration_ms: 500,
+        ..Default::default()
+    });
+    let timeline = deckcraft_anim::Timeline::new(&deck.slides[0], deck.slide_size.width, deck.slide_size.height);
+    let at_end = |id| ShapeState::from(timeline.state_at(id, None, 1.0));
+    let before = render_slide(&deck, 0, &RenderOpts::default());
+    let after = render_slide(&deck, 0, &RenderOpts { state: Some(&at_end), ..Default::default() });
+
+    for (name, channel) in [("shadow", 0), ("glow", 1), ("highlight", 2)] {
+        let mut colored = 0;
+        let mut gray = 0;
+        for (source, target) in before.pixels.as_chunks::<4>().0.iter().zip(after.pixels.as_chunks::<4>().0) {
+            if source[channel] > source[(channel + 1) % 3].saturating_add(32) && source[channel] > source[(channel + 2) % 3].saturating_add(32) {
+                colored += 1;
+                gray += usize::from(target[0] < 253 && target[0] == target[1] && target[1] == target[2]);
+            }
+        }
+        assert!(colored > 20, "{name} is visibly colored without Desaturate");
+        assert_eq!(gray, colored, "Desaturate grays the {name} where it was painted");
+    }
+}
+
+#[test]
 fn morph_text_tokens_are_words_or_characters() {
     let p = Presentation::default();
     let rctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
