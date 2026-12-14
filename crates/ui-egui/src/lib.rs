@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 /// Interface text in the current language: `tl!("Insert")`. See [`i18n`].
 #[macro_export]
 macro_rules! tl {
@@ -322,3 +323,4 @@ mod thumb_source_tests;
 mod ui_soak_tests;
 #[cfg(test)]
 mod units_tests;
+}} // wingman:host

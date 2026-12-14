@@ -1,3 +1,7 @@
+include = [
+    { path = "../../craft-ai-integrations/integrations/wingman/.cargo/editor.toml", optional = true },
+]
+
 # Local development builds embed the craft-fonts checkout next to this repo when it exists
 # (build.rs warns and continues without it). CI and releases set CRAFT_FONTS_DIR explicitly.
 [env]

@@ -20,3 +20,6 @@ log = { workspace = true }
 # shared live client (`automation-agents`) and the default agent folder (`control-agents`): `src/agents.rs`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft = { workspace = true, features = ["automation", "automation-agents", "control-agents"] }
+
+[features]
+wingman = ["deckcraft-engine/wingman", "deckcraft-render/wingman"]

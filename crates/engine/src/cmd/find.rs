@@ -88,12 +88,24 @@ impl Opts {
     /// Non-overlapping matches as char ranges.
     fn matches(&self, text: &[char]) -> Vec<(usize, usize)> {
         let n = self.pat.len();
-        let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_' || c.general_category_group() == GeneralCategoryGroup::Mark);
+        let mut attached = false;
+        let word: Vec<bool> = if self.whole {
+            text.iter()
+                .map(|c| {
+                    if c.general_category_group() != GeneralCategoryGroup::Mark {
+                        attached = c.is_alphanumeric() || *c == '_';
+                    }
+                    attached
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut out = vec![];
         let mut i = 0;
         while i + n <= text.len() {
             let hit = text[i..i + n].iter().zip(&self.pat).all(|(a, b)| self.eq(*a, *b))
-                && (!self.whole || (!word(i.checked_sub(1).and_then(|j| text.get(j))) && !word(text.get(i + n))));
+                && (!self.whole || (i.checked_sub(1).and_then(|j| word.get(j)) != Some(&true) && word.get(i + n) != Some(&true)));
             if hit {
                 out.push((i, i + n));
                 i += n;
@@ -231,6 +243,17 @@ mod tests {
         // Hebrew niqqud is a combining mark outside the Latin combining-diacritic block.
         let hebrew: Vec<char> = "אבְג אב!".chars().collect();
         assert_eq!(opts("אב", true, true).matches(&hebrew), vec![(5, 7)]);
+    }
+
+    #[test]
+    fn whole_words_follow_the_base_of_combining_marks() {
+        for prefix in ["☀\u{fe0f}", "☀\u{fe0f}\u{fe0f}", "!\u{301}", "\u{301}"] {
+            let text: Vec<char> = format!("{prefix}hello").chars().collect();
+            assert_eq!(opts("hello", true, true).matches(&text).len(), 1, "{prefix}");
+        }
+        for text in ["a\u{301}hello", "_\u{301}hello", "1\u{301}hello", "hello\u{301}"] {
+            assert!(opts("hello", true, true).matches(&text.chars().collect::<Vec<_>>()).is_empty(), "{text}");
+        }
     }
 
     fn text_run(t: &str) -> Run {

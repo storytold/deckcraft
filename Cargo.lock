@@ -2476,6 +2476,7 @@ name = "deckcraft-engine"
 version = "0.20.0"
 dependencies = [
  "chrono",
+ "craft-ai-agents",
  "craft-metafile",
  "craft-mime",
  "deckcraft-anim",
@@ -2564,6 +2565,7 @@ dependencies = [
 name = "deckcraft-model"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-drawingml",
  "deckcraft-color",
  "deckcraft-geom",
@@ -2610,6 +2612,7 @@ dependencies = [
 name = "deckcraft-pptx"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-cfb",
  "craft-drawingml",
  "craft-opc",
@@ -2620,6 +2623,7 @@ dependencies = [
  "deckcraft-geom",
  "deckcraft-model",
  "image",
+ "log",
  "quick-xml 0.41.0",
  "serde_json",
  "thiserror 2.0.21",
@@ -2666,6 +2670,7 @@ version = "0.20.0"
 dependencies = [
  "chrono",
  "craft",
+ "craft-ai-agents",
  "craft-i18n",
  "craft-update",
  "deckcraft-anim",

@@ -9,6 +9,7 @@ description = "DeckCraft PPTX: Office Open XML (PresentationML/DrawingML) import
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-pptx.workspace = true
 craft-opc.workspace = true
 craft-xml.workspace = true
@@ -18,12 +19,17 @@ deckcraft-model = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 thiserror = { workspace = true }
+serde_json = { workspace = true }
+log.workspace = true
 
 [dev-dependencies]
 deckcraft-engine = { workspace = true }
-serde_json = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-geom = { workspace = true }
 image = { workspace = true }
 quick-xml = { workspace = true }
 zip = { workspace = true }
+
+[features]
+default = []
+wingman = ["deckcraft-model/wingman"]

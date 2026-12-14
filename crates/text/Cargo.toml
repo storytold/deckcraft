@@ -24,3 +24,6 @@ chrono = { workspace = true }
 # The local clock for date fields (no clock on wasm: fields keep their saved text).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { workspace = true, features = ["clock"] }
+
+[features]
+wingman = ["deckcraft-model/wingman"]
