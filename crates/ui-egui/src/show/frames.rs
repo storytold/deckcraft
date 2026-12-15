@@ -137,8 +137,11 @@ struct MorphPlan {
     frames: usize,
     /// Frames submitted so far, in order.
     submitted: usize,
-    /// How many frames may be rendered ahead of the one shown.
+    /// How many frames may be held at once, rendering or finished and not shown yet.
     ahead: usize,
+    /// Frames submitted whose result has not come back: each holds its image while it renders,
+    /// even once playback has passed it.
+    rendering: usize,
     /// Finished frames not shown yet.
     ready: BTreeMap<usize, ColorImage>,
     /// The frame on screen.
@@ -719,28 +722,46 @@ fn play_morph(
         let first = ((p * count as f64) as usize).min(count - 1);
         put_picture(&store, ctx, texture.clone(), doc, render_morph(doc, &id, first as f64 / count as f64, render_threads()));
         let bytes = (id.size.0 as usize * id.size.1 as usize * 4).max(1);
-        // At least a few frames, but no more than there are after the first.
-        let ahead = (MORPH_AHEAD_BYTES / bytes).max(4).min(count - 1);
-        frames.morph = Some(MorphPlan { id, texture, frames: count, submitted: first + 1, ahead, ready: BTreeMap::new(), shown: first, since: now });
+        // As many as the memory budget holds (at least one), but no more than there are after
+        // the first.
+        let ahead = (MORPH_AHEAD_BYTES / bytes).max(1).min(count - 1);
+        frames.morph = Some(MorphPlan {
+            id,
+            texture,
+            frames: count,
+            submitted: first + 1,
+            ahead,
+            rendering: 0,
+            ready: BTreeMap::new(),
+            shown: first,
+            since: now,
+        });
     }
     let plan = frames.morph.as_mut()?;
     let texture = plan.texture.clone();
     while let Some(done) = queues.morphs.try_recv() {
-        if done.key.id == plan.id && done.key.index > plan.shown {
-            plan.ready.insert(done.key.index, done.result);
+        if done.key.id == plan.id {
+            plan.rendering = plan.rendering.saturating_sub(1);
+            if done.key.index > plan.shown {
+                plan.ready.insert(done.key.index, done.result);
+            }
         }
     }
-    while plan.submitted < plan.frames && plan.submitted <= plan.shown + plan.ahead {
+    // Frames still rendering count until they come back, also those playback has skipped.
+    while plan.submitted < plan.frames && plan.rendering + plan.ready.len() < plan.ahead {
         let job = MorphJob { id: plan.id.clone(), index: plan.submitted };
         let p = plan.submitted as f64 / plan.frames as f64;
         let (doc, id) = (doc.clone(), plan.id.clone());
-        // Lanes render frames side by side, so each one renders alone.
-        queues.morphs.submit(
-            job,
-            Priority::NEAR,
-            move |cancel| if cancel.is_cancelled() { ColorImage::default() } else { render_morph(&doc, &id, p, 0) },
-        );
+        // Lanes render frames side by side, so each one renders alone. A frame whose render
+        // panics still comes back (empty, never shown), or it would hold its place for good.
+        queues.morphs.submit(job, Priority::NEAR, move |cancel| {
+            if cancel.is_cancelled() {
+                return ColorImage::default();
+            }
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_morph(&doc, &id, p, 0))).unwrap_or_default()
+        });
         plan.submitted += 1;
+        plan.rendering += 1;
     }
     queues.morphs.resume();
     // No more than the plan may submit, or a full queue would still wait out the hold.
