@@ -405,6 +405,10 @@ pub(super) fn columns(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let spacing = finite_key(p, CMD, "spacing")?.map(clamp_pt);
     if count.is_none() && spacing.is_none() {
+        // The dialog applies to the selection, so named shapes with nothing to set would be ignored.
+        if super::names_targets(p) {
+            return Err(bad(CMD, "`ids` needs a setting to apply (count, spacing)"));
+        }
         let (count, spacing) = current_columns(s);
         s.ui_requests.push(crate::UiRequest::Dialog { id: "columns".into(), params: json!({"count": count, "spacing": spacing}) });
         return ok();

@@ -9047,6 +9047,34 @@ fn format_color_and_friends_take_ids() {
     assert!(s.doc().unwrap().selection.shapes.is_empty(), "the selection is left alone");
 }
 
+/// `format.columns` with `ids` and no count or spacing is refused: the Columns dialog it would
+/// open applies to the selection, so it would show one shape's values and change another. With a
+/// setting the named shape is formatted, and without `ids` the dialog still opens on the selection.
+#[test]
+fn named_columns_without_a_setting_are_refused_and_open_no_dialog() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 60], "text": "A"})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 100, 200, 60], "text": "B"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("format.columns", &json!({"ids": [b], "count": 3})).unwrap();
+    let columns = |s: &Session, id: u64| s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().text.as_ref().unwrap().body.columns;
+    assert_eq!(columns(&s, b), Some(3));
+    assert_ne!(columns(&s, a), Some(3), "an unnamed shape is untouched");
+    s.doc_mut().unwrap().selection.shapes = vec![ShapeId(a as u32)];
+    s.doc_mut().unwrap().selection.text = None;
+    let dialogs = s.ui_requests.len();
+    for p in [json!({"ids": [b]}), json!({"id": b})] {
+        let e = s.execute("format.columns", &p).unwrap_err().to_string();
+        assert!(e.contains("format.columns") && e.contains("count"), "{p}: {e}");
+    }
+    assert_eq!(s.ui_requests.len(), dialogs, "no dialog opens for named shapes");
+    assert_eq!(s.doc().unwrap().selection.shapes, vec![ShapeId(a as u32)], "the selection is left alone");
+    s.execute("format.columns", &json!({})).unwrap();
+    let Some(crate::UiRequest::Dialog { id, params }) = s.ui_requests.last() else { panic!("dialog request") };
+    assert_eq!(id, "columns");
+    assert_ne!(params["count"], 3, "the dialog shows the selected shape, not the one named before");
+}
+
 /// MM1: a refused named `format.color` leaves the selection as it was.
 #[test]
 fn a_refused_named_format_color_restores_the_selection() {
