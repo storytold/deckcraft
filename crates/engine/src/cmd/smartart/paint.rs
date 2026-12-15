@@ -202,7 +202,7 @@ pub fn layout(d: &Diagram, area: Xfrm) -> Vec<Shape> {
 /// one scale for every shape.
 pub(super) fn layout_items(d: &Diagram, area: Xfrm) -> Vec<Item> {
     let mut v = layout_raw(d, area);
-    let scale = v.iter().map(|(sh, _)| word_scale(sh, 1.0)).fold(1.0_f64, f64::min);
+    let scale = v.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
     for (sh, _) in &mut v {
         // A set size replaces the automatic one outright: the long word's scale would otherwise
         // still narrow the bullets' indents.
@@ -242,24 +242,62 @@ pub(super) fn fitted(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, scale:
 /// sizes SmartArt text alike: the smallest scale any shape's text needs to fit its box, across or
 /// down (a node of many lines as much as a long word), saved on every shape. A saved scale is
 /// drawn as it is, so no shape shrinks on its own. A set size (`AutoFit::None`) is left alone.
+///
+/// The shapes of nested groups count like the others (an imported drawing may group a node's
+/// shapes), each measured in the box it has on the slide.
 pub(super) fn share_shrink(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &mut [Shape], stretch: (f64, f64)) {
-    let Some((fit, reduction)) = shapes.iter().filter_map(|sh| fitted(ctx, sh, stretch)).min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
-    // The rule layout_items applies at generation, against the displayed widths: a word an edit
-    // made too long for its line breaks mid-word without overflowing down, so it shrinks every node.
-    let words = shapes
-        .iter()
-        .filter(|sh| sh.text.as_ref().is_some_and(|b| matches!(b.body.autofit, Some(AutoFit::Shrink { .. }))))
-        .map(|sh| word_scale(sh, stretch.0))
-        .fold(1.0_f64, f64::min);
+    // The tightest fit down a box, and the rule layout_items applies at generation, against the
+    // displayed widths: a word an edit made too long for its line breaks mid-word without
+    // overflowing down, so it shrinks every node. A run with no size of its own is measured at the
+    // size it inherits, as the text layout draws it.
+    let mut fit: Option<(f64, f64)> = None;
+    let mut words = 1.0_f64;
+    each_shape(shapes, stretch, 0, &mut |sh, k| {
+        let Some(f) = fitted(ctx, sh, k) else { return };
+        if fit.is_none_or(|best| f.0 < best.0) {
+            fit = Some(f);
+        }
+        words = words.min(word_scale(sh, k.0, &|p, r| deckcraft_model::resolve::run(ctx, sh, p, &r.props).size));
+    });
+    let Some((fit, reduction)) = fit else { return };
     let scale = fit.min(words);
     if scale >= 1.0 {
         return;
     }
-    for sh in shapes {
+    each_shape_mut(shapes, 0, &mut |sh| {
         if let Some(t) = sh.text.as_mut()
             && let Some(AutoFit::Shrink { font_scale, line_reduction }) = &mut t.body.autofit
         {
             (*font_scale, *line_reduction) = (Some(scale), reduction);
+        }
+    });
+}
+
+/// How deep the groups of a graphic's drawing are followed.
+const MAX_DEPTH: usize = 64;
+
+/// Every shape under `shapes`, those of nested groups too, with the stretch its box has on the
+/// slide: `stretch` (the graphic's) times the scale of every group above it.
+pub(super) fn each_shape(shapes: &[Shape], stretch: (f64, f64), depth: usize, f: &mut impl FnMut(&Shape, (f64, f64))) {
+    for sh in shapes {
+        f(sh, stretch);
+        if let super::ShapeKind::Group { children, child } = &sh.kind
+            && depth < MAX_DEPTH
+        {
+            let own = sh.xfrm.map_or((1.0, 1.0), |x| child_scale(&x, child));
+            each_shape(children, (stretch.0 * own.0, stretch.1 * own.1), depth + 1, f);
+        }
+    }
+}
+
+/// Every shape under `shapes`, those of nested groups too, to change.
+pub(super) fn each_shape_mut(shapes: &mut [Shape], depth: usize, f: &mut impl FnMut(&mut Shape)) {
+    for sh in shapes {
+        f(sh);
+        if let super::ShapeKind::Group { children, .. } = &mut sh.kind
+            && depth < MAX_DEPTH
+        {
+            each_shape_mut(children, depth + 1, f);
         }
     }
 }
@@ -280,12 +318,16 @@ pub(super) fn set_size(sh: &mut Shape, size: f64) {
 /// Rough advance of a character as a fraction of the font size (a sans text face).
 const CHAR_W: f64 = 0.6;
 
+/// A run's own size: what [`word_scale`] measures a generated shape with, whose runs all carry one.
+const OWN_SIZE: fn(&Paragraph, &deckcraft_model::text::Run) -> Option<f64> = |_, r| r.props.size;
+
 /// Smallest font scale shrinking to fit goes to.
 pub(super) const MIN_SCALE: f64 = 0.25;
 
 /// The scale (`MIN_SCALE..=1`) at which no word of the shape's text is wider than its line and
 /// would break mid-word. Overflow in height is left to the body's shrink-on-overflow autofit.
-fn word_scale(sh: &Shape, stretch: f64) -> f64 {
+/// `size_of` gives a run's size in points (None: the 18 pt default).
+fn word_scale(sh: &Shape, stretch: f64, size_of: &dyn Fn(&Paragraph, &deckcraft_model::text::Run) -> Option<f64>) -> f64 {
     let Some(w) = sh.xfrm.map(|x| x.w * stretch) else { return 1.0 };
     // Round shapes keep their text in the inscribed rectangle (about 71% of the width).
     let text_w = match sh.geom.preset_name() {
@@ -311,7 +353,7 @@ fn word_scale(sh: &Shape, stretch: f64) -> f64 {
                 fit(&mut word);
                 continue;
             }
-            let size = r.props.size.unwrap_or(18.0);
+            let size = size_of(p, r).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(18.0);
             for c in r.text.chars() {
                 if c.is_whitespace() {
                     fit(&mut word);
@@ -385,7 +427,7 @@ pub(super) fn size_afresh(d: &Diagram, area: Xfrm, kids: &mut [Shape]) {
     if !untouched && !(lo < hi && lo < 0.999) {
         return;
     }
-    let scale = fresh.iter().map(|(sh, _)| word_scale(sh, 1.0)).fold(1.0_f64, f64::min);
+    let scale = fresh.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
     // Whether `now` is what generation makes of `start` at the scale the sizes were found at. An
     // indent the user set on a paragraph is not, and stays.
     let generated = |now: Option<f64>, start: Option<f64>, half_points: bool| match (now, start) {
@@ -447,13 +489,13 @@ mod tests {
     fn a_word_split_across_runs_is_measured_whole() {
         let run = |t: &str| Run::new(t);
         // 10 characters at 18 pt need 108 pt; the line is 100 - 14.4 = 85.6 pt. Each half (54 pt) fits.
-        let whole = word_scale(&shape(vec![run("Internatio")]), 1.0);
+        let whole = word_scale(&shape(vec![run("Internatio")]), 1.0, &OWN_SIZE);
         assert!(whole < 1.0);
-        let split = word_scale(&shape(vec![run("Inter"), run("natio")]), 1.0);
+        let split = word_scale(&shape(vec![run("Inter"), run("natio")]), 1.0, &OWN_SIZE);
         assert!((split - whole).abs() < 1e-9, "{split} vs {whole}");
         // A space or a line break between the fragments ends the word.
-        assert_eq!(word_scale(&shape(vec![run("Inter "), run("natio")]), 1.0), 1.0);
+        assert_eq!(word_scale(&shape(vec![run("Inter "), run("natio")]), 1.0, &OWN_SIZE), 1.0);
         let brk = Run { kind: RunKind::Break, ..Run::new("") };
-        assert_eq!(word_scale(&shape(vec![run("Inter"), brk, run("natio")]), 1.0), 1.0);
+        assert_eq!(word_scale(&shape(vec![run("Inter"), brk, run("natio")]), 1.0, &OWN_SIZE), 1.0);
     }
 }
