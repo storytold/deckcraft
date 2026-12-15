@@ -2309,3 +2309,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded and `MERGEABLE`. Docs: `docs/collab/adapters.md`. Next: table structure
   slice, or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-15 — increment 3: table structure and table properties shared
+
+- **Wire.** `Op::TableStructure` carries insert/delete row and column (`from_right`, `keep_width`),
+  merge/split and draw/erase line (table-local points): `Class::Structural` on
+  `shape:<slide>.<shape>`, needing that lock and the head version; replicas run the engine's
+  `table.*` commands (grid shift, deterministic merge grow, column templates, pencil/eraser).
+  `Op::TableProperty` carries exact final values for style, options, cell fill/borders/margins/
+  align, column/row size and distribute: `Class::Command` on the same scope, lock-free.
+- **Exact write.** New engine `table.cellFormat` writes exact cell fields (`null` clears; unknown
+  key, empty list or out-of-range cell is `Invalid` without moving the version); style/options/
+  sizes/distribute use the existing table commands. Cell text stays lock-free on `cell:`; a
+  structural step re-seeds every cell body at the accepting version (same-set text sees the new
+  grid, a pre-shift offset is `Stale`, a removed cell `Dead`).
+- **Capture, proof, undo.** `capture.rs` derives structural and property steps from the table
+  before/after diff, pencil/eraser points table-local; table-derived box changes ride the table op,
+  structural steps own their cells for the text diff, proof requires byte equality, undo is the
+  table shape image (`ShapeRestore`) with `UndoConflict` on a peer table edit.
+- **Contract gap.** Pins `83724dbd`/`c87184c6` carry no structured-command envelope, scope kinds,
+  cell-range address or shared restore; the slice lives in adapter-local `Class::Structural` and
+  `Body::Command`, no new pin and no `.github`; gap recorded in `docs/collab/adapters.md`.
+- **Tests.** Engine 1 (`table.cellFormat` exact/clearing/refusals), conformance 4 (wire/class/scope,
+  lock + shift + merge grow + undo conflict, exact properties + lock-free cell text + snapshot
+  replay, invalid + stale), `ui-egui` 2 (every table command through capture/proof; pencil/eraser).
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `9e867459` — fmt, pdf-deps, clippy,
+  test **2740 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261215/deckcraft-gate-inc3-tables-9e867459.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`. Docs: `docs/collab/adapters.md`. Next: chart data/options slice,
+  or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
