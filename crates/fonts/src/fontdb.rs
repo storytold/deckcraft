@@ -973,6 +973,16 @@ fn style_italic(style: &str) -> bool {
     s.contains("italic") || s.contains("oblique") || s == "it"
 }
 
+/// The face of `faces` named `style`, or else the nearest to it: upright or italic as it is, then
+/// by weight.
+fn nearest_face(faces: &[&Arc<FontFace>], style: &str) -> Option<Arc<FontFace>> {
+    let ns = norm(style);
+    let (weight, italic) = (style_weight(style), style_italic(style));
+    let distance = |f: &FontFace| (f.weight - weight).abs() + if f.italic != italic { 1000.0 } else { 0.0 };
+    let named = faces.iter().find(|f| norm(&f.style) == ns);
+    named.or_else(|| faces.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))).map(|f| (*f).clone())
+}
+
 impl FontDb {
     /// An isolated database of bundled fonts and fonts discovered only in `font_dirs`.
     /// Neither platform services nor the process catalogue contribute fixture fonts.
@@ -1284,24 +1294,17 @@ impl FontDb {
         // loaded for it.
         let system = self.system_fallback_enabled();
         let (bold, italic) = (style.contains("Bold"), style.contains("Italic"));
-        // The run's style first, then the styles under it that synthesis can bring up to it: a
-        // family whose nearest face is bolder or more slanted than the run may still have one that
-        // isn't.
-        let styles: &[&str] = match (bold, italic) {
-            (true, true) => &["Bold Italic", "Bold", "Italic", "Regular"],
-            (true, false) => &["Bold", "Regular"],
-            (false, true) => &["Italic", "Regular"],
-            (false, false) => &["Regular"],
-        };
         faces.iter().copied().find_map(|s| {
-            styles.iter().find_map(|&wanted| {
-                let face = if system { self.has_family(s).then(|| self.face(s, wanted)) } else { self.find(s, wanted) }?;
-                // A face as its family (not the fallback a face that fails to load comes back as),
-                // with the script's letter, and no bold or italic the run doesn't have: synthesis
-                // can add a style to a face, not take one away.
-                (face.family.eq_ignore_ascii_case(s) && face.covers(letter) && (bold || face.weight < 550.0) && (italic || !face.italic))
-                    .then_some(face)
-            })
+            if system && self.has_family(s) {
+                // Loads every installed face of the family, for the choice below.
+                let _ = self.try_family(s, style);
+            }
+            let mut family: Vec<Arc<FontFace>> = self.read_faces().iter().filter(|f| f.family.eq_ignore_ascii_case(s)).cloned().collect();
+            // The faces the run can be drawn in, before the nearest of them is chosen: those with
+            // the script's letter, and no bold or italic the run doesn't have (synthesis can add a
+            // style to a face, not take one away).
+            family.retain(|f| (bold || f.weight < 550.0) && (italic || !f.italic) && f.covers(letter));
+            nearest_face(&family.iter().collect::<Vec<_>>(), style)
         })
     }
 
@@ -1385,21 +1388,7 @@ impl FontDb {
                 return Some((*f).clone());
             }
         }
-        if cands.is_empty() {
-            return None;
-        }
-        if let Some(f) = cands.iter().find(|f| norm(&f.style) == ns) {
-            return Some((*f).clone());
-        }
-        let (tw, ti) = (style_weight(style), style_italic(style));
-        cands
-            .iter()
-            .min_by(|a, b| {
-                let sa = (a.weight - tw).abs() + if a.italic != ti { 1000.0 } else { 0.0 };
-                let sb = (b.weight - tw).abs() + if b.italic != ti { 1000.0 } else { 0.0 };
-                sa.total_cmp(&sb)
-            })
-            .map(|f| (*f).clone())
+        nearest_face(&cands, style)
     }
 
     /// First face (fallback family first, then load order) that covers `c`; on native, system
@@ -2014,5 +2003,39 @@ mod script_font_tests {
         for font in ["Century Gothic", "Franklin Gothic Book", "Calibri", "Times New Roman", "Tahoma", "Arial", "Noto Sans Script", "Lotus Light"] {
             assert_eq!(faces(font), None, "{font}");
         }
+    }
+
+    /// The style of the face that stands in for missing Kokila (Devanagari with serifs) in a run of
+    /// `style`, where the only family of its kind has `faces` (style, weight, italic).
+    fn stand_in(style: &str, faces: &[(&str, f32, bool)]) -> Option<String> {
+        // The CC0 fixture maps only A: its format-4 segment (end, sentinel, pad, start, sentinel,
+        // delta to glyph 1) moves to the letter a Devanagari stand-in has to have.
+        let mut bytes = include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec();
+        let segment = |c: char| [c as u16, 0xFFFF, 0, c as u16, 0xFFFF, 1u16.wrapping_sub(c as u16)].map(u16::to_be_bytes).concat();
+        let start = bytes.windows(12).position(|w| w == segment('A')).unwrap();
+        bytes[start..start + 12].copy_from_slice(&segment('क'));
+        let bytes: Arc<[u8]> = bytes.into();
+
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.faces.write().unwrap().extend(faces.iter().map(|&(name, weight, italic)| {
+            let face = make_face(FontBytes::Owned(bytes.clone()), 0, "Noto Serif Devanagari".into(), name.into(), Vec::new()).unwrap();
+            Arc::new(FontFace { weight, italic, ..face })
+        }));
+        db.script_stand_in("Kokila", style).map(|f| f.style.clone())
+    }
+
+    #[test]
+    fn a_stand_in_is_the_nearest_face_the_run_can_be_drawn_in() {
+        let (thin, regular) = (("Thin", 100.0, false), ("Regular", 400.0, false));
+        let (semibold, bold, bold_italic) = (("Semibold", 600.0, false), ("Bold", 700.0, false), ("Bold Italic", 700.0, true));
+        // A nearer face that is bolder or more slanted than the run doesn't hide one that isn't.
+        assert_eq!(stand_in("Regular", &[semibold, thin]).as_deref(), Some("Thin"));
+        assert_eq!(stand_in("Italic", &[bold_italic, semibold, thin]).as_deref(), Some("Thin"));
+        assert_eq!(stand_in("Italic", &[bold_italic, regular]).as_deref(), Some("Regular"));
+        // With none, the family is passed over.
+        assert_eq!(stand_in("Regular", &[semibold, bold_italic]), None);
+        // The run's own style still comes first.
+        assert_eq!(stand_in("Bold", &[regular, semibold, bold]).as_deref(), Some("Bold"));
+        assert_eq!(stand_in("Bold Italic", &[bold, regular, bold_italic]).as_deref(), Some("Bold Italic"));
     }
 }
