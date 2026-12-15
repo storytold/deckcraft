@@ -130,6 +130,12 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
     Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: VERTICAL_BEND_ROTATION, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
 }
 
+fn local_vertical_direction(inverse: Affine, slide_direction: f64) -> Option<f64> {
+    let [_, _, c, d, _, _] = inverse.as_coeffs();
+    let direction = deckcraft_geom::Vec2::new(c * slide_direction, d * slide_direction);
+    (direction.x.abs() <= direction.y.abs() * 1e-9 && direction.y.abs() > 1e-9).then_some(direction.y)
+}
+
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
@@ -191,12 +197,28 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             let b = end.and_then(|(id, k)| site(id, k, bent));
             let p0 = a.map_or(old_start, |(point, _)| point);
             let p1 = b.map_or(old_end, |(point, _)| point);
-            // A three-leg elbow can respect both directions when the sites face
-            // each other vertically. Leave aligned endpoints on the existing route.
-            let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
-            if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
             let inverse = to_abs.inverse();
+            if !inverse.as_coeffs().iter().all(|value| value.is_finite()) {
+                let drop_a = start.is_some() && a.is_none();
+                let drop_b = end.is_some() && b.is_none();
+                if drop_a || drop_b {
+                    updates.push((s.id, None, drop_a, drop_b));
+                }
+                continue;
+            }
             let (local_p0, local_p1) = (inverse * p0, inverse * p1);
+            // A three-leg elbow can respect both directions when the sites face
+            // each other vertically in the connector's parent space.
+            let vertical = match (a, b) {
+                (Some((_, Some(from))), Some((_, Some(to)))) => {
+                    if let (Some(from), Some(to)) = (local_vertical_direction(inverse, from), local_vertical_direction(inverse, to)) {
+                        (local_p1.x - local_p0.x).abs() > 1e-6 && (local_p1.y - local_p0.y) * from > 0.0 && (local_p1.y - local_p0.y) * to < 0.0
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
             let nx = if vertical { vertical_bend(local_p0, local_p1) } else { crate::tools::line_xfrm(local_p0, local_p1, x.rot) };
             let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
             // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.

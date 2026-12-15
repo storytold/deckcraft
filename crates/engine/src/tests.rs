@@ -2121,6 +2121,64 @@ fn grouped_connector_follows_picture_replacement() {
 }
 
 #[test]
+fn grouped_connector_preserves_frame_under_singular_transform() {
+    let mut s = session();
+    let wide = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let picture = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "wide.png",
+                "data": crate::cmd::base64_encode(&wide),
+                "rect": [40.0, 50.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let connector =
+        s.execute("shape.connect", &json!({"from": picture, "to": target, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [picture, connector]})).unwrap()["id"].as_u64().unwrap();
+    let before = s.doc().unwrap().shape(ShapeId(connector as u32)).unwrap().xfrm.unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(group as u32)).unwrap();
+        group.xfrm.as_mut().unwrap().h = 0.0;
+    }
+    s.execute("edit.select", &json!({"ids": [target]})).unwrap();
+    s.execute("edit.delete", &json!({})).unwrap();
+    let shape = s.doc().unwrap().shape(ShapeId(connector as u32)).unwrap();
+    assert_eq!(shape.xfrm, Some(before));
+    assert!(matches!(shape.kind, deckcraft_model::ShapeKind::Connector { end: None, .. }));
+}
+
+#[test]
+fn rotated_group_keeps_bent_connector_direction_in_child_space() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [100, 100, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let connector = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 3, "toSite": 1, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [a, b, connector]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let sel = st.selection.clone();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(group as u32)).unwrap();
+        group.xfrm.as_mut().unwrap().rot = 90.0;
+        connect::reroute(doc, &sel);
+    }
+    let x = s.doc().unwrap().shape(ShapeId(connector as u32)).unwrap().xfrm.unwrap();
+    assert!((x.rot - 90.0).abs() > 1e-6, "connector gained a second 90-degree rotation: {x:?}");
+}
+
+#[test]
 fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
     use deckcraft_geom::{PathEl, Point};
     use deckcraft_model::{Shape, ShapeKind};
