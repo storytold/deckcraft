@@ -249,11 +249,14 @@ fn automatic_rest(s: &mut Session) -> Result<Value> {
     let only_charts = charts.len() == st.selection.shapes.len();
     if !charts.is_empty() {
         edit_shapes(s, &json!({"ids": charts}), "format.color", |sh| {
-            // A chart with no colour of its own is already Automatic: its imported XML is kept.
-            if let ShapeKind::Chart(ch) = &mut sh.kind
-                && ch.text_color.take().is_some()
-            {
-                ch.raw = None;
+            // A legend entry's own colour is drawn before the chart's, so it goes too (its size and
+            // weight stay). A chart with no colour of its own is already Automatic: its imported
+            // XML is kept.
+            if let ShapeKind::Chart(ch) = &mut sh.kind {
+                let entries = ch.legend_entries.iter_mut().filter_map(|e| e.color.take()).count();
+                if ch.text_color.take().is_some() || entries > 0 {
+                    ch.raw = None;
+                }
             }
             Ok(())
         })?;

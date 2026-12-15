@@ -10230,6 +10230,25 @@ fn format_color_null_on_a_selected_smartart_graphic_is_automatic() {
     }
     s.execute("format.color", &json!({"color": null})).unwrap();
     assert_eq!(chart_of(&s, c).raw.as_deref(), Some("<c:chartSpace/>"), "the imported chart XML is kept");
+    // A legend entry's own colour wins over the chart's when drawn, so Automatic clears it as a
+    // colour does, and keeps the entry's size.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(c as u32)).unwrap();
+        let deckcraft_model::ShapeKind::Chart(ch) = &mut sh.kind else { panic!("chart") };
+        ch.legend_entries = vec![deckcraft_model::chart::LegendEntry {
+            idx: 0,
+            size: Some(9.0),
+            color: Some(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xAA, 0, 0))),
+            ..Default::default()
+        }];
+    }
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    let ch = chart_of(&s, c);
+    assert_eq!((ch.legend_entries[0].color.clone(), ch.legend_entries[0].size), (None, Some(9.0)), "the entry is Automatic and keeps its size");
+    assert_eq!(ch.raw, None, "the chart changed, so it is written afresh");
     let mut s = session();
     let b = s.execute("insert.textBox", &json!({"text": "x"})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [b]})).unwrap();
