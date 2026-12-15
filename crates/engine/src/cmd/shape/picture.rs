@@ -84,7 +84,6 @@ fn slide_picture_axes(doc: &deckcraft_model::Presentation, sel: &crate::Selectio
     let mut affine = local.affine();
     let shapes = crate::cmd::current_shapes(doc, sel)?;
     let mut id = shape.id;
-    let mut parent_count = 0usize;
     loop {
         let Some(Some(parent_id)) = deckcraft_model::parent_of(shapes, id) else { break };
         let parent = find_shape(shapes, parent_id)?;
@@ -94,19 +93,13 @@ fn slide_picture_axes(doc: &deckcraft_model::Presentation, sel: &crate::Selectio
             deckcraft_geom::group_child_affine(&parent_xfrm, deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h));
         affine = group_affine * affine;
         id = parent_id;
-        parent_count += 1;
     }
     let origin = affine * deckcraft_geom::Point::new(0.0, 0.0);
     let width_end = affine * deckcraft_geom::Point::new(local.w, 0.0);
-    let height_end = affine * deckcraft_geom::Point::new(0.0, local.h);
     let width_axis = (width_end.x - origin.x).hypot(width_end.y - origin.y);
-    let height_axis = (height_end.x - origin.x).hypot(height_end.y - origin.y);
-    let y_scale = if local.h.abs() > 1e-9 {
-        height_axis / local.h.abs()
-    } else if parent_count == 0 {
-        1.0
-    } else {
-        0.0
+    let y_scale = {
+        let [_, _, c, d, _, _] = affine.as_coeffs();
+        c.hypot(d)
     };
     (width_axis.is_finite() && width_axis > 0.0 && y_scale.is_finite()).then_some((width_axis, y_scale))
 }

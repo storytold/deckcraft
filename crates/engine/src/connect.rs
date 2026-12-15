@@ -133,11 +133,20 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
+    fn glued(s: &Shape) -> bool {
+        matches!(s.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. })
+    }
+    fn any_glued(shapes: &[Shape]) -> bool {
+        shapes.iter().any(|shape| {
+            glued(shape)
+                || match &shape.kind {
+                    ShapeKind::Group { children, .. } => any_glued(children),
+                    _ => false,
+                }
+        })
+    }
     // Read first: taking the list mutably would unshare the edited slide even when no connector is glued.
-    if !crate::shapes_of(doc, sel)
-        .iter()
-        .any(|s| matches!(s.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. }))
-    {
+    if !any_glued(crate::shapes_of(doc, sel)) {
         return;
     }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
@@ -152,51 +161,69 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), to_abs, idx) } else { None };
         Some((point, vertical))
     };
-    let mut updates: Vec<(usize, Option<Xfrm>, bool, bool)> = vec![];
-    for (i, s) in snapshot.iter().enumerate() {
-        let ShapeKind::Connector { start, end } = &s.kind else { continue };
-        if start.is_none() && end.is_none() {
-            continue;
-        }
-        let x = xfrm_of(&view, sel, s);
-        let (old_start, old_end) = endpoints(&x);
-        // The adjustment does not matter here: dragging an end first writes an unrotated frame,
-        // and the middle leg can be dragged past an end, so facing vertical sites always get
-        // the vertical frame.
-        let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
-        let a = start.and_then(|(id, k)| site(id, k, bent));
-        let b = end.and_then(|(id, k)| site(id, k, bent));
-        let p0 = a.map_or(old_start, |(point, _)| point);
-        let p1 = b.map_or(old_end, |(point, _)| point);
-        // A three-leg elbow can respect both directions when the sites face
-        // each other vertically. Leave aligned endpoints on the existing route.
-        let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
+    let mut updates: Vec<(ShapeId, Option<Xfrm>, bool, bool)> = vec![];
+    fn visit(
+        snapshot: &[Shape],
+        doc: &Presentation,
+        sel: &Selection,
+        to_abs: Affine,
+        updates: &mut Vec<(ShapeId, Option<Xfrm>, bool, bool)>,
+        site: &impl Fn(ShapeId, u32, bool) -> Option<(Point, Option<f64>)>,
+    ) {
+        for s in snapshot {
+            if let ShapeKind::Group { children, child } = &s.kind {
+                let x = xfrm_of(doc, sel, s);
+                let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                visit(children, doc, sel, to_abs * deckcraft_geom::group_child_affine(&x, ch), updates, site);
+            }
+            let ShapeKind::Connector { start, end } = &s.kind else { continue };
+            if start.is_none() && end.is_none() {
+                continue;
+            }
+            let x = xfrm_of(doc, sel, s);
+            let (local_start, local_end) = endpoints(&x);
+            let (old_start, old_end) = (to_abs * local_start, to_abs * local_end);
+            // The adjustment does not matter here: dragging an end first writes an unrotated frame,
+            // and the middle leg can be dragged past an end, so facing vertical sites always get
+            // the vertical frame.
+            let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
+            let a = start.and_then(|(id, k)| site(id, k, bent));
+            let b = end.and_then(|(id, k)| site(id, k, bent));
+            let p0 = a.map_or(old_start, |(point, _)| point);
+            let p1 = b.map_or(old_end, |(point, _)| point);
+            // A three-leg elbow can respect both directions when the sites face
+            // each other vertically. Leave aligned endpoints on the existing route.
+            let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
             if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
-        let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
-        let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
-        // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
-        let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
-        let both_glued = a.is_some() && b.is_some();
-        // A stationary elbow keeps its bends when one or both targets disappear.
-        let keep_frame = vertical_frame && !both_glued && !moved;
-        // The ordinary frame can have the same box and flips as the vertical frame.
-        let restore_horizontal = vertical_frame && both_glued && moved;
-        let changed = (nx.x - x.x).abs() > 1e-6
-            || (nx.y - x.y).abs() > 1e-6
-            || (nx.w - x.w).abs() > 1e-6
-            || (nx.h - x.h).abs() > 1e-6
-            || nx.flip_h != x.flip_h
-            || nx.flip_v != x.flip_v
-            || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
-        let drop_a = start.is_some() && a.is_none();
-        let drop_b = end.is_some() && b.is_none();
-        if (changed && !keep_frame) || drop_a || drop_b {
-            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b));
+            let inverse = to_abs.inverse();
+            let (local_p0, local_p1) = (inverse * p0, inverse * p1);
+            let nx = if vertical { vertical_bend(local_p0, local_p1) } else { crate::tools::line_xfrm(local_p0, local_p1, x.rot) };
+            let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
+            // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
+            let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
+            let both_glued = a.is_some() && b.is_some();
+            // A stationary elbow keeps its bends when one or both targets disappear.
+            let keep_frame = vertical_frame && !both_glued && !moved;
+            // The ordinary frame can have the same box and flips as the vertical frame.
+            let restore_horizontal = vertical_frame && both_glued && moved;
+            let changed = (nx.x - x.x).abs() > 1e-6
+                || (nx.y - x.y).abs() > 1e-6
+                || (nx.w - x.w).abs() > 1e-6
+                || (nx.h - x.h).abs() > 1e-6
+                || nx.flip_h != x.flip_h
+                || nx.flip_v != x.flip_v
+                || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
+            let drop_a = start.is_some() && a.is_none();
+            let drop_b = end.is_some() && b.is_none();
+            if (changed && !keep_frame) || drop_a || drop_b {
+                updates.push((s.id, (!keep_frame).then_some(nx), drop_a, drop_b));
+            }
         }
     }
+    visit(&snapshot, &view, sel, Affine::IDENTITY, &mut updates, &site);
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
-    for (i, nx, drop_a, drop_b) in updates {
-        if let Some(s) = list.get_mut(i) {
+    for (id, nx, drop_a, drop_b) in updates {
+        if let Some(s) = deckcraft_model::find_shape_mut(list, id) {
             if let Some(nx) = nx {
                 s.xfrm = Some(nx);
             }

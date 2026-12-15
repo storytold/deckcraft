@@ -226,6 +226,38 @@ fn picture_change_rejects_nonrepresentable_group_height() {
 }
 
 #[test]
+fn picture_change_handles_zero_height_in_identity_scaled_group() {
+    let mut s = session();
+    let wide = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let picture = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "wide.png",
+                "data": crate::cmd::base64_encode(&wide),
+                "rect": [40.0, 50.0, 200.0, 0.0],
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300.0, 50.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("arrange.group", &json!({"ids": [picture, other]})).unwrap();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [picture],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let stored = s.doc().unwrap().shape(ShapeId(picture as u32)).unwrap().xfrm.unwrap().h;
+    assert!((stored - 400.0).abs() < 1e-6, "stored height {stored}");
+}
+
+#[test]
 fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_view() {
     let mut s = session();
     let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();
@@ -2048,6 +2080,44 @@ fn connectors_follow_glued_shapes() {
     let st = s.doc().unwrap();
     let sh = st.shape(deckcraft_model::ShapeId(c as u32)).unwrap();
     assert!(matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: None, end: Some(_) }));
+}
+
+#[test]
+fn grouped_connector_follows_picture_replacement() {
+    let mut s = session();
+    let wide = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let picture = s
+        .execute(
+            "insert.picture",
+            &json!({
+                "name": "wide.png",
+                "data": crate::cmd::base64_encode(&wide),
+                "rect": [40.0, 50.0, 200.0, 100.0],
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let connector =
+        s.execute("shape.connect", &json!({"from": picture, "to": target, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("arrange.group", &json!({"ids": [picture, connector]})).unwrap();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [picture],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let st = s.doc().unwrap();
+    let (line, to_slide) = connect::locate(&st.doc, &st.selection, st.shapes(), ShapeId(connector as u32)).unwrap();
+    let (start, _) = connect::endpoints(&cmd::xfrm_of(&st.doc, &st.selection, line));
+    let start = to_slide * start;
+    let sites = connect::sites_of(&st.doc, &st.selection, st.shapes(), ShapeId(picture as u32)).unwrap();
+    assert!(sites.iter().any(|site| (*site - start).hypot() < 1e-6), "start {start:?}, sites {sites:?}");
 }
 
 #[test]
