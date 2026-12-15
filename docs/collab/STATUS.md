@@ -2240,3 +2240,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-15 — drift: `origin/main` 53c176bf merged into truth
+
+- **The drift.** `origin/main` moved 27 commits past the previous merge base `6ed85d602`
+  (PRs #2995, #2953, #3029, #3014, #3041, #2888): 23 files (+979/−69) across
+  `crates/engine` (`freeform`, `file.open`, text caret/layout, connector boundary/crossings),
+  `crates/geom`, `crates/mcp`, `crates/ui-egui` (`show.rs`, `opening.rs`),
+  `apps/deckcraft-cli`, `docs/mcp.md` and `packaging/freebsd/runtime-deps`.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `654d5607`) →
+  `312b07a9`, 23 files (+979/−69), no conflicts. `.github` is not in the commit, the four
+  `craft-*` pins are untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`;
+  `craft-structure` at `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `312b07a9` — fmt, pdf-deps, clippy,
+  test **2723 tests, 2 skipped** (18 more than the pre-drift run), doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261215/deckcraft-gate-drift-53c176bf.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
