@@ -62,21 +62,43 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-fn in_group(doc: &deckcraft_model::Presentation, sel: &crate::Selection, id: deckcraft_model::ShapeId) -> bool {
-    fn rec(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId, grouped: bool) -> bool {
+fn find_shape(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId) -> Option<deckcraft_model::Shape> {
+    fn rec(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId) -> Option<deckcraft_model::Shape> {
         for shape in shapes {
             if shape.id == id {
-                return grouped;
+                return Some(shape.clone());
             }
             if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind
-                && rec(children, id, true)
+                && let Some(found) = rec(children, id)
             {
-                return true;
+                return Some(found);
             }
         }
-        false
+        None
     }
-    crate::cmd::current_shapes(doc, sel).is_some_and(|shapes| rec(shapes, id, false))
+    rec(shapes, id)
+}
+
+fn slide_picture_size(
+    doc: &deckcraft_model::Presentation,
+    sel: &crate::Selection,
+    shape: &deckcraft_model::Shape,
+) -> Option<(deckcraft_geom::Xfrm, f64)> {
+    let mut x = shape.xfrm.unwrap_or_else(|| xfrm_of(doc, sel, shape));
+    let mut vertical_scale = 1.0_f64;
+    let shapes = crate::cmd::current_shapes(doc, sel)?;
+    let mut id = shape.id;
+    loop {
+        let Some(Some(parent_id)) = deckcraft_model::parent_of(shapes, id) else { break };
+        let parent = find_shape(shapes, parent_id)?;
+        let deckcraft_model::ShapeKind::Group { child, .. } = &parent.kind else { break };
+        let parent_xfrm = parent.xfrm.unwrap_or_else(|| xfrm_of(doc, sel, &parent));
+        let scale = if child.h.abs() > 1e-9 { parent_xfrm.h.abs() / child.h.abs() } else { 1.0 };
+        vertical_scale *= scale;
+        x = crate::cmd::arrange::child_to_parent(&parent_xfrm, child, &x);
+        id = parent_id;
+    }
+    (x.w.is_finite() && x.w.abs() > 0.0).then_some((x, vertical_scale))
 }
 
 pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
@@ -96,14 +118,14 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|(w, h)| *w > 0 && *h > 0)
             .map(|(w, h)| (w as f64, h as f64))
     };
-    let effective: HashMap<deckcraft_model::ShapeId, (deckcraft_geom::Xfrm, bool)> = {
+    let effective: HashMap<deckcraft_model::ShapeId, (deckcraft_geom::Xfrm, f64)> = {
         let ids = targets(s, p)?;
         let st = s.doc()?;
         ids.into_iter()
             .filter_map(|id| {
                 st.shape(id).and_then(|shape| match &shape.kind {
                     deckcraft_model::ShapeKind::Picture { .. } if !shape.locked => {
-                        Some((id, (xfrm_of(&st.doc, &st.selection, shape), in_group(&st.doc, &st.selection, id))))
+                        slide_picture_size(&st.doc, &st.selection, shape).map(|(xfrm, vertical_scale)| (id, (xfrm, vertical_scale)))
                     }
                     _ => None,
                 })
@@ -111,10 +133,11 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
             .collect()
     };
     if let Some((pw, ph)) = replacement {
-        for (shape, _) in effective.values() {
-            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && shape.w.is_finite() && shape.w > 0.0 {
-                let effective_height = shape.w * ph / pw;
-                if effective_height.is_finite() && effective_height > 15_840.0 {
+        for (shape, vertical_scale) in effective.values() {
+            if pw.is_finite() && ph.is_finite() && pw > 0.0 && ph > 0.0 && shape.w.is_finite() && shape.w.abs() > 0.0 {
+                let slide_height = shape.w.abs() * ph / pw;
+                let stored_height = slide_height / vertical_scale.abs();
+                if stored_height.is_finite() && stored_height > 15_840.0 {
                     return Err(bad("picture.change", "replacement height exceeds the maximum shape size"));
                 }
             }
@@ -134,11 +157,12 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
                     && ph.is_finite()
                     && pw > 0.0
                     && ph > 0.0
-                    && let Some((effective, grouped)) = effective.get(&sh.id)
+                    && let Some((effective, vertical_scale)) = effective.get(&sh.id)
                     && effective.w.is_finite()
-                    && effective.w > 0.0
+                    && effective.w.abs() > 0.0
                 {
-                    let effective_height = effective.w * ph / pw;
+                    let slide_height = effective.w.abs() * ph / pw;
+                    let effective_height = slide_height / vertical_scale.abs();
                     if effective_height.is_finite() && effective_height > 15_840.0 {
                         return Err(bad("picture.change", "replacement height exceeds the maximum shape size"));
                     }
@@ -146,11 +170,8 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
                         && effective_height > 0.0
                         && let Some(xfrm) = sh.xfrm.as_mut()
                     {
-                        let scale_y = if *grouped && xfrm.h.abs() > 1e-9 { effective.h / xfrm.h.abs() } else { 1.0 };
-                        let scale_y = if scale_y.is_finite() && scale_y > 0.0 { scale_y } else { 1.0 };
-                        let height = effective_height / scale_y;
-                        if height.is_finite() && height > 0.0 && height <= 15_840.0 {
-                            xfrm.h = height.copysign(xfrm.h);
+                        if effective_height.is_finite() && effective_height > 0.0 && effective_height <= 15_840.0 {
+                            xfrm.h = effective_height.copysign(xfrm.h);
                         }
                     }
                 }

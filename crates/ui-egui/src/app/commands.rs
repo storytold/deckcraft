@@ -25,7 +25,13 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 impl SlideApp {
     pub(crate) fn run_control(&mut self, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
         if id == "app.changePictureFromClipboard" {
-            return self.change_picture_from_clipboard(ctx);
+            return match self.change_picture_from_clipboard(ctx) {
+                Ok(reply) => Ok(reply),
+                Err(error) => {
+                    self.set_status(error.clone());
+                    Err(error)
+                }
+            };
         }
         self.run(id, params)
     }

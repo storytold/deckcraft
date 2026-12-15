@@ -52,6 +52,7 @@ fn picture_change_keeps_width_and_takes_replacement_aspect() {
         )
         .unwrap();
     let id = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    s.execute("picture.crop", &json!({"ids":[id.0], "left":0.25, "right":0.25})).unwrap();
     s.execute(
         "picture.change",
         &json!({
@@ -117,6 +118,43 @@ fn picture_change_keeps_locked_picture_geometry() {
     )
     .unwrap();
     assert!((s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().h - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn picture_change_accounts_for_ancestor_group_scales() {
+    let mut s = session();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap();
+    let picture = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [260.0, 50.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [picture.0, other]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group_shape = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(group as u32)).unwrap();
+        group_shape.xfrm = Some(deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 400.0, h: 200.0, rot: 0.0, flip_h: false, flip_v: false });
+        let deckcraft_model::ShapeKind::Group { child, .. } = &mut group_shape.kind else {
+            panic!("expected group");
+        };
+        *child = deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
+    }
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [picture.0],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let st = s.doc().unwrap();
+    let picture = st.shape(picture).unwrap();
+    assert!((picture.xfrm.unwrap().h - 400.0).abs() < 1e-6);
 }
 
 #[test]

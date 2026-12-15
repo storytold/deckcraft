@@ -8,6 +8,76 @@ fn media_dimensions(data: &[u8]) -> Option<(usize, usize)> {
     deckcraft_render::raster_dimensions(data).map(|(w, h)| (w as usize, h as usize))
 }
 
+fn visible_picture_image(
+    media: &deckcraft_model::MediaItem,
+    fill: &deckcraft_model::style::PictureFill,
+    shape: &deckcraft_model::Shape,
+) -> Option<egui::ColorImage> {
+    let pm = deckcraft_render::decode_for(&media.data, 8192.0, &fill.adjust)?;
+    let sw = pm.width() as usize;
+    let sh = pm.height() as usize;
+    let [left, top, right, bottom] = fill.crop.map(|v| if v.is_finite() { v } else { 0.0 });
+    if 1.0 - left - right <= 1e-9 || 1.0 - top - bottom <= 1e-9 {
+        return None;
+    }
+    let pad = |crop: f64, source: usize| -> Option<usize> {
+        if crop < 0.0 { Some((-crop * source as f64).round().clamp(0.0, 16_000.0) as usize) } else { Some(0) }
+    };
+    let left_pad = pad(left, sw)?;
+    let right_pad = pad(right, sw)?;
+    let top_pad = pad(top, sh)?;
+    let bottom_pad = pad(bottom, sh)?;
+    let left_px = if left > 0.0 { (left * sw as f64).floor().clamp(0.0, sw as f64) as usize } else { 0 };
+    let right_px = if right > 0.0 { (((1.0_f64 - right) * sw as f64).ceil()).clamp(left_px as f64, sw as f64) as usize } else { sw };
+    let top_px = if top > 0.0 { (top * sh as f64).floor().clamp(0.0, sh as f64) as usize } else { 0 };
+    let bottom_px = if bottom > 0.0 { (((1.0_f64 - bottom) * sh as f64).ceil()).clamp(top_px as f64, sh as f64) as usize } else { sh };
+    let ow = left_pad + right_px - left_px + right_pad;
+    let oh = top_pad + bottom_px - top_px + bottom_pad;
+    if ow == 0 || oh == 0 || ow > 16_000 || oh > 16_000 || ow.saturating_mul(oh) > 64_000_000 {
+        return None;
+    }
+    let mut rgba = vec![0u8; ow * oh * 4];
+    let alpha_scale = fill.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    for sy in top_px..bottom_px {
+        for sx in left_px..right_px {
+            let dx = left_pad + sx - left_px;
+            let dy = top_pad + sy - top_px;
+            let px = pm.data()[sy * sw + sx];
+            let source_a = px.a as f64;
+            let a = (source_a * alpha_scale).round().clamp(0.0, 255.0) as u8;
+            let straight = |v: u8| if source_a <= 0.0 { 0 } else { (v as f64 * 255.0 / source_a).round().clamp(0.0, 255.0) as u8 };
+            let at = (dy * ow + dx) * 4;
+            rgba[at] = straight(px.r);
+            rgba[at + 1] = straight(px.g);
+            rgba[at + 2] = straight(px.b);
+            rgba[at + 3] = a;
+        }
+    }
+    if shape.xfrm.is_some_and(|x| x.flip_h) {
+        for y in 0..oh {
+            let row = y * ow * 4;
+            for x in 0..ow / 2 {
+                let a = row + x * 4;
+                let b = row + (ow - 1 - x) * 4;
+                for channel in 0..4 {
+                    rgba.swap(a + channel, b + channel);
+                }
+            }
+        }
+    }
+    if shape.xfrm.is_some_and(|x| x.flip_v) {
+        for y in 0..oh / 2 {
+            for x in 0..ow {
+                let a = y * ow * 4 + x * 4;
+                let b = (oh - 1 - y) * ow * 4 + x * 4;
+                for channel in 0..4 {
+                    rgba.swap(a + channel, b + channel);
+                }
+            }
+        }
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied([ow, oh], &rgba))
+}
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
 /// text, or HTML that is a lone `<img>`. Then Ctrl+V pastes the picture, as PowerPoint does.
@@ -94,16 +164,18 @@ impl SlideApp {
             {
                 return;
             }
-            let Some(image) = deckcraft_render::decode_image(&media.data) else {
+            let Some(image) = visible_picture_image(media, fill, shape) else {
                 return;
             };
-            let width = image.width() as usize;
-            let height = image.height() as usize;
+            let [width, height] = image.size;
+            let width = width as usize;
+            let height = height as usize;
             if width == 0 || height == 0 || width > 16_000 || height > 16_000 || width.saturating_mul(height) > 64_000_000 {
                 return;
             }
-            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: image.as_raw().to_vec() }.to_png();
-            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
+            let pixels: Vec<u8> = image.pixels.iter().flat_map(|color| color.to_array()).collect();
+            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: pixels.clone() }.to_png();
+            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
             self.clipboard_owned_picture = Some(Arc::new(png));
             self.clipboard_owned_revision = self.session.clipboard_revision;
             items.push(ClipItem::Image(Arc::new(color)));
@@ -159,16 +231,19 @@ impl SlideApp {
                 return self.paste_picture(&image);
             }
             let event_text = pasted.text.filter(|text| !text.is_empty());
+            let mut image_error = None;
             let read_image = || -> Result<Option<egui::ColorImage>, String> {
-                let Some(image) = clipboard.read_image().ok().flatten() else { return Ok(None) };
+                let Some(image) = clipboard.read_image().map_err(|error| error.to_string())? else { return Ok(None) };
                 let size = [image.width as usize, image.height as usize];
                 paste_image_pixels(size)?;
                 Ok(Some(egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba)))
             };
-            if event_text.is_none()
-                && let Some(image) = read_image()?
-            {
-                return self.paste_picture(&image);
+            if event_text.is_none() {
+                match read_image() {
+                    Ok(Some(image)) => return self.paste_picture(&image),
+                    Ok(None) => {}
+                    Err(error) => image_error = Some(error),
+                }
             }
             let html = clipboard
                 .read(&[HTML])
@@ -176,15 +251,22 @@ impl SlideApp {
                 .map(|flavor| String::from_utf8(flavor.data).map_err(|e| format!("invalid clipboard HTML: {e}")))
                 .transpose()?
                 .filter(|html| !html.is_empty());
-            if event_text.as_deref().is_some_and(|text| names_a_picture(text, html.as_deref()))
-                && let Some(image) = read_image()?
-            {
-                return self.paste_picture(&image);
+            if event_text.as_deref().is_some_and(|text| names_a_picture(text, html.as_deref())) {
+                match read_image() {
+                    Ok(Some(image)) => return self.paste_picture(&image),
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
             }
             let text = match event_text {
                 Some(text) => Some(text.to_string()),
                 None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
             };
+            if text.is_none() && html.is_none() {
+                if let Some(error) = image_error {
+                    return Err(error);
+                }
+            }
             let mut params = json!({});
             if let Some(text) = text {
                 params["text"] = json!(text);

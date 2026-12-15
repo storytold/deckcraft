@@ -862,6 +862,27 @@ fn copied_picture_reaches_the_system_clipboard() {
 }
 
 #[test]
+fn copied_cropped_picture_exports_only_visible_crop() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    let png = deckcraft_render::Image { width: 4, height: 2, pixels: vec![255, 0, 0, 255].repeat(4 * 2) }.to_png();
+    let id = harness
+        .state_mut()
+        .session
+        .execute("insert.picture", &json!({"name": "red.png", "data": deckcraft_engine::cmd::base64_encode(&png)}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    harness.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    harness.state_mut().session.execute("picture.crop", &json!({"ids": [id], "left": 0.25, "right": 0.25})).unwrap();
+    let reply = harness.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().offer_clipboard(&ctx, &reply);
+    let image = ClipboardHandle::of(&harness.ctx).read_image().unwrap().expect("cropped picture is available");
+    assert_eq!([image.width, image.height], [2, 2]);
+}
+
+#[test]
 fn copy_and_cut_commands_reach_the_system_clipboard() {
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
